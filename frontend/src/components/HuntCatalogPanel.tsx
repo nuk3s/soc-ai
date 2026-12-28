@@ -1,9 +1,10 @@
-import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 
 import { getAnalyticHits, getHuntCatalog, type HuntCatalog, type HuntCatalogSpec } from '../lib/api';
 import {
-  BLIND_MEANS,
+  BLIND_MEANS_SENTENCE,
+  BLIND_NO_DATA,
   FAILED_MEANS,
   evaluations,
   intervalWords,
@@ -14,11 +15,13 @@ import {
   windowWords,
 } from '../lib/analyticRuns';
 import { plural } from '../lib/plural';
+import { scrollIntoViewSettled } from '../lib/scrollSettled';
 import { useDemo } from '../lib/demo';
 import { SEVERITY } from '../lib/tokens';
 import { ago, timeTitle } from '../lib/timeRange';
 import type { Severity } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
+import { useSettingsLinks } from '../shell/settingsLinks';
 import type { RunState } from '../lib/analyticRuns';
 import {
   CHIP_HELD_BY_SYSTEM,
@@ -173,7 +176,7 @@ function Marker({
 }
 
 const BLIND_TITLE =
-  `Blind: ${BLIND_MEANS} The precondition matched nothing on the last sweep. This is not a clean result.`;
+  `Blind: ${BLIND_NO_DATA} ${BLIND_MEANS_SENTENCE} The precondition matched nothing on the last sweep. This is not a clean result.`;
 
 function BlindMarker() {
   return (
@@ -190,7 +193,7 @@ function BlindMarker() {
 // because "2 of 24 sweeps" and "24 of 24" are different situations: the
 // first is a hand-run beside a live loop, the second is a shadow week.
 const shadowTitle = (n: number) =>
-  `${n} of this analytic's sweeps in the last 24 h ${n === 1 ? 'was a shadow run' : 'were shadow runs'}. ` +
+  `${n} of this analytic's sweeps in the last 24 h ${n === 1 ? 'was a shadow sweep' : 'were shadow sweeps'}. ` +
   'A shadow sweep counts a hit toward fresh and never toward fired. ' +
   'Fresh without fired here is the shadow reporting.';
 
@@ -209,7 +212,7 @@ function ShadowMarker({ count }: { count: number }) {
 //
 // Nothing else on the row can show this. Such a run matches nothing, buckets
 // nothing and fires nothing, so it renders "fired 0 · fresh 0 · handled 0 ·
-// last swept 2m ago" — the same row a healthy quiet spec renders, from the
+// last sweep 2m ago" — the same row a healthy quiet spec renders, from the
 // second sweep onward forever. Measured on a range: 5,240 documents an hour
 // behind a row that looked clean.
 const undecidedTitle = (n: number) =>
@@ -272,7 +275,7 @@ const FAILED_REASON_DEFAULT = 'The application log holds the reason.';
 function FailedRunMarker({
   reason,
   at,
-  label = 'Last run failed',
+  label = 'Last sweep failed',
 }: {
   reason: string | null | undefined;
   at: string | null;
@@ -285,13 +288,13 @@ function FailedRunMarker({
   );
 }
 
-/** "· failed 24 of 25 runs" after the counters, when the window holds a
+/** "· failed 24 of 25 sweeps" after the counters, when the window holds a
  *  failed run. The counters read zero over a failed run, so a day of failed
  *  sweeps read as a quiet day (R5-D4). */
 function failedRuns(spec: HuntCatalogSpec): string {
   const failed = spec.failed_24h ?? 0;
   if (failed <= 0) return '';
-  return ` · failed ${failed} of ${plural(spec.sweeps_24h, 'run')}`;
+  return ` · failed ${failed} of ${plural(spec.sweeps_24h, 'sweep')}`;
 }
 
 /** "60m", "61m", "2h", "24h" — minutes as the sweep runs them (the route
@@ -322,10 +325,10 @@ function sweepOverdue(data: HuntCatalog, now: number): boolean {
 // tooltip said "This panel has no record of the profile sweep" over them
 // (dogfood 2026-10-19 R5-D26).
 const PROFILE_ROW_TITLE =
-  'A stored profile of each host answers these analytics. The profile sweep runs them. The analytic sweep does not run them. The counts come from the newest profile sweep.';
+  'A stored profile of each host answers these analytics. The profile sweep runs them. The analytic sweep does not run them. The counts come from the last profile sweep.';
 
 const DETECTOR_ROW_TITLE =
-  'A learned detector answers these analytics. Each detector reads the grid and builds its own baseline. The profile sweep runs them. The counts come from the newest profile sweep.';
+  'A learned detector answers these analytics. Each detector reads the grid and builds its own baseline. The profile sweep runs them. The counts come from the last profile sweep.';
 
 // A row the profile sweep has not run yet. A count of zero there would read
 // as a sweep that found nothing.
@@ -336,16 +339,16 @@ const DETECTOR_NOT_RUN_TITLE =
   'The profile sweep has not run this learned detector yet. The row shows no count. A zero would read as a sweep that found nothing.';
 
 const MEASURED_NO_HOST_TITLE =
-  'The newest profile sweep read no host for this analytic. It scored nothing. A row of zeros here does not show a clean network.';
+  'The last profile sweep read no host for this analytic. It scored nothing. A row of zeros here does not show a clean network.';
 
 const COVERAGE_TITLE =
-  'The newest run of the profile sweep, counted in analytic-entity evaluations. measured: soc-ai scored the entity against its baseline. learning: the entity has under 7 days of history. blind: no baseline, no confident role, or no telemetry on the grid that can answer. n/a: the host\u2019s role is outside the analytic\u2019s scope. fired: evaluations that produced a departure.';
+  `The last profile sweep, counted in analytic-entity evaluations. measured: soc-ai scored the entity against its baseline. learning: the entity has under 7 days of history. blind hosts: ${BLIND_NO_DATA} The host has no baseline, no confident role, or no telemetry on the grid that can answer. n/a: the host\u2019s role is outside the analytic\u2019s scope. fired: evaluations that produced a departure.`;
 
 const FAILED_TAG_TITLE =
-  'The newest sweep failed on every analytic. Sweeps are on, and the sweeps run. They read no document.';
+  'The last sweep failed on every analytic. Sweeps are on, and the sweeps run. They read no document.';
 
 const OVERDUE_TITLE =
-  'The newest sweep is more than two intervals old. Sweeps are on, and no sweep completes. soc-ai logs a failed sweep and continues, so the setting stays on. Check the application log.';
+  'The last sweep is more than two intervals old. Sweeps are on, and no sweep completes. soc-ai logs a failed sweep and continues, so the setting stays on. Check the application log.';
 const NO_SWEEP_TITLE =
   'Sweeps are on and the sweep record has no rows. The first interval has not arrived yet, or no sweep has completed.';
 
@@ -439,11 +442,18 @@ function profileOverdue(data: HuntCatalog, now: number): boolean {
   return now - Date.parse(data.last_prior_run_at) > 2 * every * 60_000;
 }
 
-/** The state of the profile sweep, over its groups. It had no failed state
- *  and no overdue state, so four days of a dead grid read as a quiet sweep
- *  (dogfood 2026-10-19 R5-D5). */
+/** The state of the profile sweep, under the state of the analytic sweep and
+ *  outside the fold of the rows. It had no failed state and no overdue state,
+ *  so four days of a dead grid read as a quiet sweep (dogfood 2026-10-19
+ *  R5-D5). */
 function ProfileLoopState({ data }: { data: HuntCatalog }) {
-  if (data.prior_sweeps_enabled === false) return null;
+  if (data.prior_sweeps_enabled === false) {
+    return (
+      <div data-testid="profile-sweep-state" className="border-b border-border-faint px-4 py-1.5 text-meta text-dim">
+        The profile sweep is off.
+      </div>
+    );
+  }
   const health = data.prior_sweep_health;
   const failing = health && health.last_outcome !== 'ok';
   const overdue = !failing && profileOverdue(data, Date.now());
@@ -456,7 +466,7 @@ function ProfileLoopState({ data }: { data: HuntCatalog }) {
     >
       {overdue && (
         <span className="text-warn" title={OVERDUE_PROFILE_TITLE}>
-          Profile sweep overdue. The newest run completed {ago(data.last_prior_run_at)}.
+          Profile sweep overdue. The last sweep completed {ago(data.last_prior_run_at)}.
         </span>
       )}
       {showHealth && (
@@ -469,9 +479,10 @@ function ProfileLoopState({ data }: { data: HuntCatalog }) {
 }
 
 const OVERDUE_PROFILE_TITLE =
-  'The newest profile sweep run is more than two intervals old. The sweep is on, and no run completes. Check the application log.';
+  'The last profile sweep is more than two intervals old. The sweep is on, and no sweep completes. Check the application log.';
 
 function SweepsLine({ data, demo }: { data: HuntCatalog; demo: boolean }) {
+  const settingsLinks = useSettingsLinks();
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2">
       <SweepsTag data={data} />
@@ -482,6 +493,8 @@ function SweepsLine({ data, demo }: { data: HuntCatalog; demo: boolean }) {
           // would send the reader to a control that will not take the change
           // (QualityCard's hint swaps the same way).
           <span className="text-dim">· the operator turns sweeps on in a live deployment.</span>
+        ) : !settingsLinks ? (
+          <span className="text-dim">· an admin can turn on Analytic sweeps in Settings.</span>
         ) : (
           <span className="text-dim">
             · run <code className="font-mono text-meta">soc-ai spec-sweep --shadow</code>, then turn them on in{' '}
@@ -622,14 +635,14 @@ function ProfileSpecRow({
               the only state a departure can be scored in; when it is zero the
               row says so in amber rather than reading as a quiet spec. */}
           <span data-testid="row-counts" className={`${COL.coverage} flex-none text-meta tabular-nums text-dim`} title={COVERAGE_TITLE}>
-            fired {c.fired} · measured {c.measured} · learning {c.learning} · blind {c.blind}
+            fired {c.fired} · measured {c.measured} · learning {c.learning} · blind hosts {c.blind}
             {c.not_applicable > 0 && ` · n/a ${c.not_applicable}`}
             {/* The totals of a run that reached the recent read's cap count
                 the cap, not the estate. */}
             {c.capped && ` · capped at ${c.recent_cap ?? 500}`}
           </span>
           <span className={`${COL.when} flex-none text-meta text-dim`} title={c.last_run_at ? timeTitle(c.last_run_at) : undefined}>
-            last run {ago(c.last_run_at)}
+            last sweep {ago(c.last_run_at)}
           </span>
         </>
       ) : (
@@ -651,6 +664,69 @@ function GroupWaits({ count, words }: { count: number; words: string }) {
       {' · '}
       {count} {words}
     </span>
+  );
+}
+
+/**
+ * The analytics that wait on the operator, for the closed line of the fold.
+ *
+ * The counts read the fields that the markers of the rows read. The run state
+ * (specRunState) reads "off" first, so with the sweeps off it hid the failed
+ * and the blind analytics of a sweep by hand. An analytic whose newest run
+ * failed counts as failed only: that run measured nothing else.
+ */
+function rowsThatWait(specs: HuntCatalogSpec[]): string[] {
+  const sound = specs.filter((s) => !(s.last_error_text || s.last_error));
+  const swept = sound.filter((s) => !runsInProfileSweep(s.evaluator));
+  const scoredNone = sound.filter((s) => runsInProfileSweep(s.evaluator) && s.coverage?.measured === 0);
+  const noHost = scoredNone.filter((s) => s.coverage && evaluations(s.coverage) === 0).length;
+  const counts: [number, string][] = [
+    [specs.length - sound.length, 'failed'],
+    [swept.filter((s) => s.blind).length, 'blind on the last sweep'],
+    [noHost, 'measured no host'],
+    [scoredNone.length - noHost, 'scored no host'],
+    [
+      swept.filter((s) => s.undecided_docs > 0 || s.unattributed_docs > 0 || s.truncated_docs > 0).length,
+      'with events that soc-ai could not count',
+    ],
+  ];
+  return counts.filter(([n]) => n > 0).map(([n, words]) => `${n} ${words}`);
+}
+
+/**
+ * The rows and their words in one closed fold (panel of 1.6.2, O10). The 18
+ * rows drowned the state of the automatic work, and the Analytics tab of
+ * Hunts holds the same list. The line counts each analytic that waits, because
+ * a fold must not hide one.
+ */
+function RowsFold({ specs, children }: { specs: HuntCatalogSpec[]; children: ReactNode }) {
+  // The host page links to #catalog for an analytic that could not score the
+  // host. The link opens the fold and brings the panel into view: a client-side
+  // link lands at the top of the page.
+  const { hash } = useLocation();
+  const linked = hash === '#catalog';
+  const [open, setOpen] = useState(linked);
+  useEffect(() => {
+    if (!linked) return;
+    setOpen(true);
+    return scrollIntoViewSettled('catalog');
+  }, [linked]);
+  return (
+    <details data-testid="catalog-rows" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary
+        data-testid="catalog-rows-line"
+        className="cursor-pointer px-4 py-3 text-body font-medium text-dim hover:text-text"
+      >
+        {open ? 'Hide' : 'Show'} {plural(specs.length, 'analytic')}
+        {rowsThatWait(specs).map((words) => (
+          <span key={words} className="text-warn">
+            {' · '}
+            {words}
+          </span>
+        ))}
+      </summary>
+      <div className="border-t border-border-faint">{children}</div>
+    </details>
   );
 }
 
@@ -680,7 +756,7 @@ function SpecRow({
       {spec.undecided_docs > 0 && <UndecidedMarker count={spec.undecided_docs} />}
       {spec.unattributed_docs > 0 && <UnattributedMarker count={spec.unattributed_docs} />}
       {spec.truncated_docs > 0 && <TruncatedMarker count={spec.truncated_docs} />}
-      {/* The status beside the level says "blind on the last run" in amber
+      {/* The status beside the level says "blind on the last sweep" in amber
           when the loop runs. The chip shows only where the status cannot
           say it (review 2026-12-05, shell-r3: each row stated its state
           twice, and 15 amber chips stacked down Status). */}
@@ -728,7 +804,7 @@ function SpecRow({
           {!spec.last_error && (
             <>
               <span className={`${COL.when} flex-none text-meta text-dim`} title={timeTitle(spec.last_swept_at)}>
-                last swept {ago(spec.last_swept_at)}
+                last sweep {ago(spec.last_swept_at)}
               </span>
               <span
                 className={`${COL.when} flex-none text-meta text-dim`}
@@ -827,8 +903,8 @@ export function HuntCatalogPanel() {
         days of history.
       </div>
       <div>
-        <span className="font-semibold text-dim">blind</span>: the host has no baseline,
-        no confident role or no telemetry on the grid.
+        <span className="font-semibold text-dim">blind hosts</span>: {BLIND_NO_DATA} The host has
+        no baseline, no confident role or no telemetry on the grid.
       </div>
       <div>
         <span className="font-semibold text-dim">unscored</span>: the sweep read hosts
@@ -889,10 +965,13 @@ export function HuntCatalogPanel() {
             <SweepsLine data={data} demo={demo} />
             <LoopResult health={data.sweep_health} testId="catalog-sweep-result" />
           </div>
+          {/* Outside the fold: a profile sweep that failed, is overdue or is
+              off must stay in view. */}
+          {profiled.length + detectors.length > 0 && <ProfileLoopState data={data} />}
           {data.specs.length === 0 ? (
             <EmptyState>No analytics are installed.</EmptyState>
           ) : (
-            <>
+            <RowsFold specs={data.specs}>
               {/* One legend for the list: the window is a fact about every
                   row, so it is said once where the eye lands before the
                   rows. The method word is one of the three the Analytics tab
@@ -937,9 +1016,6 @@ export function HuntCatalogPanel() {
                         : 'run by the hourly profile sweep · counts are analytic-host evaluations'}
                     </span>
                   </div>
-                  {/* The two chips on these rows are the vocabulary of the
-                      layer, and a reader meets them here first. */}
-                  <ProfileLoopState data={data} />
                   <ul className="divide-y divide-border">
                     {profiled.map((spec) => (
                       <ProfileSpecRow
@@ -971,7 +1047,6 @@ export function HuntCatalogPanel() {
                         : 'run by the hourly profile sweep · counts are detector-host evaluations'}
                     </span>
                   </div>
-                  {profiled.length === 0 && <ProfileLoopState data={data} />}
                   <ul className="divide-y divide-border">
                     {detectors.map((spec) => (
                       <ProfileSpecRow
@@ -986,48 +1061,46 @@ export function HuntCatalogPanel() {
                   </ul>
                 </>
               )}
-            </>
-          )}
-          {data.specs.length > 0 && (
-            // The words of the rows, defined once in a closed fold under the
-            // last row (design rule 3: no explainer before the first row).
-            // The tooltip held them, and nobody hovers a legend (dogfood
-            // 2026-10-06), so the fold keeps them on the page.
-            <details data-testid="catalog-words" className="border-t border-border px-4 py-3">
-              <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
-                What the words on the rows mean
-              </summary>
-              <div className="mt-2">
-              {/* The three words, each on its own line. The tooltip held them,
-                      and nobody hovers a legend (dogfood 2026-10-06). */}
-                  <div
-                    data-testid="counts-legend"
-                    className="text-meta text-faint"
-                  >
-                    <div>
-                      <span className="font-semibold text-dim">fired</span>: a live sweep matched
-                      and wrote an observation.
+              {/* The words of the rows, defined once in a closed fold under the
+                  last row (design rule 3: no explainer before the first row).
+                  The tooltip held them, and nobody hovers a legend (dogfood
+                  2026-10-06), so the fold keeps them on the page. */}
+              <details data-testid="catalog-words" className="border-t border-border px-4 py-3">
+                <summary className="cursor-pointer text-meta font-medium text-dim hover:text-text">
+                  What the words on the rows mean
+                </summary>
+                <div className="mt-2">
+                {/* The three words, each on its own line. The tooltip held them,
+                        and nobody hovers a legend (dogfood 2026-10-06). */}
+                    <div
+                      data-testid="counts-legend"
+                      className="text-meta text-faint"
+                    >
+                      <div>
+                        <span className="font-semibold text-dim">fired</span>: a live sweep matched
+                        and wrote an observation.
+                      </div>
+                      <div>
+                        <span className="font-semibold text-dim">fresh</span>: a match no observation
+                        had covered.
+                      </div>
+                      <div>
+                        <span className="font-semibold text-dim">handled</span>: a match an earlier
+                        observation already covered.
+                      </div>
+                      <div>
+                        <span className="font-semibold text-dim">failed</span>: {FAILED_MEANS}
+                      </div>
+                      {/* Status showed "blind" on seven rows, and this legend did
+                          not define the word (lab round 2026-11-22, AN2). */}
+                      <div>
+                        <span className="font-semibold text-dim">blind</span>: {BLIND_NO_DATA} {BLIND_MEANS_SENTENCE}
+                      </div>
                     </div>
-                    <div>
-                      <span className="font-semibold text-dim">fresh</span>: a match no observation
-                      had covered.
-                    </div>
-                    <div>
-                      <span className="font-semibold text-dim">handled</span>: a match an earlier
-                      observation already covered.
-                    </div>
-                    <div>
-                      <span className="font-semibold text-dim">failed</span>: {FAILED_MEANS}
-                    </div>
-                    {/* Status showed "blind" on seven rows, and this legend did
-                        not define the word (lab round 2026-11-22, AN2). */}
-                    <div>
-                      <span className="font-semibold text-dim">blind</span>: {BLIND_MEANS}
-                    </div>
-                  </div>
-              </div>
-              {profiled.length + detectors.length > 0 && legend}
-            </details>
+                </div>
+                {profiled.length + detectors.length > 0 && legend}
+              </details>
+            </RowsFold>
           )}
           <div className="border-t border-border px-4 py-3">
             <HitsWeek />

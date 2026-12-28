@@ -393,7 +393,7 @@ async def prevalence(
         # Never let a query/transport error crash the agent loop — surface it
         # as a structured result the model (and audit) can read.
         _LOGGER.warning("prevalence query failed (%s): %s", subject, e)
-        return {"error": True, "message": str(e)}
+        return {"error": True, "type": type(e).__name__, "message": str(e)}
 
     total = result.total
     if total <= 0:

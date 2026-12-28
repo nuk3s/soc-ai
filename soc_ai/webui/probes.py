@@ -232,13 +232,17 @@ async def list_gateway_models(settings: Any) -> tuple[list[str], str | None]:
     raises. Feeds both the connectivity probe and the config console's
     analyst-model dropdown.
     """
+    from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT  # noqa: PLC0415
+
     base = str(settings.litellm_base_url).rstrip("/")
     api_key = ""
     secret = getattr(settings, "litellm_api_key", None)
     if secret is not None:
         # SecretStr — may be empty.
         api_key = secret.get_secret_value()
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = {"User-Agent": GATEWAY_USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     # Mirror the real LLM connection's TLS policy (agent.models uses the same
     # knob) so the probe reflects actual reachability — homelab gateways use a
     # self-signed cert with litellm_verify_ssl=false.
@@ -288,13 +292,15 @@ async def gateway_unreachable(settings: Any) -> str | None:
     against a dead gateway for 50 s and showed no reason (dogfood 2026-10-19,
     H1-D7).
     """
+    from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT  # noqa: PLC0415
+
     if is_demo(settings):
         return None
     base = str(settings.litellm_base_url).rstrip("/")
     verify = bool(getattr(settings, "litellm_verify_ssl", True))
     try:
         async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT_S, verify=verify) as client:
-            await client.get(f"{base}/v1/models")
+            await client.get(f"{base}/v1/models", headers={"User-Agent": GATEWAY_USER_AGENT})
     except httpx.TransportError as exc:
         where = _gateway_where(settings)
         return f"The model gateway at {where} does not answer. {_transport_why(exc)}"
@@ -855,7 +861,10 @@ def _build_probe_model(settings: Any) -> tuple[Any, httpx.AsyncClient]:
     from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings  # noqa: PLC0415
     from pydantic_ai.providers.openai import OpenAIProvider  # noqa: PLC0415
 
-    from soc_ai.agent._gateway_retry import RetryingAsyncTransport  # noqa: PLC0415
+    from soc_ai.agent._gateway_retry import (  # noqa: PLC0415
+        RetryingAsyncTransport,
+        drop_host_headers,
+    )
 
     # The production profile itself — duplicating it here would silently drift
     # from the pipeline the probe claims to measure.
@@ -868,6 +877,7 @@ def _build_probe_model(settings: Any) -> tuple[Any, httpx.AsyncClient]:
     http_client = httpx.AsyncClient(
         verify=verify,
         timeout=httpx.Timeout(_FITNESS_LEG_TIMEOUT_S, connect=_FITNESS_CONNECT_TIMEOUT_S),
+        event_hooks={"request": [drop_host_headers]},
         # max_retries=0, but still this transport: it is the one place that reads
         # LiteLLM's backend-attribution headers into the capture sink.
         transport=RetryingAsyncTransport(max_retries=0, verify=verify),

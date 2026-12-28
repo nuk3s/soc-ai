@@ -49,7 +49,13 @@ export default defineConfig({
         // must insert a real `<script type=module src=/app/assets/…>` (the
         // hook reads it from the DOM), so treat refused loads as silent
         // successes instead of stderr noise.
-        settings: { handleDisabledFileLoadingAsSuccess: true },
+        settings: {
+          handleDisabledFileLoadingAsSuccess: true,
+          // A click on a target="_blank" link opens a page, and happy-dom loads
+          // its address with a real request that the fetch stub of setup.ts
+          // does not see. The new page keeps its URL and requests nothing.
+          navigation: { disableChildPageNavigation: true },
+        },
       },
     },
     // loadedScheduler.ts does nothing outside `npm run test:loaded` (vitest

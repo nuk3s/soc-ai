@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import routes_meta
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 from soc_ai.config import Settings
 from soc_ai.store import archive as archive_store
 from soc_ai.store import investigations as inv_svc
@@ -490,8 +491,8 @@ def test_a_dismissed_fold_of_failures_stays_hidden(client: TestClient) -> None:
 
 def test_the_alert_groups_count_the_window_of_the_page(client: TestClient) -> None:
     seed_queue(client)
-    groups = AsyncMock(return_value=(61, False))
-    in_window = AsyncMock(return_value=(5, False))
+    groups = AsyncMock(return_value=UntriagedGroups(61))
+    in_window = AsyncMock(return_value=UntriagedGroups(5))
     with (
         patch.object(routes_meta, "_cached_untriaged_groups", groups),
         patch.object(routes_meta, "_window_untriaged_groups", in_window),
@@ -522,8 +523,8 @@ def test_the_whole_of_a_window_holds_the_groups_of_the_window(client: TestClient
     header then read "62 of 6 items" (integrated review 2026-12-15).
     """
     waiting = [seed_waiting(client, f"w-{n}", days_ago=3) for n in range(2)]
-    groups = AsyncMock(return_value=(4, False))
-    in_window = AsyncMock(return_value=(60, False))
+    groups = AsyncMock(return_value=UntriagedGroups(4))
+    in_window = AsyncMock(return_value=UntriagedGroups(60))
     with (
         patch.object(routes_meta, "_cached_untriaged_groups", groups),
         patch.object(routes_meta, "_window_untriaged_groups", in_window),

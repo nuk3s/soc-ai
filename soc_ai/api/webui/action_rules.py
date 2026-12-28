@@ -92,6 +92,22 @@ NO_ALERT = "The investigation names no Security Onion alert."
 # requests no case, so the rule closes these two and leaves the acknowledge.
 CASE_TOOLS = ("escalate_to_case", "add_case_comment")
 NO_CASE = "This investigation opened no Security Onion case. Escalate the alert first."
+
+
+def alert_on_case_sentence(case_id: str) -> str:
+    """The reason of a comment while no receipt of the run names the case of the alert.
+
+    The ledger names the case, or only the grid does, and the page offers no
+    escalate then (panel 1.6.2, M8). That case is no target of the comment:
+    "Record as done" on the escalate stores the receipt that binds it
+    (:func:`comment_case`).
+    """
+    return (
+        f"The alert is on Security Onion case {case_id}. "
+        "This investigation holds no record of the case."
+    )
+
+
 # The comment of an investigation that a campaign holds, while the campaign
 # has no case. The Escalate of that investigation is blocked, so "Escalate the
 # alert first" named a step that the page did not offer (range walk
@@ -200,6 +216,12 @@ class ActionFacts:
     two and no other case (:func:`comment_case`). ``authorized`` is the label
     of the authorized activity the run matched, while that mark holds
     (:func:`soc_ai.store.authorized_activity.marks_for`). None after a revoke.
+    ``alert_case_id`` is the case that the escalation ledger names for the
+    alert of the run, from any page of soc-ai. An escalate of that alert opens
+    no second case, so it waits on no one (:func:`action_waits`). It is None
+    for a claim with no case id, whose result is not known, and for a
+    promotion, whose escalate opens the case of a finding and not of its
+    anchor alert.
     ``campaign_id`` and ``campaign_title`` name the campaign that holds the
     run (:func:`soc_ai.campaigns.service.held`): the analyst decides on the
     campaign. None for a run in no campaign and for a run whose verdict
@@ -221,6 +243,7 @@ class ActionFacts:
     # alert is on a case that soc-ai does not know. The card closes the
     # comment on this fact, and :func:`comment_case` then gives no case.
     case_unknown: bool = False
+    alert_case_id: str | None = None
     authorized: str | None = None
     demo: bool = False
     campaign_id: int | None = None
@@ -329,13 +352,16 @@ def no_case_block(facts: ActionFacts) -> ActionBlock:
     campaign. A campaign with a decision in force and no case asks for
     nothing, and the sentence states that decision. A run that an analyst
     excluded gets the block of a run in no campaign: its campaign can have a
-    case, and that case is no case of the run. A run whose escalate is done
+    case, and that case is no case of the run. An alert that is on a case needs
+    no escalate, so the block of both names that case. A run whose escalate is done
     with no known case has no step in soc-ai: the block is the sentence that
     closes its card.
     """
     if facts.case_unknown:
         return ActionBlock(CODE_NO_CASE, COMMENT_CASE_UNKNOWN)
     if facts.campaign_id is None or facts.campaign_excluded:
+        if facts.alert_case_id:
+            return ActionBlock(CODE_NO_CASE, alert_on_case_sentence(facts.alert_case_id))
         return ActionBlock(CODE_NO_CASE, NO_CASE)
     decided = campaign_decided_sentence(facts.campaign_decision, facts.campaign_decided_at)
     return ActionBlock(CODE_NO_CAMPAIGN_CASE, f"{NO_CAMPAIGN_CASE} {decided or CAMPAIGN_CASE}")
@@ -421,6 +447,23 @@ def opens_finding_case(facts: ActionFacts, tool_name: str | None) -> bool:
     return facts.promoted == ANCHOR_FINDING and tool_name == "escalate_to_case"
 
 
+def on_case_already(facts: ActionFacts, tool_name: str | None) -> bool:
+    """Whether this action is the escalate of an alert that is on a case already.
+
+    The press opens no second case, so nothing of it is left to do. The page
+    and Needs you offered "Escalate to case" after the case was open, because
+    the rule did not read the ledger (panel 1.6.2, M8). The case of an anchor
+    alert says nothing about the case of a finding
+    (:func:`opens_finding_case`). :func:`action_block` does not change: a
+    press stays safe and records the action as done.
+    """
+    return (
+        tool_name == "escalate_to_case"
+        and bool(facts.alert_case_id)
+        and not opens_finding_case(facts, tool_name)
+    )
+
+
 def fixed_block(facts: ActionFacts, tool_name: str | None) -> bool:
     """Whether a rule closes this write for good: the rule reads a fact that cannot change.
 
@@ -469,7 +512,10 @@ def block_reason(facts: ActionFacts, tool_name: str | None) -> str | None:
 # console, and before this record nothing in the store tied the press to the
 # investigation. The payload holds ``action`` ("ack" or "escalate"), ``by``,
 # ``at`` and ``alerts``: the alerts that Security Onion holds acknowledged or
-# on a case after the press.
+# on a case after the press. ``alert`` speaks of the alert of the investigation
+# only: "written" when the press wrote it, "already" when the press found it
+# done, else None. ``case_id`` is the case that the press opened for that
+# alert. A record of an earlier release holds neither.
 SETTLED_EVENT = "analyst_settled"
 
 # The investigation events of "Mark as handled" and of its put back (owner
@@ -596,7 +642,8 @@ def analyst_decided(
     ``actions`` holds each recommended action with its tool name: an object
     with ``applied`` and ``dismissed``. An action that the console can execute
     is a write whose rule lets it run now (:func:`action_block`, the demo
-    aside), or a write that is already applied or dismissed. A blocked write
+    aside), or a write that is already applied or dismissed. The escalate of
+    an alert that is on a case is closed (:func:`on_case_already`). A blocked write
     and a text-only action are none: the analyst cannot press them, so they
     decide nothing. Production on 2026-11-17 held a true positive with a
     resolution and three text-only actions, and the tile said that it waited.
@@ -608,12 +655,17 @@ def analyst_decided(
     from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - light import
 
     live = replace(facts, demo=False)
+
+    def closed(action: Any, tool_name: str) -> bool:
+        return _closed(action) or on_case_already(facts, tool_name)
+
     can_execute = [
-        action
+        closed(action, tool_name)
         for action, tool_name in actions
-        if tool_name in WRITE_TOOLS and (_closed(action) or action_block(live, tool_name) is None)
+        if tool_name in WRITE_TOOLS
+        and (closed(action, tool_name) or action_block(live, tool_name) is None)
     ]
-    if not all(_closed(action) for action in can_execute):
+    if not all(can_execute):
         return False
     return inv_svc.analyst_resolution(run) is not None or bool(can_execute) or settled
 
@@ -630,9 +682,10 @@ def action_waits(facts: ActionFacts, tool_name: str | None) -> bool:
     authorized scope requests nothing, so none of its actions waits. Its
     acknowledge stays on the run page, and the analyst can still press it.
     A run that a campaign holds waits on the campaign, so none of its actions
-    waits. The actions stay executable (:func:`action_note`).
+    waits. The actions stay executable (:func:`action_note`). The escalate of
+    an alert that is on a case waits on no one (:func:`on_case_already`).
     """
-    if facts.authorized or facts.campaign_id is not None:
+    if facts.authorized or facts.campaign_id is not None or on_case_already(facts, tool_name):
         return False
     return action_block(facts, tool_name) is None
 

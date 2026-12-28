@@ -59,7 +59,7 @@ export function HostCampaigns({
         titleId="host-campaigns-title"
         note={
           <span data-testid="host-campaigns-window" title={HOST_CAMPAIGNS_SCOPE_TITLE}>
-            All time
+            At any age
           </span>
         }
       />

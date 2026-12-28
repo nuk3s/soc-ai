@@ -37,7 +37,9 @@ import {
   type NeedsYouItem,
 } from '../lib/api';
 import { ToastProvider } from '../lib/toast';
+import { confirmDismiss } from '../test/confirmDismiss';
 import type { Investigation } from '../lib/types';
+import { onRow } from '../test/rowNames';
 
 const ESCALATE = {
   investigationId: 'run-tp',
@@ -97,8 +99,7 @@ const COUNT: NeedsYouCount = {
   alert_floor: false,
 };
 
-/** COUNT with one rule that waits too. The header shows its part counts
- *  only when both parts hold items (seams 2026-12-06, S7). */
+/** COUNT with one rule that waits too. */
 const COUNT_BOTH: NeedsYouCount = { ...COUNT, rules_waiting: 1, housekeeping_decisions: 1, decisions: 3, total: 3 };
 
 function deferred<T>() {
@@ -124,6 +125,7 @@ const rows = () => screen.getAllByTestId('needs-you-item');
 async function dismissFirst() {
   const line = await screen.findByTestId('waiting-action-run-tp-0');
   fireEvent.click(within(line).getByRole('button', { name: /Dismiss/ }));
+  await confirmDismiss();
   await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
 }
 
@@ -165,20 +167,17 @@ describe('the count moves at the press on every surface (rq-4)', () => {
       return { dismissed: true, by: 'analyst', at: '2026-11-23T08:37:00Z' } as never;
     });
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^2Threat decisions/));
-    expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent('2');
+    await waitFor(() => expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations2$/));
     await dismissFirst();
     // The count read after the write started and has not landed. Every
     // number moves.
     await waitFor(() => expect(getNeedsYouCount).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^1Threat decisions/));
-    expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent('1');
+    await waitFor(() => expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations1$/));
     expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.');
     // NEGATIVE CONTROL: the read lands with the decision in it. The count
     // does not take the item off a second time.
     await act(async () => countRead.resolve({ ...COUNT_BOTH, investigations_waiting: 1, decisions: 2, threat_decisions: 1, total: 2 }));
-    await waitFor(() => expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^1Threat decisions/));
-    expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent('1');
+    await waitFor(() => expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations1$/));
   });
 
   // NEGATIVE CONTROL from the range walk: the read of the Undo landed before
@@ -205,20 +204,19 @@ describe('the count moves at the press on every surface (rq-4)', () => {
       return { dismissed: false, by: 'analyst', at: '2026-11-23T08:38:00Z' } as never;
     });
     mount();
-    await waitFor(() => expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^2Threat decisions/));
+    await waitFor(() => expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations2$/));
     await dismissFirst();
     await waitFor(() => expect(getNeedsYouCount).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^1Threat decisions/));
+    await waitFor(() => expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations1$/));
     const receipt = await within(rows()[0]).findByTestId('needs-you-item-dismissed');
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Undo the dismissal' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Undo the dismissal') }));
     // The count read of the Undo lands first, with the item in it.
     await waitFor(() => expect(getNeedsYouCount).toHaveBeenCalledTimes(3));
-    await waitFor(() => expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^2Threat decisions/));
+    await waitFor(() => expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations2$/));
     // Then the list shows the row again.
     await act(async () => back.resolve({ items: [TP, OTHER], total: 2 }));
     await screen.findByTestId('waiting-action-run-tp-0');
-    expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^2Threat decisions/);
-    expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent('2');
+    expect(screen.getByTestId('needs-you-filter-investigation')).toHaveTextContent(/^Investigations2$/);
   });
 
   it('changes the part, the sum and the threat part, and leaves an unknown part unknown', () => {
@@ -267,13 +265,13 @@ describe('a decided row keeps its place and its height', () => {
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     const receipt = await within(rows()[0]).findByTestId('needs-you-item-dismissed');
     await waitFor(() => expect(rows()[0]).toHaveAttribute('data-held', 'true'));
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Undo the dismissal' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Undo the dismissal') }));
     await waitFor(() => expect(restoreAction).toHaveBeenCalledWith('run-tp', 0));
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(3));
     // The read after the Undo has not landed: the row keeps its receipt, and
     // the Undo shows that it works. The row is never a blank line.
     const held = within(rows()[0]).getByTestId('needs-you-item-dismissed');
-    expect(within(held).getByRole('button', { name: 'Undo the dismissal' })).toHaveAttribute('aria-busy', 'true');
+    expect(within(held).getByRole('button', { name: onRow('Undo the dismissal') })).toHaveAttribute('aria-busy', 'true');
     expect(rows()[0]).toHaveAttribute('data-decided', 'true');
     // The read lands: the action line replaces the receipt in one step.
     await act(async () => back.resolve({ items: [TP, OTHER], total: 2 }));

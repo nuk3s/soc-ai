@@ -10,8 +10,9 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import ipaddress
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 from typing import Any, NamedTuple
@@ -36,7 +37,7 @@ from soc_ai.secret_scrub import (
     scrub_secrets,
     scrub_value,
 )
-from soc_ai.store import chat_memory
+from soc_ai.store import chat_memory, notification_states
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.archive import ArchivedMode, archived_cond
 from soc_ai.store.auth import utcnow
@@ -54,6 +55,8 @@ STATUS_COMPLETE = "complete"
 # The hunt landed its report and its subject findings are under
 # investigation (migration 0063). The hunt has not ended.
 STATUS_INVESTIGATING = "investigating"
+# The actor of the hunts that the catalog sweep records (soc_ai.hunting.sweep.SWEEP_ACTOR).
+CATALOG_ACTOR = "hunt-catalog"
 # The statuses of a hunt that has not ended.
 OPEN_STATUSES: tuple[str, ...] = (STATUS_RUNNING, STATUS_INVESTIGATING)
 # The status words of the filter of ``GET /hunts``. The route drops another
@@ -66,6 +69,33 @@ LIST_STATUSES: tuple[str, ...] = (
     "cancelled",
     "interrupted",
 )
+
+# The statuses of an investigation that a failed newer one does not replace
+# (:func:`inv_svc.superseded_sql`).
+STANDING_STATUSES: tuple[str, ...] = ("running", "complete")
+
+
+def holds_verdict(status: str | None, verdict: str | None, is_fallback: bool | None) -> bool:
+    """Whether an investigation that ended holds a verdict on its finding.
+
+    A failed one can hold a verdict: an analyst set it, or it failed after its
+    report. The placeholder verdict of a pipeline error is no verdict.
+    """
+    return status != STATUS_RUNNING and is_fallback is not True and bool(verdict)
+
+
+def can_stand_sql() -> Any:
+    """The SQL for an investigation that can stand for its finding.
+
+    One in progress, one that is complete, or a failed one that holds a
+    verdict (:func:`holds_verdict`). The newest of them stands. A failed one
+    with no verdict replaces no earlier one.
+    """
+    return or_(
+        Investigation.status.in_(STANDING_STATUSES),
+        and_(func.coalesce(Investigation.verdict, "") != "", Investigation.is_fallback.isnot(True)),
+    )
+
 
 # The state of one subject finding on the hunt (``finding_investigations``).
 LINK_QUEUED = "queued"
@@ -771,12 +801,96 @@ def counted_findings(findings: Any) -> int:
     return sum(1 for f in findings if isinstance(f, dict) and not is_run_failure_finding(f))
 
 
+class StandingRun(NamedTuple):
+    """The investigation that stands for one finding."""
+
+    id: str
+    status: str
+    verdict: str | None
+    is_fallback: bool
+
+
+async def standing_runs(
+    db: AsyncSession, groups: Collection[tuple[str, int]]
+) -> dict[tuple[str, int], StandingRun]:
+    """The run that stands for each finding, by ``(hunt id, finding ordinal)``.
+
+    The outcome of a hunt and the finding card of the hunt page both read it,
+    so the two agree after a failed Re-run.
+
+    The newest run that can stand (:func:`can_stand_sql`): a run that failed
+    with no verdict replaces no earlier run. A group whose every run failed
+    with no verdict is left out.
+    """
+    out: dict[tuple[str, int], StandingRun] = {}
+    hunt_ids = sorted({hunt_id for hunt_id, _ordinal in groups})
+    for start in range(0, len(hunt_ids), 500):
+        rows = await db.execute(
+            select(
+                Investigation.hunt_id,
+                Investigation.finding_ordinal,
+                Investigation.id,
+                Investigation.status,
+                Investigation.verdict,
+                Investigation.is_fallback,
+            )
+            .where(
+                Investigation.hunt_id.in_(hunt_ids[start : start + 500]),
+                can_stand_sql(),
+                inv_svc.finding_group_sql(),
+                inv_svc.not_backtest(),
+            )
+            # The newest row of a group is the last one, so it stays.
+            .order_by(Investigation.created_at, Investigation.id)
+        )
+        for hunt_id, ordinal, run_id, status, verdict, fallback in rows.all():
+            group = (str(hunt_id), int(ordinal))
+            if group in groups:
+                out[group] = StandingRun(str(run_id), str(status), verdict, bool(fallback))
+    return out
+
+
+async def linked_runs(db: AsyncSession, inv_ids: Iterable[str]) -> dict[str, StandingRun]:
+    """The run that answers for each investigation that a finding names, by the named id.
+
+    A failed one gives its place to the one that stands for its finding
+    (:func:`standing_runs`). An id with no row is left out. The outcome of a
+    hunt and the lead of that hunt both read it, so they count one verdict.
+    """
+    wanted = sorted(set(inv_ids))
+    runs: dict[str, StandingRun] = {}
+    failed: dict[str, tuple[str, int]] = {}
+    for start in range(0, len(wanted), 500):
+        found = await db.execute(
+            select(
+                Investigation.id,
+                Investigation.status,
+                Investigation.verdict,
+                Investigation.is_fallback,
+                Investigation.hunt_id,
+                Investigation.finding_ordinal,
+            ).where(Investigation.id.in_(wanted[start : start + 500]))
+        )
+        for inv_id, status, verdict, fallback, of_hunt, ordinal in found.all():
+            runs[str(inv_id)] = StandingRun(str(inv_id), str(status or ""), verdict, bool(fallback))
+            if status not in STANDING_STATUSES and of_hunt and ordinal is not None:
+                failed[str(inv_id)] = (str(of_hunt), int(ordinal))
+    if failed:
+        standing = await standing_runs(db, set(failed.values()))
+        for inv_id, group in failed.items():
+            if (stands := standing.get(group)) is not None:
+                runs[inv_id] = stands
+    return runs
+
+
 async def finding_verdicts(db: AsyncSession, hunt_ids: Sequence[str]) -> dict[str, FindingVerdicts]:
     """The verdict summary of each hunt's subject findings. One query per table.
 
     A hunt with no subject finding is left out. The verdicts are read live from
     the investigations, so an analyst's override of a verdict moves the
-    hunt's outcome with it.
+    hunt's outcome with it. When the investigation that the hunt names failed,
+    the one that stands answers (:func:`standing_runs`). A failed Re-run with
+    no verdict then changes no outcome.
 
     The report is read too. An entry on a finding that is not a subject by the
     current rule is dropped (:func:`subject_links`), and ``findings`` counts
@@ -812,27 +926,15 @@ async def finding_verdicts(db: AsyncSession, hunt_ids: Sequence[str]) -> dict[st
         if len(kept) != len(links):
             total = len(kept)
         links_by_hunt[str(hunt_id)] = (total, kept, counted_findings(findings))
-    inv_ids = sorted(
+    runs = await linked_runs(
+        db,
         {
             link.investigation_id
             for _total, links, _every in links_by_hunt.values()
             for link in links.values()
             if link.investigation_id
-        }
+        },
     )
-    runs: dict[str, tuple[str, str | None, bool]] = {}
-    for start in range(0, len(inv_ids), 500):
-        chunk = inv_ids[start : start + 500]
-        found = await db.execute(
-            select(
-                Investigation.id,
-                Investigation.status,
-                Investigation.verdict,
-                Investigation.is_fallback,
-            ).where(Investigation.id.in_(chunk))
-        )
-        for inv_id, status, verdict, fallback in found.all():
-            runs[str(inv_id)] = (str(status or ""), verdict, bool(fallback))
     # A finding that restates an earlier finding reads the latest run of that
     # finding, live. Only a true positive answers for it. Any other state
     # leaves the finding with no verdict, so it counts in no outcome.
@@ -862,18 +964,17 @@ async def finding_verdicts(db: AsyncSession, hunt_ids: Sequence[str]) -> dict[st
             if link.restates:
                 latest = live.get(restated_group(link))
                 run = (
-                    (latest.status, latest.verdict, latest.is_fallback)
+                    StandingRun("", latest.status, latest.verdict, latest.is_fallback)
                     if latest is not None and latest.answers
                     else None
                 )
-            done += _link_ended(link, run[0] if run is not None else None)
+            done += _link_ended(link, run.status if run is not None else None)
             if run is None:
                 continue
-            status, verdict, fallback = run
-            if status == "complete" and not fallback and verdict:
+            if holds_verdict(run.status, run.verdict, run.is_fallback):
                 decided += 1
-                threats += verdict == "true_positive"
-                false_positives += verdict == "false_positive"
+                threats += run.verdict == "true_positive"
+                false_positives += run.verdict == "false_positive"
         out[hunt_id] = FindingVerdicts(
             total=max(0, total),
             investigated=done,
@@ -1086,6 +1187,8 @@ async def list_recent_notifications(
     finished_since: datetime | None = None,
     finished_until: datetime | None = None,
     archived: ArchivedMode = "include",
+    finished_after: datetime | None = None,
+    undismissed_for: str | None = None,
 ) -> list[HuntNotifRow]:
     """Lightweight hunt rows for the notifications bell — scalar columns only.
 
@@ -1102,6 +1205,12 @@ async def list_recent_notifications(
     ``finished_until`` keeps the hunts that finished at or before the end of
     the window of the page, and ``archived`` reads the archive (migration
     0080). Both apply in SQL, before the limit.
+
+    ``undismissed_for`` leaves out the hunts whose notification that operator
+    dismissed, and ``finished_after`` the ones up to the last Dismiss all. Both
+    keep each hunt that the bell can fold with others, because the hidden one
+    decides about its fold: a catalog hunt, and for ``undismissed_for`` a hunt
+    that can read "Could not run".
     """
     q = select(
         Hunt.id,
@@ -1126,6 +1235,24 @@ async def list_recent_notifications(
     archive_cond = archived_cond(Hunt, archived)
     if archive_cond is not None:
         q = q.where(archive_cond)
+    catalog = or_(Hunt.kind == "triggered", Hunt.started_by == CATALOG_ACTOR)
+    if finished_after is not None:
+        q = q.where(or_(catalog, Hunt.finished_at > finished_after))
+    if undismissed_for is not None and finished_since is None:
+        q = q.where(~notification_states.dismissed_sql(undismissed_for, "hunt:", Hunt.id))
+    elif undismissed_for is not None:
+        # Only a stopped hunt, or a hunt whose findings are all failed queries,
+        # reads "Could not run". A failed query is no threat finding.
+        single = and_(
+            ~catalog,
+            Hunt.status == STATUS_COMPLETE,
+            or_(
+                func.coalesce(Hunt.findings_count, -1) == 0,
+                func.coalesce(Hunt.threat_findings_count, 0) > 0,
+            ),
+        )
+        gone = notification_states.dismissed_sql(undismissed_for, "hunt-done:", Hunt.id)
+        q = q.where(not_(and_(single, gone)))
     if finished_since is not None:
         q = q.where(Hunt.finished_at >= finished_since).order_by(
             Hunt.finished_at.desc(), Hunt.id.desc()
@@ -1209,6 +1336,62 @@ def _names_account(text: str, account: str) -> bool:
     return re.search(pattern, text, flags=re.IGNORECASE) is not None
 
 
+# A chunk of a title that can hold an address: "dst:198.51.100.249:4443".
+_ADDRESS_CHUNK = re.compile(r"[\w.:-]+")
+# A word before an IPv6 address: "dst:2001:db8::1".
+_CHUNK_LABEL = re.compile(r"^(?:[A-Za-z_][\w-]*:)+")
+
+
+def _parsed_address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """The address that *text* states. An IPv4 address in the mapped form is that address."""
+    try:
+        found = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return (found.ipv4_mapped or found) if isinstance(found, ipaddress.IPv6Address) else found
+
+
+def _chunk_addresses(chunk: str) -> list[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """The addresses that one chunk states.
+
+    A chunk that is one whole address states that address only, so a part of
+    an IPv6 address never reads as another one. Any other chunk can hold a
+    word, an address and a port, with a colon between them.
+    """
+    for form in (chunk, chunk.rstrip(":")):
+        if (whole := _parsed_address(form)) is not None:
+            return [whole]
+    parts = [_CHUNK_LABEL.sub("", chunk).rstrip(":"), *chunk.split(":")]
+    return [found for part in parts if (found := _parsed_address(part)) is not None]
+
+
+def _names_domain(text: str, domain: str) -> bool:
+    """True when *text* holds *domain* as a whole domain name, in any case.
+
+    A longer name does not match: "example.net" is not in "a.example.net".
+    A name with no dot matches no title, because it can be a plain word.
+    """
+    name = domain.strip().strip(".")
+    if "." not in name:
+        return False
+    pattern = rf"(?<![\w.-]){re.escape(name)}(?!\.?[\w-])"
+    return re.search(pattern, text, flags=re.IGNORECASE) is not None
+
+
+def _title_names(title: str, value: str, *, domain: bool = False) -> bool:
+    """True when the title of a finding names *value*: an address, an account or a domain.
+
+    An arrow ends a name: "198.51.100.249->10.20.50.41". A title can state an
+    indicator with brackets around each dot.
+    """
+    text = re.sub(r"<?-+>|<-+", " ", title.replace("[.]", ".").replace("[:]", ":"))
+    address = _parsed_address(value)
+    if address is not None:
+        chunks = (c.strip("-").rstrip(".") for c in _ADDRESS_CHUNK.findall(text))
+        return any(address in _chunk_addresses(chunk) for chunk in chunks)
+    return _names_domain(text, value) if domain else _names_account(text, value)
+
+
 async def findings_for_entity(
     db: AsyncSession,
     value: str,
@@ -1216,6 +1399,8 @@ async def findings_for_entity(
     scan_limit: int = 100,
     aliases: Sequence[str] = (),
     named_in_title: bool = False,
+    domain: bool = False,
+    hunt_ids: Collection[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Hunt findings that name an entity in their ``hosts[]`` — for the entity page.
 
@@ -1227,7 +1412,7 @@ async def findings_for_entity(
     then, the bound is the guardrail.
 
     Returns light dicts (NOT the whole finding), newest hunt first:
-    ``{hunt_id, hunt_objective, title, severity, category, ts}`` where ``ts`` is the
+    ``{hunt_id, ordinal, hunt_objective, title, severity, category, ts}`` where ``ts`` is the
     hunt's ``created_at`` (findings have no own timestamp). Only COMPLETE hunts
     carry a report worth scanning; running/errored rows are skipped.
 
@@ -1236,7 +1421,15 @@ async def findings_for_entity(
     machine, so one machine reads one set of findings from any of its keys.
     With ``named_in_title`` a finding also matches when its title names
     *value* as a whole token. A user account is in no ``hosts[]``: the model
-    names the account in the title (dogfood 2026-10-19, R4-D13).
+    names the account in the title (dogfood 2026-10-19, R4-D13). An external
+    address is in no ``hosts[]`` either, because the hunt prompt asks for the
+    internal hosts (dogfood 2026-12-25, HHC-11). ``domain`` says that *value*
+    is a domain, which has the same gap.
+
+    ``hunt_ids`` reads these hunts, at any age, in place of the newest
+    ``scan_limit`` ones. The wait of the entity page passes the hunts of the
+    investigations that wait: Needs you holds them at any age, and the bound
+    dropped the finding of an older hunt.
 
     Synth-eval hunts (migration 0032) are skipped too — same decision as
     ``investigations.for_entity``, the query that feeds the other half of the
@@ -1249,7 +1442,10 @@ async def findings_for_entity(
     wanted = {k.strip().casefold() for k in (value, *aliases) if k and k.strip()}
     # An archived hunt stays: the archive takes a hunt out of the lists, and
     # the timeline of an entity is its history.
-    recent = await list_recent(db, status=STATUS_COMPLETE, limit=scan_limit, archived="include")
+    if hunt_ids is None:
+        recent = await list_recent(db, status=STATUS_COMPLETE, limit=scan_limit, archived="include")
+    else:
+        recent = list((await db.scalars(select(Hunt).where(Hunt.id.in_(sorted(hunt_ids))))).all())
     out: list[dict[str, Any]] = []
     for hunt in recent:
         if hunt.is_synth_eval:
@@ -1258,7 +1454,7 @@ async def findings_for_entity(
         findings = report.get("findings")
         if not isinstance(findings, list):
             continue
-        for f in findings:
+        for ordinal, f in enumerate(findings):
             if not isinstance(f, dict):
                 continue
             hosts = f.get("hosts") or []
@@ -1266,12 +1462,14 @@ async def findings_for_entity(
                 str(h).strip().casefold() in wanted for h in hosts
             )
             if not held and not (
-                named_in_title and _names_account(str(f.get("title") or ""), value.strip())
+                named_in_title
+                and _title_names(str(f.get("title") or ""), value.strip(), domain=domain)
             ):
                 continue
             out.append(
                 {
                     "hunt_id": hunt.id,
+                    "ordinal": ordinal,
                     "hunt_objective": hunt.objective,
                     "title": str(f.get("title") or ""),
                     "severity": str(f.get("severity") or "info"),
@@ -1305,7 +1503,7 @@ async def reap_stale_running(
         hunt.finished_at = now
         if not hunt.narrative:
             hunt.narrative = (
-                "A service restart interrupted the hunt before it finished. Run the hunt again."
+                "A service restart interrupted the hunt before it finished. Hunt again."
                 if interrupted
                 else "The hunt did not finish. A restart or a timeout stopped it."
             )

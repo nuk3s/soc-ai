@@ -126,7 +126,7 @@ describe('the delete confirm', () => {
   // A red Delete stood on every row (review 2026-12-06, shell-w15).
   const openRunbook = async (mounted = false) => {
     if (!mounted) await mount();
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: `Edit: ${RUNBOOK.title}` }));
     return screen.getByRole('button', { name: 'Delete' });
   };
 

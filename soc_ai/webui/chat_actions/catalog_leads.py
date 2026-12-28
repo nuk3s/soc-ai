@@ -130,10 +130,34 @@ def _bulk_body(with_reason: bool) -> Any:
     def body(frozen: FrozenAction, ids: list[str]) -> dict[str, Any]:
         out: dict[str, Any] = {"ids": [int(i) for i in ids], "expected": len(ids)}
         if with_reason:
-            out["reason"] = getattr(frozen.params, "reason", "other")
+            out.update(_reason_body(frozen))
         return out
 
     return body
+
+
+def _reason_body(frozen: FrozenAction, _target: str = "") -> dict[str, Any]:
+    """The reason of the card, and the words that the operator typed at the press.
+
+    The three cards of a reason wrote "other" with no words: the note of the
+    press never reached the route (L-07).
+    """
+    note = frozen.note.strip()
+    return {
+        "reason": getattr(frozen.params, "reason", "other"),
+        **({"note": note} if note else {}),
+    }
+
+
+# The actions whose reason comes from the parameters, not from the press.
+REASON_ACTIONS: frozenset[str] = frozenset(
+    {"lead.dismiss", "lead.bulk_dismiss", "lead.mark_observation_benign"}
+)
+
+
+def needs_note(action_id: str, params: Mapping[str, Any]) -> bool:
+    """Whether the card asks for words: its frozen reason is "other"."""
+    return action_id in REASON_ACTIONS and params.get("reason") == "other"
 
 
 def _is_open(record: Mapping[str, Any], params: BaseModel) -> bool:
@@ -166,7 +190,7 @@ act(
     build=per_target(
         "POST",
         "/api/v1/hunts/leads/{0}/dismiss",
-        body=lambda f, t: {"reason": getattr(f.params, "reason", "other")},
+        body=_reason_body,
         ids_of=_lead_ids,
     ),
     undo="lead.reopen",
@@ -226,7 +250,7 @@ act(
     build=per_target(
         "POST",
         "/api/v1/hunts/observations/{0}/benign",
-        body=lambda f, t: {"reason": getattr(f.params, "reason", "other")},
+        body=_reason_body,
     ),
     verbs=("mark",),
     enum_words=REASON_WORDS,
@@ -332,6 +356,7 @@ __all__ = [
     "BULK_HUNT_MAX",
     "BULK_MAX",
     "EACH_MAX",
+    "REASON_ACTIONS",
     "REASON_WORDS",
     "BulkDismissParams",
     "BulkHuntParams",
@@ -340,4 +365,5 @@ __all__ = [
     "LeadIds",
     "ObservationParams",
     "PromotedParams",
+    "needs_note",
 ]

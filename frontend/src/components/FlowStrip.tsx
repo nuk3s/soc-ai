@@ -53,7 +53,7 @@ function StepBody({ step }: { step: FlowStep }) {
     );
   return (
     <>
-      {step.state === 'done' && <Check size={11} aria-hidden className="flex-none text-success" />}
+      {(step.state === 'done' || step.complete) && <Check size={11} aria-hidden className="flex-none text-success" />}
       {label}
       {step.note && (
         <span className={cn('font-normal', step.tone === 'warn' ? 'text-warn' : 'text-dim')}>
@@ -65,7 +65,7 @@ function StepBody({ step }: { step: FlowStep }) {
           {`· ${step.control}`}
         </span>
       )}
-      <span className="sr-only">{`, ${STATE_WORD[step.state]}`}</span>
+      <span className="sr-only">{`, ${STATE_WORD[step.state]}${step.complete ? ', complete' : ''}`}</span>
     </>
   );
 }

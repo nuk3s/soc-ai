@@ -26,6 +26,9 @@ Routes
     POST /__next                put one reply into the queue of supplied replies
     GET  /__next                {"length": N}
     DELETE /__next              clear the queue
+    GET  /__answers             {"answers": "fixed"} or {"answers": "varied"}
+    POST /__answers/<answers>   change the answers. For the varied answers:
+                                POST /__answers/varied?seed=N
 
 Modes
 -----
@@ -60,6 +63,34 @@ soc-ai then applies its own evidence gates to the report.
 
 An entry of the script file wins over a recording. The Oracle and the chat have no
 recording.
+
+Varied answers
+--------------
+``--answers varied`` changes the answer to an alert that has no script entry and no
+recording. The default is ``fixed``, which gives each such alert the same text. The
+verdict, the reads and the sentences then come from the alert id, from ``--seed`` and
+from the number of the investigation of that alert. The model uses no clock and no
+random call, so two copies with one seed agree. The next investigation of an alert
+always proposes another verdict. A restart of the model starts the numbers again.
+
+``PLANS`` lists the types of answer. Two of them have a defect on purpose. One gives a
+verdict with no tool call. Both cite records that no tool returned. The evidence gates
+of soc-ai lower both. The gates also judge each other answer. A verdict does not
+follow the answer key of the blind alerts.
+
+A hunt ends with a finding, with nothing found or with no answer. The three hunts of
+one question end in the three ways. The question alone decides the reads: a block that
+soc-ai adds after it, such as the facts of a campaign, does not. A hunt ends with no
+answer when no record holds a machine that its question names. A question can name a
+network range in CIDR form. The hunt then answers about the machines inside it only, and
+it ends with nothing found when the grid holds no record of one. The investigation of a
+finding takes its choice from the title of the finding. A chat and the Oracle keep
+their fixed answers.
+
+``GET /__answers`` does not give the seed. The seed of a copy can give the answer key to
+a reader of the repository. Each user of the machine can read a command line, so
+``--seed -`` reads the seed from the standard input. The public demo refuses the varied
+answers.
 
 Supplied replies
 ----------------
@@ -121,7 +152,8 @@ and an alert id wins. Each value is a recorded answer::
                            "summary": "...", "citations": ["..."],
                            "impact": null, "recommended_actions": []}}
 
-An entry wins over a recording. Use the alert id when ``INVESTIGATOR_EMITS_REPORT``
+An entry wins over a recording. With two or more ``--script FILE``, the entry of the
+last file wins. Use the alert id when ``INVESTIGATOR_EMITS_REPORT``
 is false, because the last request then holds no rule name.
 ``fixtures/case_script.json`` is a sample.
 
@@ -136,9 +168,12 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import hashlib
+import ipaddress
 import itertools
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -152,6 +187,7 @@ from urllib.parse import parse_qs, urlsplit
 
 LOOPBACK = "127.0.0.1"
 MODES = ("normal", "garbage", "slow")
+ANSWERS = ("fixed", "varied")
 VERDICTS = ("true_positive", "false_positive", "needs_more_info")
 # The values that the report schema of soc-ai takes (soc_ai/triage_models.py).
 IMPACTS = ("none", "attempted", "succeeded", "unknown")
@@ -187,6 +223,9 @@ _HOST = re.compile(
 )
 MAX_HUNT_DOCS = 6
 _WEEK_MIN = 7 * 24 * 60
+# The query tool of soc-ai reads 30 days at most. The history of a copy has 21 days, and
+# some blind records are older than 30 days.
+_HUNT_MIN = 30 * 24 * 60
 # The words of the operator in a chat turn (operator_block in soc_ai/webui/chat_turn.py).
 _OPERATOR = re.compile(r"<<OPERATOR (\S+)>>\n(.*?)\n<<END \1>>", re.DOTALL)
 # The line of the prompt that names the subject of the page (soc_ai/agent/chat_agent.py).
@@ -196,6 +235,8 @@ _ACK_ONE = re.compile(r"\backnowledge the alert ([\w-]{6,})", re.IGNORECASE)
 # The call id of a replay holds the number of its turn, so the next request states
 # how far the replay is. Another reply between two turns then skips no turn.
 _REPLAY_CALL = re.compile(r"call_recorded_(\d+)_\d+")
+# The call id of a varied answer holds the number of the investigation or of the hunt.
+_VARIED_CALL = re.compile(r"call_varied_(\d+)_\d+")
 # The tool of pydantic-ai that loads a deferred tool, and the prompt block that names
 # the deferred tools (format_more_tools_block in soc_ai/agent/prompts.py).
 _LOADER = "search_tools"
@@ -291,6 +332,7 @@ class Request:
     brief: str
     refused: list[str]
     replayed: int  # the count of turns of a recording that the conversation holds
+    attempt: int = 0  # the number that a varied call id of the conversation holds
 
     @property
     def is_oracle(self) -> bool:
@@ -350,7 +392,7 @@ def read_request(body: dict[str, Any]) -> Request:
     made: dict[str, tuple[str, Any]] = {}
     results: list[Result] = []
     refused: list[str] = []
-    replayed = 0
+    replayed = attempt = 0
     for m in messages:
         if m.get("role") == "assistant":
             refused = []  # an earlier request held it, and that request counted it
@@ -359,6 +401,8 @@ def read_request(body: dict[str, Any]) -> Request:
             name = str(fn.get("name") or "")
             if turn := _REPLAY_CALL.fullmatch(str(call.get("id"))):
                 replayed = max(replayed, int(turn[1]))
+            if varied := _VARIED_CALL.fullmatch(str(call.get("id"))):
+                attempt = int(varied[1])
             made[str(call.get("id"))] = (name, _json_or_none(fn.get("arguments") or "{}"))
             calls.append(made[str(call.get("id"))])
         if m.get("role") == "tool":
@@ -381,6 +425,7 @@ def read_request(body: dict[str, Any]) -> Request:
         brief=next((_text(m.get("content")) for m in messages if m.get("role") == "user"), ""),
         refused=refused,
         replayed=replayed,
+        attempt=attempt,
     )
 
 
@@ -765,13 +810,18 @@ def normal_message(
     req: Request,
     script: dict[str, dict[str, Any]],
     recordings: dict[str, Recording] | None = None,
+    varied: Callable[[Request, str], Draw] | None = None,
 ) -> Message:
     """The next message of the model: a tool call, or the final answer."""
     recording = (recordings or {}).get(req.alert_id or "")
-    if recording is not None and not script_entry(req, script):
+    # The last stage of a finding names one alert as its anchor. That alert is not the subject.
+    about_alert = varied is None or subject_of(req) is None
+    if recording is not None and about_alert and not script_entry(req, script):
         replay = replay_message(req, recording)
         if replay is not None:
             return replay
+    if varied is not None and not script_entry(req, script) and (key := varied_key(req)):
+        return varied_message(req, varied(req, key))
     number = len(req.calls) + 1
     if req.schema is None and not req.is_oracle:
         # Free text: a chat turn, or the tool check of the Config page.
@@ -786,6 +836,752 @@ def normal_message(
     if req.output_tool is not None:
         return _call(req.output_tool, payload, number)
     return _say(json.dumps(payload))
+
+
+# ---------------------------------------------------------------------------
+# The varied answers. The request, the seed and the attempt decide each one.
+# ---------------------------------------------------------------------------
+
+# Each type of answer: the verdict that the model proposes, and its defect. Two
+# neighbours never share a verdict, and the last one is a neighbour of the first one.
+PLANS: tuple[tuple[str, str | None], ...] = (
+    ("false_positive", None),
+    ("true_positive", None),
+    ("needs_more_info", None),
+    ("false_positive", "no_read"),  # it has the defect of the last one too
+    ("true_positive", None),
+    ("false_positive", None),
+    ("needs_more_info", None),
+    ("true_positive", "false_citation"),
+)
+HUNT_ENDINGS = ("finding", "nothing", "no_answer")
+
+_OPENINGS = {
+    "false_positive": (
+        "The traffic of {src} to {dst} that matched {rule} is routine",
+        "{src} made an expected contact with {dst}, and {rule} matched it",
+        "The alert of {rule} shows the usual work of {src}",
+        "{rule} matched ordinary traffic between {src} and {dst}",
+    ),
+    "true_positive": (
+        "{src} sent traffic to {dst} that fits {rule}",
+        "The alert of {rule} shows a real attempt by {src} on {dst}",
+        "{src} did the activity that {rule} describes, with {dst} as the other end",
+        "The contact of {src} with {dst} is hostile, and {rule} describes it",
+    ),
+    "needs_more_info": (
+        "The evidence for {src} does not decide the alert of {rule}",
+        "The alert of {rule} on {src} stays open, because its cause is not known",
+        "The role of {dst} in the alert of {rule} is not clear",
+        "The contact of {src} with {dst} needs one more check for {rule}",
+    ),
+}
+_CLOSINGS = {
+    "false_positive": (
+        "This pattern is normal for {src}.",
+        "The evidence shows no effect on {dst}.",
+        "Tune the rule for {src} when the alert comes back each day.",
+    ),
+    "true_positive": (
+        "This pattern is not normal for {src}.",
+        "Treat {src} as involved until a person examines it.",
+        "Look for the same contact with {dst} from other machines.",
+    ),
+    "needs_more_info": (
+        "Find the process on {src} that opened the session.",
+        "Ask the owner of {src} about this activity.",
+        "Read the packets of the session between {src} and {dst}.",
+    ),
+}
+# The sentences for the finding of a hunt. The investigation judges it, and it has no rule.
+_FINDING_OPENINGS = {
+    "false_positive": (
+        "The activity of {src} in {finding} is routine",
+        "{src} did expected work, and {finding} shows no more than that",
+        "{finding} describes ordinary activity of {src}",
+    ),
+    "true_positive": (
+        "The activity of {src} in {finding} is hostile",
+        "{src} did activity that no permitted task explains, as {finding} states",
+        "{finding} describes a real attempt by {src}",
+    ),
+    "needs_more_info": (
+        "The evidence for {src} does not decide {finding}",
+        "The cause of {finding} on {src} is not known",
+        "The activity of {src} in {finding} needs one more check",
+    ),
+}
+_FINDING_CLOSINGS = {
+    "false_positive": (
+        "This pattern is normal for {src}.",
+        "This activity of {src} needs no more work.",
+    ),
+    "true_positive": (
+        "This pattern is not normal for {src}.",
+        "Treat {src} as involved until a person examines it.",
+    ),
+    "needs_more_info": (
+        "Find the process on {src} that did this activity.",
+        "Ask the owner of {src} about this activity.",
+    ),
+}
+# The subject of an investigation that a hunt opened (HuntSubject in soc_ai/agent/context.py).
+_SUBJECT = re.compile(r"^## Subject: (?:one finding of )?the hunt below\.", re.MULTILINE)
+_FINDING = re.compile(
+    r"^### The finding to judge\n+F\d+\. \*\*(?P<title>.+?)\*\*\n"
+    r".*?^   - Hosts: (?P<hosts>[^\n]*)\n.*?^   - Citations: (?P<cited>[^\n]*)$",
+    re.MULTILINE | re.DOTALL,
+)
+_SUBJECT_OBJECTIVE = re.compile(r"^\*\*Objective(?: of the hunt)?:\*\* (.+)$", re.MULTILINE)
+_CITED_DOCUMENTS = "### Cited documents\n"
+# The head sentence of a lead hunt (objective_for in soc_ai/store/leads.py), and the lines of
+# a campaign hunt that name its machines (objective_for in soc_ai/hunting/campaign_hunt.py).
+_LEAD_HEAD = re.compile(r"^\[lead \d+\] Investigate (.+?)\.(?:\s|$)")
+_CAMPAIGN_HEAD = re.compile(r"^\[campaign \d+\]\s")
+_MACHINE = re.compile(r"^- Machine: ([^,\n]+)(.*)$", re.MULTILINE)
+_LEAD_EVIDENCE = "Evidence documents, by observation:"
+# A host name of a question. It can hold a digit before the hyphen, such as SITE77-DC01.
+# A technical word with a number, such as APT-29 or port-443, is none.
+_NAMED_HOST = re.compile(
+    r"(?<![\w.-])(?!now-|cve-|ms\d|sha-|utf-)"
+    r"(?!(?:aes|apt|base|covid|day|fin|http|last|md|port|rsa|smb|ssl|tcp|tls|top|udp|unc)-\d+(?![\w-]))"
+    r"[a-z][a-z0-9]*(?:-[a-z0-9]+)*-[a-z]*\d{1,3}"
+    r"(?![\w-])(?:\.[a-z][\w-]*)*",
+    re.IGNORECASE,
+)
+_HOST_FIELDS = ("host.name", "host.hostname", "winlog.computer_name")
+# A network range in CIDR form, such as 10.20.10.0/24. ``_ADDRESS`` does not match it.
+_RANGE = re.compile(
+    r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}/\d{1,2}(?![\d/])"
+    r"|(?<![\w:])[0-9a-f]*:[0-9a-f:]*/\d{1,3}(?![\d/])",
+    re.IGNORECASE,
+)
+_END_FIELDS = ("source.ip", "destination.ip", "host.ip")
+# A type of record that a hunt can miss: the part of its dataset name, and its words.
+_RECORD_TYPES = (
+    ("dns", "DNS record"),
+    ("http", "HTTP record"),
+    ("ssl", "TLS record"),
+    ("sysmon", "process record"),
+)
+# The records that show the content of a session. The gates of soc-ai count a cited one.
+_CONTENT = ("zeek.http", "zeek.ssl")
+_CONTENT_QUERY = "(event.dataset:zeek.http OR event.dataset:zeek.ssl)"
+_NOTES = re.compile(r"### tentative_summary\n(.+?)\n\n###", re.DOTALL)
+_NOTED_RECORD = re.compile(r"^- The tools returned the record (\S+)\.$", re.MULTILINE)
+# The first stage gives this line to the last stage, which holds no tool result.
+_CONTENT_NOTE = "The tools returned an HTTP or TLS record."
+_FOLLOW_UP = "The analyst's follow-up / refinement: "
+
+
+@dataclasses.dataclass(frozen=True)
+class Draw:
+    """The choices of one investigation or one hunt. The same parts give the same choice."""
+
+    seed: int
+    key: str
+    attempt: int
+
+    def number(self, name: str, *, each_attempt: bool = True) -> int:
+        parts = [self.seed, self.key, name, *([self.attempt] if each_attempt else [])]
+        return int.from_bytes(hashlib.sha256(json.dumps(parts).encode()).digest()[:8], "big")
+
+    def pick[T](self, name: str, choices: Sequence[T]) -> T:
+        return choices[self.number(name) % len(choices)]
+
+    def in_turn[T](self, choices: Sequence[T]) -> T:
+        """The next choice at each attempt, from a start that the key decides."""
+        start = self.number("start", each_attempt=False)
+        return choices[(start + self.attempt - 1) % len(choices)]
+
+
+def question_of(req: Request) -> str:
+    """The question of a hunt, without the blocks that soc-ai adds after it.
+
+    The system prompt holds the whole question and none of the blocks. With no such
+    prompt, the question is the first paragraph and the evidence block of a lead.
+    """
+    parts = req.brief.rpartition(_FOLLOW_UP)[2].strip().split("\n\n")
+    held = 1
+    while held < len(parts) and "\n\n".join(parts[: held + 1]) in req.system:
+        held += 1
+    if held == 1 and len(parts) > 1 and parts[1].startswith(_LEAD_EVIDENCE):
+        held = 2
+    return "\n\n".join(parts[:held])
+
+
+def question_key(question: str) -> str:
+    """The part of a question that stays the same at the next hunt and in another copy.
+
+    The text of a lead holds numbers, hours and rates that change, so its key is its
+    entities. The key of a campaign is the first machine of each role.
+    """
+    if lead := _LEAD_HEAD.match(question):
+        return f"lead {lead[1]}"
+    if _CAMPAIGN_HEAD.match(question):
+        first: dict[str, str] = {}
+        for role, where in _MACHINE.findall(question):
+            if addresses := _ADDRESS.findall(where):
+                first.setdefault(role, addresses[0])
+        return f"campaign {json.dumps(first, sort_keys=True)}"
+    return re.sub(r"^\[lead \d+\]\s*", "", question)
+
+
+def names_in(question: str) -> list[str]:
+    """The addresses and the hosts that the question of a hunt names."""
+    lead = _LEAD_HEAD.match(question)
+    text = lead[1] if lead else question
+    return list(dict.fromkeys([*_ADDRESS.findall(text), *_NAMED_HOST.findall(text)]))
+
+
+type Network = ipaddress.IPv4Network | ipaddress.IPv6Network
+
+
+def ranges_in(question: str) -> list[Network]:
+    """The network ranges that the question of a hunt names.
+
+    An address of the question inside a range is the closer subject, so it takes the
+    place of the ranges. The names of a lead are machines and users, and never a range.
+    """
+    if _LEAD_HEAD.match(question):
+        return []
+    found: list[Network] = []
+    for text in _RANGE.findall(question):
+        with contextlib.suppress(ValueError):  # 10.20.10.0/99 is no range
+            found.append(ipaddress.ip_network(text, strict=False))
+    inside = [a for a in _ADDRESS.findall(question) if _is_inside(a, found)]
+    return list(dict.fromkeys(map(ipaddress.ip_network, inside) if inside else found))
+
+
+def _ranges_text(ranges: Sequence[Network]) -> str:
+    return _joined([str(r[0]) if r.num_addresses == 1 else str(r) for r in ranges])
+
+
+def _is_inside(address: str, ranges: Sequence[Network]) -> bool:
+    try:
+        return any(ipaddress.ip_address(address) in one for one in ranges)
+    except ValueError:
+        return False
+
+
+def _inside_of(row: dict[str, Any], ranges: Sequence[Network]) -> list[str]:
+    """The addresses of a record that are inside one of the ranges."""
+    held = [v for f in _END_FIELDS if (v := _field(row, f)) and _is_inside(v, ranges)]
+    return list(dict.fromkeys(held))
+
+
+def varied_hunt_steps(req: Request) -> list[Step]:
+    """The documents of a lead, or else the events of two names of the question.
+
+    A question that names a range gives one read for the machines of its ranges.
+
+    The documents of a lead can be too old for the query tool. The hunt then reads the
+    events of the machines of the lead.
+    """
+    question = question_of(req)
+    asked = dataclasses.replace(req, brief=question)
+    steps = [_query(_events_of(name)) for name in names_in(question)[:2]]
+    if _EVIDENCE_IDS.search(question):
+        # ``read_results`` leaves out a result with no record.
+        absent = bool(req.results) and not req.read_results
+        steps = hunt_steps(asked) + (steps if absent else [])
+    if ranges := ranges_in(question):
+        terms = [f"{field}:{one}" for one in ranges for field in _END_FIELDS]
+        steps = [_query(f"({' OR '.join(terms)})")]
+    steps = steps or [_query("tags:alert")]
+    return [(name, {**args, "time_range_minutes": _HUNT_MIN}) for name, args in steps]
+
+
+def _events_of(name: str) -> str:
+    """The query for the events of one address or of one host, with or without its domain."""
+    if _ADDRESS.fullmatch(name):
+        return f"(source.ip:{name} OR destination.ip:{name})"
+    forms = dict.fromkeys([name, name.split(".", maxsplit=1)[0]])
+    terms = [f"{field}:{form}" for form in forms for field in ("host.name", "host.hostname")]
+    return f"({' OR '.join(terms)})"
+
+
+@dataclasses.dataclass
+class Subject:
+    """The finding, or the whole hunt, that an investigation of a hunt judges."""
+
+    key: str
+    name: str
+    hosts: list[str]
+    cited: list[str]
+    documents: list[dict[str, Any]]
+
+
+def subject_of(req: Request) -> Subject | None:
+    """The subject of an investigation that a hunt opened, or None for an alert."""
+    if req.is_hunt or not _SUBJECT.search(req.brief):
+        return None
+    documents = list(_objects_in(req.brief.rpartition(_CITED_DOCUMENTS)[2]))
+    if finding := _FINDING.search(req.brief):
+        title = finding["title"]
+        hosts, cited = (
+            [v for v in finding[part].split(", ") if v not in ("", "none", "none named")]
+            for part in ("hosts", "cited")
+        )
+        return Subject(f"finding {title}", f'the finding "{title}"', hosts, cited, documents)
+    objective = _SUBJECT_OBJECTIVE.search(req.brief)
+    key = question_key(objective[1]) if objective else ""
+    cited = [str(d["id"]) for d in documents if d.get("id")]
+    return Subject(f"whole hunt {key}", "the result of the hunt", [], cited, documents)
+
+
+def varied_key(req: Request) -> str | None:
+    """What a varied answer is about: the alert, the finding, or the question of a hunt.
+
+    None for each other request, which keeps its fixed answer. The key holds no number
+    of a lead or of a campaign and no time that soc-ai writes, because they can differ
+    between two copies.
+    """
+    if req.is_hunt:
+        return "hunt " + question_key(question_of(req))
+    fields = (req.schema or {}).get("properties") or {}
+    if req.is_oracle or not {"verdict", "tentative_summary"} & set(fields):
+        return None
+    if subject := subject_of(req):
+        return subject.key
+    return f"alert {req.alert_id}" if req.alert_id else None
+
+
+def _field(source: dict[str, Any], dotted: str) -> str | None:
+    """One value of a record, from nested keys or from one key with dots."""
+    value: Any = source.get(dotted)
+    if value is None:
+        value = source
+        for part in dotted.split("."):
+            value = value.get(part) if isinstance(value, dict) else None
+    if isinstance(value, list):
+        value = value[0] if value else None
+    return str(value) if isinstance(value, str | int) else None
+
+
+def _rows_of(results: Sequence[Result]) -> dict[str, dict[str, Any]]:
+    """The records of the queries by id."""
+    found: dict[str, dict[str, Any]] = {}
+    for result in results:
+        hits = result.data.get("hits") if isinstance(result.data, dict) else None
+        for hit in hits if isinstance(hits, list) else []:
+            if isinstance(hit, dict) and hit.get("_id"):
+                source = hit.get("_source") or hit.get("fields")
+                found[str(hit["_id"])] = source if isinstance(source, dict) else {}
+    return found
+
+
+def _hosts_of(row: dict[str, Any]) -> list[str]:
+    """The host names of a record. The first one is the name to print."""
+    return [name for field in _HOST_FIELDS if (name := _field(row, field))]
+
+
+def _short(name: str) -> str:
+    """A name in the form for a comparison: an address, or a host without its domain."""
+    return name if _ADDRESS.fullmatch(name) else name.lower().split(".")[0]
+
+
+def _holds(row: dict[str, Any], names: Sequence[str]) -> bool:
+    """Whether a record holds one of the names as an address or as a host."""
+    ends = [v for f in ("source.ip", "destination.ip") if (v := _field(row, f))]
+    held = {*ends, *map(_short, _hosts_of(row))}
+    return any(_short(name) in held for name in names)
+
+
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
+
+
+def _share(part: int, records: int) -> str:
+    """How many of the records: all 6 records, 2 of the 6 records, or none."""
+    if part == records:
+        return "the only record" if records == 1 else f"all {records} records"
+    return f"{part or 'none'} of the {records} records"
+
+
+def _joined(parts: Sequence[str]) -> str:
+    return " and ".join([", ".join(parts[:-1]), parts[-1]] if len(parts) > 1 else parts)
+
+
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:]
+
+
+def _dataset_sentence(rows: dict[str, dict[str, Any]]) -> str | None:
+    sets = Counter(_field(row, "event.dataset") or "no dataset name" for row in rows.values())
+    if not sets:
+        return None
+    first, *more = sets.most_common()
+    parts = [f"{_count(first[1], 'record')} of {first[0]}", *(f"{n} of {name}" for name, n in more)]
+    return f"The query returned {_joined(parts)}."
+
+
+@dataclasses.dataclass
+class Alert:
+    """The names of the alert that the sentences use."""
+
+    rule: str
+    src: str
+    dst: str
+    source_ip: str | None
+    destination_ip: str | None
+    port: str | None
+    finding: str = ""
+
+    def fill(self, template: str) -> str:
+        names = {"rule": self.rule, "src": self.src, "dst": self.dst, "finding": self.finding}
+        return _sentence(template.format(**names))
+
+
+def alert_of(req: Request) -> Alert:
+    if subject := subject_of(req):
+        return _alert_of_subject(subject)
+    held = next(
+        (o["alert"] for o in _objects_in(req.brief) if isinstance(o.get("alert"), dict)), None
+    )
+    if held is None:
+        held = {k: req.value(k) for k in ("rule_name", "source_ip", "destination_ip")}
+    rule, src, dst = (held.get(k) for k in ("rule_name", "source_ip", "destination_ip"))
+    port = held.get("destination_port")
+    return Alert(
+        rule=f'the rule "{rule}"' if rule else "a rule with no name",
+        src=str(src or "the source of the alert"),
+        dst=str(dst or "the destination of the alert"),
+        source_ip=str(src) if src else None,
+        destination_ip=str(dst) if dst else None,
+        port=str(port) if port else None,
+    )
+
+
+def _alert_of_subject(subject: Subject) -> Alert:
+    """The names of the first cited document that holds two addresses, or the first host."""
+    by_id = {str(d.get("id")): d for d in subject.documents}
+    documents = [by_id[i] for i in subject.cited if i in by_id]
+    pair = next((d for d in documents if d.get("source_ip") and d.get("destination_ip")), {})
+    src, dst = pair.get("source_ip"), pair.get("destination_ip")
+    named = subject.hosts or [str(d["host_name"]) for d in documents if d.get("host_name")]
+    return Alert(
+        rule="",
+        src=str(src or (named[0] if named else "the machine of the finding")),
+        dst=str(dst or ""),
+        source_ip=str(src) if src else None,
+        destination_ip=str(dst) if dst else None,
+        port=None,
+        finding=subject.name,
+    )
+
+
+def varied_steps(req: Request, draw: Draw) -> list[Step]:
+    """The reads of a varied answer. The type of answer decides them."""
+    if req.is_hunt:
+        return varied_hunt_steps(req)
+    verdict, defect = draw.in_turn(PLANS)
+    if defect == "no_read":
+        return []
+    alert = alert_of(req)
+    steps: list[Step] = []
+    if subject_of(req):
+        if not alert.source_ip:
+            # The value of a record goes into a query only when it has the form of a name.
+            named = re.fullmatch(r"[\w.-]+", alert.src)
+            return [_query(_events_of(alert.src) if named else "tags:alert", _WEEK_MIN)]
+    else:
+        steps.append(("t_get_event_raw", {"event_id": req.alert_id}))
+    if alert.source_ip:
+        steps.append(_query(f"source.ip:{alert.source_ip}", _WEEK_MIN))
+        if verdict == "true_positive" and defect is None:
+            steps.append(_query(f"source.ip:{alert.source_ip} AND {_CONTENT_QUERY}", _WEEK_MIN))
+        elif defect is None:
+            steps.append(("t_host_summary", {"ip": alert.source_ip}))
+    if alert.destination_ip and verdict == "needs_more_info":
+        steps.append(_query(f"destination.ip:{alert.destination_ip}", _WEEK_MIN))
+    return steps
+
+
+def _facts(req: Request, alert: Alert) -> list[str]:
+    """The sentences that the results of the tools support. Each number is a count."""
+    facts: list[str] = []
+    for result in req.results:
+        data = result.data if isinstance(result.data, dict) else {}
+        query = result.args.get("query") if isinstance(result.args, dict) else None
+        total = data.get("total")
+        if result.name == "t_host_summary" and result.holds_data:
+            peers = data.get("top_peers")
+            peer = peers[0] if isinstance(peers, list) and peers else None
+            if isinstance(peer, dict) and isinstance(peer.get("count"), int):
+                events = _count(peer["count"], "event")
+                facts.append(
+                    f"The host summary names {peer.get('value')} as the first peer, with {events}."
+                )
+        elif not query or not isinstance(total, int):
+            continue
+        elif _CONTENT_QUERY in query:
+            found = _count(total, "HTTP or TLS record") if total else "no HTTP or TLS record"
+            facts.append(f"A query of seven days found {found} of {alert.src}.")
+        elif query == f"destination.ip:{alert.destination_ip}":
+            found = _count(total, "event") if total else "no event"
+            facts.append(f"A query of seven days found {found} to {alert.dst}.")
+        elif not alert.source_ip and query != "tags:alert":
+            found = _count(total, "event") if total else "no event"
+            facts.append(f"A query of seven days found {found} of {alert.src}.")
+            if sentence := _dataset_sentence(_rows_of([result])):
+                facts.append(sentence)
+        elif query == f"source.ip:{alert.source_ip}":
+            found = _count(total, "event") if total else "no event"
+            facts.append(f"A query of seven days found {found} from {alert.src}.")
+            rows = _rows_of([result])
+            if sentence := _dataset_sentence(rows):
+                facts.append(sentence)
+            same = sum(_field(r, "destination.ip") == alert.destination_ip for r in rows.values())
+            if rows and alert.destination_ip:
+                facts.append(f"{alert.dst} is the destination in {_share(same, len(rows))} read.")
+    if alert.port and alert.destination_ip:
+        facts.append(f"The alert names port {alert.port} of {alert.dst}.")
+    return facts
+
+
+def _content_first(rows: dict[str, dict[str, Any]]) -> list[str]:
+    """The ids of the records: HTTP and TLS, then the other records, then the alerts."""
+
+    def rank(record: str) -> int:
+        name = _field(rows[record], "event.dataset") or ""
+        return 0 if name in _CONTENT else 2 if "alert" in name else 1
+
+    return sorted(rows, key=rank)
+
+
+def varied_report(req: Request, draw: Draw) -> dict[str, Any]:
+    """The report of an investigation, or the notes of its first stage."""
+    verdict, defect = draw.in_turn(PLANS)
+    fields = (req.schema or {}).get("properties") or {}
+    subject = subject_of(req)
+    rows = _rows_of(req.read_results)
+    content = _CONTENT_NOTE in req.brief or any(
+        _field(row, "event.dataset") in _CONTENT for row in rows.values()
+    )
+    first = subject.cited[:4] if subject else [str(req.alert_id)]
+    ids = [*first, *_content_first(rows)]
+    ids = list(dict.fromkeys(ids))[:6]
+    notes = _NOTES.search(req.brief)
+    if "verdict" in fields and not req.results and notes:
+        # The last request of the two stages holds the notes and not the alert.
+        summary, ids = notes[1], _NOTED_RECORD.findall(req.brief) or ids
+    else:
+        alert = alert_of(req)
+        facts = _facts(req, alert) if req.results else []
+        turn = draw.number("facts") % len(facts) if facts else 0
+        facts = [*facts[turn:], *facts[:turn]][: 2 + draw.number("length") % 2]
+        if defect == "no_read":
+            facts = [
+                f"The verdict uses the {'finding' if subject else 'fields of the alert'} only."
+            ]
+        openings, closings = (
+            (_FINDING_OPENINGS, _FINDING_CLOSINGS) if subject else (_OPENINGS, _CLOSINGS)
+        )
+        opening = alert.fill(draw.pick("opening", openings[verdict]))
+        closing = alert.fill(draw.pick("closing", closings[verdict]))
+        summary = " ".join([f"{opening}.", *map(_sentence, facts), closing])
+    if "verdict" not in fields:
+        return {
+            "evidence": [
+                *(f"The tools returned the record {i}." for i in ids),
+                *([_CONTENT_NOTE] if content else []),
+            ],
+            "tentative_summary": summary,
+            "open_questions": [],
+        }
+    confidence = 0.72 + draw.number("sure") % 20 / 100
+    if verdict == "needs_more_info":
+        confidence = 0.35 + draw.number("sure") % 15 / 100
+    if defect is not None:
+        confidence = 0.5
+        # Each id has the form of a grid id, and no record has it.
+        ids = [f"{draw.number(f'false {n}'):020d}" for n in range(2)]
+    # An action names an alert. The finding of a hunt has none.
+    actions: list[dict[str, Any]] = []
+    if verdict == "false_positive" and not subject:
+        actions = [_action(req, "ack_alert", "The alert needs no more work.")]
+    elif verdict == "true_positive" and not subject:
+        title = _sentence(summary.split(". ")[0])
+        case = {"case_title": title, "case_description": summary}
+        actions = [_action(req, "escalate_to_case", "A person must examine the source.", **case)]
+    # Only a record that shows the content of a session supports "succeeded".
+    impacts = ("succeeded", "attempted") if content else ("attempted", "unknown")
+    return {
+        "verdict": verdict,
+        "confidence": round(confidence, 2),
+        "summary": summary,
+        "impact": draw.pick("impact", impacts) if verdict == "true_positive" else None,
+        "citations": ids,
+        "recommended_actions": actions,
+    }
+
+
+def _action(req: Request, tool: str, rationale: str, **more: str) -> dict[str, Any]:
+    args = {"alert_id": req.alert_id, **more}
+    return {"tool_name": tool, "tool_args": args, "rationale": rationale}
+
+
+def _asked_rows(req: Request) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The records of the reads, and those of them that the question is about.
+
+    Both are empty when the question names a machine and no record holds it. For a range,
+    both hold the records of its machines only.
+    """
+    rows = _rows_of(req.read_results)
+    question = question_of(req)
+    if ranges := ranges_in(question):
+        rows = {i: row for i, row in rows.items() if _inside_of(row, ranges)}
+        return rows, rows
+    names = names_in(question)
+    about = {i: row for i, row in rows.items() if _holds(row, names)} if names else rows
+    if about:
+        return rows, about
+    # The documents of a lead can name its machine in another form.
+    return (rows, rows) if _EVIDENCE_IDS.search(question) else ({}, {})
+
+
+@dataclasses.dataclass
+class Scene:
+    """What the records of a hunt show: a pair of addresses, or a machine."""
+
+    subject: str
+    hosts: list[str]
+    fact: str
+    ids: list[str]
+    activity: str  # "traffic" for a pair of addresses, and "activity" for a machine
+
+
+def _scene_of(rows: dict[str, dict[str, Any]], about: dict[str, dict[str, Any]]) -> Scene:
+    pairs = Counter(
+        (src, dst)
+        for row in about.values()
+        if (src := _field(row, "source.ip")) and (dst := _field(row, "destination.ip"))
+    )
+    if pairs:
+        [((src, dst), count)] = pairs.most_common(1)
+        share = _share(count, len(rows))
+        return Scene(
+            subject=f"{src} to {dst}",
+            hosts=[src],
+            fact=f"{src} is the source and {dst} is the destination in {share}.",
+            ids=[
+                i
+                for i, row in about.items()
+                if (_field(row, "source.ip"), _field(row, "destination.ip")) == (src, dst)
+            ],
+            activity="traffic",
+        )
+    machines = Counter(names[0] for row in about.values() if (names := _hosts_of(row)))
+    if not machines:
+        fact = f"The hunt read {_count(len(rows), 'record')}, and no record names a machine."
+        return Scene("one machine", [], fact, list(about), "activity")
+    [(name, count)] = machines.most_common(1)
+    fact = f"{name} is the machine in {_share(count, len(rows))}."
+    ids = [i for i, row in about.items() if _hosts_of(row)[:1] == [name]]
+    return Scene(name, [name], fact, ids, "activity")
+
+
+def _range_scene(rows: dict[str, dict[str, Any]], ranges: Sequence[Network]) -> Scene:
+    """The machine of the ranges with the most records. No machine outside them is named."""
+    inside = {i: _inside_of(row, ranges) for i, row in rows.items()}
+    [(name, count)] = Counter(a for held in inside.values() for a in held).most_common(1)
+    share = _share(count, len(rows))
+    fact = f"{name} is in {share} that the hunt read in {_ranges_text(ranges)}."
+    return Scene(name, [name], fact, [i for i, a in inside.items() if name in a], "activity")
+
+
+def varied_hunt(req: Request, draw: Draw) -> dict[str, Any]:
+    """The report of a hunt in one of its three endings."""
+    rows, about = _asked_rows(req)
+    ranges = ranges_in(question_of(req))
+    # A read that failed gives no total. It does not show that the range is empty.
+    totals = [r.data.get("total") if isinstance(r.data, dict) else None for r in req.results]
+    if ranges and not rows and totals and set(totals) == {0}:
+        return {
+            "findings": [],
+            "narrative": "No malicious indication: the hunt found no record of a machine in "
+            f"{_ranges_text(ranges)} in the last 30 days.",
+            "assessment": "no_malicious_indication",
+            "confidence": 0.8,
+        }
+    if not rows:
+        return {
+            "findings": [],
+            "narrative": "The hunt cannot determine the answer, because its reads returned no record.",
+            "assessment": "cannot_determine",
+            "confidence": DEFAULT_CONFIDENCE,
+        }
+    ending = draw.in_turn(HUNT_ENDINGS)
+    scene = _range_scene(rows, ranges) if ranges else _scene_of(rows, about)
+    subject, hosts, fact, activity = scene.subject, scene.hosts, scene.fact, scene.activity
+    records = _count(len(rows), "record")
+    datasets = _dataset_sentence(rows) or ""
+    ordered = _content_first(rows)
+    cited = [i for i in ordered if i in scene.ids][:4]
+    finding: dict[str, Any] = {"severity": "info", "category": "observation"}
+    finding |= {"hosts": hosts, "citations": cited}
+    if ending == "finding":
+        severity = draw.pick("severity", ("high", "medium", "low"))
+        titles = ("Unexplained traffic", "Suspect sessions", "Unusual contact")
+        if activity == "activity":
+            titles = ("Unexplained activity", "Suspect activity", "Unusual activity")
+        title = draw.pick("title", titles)
+        reason = draw.pick(
+            "reason",
+            (
+                f"No known task explains this {activity}.",
+                "The question of the hunt describes this pattern.",
+                "Examine the source before the next working day.",
+            ),
+        )
+        finding |= {"title": f"{title}: {subject}", "severity": severity, "category": "threat"}
+        finding["detail"] = f"{fact} {datasets} {reason}"
+        word = "Malicious" if severity == "high" else "Suspicious"
+        narrative = (
+            f"{word}: the {activity} of {subject} answers the question of the hunt. {fact} {reason}"
+        )
+        assessment, confidence = word.lower(), 0.75
+    elif ending == "nothing":
+        finding |= {"title": f"Ordinary {activity}: {subject}", "detail": f"{fact} {datasets}"}
+        narrative = draw.pick(
+            "narrative",
+            (
+                f"No malicious indication: the hunt read {records} of ordinary {activity}. {fact}",
+                f"No malicious indication: the hunt read {records} and found no threat. {fact}",
+                f"No malicious indication: the {activity} of {subject} is routine. {fact}",
+            ),
+        )
+        assessment, confidence = "no_malicious_indication", 0.8
+    else:
+        sets = " ".join(_field(row, "event.dataset") or "" for row in rows.values())
+        lacks = [words for part, words in _RECORD_TYPES if part not in sets]
+        lack = draw.pick("lack", lacks or ["name of a person"])
+        finding |= {"title": f"Partial evidence: {subject}", "detail": f"{fact} {datasets}"}
+        narrative = (
+            "The hunt cannot determine whether this activity is malicious, because it read "
+            f"{records} and found no {lack}. {fact}"
+        )
+        assessment, confidence = "cannot_determine", 0.4
+    return {
+        "findings": [finding],
+        "narrative": narrative,
+        "assessment": assessment,
+        "affected_hosts": hosts if ending == "finding" else [],
+        "confidence": confidence,
+    }
+
+
+def varied_message(req: Request, draw: Draw) -> Message:
+    """The next message of a varied answer: a read, or the final answer."""
+    step = _next_read(req, varied_steps(req, draw))
+    name = f"call_varied_{draw.attempt}_{len(req.calls) + 1}"
+    if step is None:
+        payload = varied_hunt(req, draw) if req.is_hunt else varied_report(req, draw)
+        if req.output_tool is None:
+            return _say(json.dumps(payload))
+        step = (req.output_tool, payload)
+    return {"role": "assistant", "content": None, "tool_calls": [_tool_call(name, *step)]}
 
 
 def garbage_message(req: Request, form: str) -> Message:
@@ -914,6 +1710,8 @@ class ScriptedModel(ThreadingHTTPServer):
         script: dict[str, dict[str, Any]] | None = None,
         garbage_forms: tuple[str, ...] = GARBAGE,
         recordings: dict[str, Recording] | None = None,
+        answers: str = "fixed",
+        seed: int = 0,
     ) -> None:
         if host != LOOPBACK:
             raise ValueError(f"the scripted model binds to {LOOPBACK} only")
@@ -932,6 +1730,7 @@ class ScriptedModel(ThreadingHTTPServer):
         self._tool_calls: Counter[str] = Counter()
         self._refused: Counter[str] = Counter()
         self._supplied = 0
+        self.set_answers(answers, seed)
         super().__init__((host, port), Handler)
 
     def set_mode(
@@ -950,6 +1749,29 @@ class ScriptedModel(ThreadingHTTPServer):
                 self._garbage = 0
             self._changes += 1
             self._change.notify_all()
+
+    def set_answers(self, answers: str, seed: int = 0) -> None:
+        """Change the answers, and start the number of each investigation again."""
+        if answers not in ANSWERS:
+            raise ValueError(f"the answers must be one of: {', '.join(ANSWERS)}")
+        if answers == "varied" and demo_flag_on():
+            raise ValueError("the varied answers are refused, because SOC_AI_DEMO is on")
+        if seed < 0:
+            raise ValueError("the seed must be 0 or more")
+        with self._change:
+            self.answers, self._seed = answers, seed
+            self._attempts: Counter[str] = Counter()
+
+    def _draw(self, req: Request, key: str) -> Draw:
+        """The choices for this request. A request with no varied call starts an attempt.
+
+        The last stage of an investigation offers no read tool. It then belongs to the
+        attempt that started last.
+        """
+        with self._change:
+            if not req.attempt and req.offered:
+                self._attempts[key] += 1
+            return Draw(self._seed, key, req.attempt or max(1, self._attempts[key]))
 
     def mode_view(self) -> dict[str, Any]:
         with self._change:
@@ -1007,7 +1829,12 @@ class ScriptedModel(ThreadingHTTPServer):
                 return 500, _error("The scripted model gives a server error.", "server_error")
             message = garbage_message(req, form)
         else:
-            message = normal_message(req, self.script, self.recordings)
+            message = normal_message(
+                req,
+                self.script,
+                self.recordings,
+                self._draw if self.answers == "varied" else None,
+            )
         self._count(mode, message, req.refused)
         return 200, completion(req, message)
 
@@ -1054,6 +1881,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(self.server.stats())
         elif path == "/__next":
             self._send({"length": self.server.supplied_length()})
+        elif path == "/__answers":
+            self._send({"answers": self.server.answers})
         else:
             self._send(_error("unknown route"), 404)
 
@@ -1066,6 +1895,8 @@ class Handler(BaseHTTPRequestHandler):
             self._complete(raw)
         elif url.path == "/__next":
             self._supply(raw)
+        elif url.path.startswith("/__answers/"):
+            self._set_answers(url.path.removeprefix("/__answers/"), url.query)
         elif url.path.startswith("/__mode/"):
             self._set_mode(
                 url.path.removeprefix("/__mode/"), parse_qs(url.query, keep_blank_values=True)
@@ -1106,6 +1937,15 @@ class Handler(BaseHTTPRequestHandler):
             status, payload = self.server.answer(req)
             self._send(payload, status)
 
+    def _set_answers(self, answers: str, query: str) -> None:
+        try:
+            seed = parse_qs(query, keep_blank_values=True).get("seed", ["0"])[0]
+            self.server.set_answers(answers, checked_seed(seed))
+        except ValueError as exc:
+            self._send({"error": str(exc)}, 400)
+            return
+        self._send({"answers": self.server.answers})
+
     def _set_mode(self, mode: str, query: dict[str, list[str]]) -> None:
         if mode not in MODES:
             self._send({"error": "unknown mode", "known": list(MODES)}, 400)
@@ -1131,6 +1971,22 @@ def checked_seconds(value: str | float) -> float:
     if not 0 <= seconds <= MAX_SLOW_SECONDS:
         raise ValueError(f"the seconds must be a number from 0 to {MAX_SLOW_SECONDS:g}")
     return seconds
+
+
+def checked_seed(value: str) -> int:
+    if not re.fullmatch(r"[0-9]{1,18}", value):
+        raise ValueError("the seed must be a whole number from 0, with at most 18 digits")
+    return int(value)
+
+
+def demo_flag_on() -> bool:
+    """Whether this process belongs to the public demo (the test of mock_es.py)."""
+    words = ("1", "true", "t", "yes", "y", "on")
+    # The settings of the app ignore the case of a name, so this check does too.
+    return any(
+        name.lower() == "soc_ai_demo" and value.strip().lower() in words
+        for name, value in os.environ.items()
+    )
 
 
 def checked_forms(value: str) -> tuple[str, ...]:
@@ -1204,15 +2060,38 @@ def main(argv: list[str] | None = None) -> int:
         metavar="FORMS",
         help=f"all, or a list with commas: {', '.join(GARBAGE)}",
     )
-    parser.add_argument("--script", type=Path, default=None, metavar="FILE")
+    parser.add_argument(
+        "--script",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="a script file. A later file wins over an earlier one",
+    )
     parser.add_argument("--recordings", type=Path, default=RECORDINGS, metavar="FILE")
     parser.add_argument("--no-recordings", action="store_const", const=None, dest="recordings")
+    parser.add_argument(
+        "--answers",
+        choices=ANSWERS,
+        default="fixed",
+        help="varied gives each alert with no recording its own answer, and ends the "
+        "hunts in three ways. The default is fixed.",
+    )
+    parser.add_argument(
+        "--seed",
+        default="0",
+        metavar="N",
+        help="the start number of the varied answers. The default is 0. "
+        "The value - reads the number from the standard input.",
+    )
     parser.add_argument("--host", default=LOOPBACK, help=f"only {LOOPBACK} is accepted")
     args = parser.parse_args(argv)
     try:
         if not 0 <= args.port <= 65535:
             raise ValueError("the port must be a number from 0 to 65535")
-        script = load_script(args.script) if args.script else {}
+        script: dict[str, dict[str, Any]] = {}
+        for path in args.script:
+            script |= load_script(path)
         server = ScriptedModel(
             args.port,
             host=args.host,
@@ -1221,6 +2100,8 @@ def main(argv: list[str] | None = None) -> int:
             script=script,
             garbage_forms=checked_forms(args.garbage_forms),
             recordings=load_recordings(args.recordings) if args.recordings else {},
+            answers=args.answers,
+            seed=checked_seed(sys.stdin.read().strip() if args.seed == "-" else args.seed),
         )
     except (OSError, ValueError) as exc:
         print(f"scripted model: {exc}", file=sys.stderr)

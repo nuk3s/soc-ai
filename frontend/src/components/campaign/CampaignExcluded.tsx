@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { undoCampaignOverride, type CampaignDetail, type CampaignExcludedRun } from '../../lib/api';
 import { INCLUDE_ACTION, INCLUDE_AGAIN_CONFIRM, excludedSentence } from '../../lib/campaignWords';
+import { useFormInPlace } from '../../lib/useInlineConfirmFocus';
 import { RowConfirm } from './RowWrite';
 import { Button } from '../ui/Button';
 import { runHref } from './shared';
@@ -46,6 +47,7 @@ function ExcludedRow({
   record: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const form = useFormInPlace(confirming, () => setConfirming(false));
   return (
     <li data-testid={`excluded-${e.runId}`} className="px-4 py-2.5 text-body">
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -59,6 +61,7 @@ function ExcludedRow({
         </span>
         {!confirming && !record && (
           <Button
+            ref={form.openerRef}
             data-testid="excluded-include"
             onClick={() => setConfirming(true)}
             aria-label={`${INCLUDE_ACTION}: ${e.label}`}
@@ -79,7 +82,7 @@ function ExcludedRow({
               setConfirming(false);
               onChanged(next);
             }}
-            onCancel={() => setConfirming(false)}
+            form={form}
           />
         </div>
       )}

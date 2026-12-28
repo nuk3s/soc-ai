@@ -168,6 +168,38 @@ describe('HostsSummary: Needs attention lists what it counts', () => {
   });
 });
 
+// Panel of 1.6.2, L14: the count 0 was a link to "these machines", its name
+// ended with two stops, and each role was a link twice.
+describe('HostsSummary: the names of the links', () => {
+  it('shows a count of 0 records as plain text, with one stop at the end', () => {
+    mount({ ...SUMMARY, needs_attention: 0, out_of_date: 0, never_built: 0, build_failed: 0 });
+    const card = screen.getByTestId('card-attention');
+    expect(within(card).queryAllByRole('link')).toHaveLength(0);
+    expect(within(card).getByText('0')).toBeTruthy();
+    expect(screen.getByTestId('sum-attention').getAttribute('title')).toBe(
+      'No host record needs a rebuild. The sweep rebuilds the records on its schedule.',
+    );
+  });
+
+  it('NEGATIVE CONTROL: links a count above 0, with one stop after the parts', () => {
+    mount({ ...SUMMARY, needs_attention: 5, out_of_date: 5, never_built: 0, build_failed: 0 });
+    expect(screen.getByTestId('attention-all').getAttribute('aria-label')).toBe(
+      '5 host records to rebuild: 5 out of date. Show these machines.',
+    );
+  });
+
+  it('names one link for each role, and the bar takes no Tab stop', () => {
+    mount(SUMMARY);
+    for (const name of [/server/, /no role/, /weak guess/]) {
+      expect(screen.getAllByRole('link', { name })).toHaveLength(1);
+    }
+    for (const slice of roleSlices(SUMMARY)) {
+      expect(screen.getByTestId(`role-seg-${slice.filter}`).getAttribute('tabindex')).toBe('-1');
+      expect(screen.getByTestId(`role-legend-${slice.filter}`).hasAttribute('tabindex')).toBe(false);
+    }
+  });
+});
+
 describe('HostsSummary: the search does not filter the cards', () => {
   it('says so while a search is active', () => {
     mount(SUMMARY, { searchActive: true });

@@ -17,6 +17,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getAnalyticHits, getHuntCatalog, markShadowHitRead, type AnalyticHit } from '../lib/api';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticHits } from './AnalyticHits';
+import { onRow } from '../test/rowNames';
 
 const DAY = 86_400_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -117,11 +118,11 @@ describe('the label of the Analytic hits block', () => {
   it('takes an older hit that this session read off the older unread count', async () => {
     mount();
     const old = await screen.findByTestId('analytic-hit-2');
-    fireEvent.click(within(old).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(old).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(async () => expect(await label()).toBe('39 in the last 7 days · 209 older unread'));
     // NEGATIVE CONTROL: a hit inside the window leaves the older count as it is.
     const fresh = screen.getByTestId('analytic-hit-1');
-    fireEvent.click(within(fresh).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(fresh).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(() => expect(markShadowHitRead).toHaveBeenCalledTimes(2));
     expect(await label()).toBe('39 in the last 7 days · 209 older unread');
   });

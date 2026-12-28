@@ -777,13 +777,15 @@ class _Network:
             "which it never used. The connection rate is far above the baseline.",
             ("novel_consumed_port", "above_baseline"),
         )
-        # Two short flows on the day before, then the copy.
+        # Two short flows on the day before, then the copy. Both are in one clock hour, so a
+        # move by whole hours never puts midnight between them. soc-ai counts a port of
+        # two days as known.
         plan = [
             (
                 self.w.exact(self.w.end - timedelta(hours=33, minutes=n)),
                 self.rng.randint(2000, 4000),
             )
-            for n in (0, 4)
+            for n in (10, 14)
         ]
         for hour in self._last_hours(4, 3):
             plan += [

@@ -1,6 +1,7 @@
 // The rule section of Needs you (bulk plan, decisions 42 and 44).
 //
-//   RuleStrip      the summary row of the closed section and the reason chips
+//   RuleStrip      the summary row of the section, its one button and the
+//                  reason chips, at the head of Housekeeping
 //   RuleBanner     the banner of the failed automatic acknowledges, with its
 //                  bulk bar. The page keeps it mounted, so a press of the
 //                  banner keeps its poll, its progress line and Stop when the
@@ -12,6 +13,7 @@
 // one press. No press opens a confirm: Acknowledge never asks first.
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { sendUnlessDemo } from '../../lib/adminRead';
 import { ApiError } from '../../lib/api';
 import {
   executeBulk,
@@ -20,11 +22,14 @@ import {
   type BulkFilter,
   type BulkPlan,
   type BulkPress,
+  type BulkPreview,
 } from '../../lib/bulkApi';
 import { bulkResultLine, bulkTone, noWriteLine, onTruePositiveWords } from '../../lib/bulkWords';
+import { useDemoCopy } from '../../lib/demoCopy';
 import { refreshNeedsYou } from '../../lib/needsYou';
 import {
   RULE_REASON_CHIPS,
+  RULE_REASON_UNIT,
   RULE_SECTION_LABEL,
   autoAckFailedWords,
   ruleAckLabel,
@@ -35,19 +40,35 @@ import {
 } from '../../lib/needsYouItems';
 import type { BulkWindow } from '../../lib/timeRange';
 import { useToast } from '../../lib/toast';
+import { ACK_COUNT_FRESH_MS } from '../ActionCard';
 import { BulkBar, POLL_FAILED_LINE, POLL_FAILS_SHOWN, POLL_MS } from '../BulkBar';
 import { FilterChip } from '../ListToolbar';
 import { Button } from '../ui/Button';
 import { TimeText } from '../TimeText';
 
-/** The line of a rule whose open false positives all have weak evidence. */
+/** The reason in place of the button of a rule that a press takes nothing of:
+ *  the row counts no open false positive with checked evidence. The row held
+ *  an off button "Acknowledge 0 false positives" (visual dogfood, NY-17, and
+ *  decision D-27). Each reason ends with the label of the control beside it.
+ *  RULE_FEED_HOLD is the exception: it names the Alerts page, because one
+ *  alert with a feed hit is acknowledged there. */
+export const RULE_ALL_WEAK = 'Each open false positive of this rule has weak evidence. Decide on the rule.';
+
+/** The line of a plan whose skip reason is `weak_only`. The rule can also hold
+ *  a checked false positive on the machines of a true positive, so the line
+ *  claims only what the press can take. */
 export const RULE_WEAK_ONLY =
-  'Each open false positive of the rule has weak evidence. Open the rule to decide on them.';
+  'Each open false positive that the press can take has weak evidence. Decide on the rule.';
 
 /** The line of a rule whose false positives with checked evidence are all on
  *  the machines of a true positive of the rule. The press leaves them out. */
 export const RULE_ON_TRUE_POSITIVE =
-  'Each open false positive with checked evidence is on the machines of a true positive of the rule. Open the rule to decide on them.';
+  'Each open false positive with checked evidence is on the machines of a true positive of the rule. Decide on the rule.';
+
+/** The line of a plan whose skip reason is `on_true_positive`. The hint of
+ *  the server states the same fact (`bulk_handlers/rule.py`). */
+export const RULE_LEFT_ON_TRUE_POSITIVE =
+  'Each open false positive that the press can take is on the machines of a true positive. Decide on the rule.';
 
 /** The line of a rule whose open false positives that the press can take all
  *  have an indicator on a blocklist or in a MISP event. */
@@ -56,7 +77,14 @@ export const RULE_FEED_HOLD =
 
 /** The line of a plan that takes no false positive of the rule. */
 export const RULE_NOTHING_OPEN =
-  'The rule has no open false positive to acknowledge in the window. Open the rule to decide on its false positives.';
+  'The rule has no open false positive to acknowledge in the window. Decide on the rule.';
+
+/** The reason of a row whose press takes nothing. A checked false positive
+ *  that is on no machine of a true positive has a feed hit. */
+export function ruleZeroReason(confident: number, onTruePositive: number): string {
+  if (confident === 0) return RULE_ALL_WEAK;
+  return onTruePositive < confident ? RULE_FEED_HOLD : RULE_ON_TRUE_POSITIVE;
+}
 
 /** The options of the plan that the banner does not show. */
 const BANNER_HIDDEN_OPTIONS: readonly string[] = ['standing'];
@@ -75,6 +103,10 @@ export function ruleClosesOnly(plan: Pick<BulkPlan, 'held_feed'>): string {
   return `${noWriteLine(plan)} Press again to do that.`;
 }
 
+/** The time that a person needs to read a new count on the button. A press
+ *  sooner after the change writes nothing, and states the count. */
+export const LABEL_READ_MS = 500;
+
 /** The line of a plan over the cap of one press. */
 export const RULE_OVER_CAP = 'The press reached its cap. Press again for the rest.';
 
@@ -83,6 +115,8 @@ export function ruleSkipLine(plan: BulkPlan | undefined): string {
   switch (plan?.skips?.[0]?.reason) {
     case 'weak_only':
       return RULE_WEAK_ONLY;
+    case 'on_true_positive':
+      return RULE_LEFT_ON_TRUE_POSITIVE;
     case 'rule_feed_hold':
       return RULE_FEED_HOLD;
     case 'over_cap':
@@ -98,7 +132,8 @@ function errorText(e: unknown): string {
   return 'The request failed. Try again.';
 }
 
-/** The summary row of the rule section, its reason chips and the banner. */
+/** The summary row of the rule section and its reason chips. The counts hold
+ *  the rules of every age, so the row belongs to no age section. */
 export function RuleStrip({
   facts,
   reason,
@@ -112,24 +147,27 @@ export function RuleStrip({
   onReason: (value: string | null) => void;
   /** The rows of the section are on screen. */
   open: boolean;
-  onToggle: () => void;
+  /** Null when the rows have no closed state: the filter Rules or a reason
+   *  keeps them open, or the list holds no rule. */
+  onToggle: (() => void) | null;
 }) {
+  const chips = RULE_REASON_CHIPS.filter(({ value }) => (facts.reasons[value] ?? 0) > 0 || reason === value);
   return (
     <section
       data-testid="needs-you-rule-strip"
       aria-label={RULE_SECTION_LABEL}
-      className="mt-3 rounded-panel border border-border bg-surface-1 px-4 py-3"
+      className="px-4 pb-2 pt-1.5"
     >
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <h2 className="text-body font-semibold text-text">{RULE_SECTION_LABEL}</h2>
+        <h3 className="text-meta font-medium text-text-2">{RULE_SECTION_LABEL}</h3>
         <span data-testid="needs-you-rule-summary" className="text-meta text-text-2">
           {ruleSummaryWords(facts)}
         </span>
-        {facts.rules > 0 && (
+        {onToggle && (
           <Button
             variant="quiet"
             size="sm"
-            data-testid="needs-you-rules-toggle"
+            data-testid="needs-you-rules-show"
             aria-expanded={open}
             onClick={onToggle}
           >
@@ -137,11 +175,11 @@ export function RuleStrip({
           </Button>
         )}
       </div>
-      <nav aria-label="Filter the rules by hold reason" className="mt-2 flex flex-wrap gap-1">
-        {RULE_REASON_CHIPS.map(({ value, label, title }) => {
+      <nav aria-label="Filter the rules by hold reason" className="mt-2 flex flex-wrap items-center gap-1">
+        {chips.length > 0 && <span className="mr-2 text-meta text-dim">{RULE_REASON_UNIT}</span>}
+        {chips.map(({ value, label, title }) => {
           const n = facts.reasons[value] ?? 0;
           const on = reason === value;
-          if (n === 0 && !on) return null;
           return (
             <FilterChip
               key={value}
@@ -210,7 +248,12 @@ export function RuleBanner({
  *  plan of the server: the false positives with checked evidence off the
  *  machines of a true positive of the rule. The press takes no weak
  *  evidence. A plan with another count writes nothing: the label takes the
- *  new count, and the next press acts on it. */
+ *  new count, and the next press acts on it.
+ *
+ *  The list has no count of the grid, because that costs one grid read for
+ *  each rule. The button reads its plan when the pointer or the focus
+ *  reaches it, so the label states the alerts before the press. "Acknowledge
+ *  2 false positives" took 8 alerts (visual dogfood, NY-04). */
 export function RuleAckButton({
   ruleName,
   count,
@@ -258,6 +301,18 @@ export function RuleAckButton({
   // The width of the button at its first press. A shorter label keeps it, so
   // the button beside it stays in place.
   const [minWidth, setMinWidth] = useState<number>();
+  // The row takes the focus at the press (NeedsYou.tsx HoldRow). A press that
+  // wrote nothing gives it back, because the line asks for a second press. A
+  // focus that left the row stays where it is.
+  const button = useRef<HTMLButtonElement>(null);
+  const giveBack = useRef(false);
+  useEffect(() => {
+    if (busy || !giveBack.current) return;
+    giveBack.current = false;
+    const el = button.current;
+    const row = el?.closest('[tabindex="-1"]');
+    if (el && row && document.activeElement === row) el.focus({ preventScroll: true });
+  }, [busy]);
   const alive = useRef(true);
   useEffect(
     () => () => {
@@ -266,20 +321,73 @@ export function RuleAckButton({
     [],
   );
 
+  const ackPlan = (preview: BulkPreview) => preview.plans.find((p) => p.verb === 'acknowledge');
+  // The time of the last read of the plan, the turn of the newest read or
+  // press, and the time at which a read changed the label with no press.
+  const readAt = useRef(-Infinity);
+  const turn = useRef(0);
+  const changedAt = useRef(-Infinity);
+  // True while the line states the error of a press. The write of a press that
+  // got no answer can still complete, so only the next press takes the line
+  // away (review of 2026-12-25).
+  const failed = useRef(false);
+  useEffect(() => {
+    readAt.current = -Infinity;
+  }, [count]);
+  // In the demo with private copies a preview makes the copy of a visitor, so
+  // it waits for a press, as the bulk bar does.
+  const readsAlone = useDemoCopy().mode === 'closed';
+
+  function readPlan(): Promise<BulkPreview> {
+    readAt.current = Date.now();
+    return previewBulk({
+      scope: 'needs_you',
+      filter: {
+        ...bulkWindow,
+        types: ['rule'],
+        rules: [ruleName],
+        ...(reasons.length > 0 ? { reasons: [...reasons] } : {}),
+      },
+    });
+  }
+
+  /** Read the count before the press. A failed read, a grid that did not
+   *  count and a plan with no alert keep the label: the press states them. */
+  async function readAhead(width: number) {
+    if (!readsAlone || busy || count === 0 || Date.now() - readAt.current < ACK_COUNT_FRESH_MS) return;
+    // A second reach during the wait sends no second read.
+    readAt.current = Date.now();
+    const mine = ++turn.current;
+    try {
+      const plan = ackPlan(await sendUnlessDemo(readPlan));
+      // A press or a newer read has its own plan.
+      if (!alive.current || mine !== turn.current) return;
+      if (!plan || plan.applies === 0 || !plan.alerts || !plan.alerts_known) return;
+      if (plan.alerts !== shown || !counted) changedAt.current = Date.now();
+      // The button does not get narrower under the pointer.
+      setMinWidth((was) => was ?? width);
+      setShown(plan.alerts);
+      setCounted(true);
+      setUnknownStated(false);
+      setClosesStated(null);
+      if (!failed.current) setLine(null);
+    } catch {
+      // The press reads the plan again and states its error.
+    }
+  }
+
   async function press() {
+    // The analyst pressed on a label that changed a moment before.
+    const unread = Date.now() - changedAt.current < LABEL_READ_MS;
+    changedAt.current = -Infinity;
+    turn.current += 1;
+    failed.current = false;
     setBusy(true);
     setLine(null);
+    giveBack.current = true;
     try {
-      const preview = await previewBulk({
-        scope: 'needs_you',
-        filter: {
-          ...bulkWindow,
-          types: ['rule'],
-          rules: [ruleName],
-          ...(reasons.length > 0 ? { reasons: [...reasons] } : {}),
-        },
-      });
-      const plan = preview.plans.find((p) => p.verb === 'acknowledge');
+      const preview = await readPlan();
+      const plan = ackPlan(preview);
       if (!plan || plan.applies === 0) {
         if (alive.current) setLine(ruleSkipLine(plan));
         return;
@@ -299,7 +407,7 @@ export function RuleAckButton({
       // An alert opened after the line stated that the press writes none. The
       // new count can equal the count of the label, so the line decides here.
       const opened = closesStated !== null && !closesOnly;
-      if (!closesOnly && (opened || (plan.alerts != null && plan.alerts !== shown))) {
+      if (!closesOnly && (opened || unread || (plan.alerts != null && plan.alerts !== shown))) {
         // The label is a promise: a press never writes a count that the
         // label does not state.
         if (alive.current) {
@@ -320,6 +428,7 @@ export function RuleAckButton({
         }
         return;
       }
+      giveBack.current = false;
       let result = await executeBulk({ token: preview.token, verb: 'acknowledge', expected: plan.applies });
       if (alive.current) setLine(bulkResultLine(result));
       // A failed read does not end the poll: the press works on in the
@@ -339,13 +448,20 @@ export function RuleAckButton({
           setLine(fails >= POLL_FAILS_SHOWN ? `${bulkResultLine(result)} ${POLL_FAILED_LINE}` : bulkResultLine(result));
         }
       }
-      toast({ message: bulkResultLine(result), tone: bulkTone(result), duration: 0 });
+      toast({ message: bulkResultLine(result), tone: bulkTone(result) });
       if (alive.current) setLine(null);
       onDone?.(result);
       refreshNeedsYou();
     } catch (e) {
+      // The line of a refusal asks for a new press too, such as a count that
+      // changed or an audit trail that stopped (leftover L-05).
+      giveBack.current = true;
+      failed.current = true;
       if (alive.current) setLine(errorText(e));
     } finally {
+      // The focus that comes back to the button is no reach of the analyst.
+      // After a slow press it read the plan and took the line away.
+      readAt.current = Date.now();
       if (alive.current) setBusy(false);
     }
   }
@@ -355,34 +471,40 @@ export function RuleAckButton({
     // line takes a row of its own after the other buttons, so the button
     // "Decide on the rule" does not move when a line comes.
     <span className="contents">
-      <Button
-        variant="primary"
-        size="sm"
-        data-testid="needs-you-rule-ack"
-        loading={busy}
-        disabled={busy || shown === 0}
-        title={
-          shown === 0
-            ? confident > 0
-              ? RULE_ON_TRUE_POSITIVE
-              : RULE_WEAK_ONLY
-            : closesStated
-              ? closesStated
-              : alertsKnown
-                ? RULE_ACK_WRITES
-                : `${RULE_ACK_WRITES} ${RULE_ACK_UNKNOWN}`
-        }
-        style={minWidth ? { minWidth } : undefined}
-        onClick={(e) => {
-          // Read the width now. React can call the updater in a later render,
-          // and the event then holds no currentTarget.
-          const width = e.currentTarget.offsetWidth;
-          setMinWidth((was) => was ?? width);
-          void press();
-        }}
-      >
-        {ruleAckLabel(shown, counted)}
-      </Button>
+      {count === 0 && !busy ? (
+        <span data-testid="needs-you-rule-ack-reason" className="max-w-[80ch] basis-full text-meta text-dim">
+          {ruleZeroReason(confident, onTruePositive)}
+        </span>
+      ) : (
+        <Button
+          ref={button}
+          variant="primary"
+          size="sm"
+          data-testid="needs-you-rule-ack"
+          aria-label={`${ruleAckLabel(shown, counted)}: ${ruleName}`}
+          loading={busy}
+          disabled={busy || shown === 0}
+          title={
+            closesStated ??
+            (alertsKnown || counted ? RULE_ACK_WRITES : `${RULE_ACK_WRITES} ${RULE_ACK_UNKNOWN}`)
+          }
+          style={minWidth ? { minWidth } : undefined}
+          // A finger has no hover: its press reads the plan.
+          onPointerEnter={(e) => {
+            if (e.pointerType !== 'touch') void readAhead(e.currentTarget.offsetWidth);
+          }}
+          onFocus={(e) => void readAhead(e.currentTarget.offsetWidth)}
+          onClick={(e) => {
+            // Read the width now. React can call the updater in a later render,
+            // and the event then holds no currentTarget.
+            const width = e.currentTarget.offsetWidth;
+            setMinWidth((was) => was ?? width);
+            void press();
+          }}
+        >
+          {ruleAckLabel(shown, counted)}
+        </Button>
+      )}
       {shown > 0 && onTruePositive > 0 && (
         <span data-testid="needs-you-rule-ack-tp" className="order-last basis-full text-meta text-dim">
           {onTruePositiveWords(onTruePositive)}

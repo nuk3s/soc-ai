@@ -196,7 +196,7 @@ export function Brief({
                   : 'border-t border-border-2 pt-4 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0',
             )}
           >
-            {asideLabel != null && <div className="label-caps mb-1.5">{asideLabel}</div>}
+            {asideLabel != null && <h2 className="label-caps mb-1.5">{asideLabel}</h2>}
             {aside}
           </aside>
         )}
@@ -216,6 +216,9 @@ export function Brief({
 export interface BriefSectionProps {
   /** The caps label of the section: "Why soc-ai hunted". */
   label: ReactNode;
+  /** The label is a heading under the h1 of the page. A skeleton draws a bar
+   *  in its place and passes `div`. */
+  labelTag?: 'h2' | 'div';
   children: ReactNode;
   testId?: string;
   className?: string;
@@ -223,10 +226,10 @@ export interface BriefSectionProps {
 
 /** A labeled section of a brief or of its aside. The label is the one caps
  *  label recipe, `.label-caps`. Prose in it holds to 80 characters. */
-export function BriefSection({ label, children, testId, className }: BriefSectionProps) {
+export function BriefSection({ label, labelTag: LabelTag = 'h2', children, testId, className }: BriefSectionProps) {
   return (
     <div data-testid={testId} className={cn('min-w-0 [&_p]:max-w-[80ch]', className)}>
-      <div className="label-caps mb-1.5">{label}</div>
+      <LabelTag className="label-caps mb-1.5">{label}</LabelTag>
       {children}
     </div>
   );

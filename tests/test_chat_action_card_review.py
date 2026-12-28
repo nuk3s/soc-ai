@@ -382,6 +382,23 @@ def _bulk_params(**kw: Any) -> Any:
     return BulkParams(**kw)
 
 
+@pytest.mark.parametrize("severity", ["high", "medium", "low", "unknown"])
+def test_a_card_of_a_lower_severity_has_no_list_link(severity: str) -> None:
+    """The card holds each group with one alert of the severity. The page filters
+    by the worst severity of the group, so it leaves out a group of 4 Low
+    alerts and 1 High alert under "Low"."""
+    from soc_ai.webui.chat_actions.catalog_bulk import list_href
+
+    since = datetime(2026, 12, 1, tzinfo=UTC)
+    until = datetime(2026, 12, 8, tzinfo=UTC)
+    assert list_href("alerts", _bulk_params(severity=[severity]), since, until) is None
+    # NEGATIVE CONTROL: no severity is worse than critical, so both lists agree.
+    critical = list_href("alerts", _bulk_params(severity=["critical"]), since, until)
+    assert critical is not None and "sev=critical" in critical
+    plain = list_href("alerts", _bulk_params(q="ET"), since, until)
+    assert plain is not None and "sev=" not in plain
+
+
 def test_the_list_link_of_a_bulk_card_names_the_view_of_its_page() -> None:
     """Each list link opens the view of the card (integration, 2026-12-15).
 

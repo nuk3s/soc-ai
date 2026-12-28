@@ -75,7 +75,7 @@ describe('the primary of a lead row', () => {
     // Read hunt is a link with no button look.
     const read = within(row).getByRole('link', { name: /Read hunt/ });
     expect(read.className).not.toMatch(/bg-accent|border-strong/);
-    expect(within(row).getByRole('button', { name: 'Hunt again' }).className).toMatch(/bg-accent|border-strong/);
+    expect(within(row).getByRole('button', { name: /^Hunt again: / }).className).toMatch(/bg-accent|border-strong/);
   });
 
   it('NEGATIVE CONTROL: a hunt that answered keeps Read hunt as the first act', async () => {

@@ -85,7 +85,7 @@ export function RoleChoice({
           aria-label={label}
           onChange={(e) => pick(e.target.value)}
           className={cn(
-            'cursor-pointer appearance-none bg-transparent pr-5 text-text outline-none',
+            'cursor-pointer appearance-none bg-transparent pr-5 text-text focus-visible:-outline-offset-2',
             form ? 'w-full px-3 py-2 text-body' : 'py-2 pl-3 font-mono text-body',
           )}
         >

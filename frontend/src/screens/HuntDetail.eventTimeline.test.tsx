@@ -137,10 +137,10 @@ describe('the hunt Event timeline section', () => {
     expect(events.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     const section = events.closest('[data-tour="hunt-event-timeline"]') as HTMLElement;
     expect(section).toBeTruthy();
-    expect(within(section).getByText('F1').getAttribute('title')).toBe('Finding 1 cites this document.');
+    expect(within(section).getByText('F1').getAttribute('title')).toBe('Finding 1 cites this event.');
     expect(within(section).getByText('F3')).toBeTruthy();
     expect(within(section).getByText('F2')).toBeTruthy();
-    expect(within(section).getByText('2 documents · 2 waves · UTC')).toBeTruthy();
+    expect(within(section).getByText('2 events · 2 waves · UTC')).toBeTruthy();
   });
 
   it('labels the step clock of the Hunt timeline', async () => {

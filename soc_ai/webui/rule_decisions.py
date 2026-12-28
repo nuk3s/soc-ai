@@ -45,7 +45,7 @@ import binascii
 import logging
 import statistics
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
@@ -99,7 +99,8 @@ HOLD_LABELS: dict[str, str] = {
     "ioc_hit": "An indicator of the alert matched a blocklist or a MISP event.",
     "ioc_unread": "soc-ai could not read the blocklist and MISP results of the alert.",
     FLOW_UNREAD: (
-        "soc-ai could not read the records of the flow of the alert. Investigate the alert again."
+        "soc-ai could not read the records of the connection of the alert. "
+        "Investigate the alert again."
     ),
     "oracle_dissent": "The Oracle gave another verdict and cited no evidence that resolves.",
     "oracle_other_verdict": "The Oracle gave a verdict that is not a false positive.",
@@ -161,9 +162,11 @@ def _held_fact(reason: str, indicators: Iterable[str], cause: str | None) -> str
     if reason == "ioc_hit":
         return f"a blocklist or a MISP event lists {names or 'an indicator'}"
     if cause == FLOW_UNREAD:
-        return "soc-ai could not read the records of the flow of the alert"
+        return "soc-ai could not read the records of the connection of the alert"
     if cause == inv_svc.SOURCE_FLOW_UNREAD:
-        return "the investigation that gave the verdict could not read the records of its flow"
+        return (
+            "the investigation that gave the verdict could not read the records of its connection"
+        )
     if names and cause != inv_svc.SOURCE_NO_RESULTS:
         return f"soc-ai has no blocklist or MISP result for {names}"
     if cause == inv_svc.SOURCE_NO_RESULTS:
@@ -433,6 +436,8 @@ class OpenFalsePositive:
     # its time or now. No decision on the rule selects the row
     # (:func:`selected`).
     listed: bool = False
+    # When the investigation ended. The wait on the analyst starts here.
+    finished_at: datetime | None = None
 
 
 def _ack_index(actions: Any) -> int | None:
@@ -697,6 +702,7 @@ async def open_false_positives(
                 Investigation.report["recommended_actions"],
                 Investigation.tool_calls,
                 Investigation.es_searches,
+                Investigation.finished_at,
             )
             .where(*conds)
             .order_by(Investigation.event_at.desc(), Investigation.id.desc())
@@ -750,6 +756,7 @@ async def open_false_positives(
                 grid_state=grid[0] if grid else None,
                 grid_read_at=grid[1] if grid else None,
                 listed=listed,
+                finished_at=row[13],
             )
         )
     return out
@@ -1112,7 +1119,7 @@ async def true_positive_pairs_of(
             (
                 await db.scalars(
                     select(Investigation)
-                    .where(*inv_svc._standing_conds(), Investigation.rule_name.in_(chunk))
+                    .where(*inv_svc._standing_conds(), rd_store.of_rules_sql(chunk))
                     .order_by(Investigation.event_at.desc(), Investigation.id.desc())
                     .limit(SCAN_MAX)
                 )
@@ -1121,8 +1128,11 @@ async def true_positive_pairs_of(
         answered = await inv_svc.answered_ids(db, runs)
         for run in runs:
             pair = machine_pair(run.src_ip, run.dest_ip, run.host_name)
-            if run.id not in answered and pair is not None and run.rule_name in found:
-                found[run.rule_name].add(pair)
+            if run.id in answered or pair is None:
+                continue
+            for name in rd_store.rules_of(run):
+                if name in found:
+                    found[name].add(pair)
     return {name: frozenset(pairs) for name, pairs in found.items()}
 
 
@@ -1290,9 +1300,11 @@ async def _scan_cluster(
 
     None when the grid fails. The notices are the one of each row, and the
     ones that a sweep recorded as held (:func:`_recorded_feed_holds`). The
-    scan of a rule does not find the notice of a row: the investigation of a
-    notice has the dataset as its rule name, and no notice has that name.
-    :func:`_read_notices` reads those documents.
+    scan of the rule ``zeek.notice`` finds none: no notice of the grid has that
+    name. The investigation of an operational notice has it, and so has the
+    one of an ATTACK notice from an earlier release. :func:`_read_notices`
+    reads their documents. A later investigation of an ATTACK notice has the
+    name of the notice, so the scan finds the open notices with that name.
     """
     from soc_ai.webui import alerts_query as aq  # noqa: PLC0415 - lazy
     from soc_ai.webui.autotriage import _event_key  # noqa: PLC0415 - lazy: a heavy module
@@ -1497,11 +1509,12 @@ async def _recorded_feed_holds(
 ) -> tuple[tuple[inv_svc.HeldInheritedAlert, Any], ...] | None:
     """The inheriting Zeek notices that a sweep left open for a feed hit, with their documents.
 
-    An investigation of a Zeek notice can have the dataset as its rule name.
-    No notice has that name, so the scan finds only the notices of the
-    investigations. The records of the sweep name the others (verify of
-    2026-12-22, rv-hold-2: the plan counted 1 of 3 held notices). The count
-    writes nothing.
+    The investigation of an operational Zeek notice has the name
+    ``zeek.notice``, and so has the one of an ATTACK notice from an earlier
+    release. No notice of the grid has that name, so the scan of that rule
+    finds only the notices of the investigations. The records of the sweep
+    name the others (verify of 2026-12-22, rv-hold-2: the plan counted 1 of 3
+    held notices). The count writes nothing.
 
     A record states the hold of its sweep. The stored state of its alert can
     be minutes old, so the grid states here which notices are open now
@@ -1940,6 +1953,8 @@ async def _ack_report(
     session_id: str,
     user: str,
     times: Mapping[str, Any] | None = None,
+    since: float | None = None,
+    rule_name: str | None = None,
 ) -> AckReport:
     """Acknowledge each alert through the one bounded fan-out of the bulk verbs.
 
@@ -1951,11 +1966,20 @@ async def _ack_report(
     writes that already run at that time end as they end. Review 2026-12-12:
     on an audit outage the decision made one aborted write for each of its
     alerts. ``times`` holds the time of each alert, so each write searches a
-    narrow range.
+    narrow range. ``since`` is the :func:`time.monotonic` time from before the
+    read of the plan, and ``rule_name`` names the Alerts row of the alerts.
     """
     from soc_ai.webui.bulk_writes import ack_bounded  # noqa: PLC0415 - lazy
 
-    report = await ack_bounded(app_state, alert_ids, session_id=session_id, user=user, times=times)
+    report = await ack_bounded(
+        app_state,
+        alert_ids,
+        session_id=session_id,
+        user=user,
+        times=times,
+        since=since,
+        rules=rule_name,
+    )
     if report.cause is not None:
         _LOGGER.warning(
             "rule decisions: an acknowledge failed, and each next acknowledge fails too. "
@@ -1980,9 +2004,21 @@ async def _ack_each(
 
 
 def receipt(
-    row: OpenFalsePositive, *, decision_id: int, by: str, at: str, already: bool
+    row: OpenFalsePositive,
+    *,
+    decision_id: int,
+    by: str,
+    at: str,
+    already: bool,
+    rechecked: bool = False,
 ) -> dict[str, Any]:
-    """The ``action_executed`` receipt that closes the Acknowledge of one investigation."""
+    """The ``action_executed`` receipt that closes the Acknowledge of one investigation.
+
+    ``alert`` states what the decision did to the alert: "written", "already",
+    or None. ``rechecked`` is a write with no answer that a read then found
+    acknowledged. The read does not say who acknowledged the alert, so the
+    receipt claims no write (panel of 1.6.2, F6).
+    """
     from soc_ai.api.webui._timeline import (  # noqa: PLC0415 - lazy: the api package imports this module
         _ACTION_TITLE,
         _action_identity,
@@ -1999,6 +2035,7 @@ def receipt(
         "detail": RECEIPT_DETAIL,
         "rule_decision": decision_id,
         "rule_key": rule_key(row.rule_name),
+        "alert": "already" if already else None if rechecked else "written",
     }
     if already:
         payload["note"] = "already_acknowledged"
@@ -2013,6 +2050,7 @@ async def _write_receipts(
     by: str,
     acknowledged: set[str],
     already: set[str],
+    rechecked: Collection[str] = (),
 ) -> int:
     """One receipt on each row whose alert the grid now holds acknowledged. The count."""
     from soc_ai.api.webui._shared import _iso_utc  # noqa: PLC0415 - lazy
@@ -2035,6 +2073,7 @@ async def _write_receipts(
                     by=by,
                     at=at,
                     already=row.alert_es_id in already,
+                    rechecked=row.alert_es_id in rechecked,
                 ),
             )
         await db.commit()
@@ -2193,6 +2232,7 @@ async def execute(app_state: Any, decision_id: int) -> None:
     acked: set[str] = set()
     failed: set[str] = set()
     receipts = 0
+    since = time.monotonic()
     try:
         rows, plan = await _plan_decision(
             app_state,
@@ -2211,6 +2251,8 @@ async def execute(app_state: Any, decision_id: int) -> None:
                 session_id=f"rule-decision:{decision_id}",
                 user=by,
                 times=plan.times,
+                since=since,
+                rule_name=rule_name,
             )
             results = report.landed()
             acked = {a for a, ok in results.items() if ok}
@@ -2223,7 +2265,15 @@ async def execute(app_state: Any, decision_id: int) -> None:
                         db, dict.fromkeys(acked, rd_store.STATE_ACKNOWLEDGED), at=utcnow()
                     )
             receipts = await _write_receipts(
-                app_state, rows, decision_id=decision_id, by=by, acknowledged=acked, already=already
+                app_state,
+                rows,
+                decision_id=decision_id,
+                by=by,
+                acknowledged=acked,
+                # An alert that another press wrote after the plan: the
+                # receipt claims no write of this decision (L13).
+                already=already | set(report.already_acknowledged),
+                rechecked=report.rechecked,
             )
             detail.update(
                 held=plan.held,

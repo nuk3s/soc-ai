@@ -11,7 +11,8 @@
 //   * the breadcrumb goes back to the list the operator came from.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushEffects } from '../test/flushEffects';
 import type {
   Dossier,
   DossierField,
@@ -473,6 +474,38 @@ describe('HostDetail: the Addresses section', () => {
     mount([`/hosts/agent%3Aea2d?address=${PRIMARY}&field=role`]);
     const primaryRole = await screen.findByTestId('field-role');
     expect(primaryRole.getAttribute('data-highlight')).toBe('true');
+  });
+});
+
+// hunts-hosts-chat:obs-21: a redirect adds the primary address to the link, so
+// an ordinary link opened the page 1777 px down, with the brief out of view.
+describe('HostDetail: the scroll to the address of the link', () => {
+  const scrolled: string[] = [];
+  const own = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+  beforeEach(() => {
+    scrolled.length = 0;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      scrolled.push(this.id);
+    };
+  });
+  afterEach(() => {
+    if (own) Object.defineProperty(Element.prototype, 'scrollIntoView', own);
+    else delete (Element.prototype as Partial<Element>).scrollIntoView;
+  });
+
+  it('keeps the top of the page for the primary address, and opens its row', async () => {
+    mount([`/hosts/agent%3Aea2d?address=${PRIMARY}`]);
+    expect(await screen.findByTestId(`address-facts-${PRIMARY}`)).toBeInTheDocument();
+    // The row is open before the effect that scrolls. With no flush, an empty
+    // list proves nothing on a loaded runner.
+    flushEffects();
+    expect(scrolled).toEqual([]);
+  });
+
+  it('scrolls to a second address of the machine', async () => {
+    mount([`/hosts/agent%3Aea2d?address=${BRIDGE}`]);
+    expect(await screen.findByTestId(`address-facts-${BRIDGE}`)).toBeInTheDocument();
+    await waitFor(() => expect(scrolled).toEqual([`address-${BRIDGE}`]));
   });
 });
 

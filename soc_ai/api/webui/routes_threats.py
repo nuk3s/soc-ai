@@ -67,7 +67,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
 from soc_ai.api.bounds import StoreTime
-from soc_ai.api.webui import routes_hunts, routes_meta
+from soc_ai.api.webui import _timeline, routes_hunts, routes_meta
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import _iso_utc, router
 from soc_ai.api.webui.routes_campaigns import CampaignRowOut
@@ -389,10 +389,21 @@ def _what_happened(inv: Investigation, labels: Any, mark: authorized_svc.Mark | 
 
     A run whose authorization holds drops each sentence that denies an
     authorization (:func:`authorized_svc.run_text_for_mark`).
+
+    The headline is the one of the list rows (:func:`_timeline.list_headline`).
+    So an override with no reason states what soc-ai wrote before it, a verdict
+    that a gate changed states the sentence of soc-ai, and the placeholder of
+    the machine name check never stands on a row.
     """
-    stated = authorized_svc.run_text_for_mark((inv.rationale or "").strip(), mark)
+    stated = ""
+    if (inv.rationale or "").strip():
+        stated = _timeline.list_headline(
+            getattr(inv, "report", None), rationale=inv.rationale, summary=inv.summary, mark=mark
+        )
     if not stated:
-        summary = authorized_svc.run_text_for_mark((inv.summary or "").strip(), mark)
+        summary = _timeline.list_headline(
+            getattr(inv, "report", None), rationale=None, summary=inv.summary, mark=mark
+        )
         if summary:
             first, dot, _rest = summary.partition(". ")
             stated = f"{first}." if dot else first

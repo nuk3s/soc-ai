@@ -18,6 +18,7 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -30,6 +31,7 @@ from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.store import archive as archive_store
 from soc_ai.store import auth as auth_svc
+from soc_ai.store import ids as store_ids
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import ActionProposal, BulkPress, Investigation
 from soc_ai.tools import write_exec
@@ -43,7 +45,8 @@ from soc_ai.webui.bulk_verbs import (
     Target,
     Verb,
 )
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
+from sqlalchemy.exc import IntegrityError
 
 ADMIN_PW = "bulk-press-admin-pw-1"
 ORIGIN = {"Origin": "http://testserver"}
@@ -1067,6 +1070,60 @@ def test_an_acknowledge_press_has_no_undo(client: TestClient) -> None:
     assert res.json()["detail"]["reason"] == "press_not_reversible"
 
 
+def _ack_row(items: list[ItemResult], **results: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=1,
+        state="done",
+        verb="acknowledge",
+        by="admin",
+        at=datetime.now(UTC).replace(tzinfo=None),
+        reason="",
+        note="",
+        undo_of=None,
+        undone_at=None,
+        undone_by=None,
+        results={
+            bulk_verbs.PARTS_KEY: True,
+            "count": len(items),
+            "items": [i.to_json() for i in items],
+            **results,
+        },
+    )
+
+
+def test_an_acknowledge_of_rules_states_the_alerts_of_each_rule() -> None:
+    """8 rules wrote 62 alerts, and no surface said which rule wrote them (pilot, L17)."""
+    items = [
+        ItemResult("rule", "ET A", "done", alerts=50),
+        # A part of the writes failed: the rule still wrote 3.
+        ItemResult("rule", "ET B", "failed", "grid", alerts=3, alerts_failed=2),
+        # The press closed a rule whose alerts Security Onion held closed.
+        ItemResult("rule", "ET C", "done"),
+        ItemResult("rule", "ET D", "skipped", "weak_only"),
+    ]
+    out = bulk_verbs.press_out(_ack_row(items))
+    assert out["rule_alerts"] == [
+        {"id": "ET A", "alerts": 50},
+        {"id": "ET B", "alerts": 3},
+        {"id": "ET C", "alerts": 0},
+    ]
+    assert sum(r["alerts"] for r in out["rule_alerts"]) == out["alerts"] == 53
+
+
+def test_a_press_with_no_count_for_each_rule_sends_none() -> None:
+    """NEGATIVE CONTROLS: one rule, another verb, and a press stored before the alert parts."""
+    two = [ItemResult("rule", r, "done", alerts=2) for r in ("ET A", "ET B")]
+    assert bulk_verbs.press_out(_ack_row(two))["rule_alerts"]
+    assert bulk_verbs.press_out(_ack_row(two[:1]))["rule_alerts"] == []
+    old = _ack_row(two, **{bulk_verbs.PARTS_KEY: False})
+    assert bulk_verbs.press_out(old)["rule_alerts"] == []
+    dismissed = _ack_row(two)
+    dismissed.verb = "dismiss"
+    assert bulk_verbs.press_out(dismissed)["rule_alerts"] == []
+    groups = [ItemResult("alert_group", g, "done", alerts=2) for g in ("suricata|A", "suricata|B")]
+    assert bulk_verbs.press_out(_ack_row(groups))["rule_alerts"] == []
+
+
 def test_the_list_of_presses_and_a_missing_press(client: TestClient) -> None:
     ids = seed(client, 1)
     execute(client, preview(client, ids), "archive")
@@ -1089,7 +1146,7 @@ def test_an_inner_audit_record_names_the_press(
 
     seen: list[dict[str, Any]] = []
 
-    async def fake_write(self: Any, event: Any, *, mutating: bool, attempt: Any) -> None:
+    async def fake_write(self: Any, event: Any, attempt: Any) -> None:
         seen.append(dict(event.payload))
 
     class Stamp(RuleScript):
@@ -1110,6 +1167,95 @@ def test_an_inner_audit_record_names_the_press(
         ).json()
         press = execute(client, answer, "dismiss").json()
     assert seen == [{"tool": "x", "via_bulk_press": press["press_id"]}]
+
+
+# ── The ids of a press and of a proposal ─────────────────────────────────────
+
+
+def _press_ids(client: TestClient, count: int) -> list[tuple[int, int]]:
+    """Make ``count`` presses. Returns the press id and the proposal id of each one."""
+    out: list[tuple[int, int]] = []
+    for _ in range(count):
+        answer = preview(client, seed(client, 1))
+        press_id = int(execute(client, answer, "archive").json()["press_id"])
+
+        async def proposal(maker: Any, wanted: int = press_id) -> int:
+            async with maker() as db:
+                row = await db.get(BulkPress, wanted)
+                return int(row.proposal_id)
+
+        out.append((press_id, run(client, proposal)))
+    return out
+
+
+def test_no_id_repeats_after_a_restore_of_an_older_archive(client: TestClient) -> None:
+    """Panel of 1.6.2, I04: the audit index outlives the store.
+
+    A restore put back a store with no press, and the next three presses took
+    the ids 1, 2 and 3 again. The audit records on the grid then named two
+    presses with one ``via_bulk_press``.
+    """
+    before = _press_ids(client, 3)
+
+    async def restore(maker: Any) -> None:
+        async with maker() as db:
+            await db.execute(delete(BulkPress))
+            await db.execute(delete(ActionProposal))
+            await db.commit()
+
+    run(client, restore)
+    later = store_ids.time.time() + 60
+    with patch.object(store_ids.time, "time", return_value=later):
+        after = _press_ids(client, 3)
+    presses = [press for press, _p in [*before, *after]]
+    proposals = [proposal for _p, proposal in [*before, *after]]
+    assert len(set(presses)) == 6, presses
+    assert len(set(proposals)) == 6, proposals
+
+
+def test_two_presses_in_one_second_get_two_ids_in_order(client: TestClient) -> None:
+    with patch.object(store_ids.time, "time", return_value=store_ids.ID_EPOCH + 1000.5):
+        ids = _press_ids(client, 2)
+    assert ids == [(1000, 1000), (1001, 1001)]
+
+
+def test_a_higher_stored_id_gives_that_id_plus_one(client: TestClient) -> None:
+    """NEGATIVE CONTROL: a clock that is behind the store gives no id of an earlier press."""
+    ((first, _),) = _press_ids(client, 1)
+    with patch.object(store_ids.time, "time", return_value=store_ids.ID_EPOCH + 5.0):
+        ((second, _),) = _press_ids(client, 1)
+    assert second == first + 1
+
+
+async def test_a_duplicate_key_is_tried_again_three_times(settings_kratos: Settings) -> None:
+    """Two INSERT statements of PostgreSQL can read one highest id."""
+
+    class Db:
+        def __init__(self, failures: int) -> None:
+            self.failures = failures
+            self.added: list[Any] = []
+            self.rollbacks = 0
+
+        def get_bind(self) -> Any:
+            return SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+        def add(self, row: Any) -> None:
+            self.added.append(row)
+
+        async def flush(self) -> None:
+            if self.failures:
+                self.failures -= 1
+                raise IntegrityError("INSERT", {}, Exception("duplicate key"))
+
+        async def rollback(self) -> None:
+            self.rollbacks += 1
+
+    db = Db(2)
+    row = await store_ids.add_with_next_id(db, BulkPress, verb="archive")  # type: ignore[arg-type]
+    assert (row is db.added[2], db.rollbacks) == (True, 2)
+    # The control: a key that fails each time raises.
+    with pytest.raises(IntegrityError):
+        await store_ids.add_with_next_id(Db(3), BulkPress, verb="archive")  # type: ignore[arg-type]
 
 
 # ── The acknowledge fan-out ──────────────────────────────────────────────────

@@ -29,6 +29,7 @@ import { RoleChoice } from '../components/RoleChoice';
 import { Button } from '../components/ui/Button';
 import { PageHeader } from '../components/ui/PageHeader';
 import { StateChip } from '../components/ui/Chip';
+import { SidewaysScroll } from '../components/ui/SidewaysScroll';
 import { EmptyState, ErrorState, Freshness, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import {
   bulkSetDossierOverride,
@@ -77,6 +78,7 @@ import { SHOWN_ERRORS, sweepErrorList, sweepFailureSentence } from '../lib/sweep
 import { absTime, ago, timeTitle, utcStamp, withLocalTime } from '../lib/timeRange';
 import { UtcTime } from '../components/UtcTime';
 import { useListSelection } from '../lib/useListSelection';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { usePageWindow } from '../lib/usePageWindow';
 import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import { useSavedViews } from '../lib/useSavedViews';
@@ -93,6 +95,7 @@ import type {
   SweepHealth,
 } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
+import { useSettingsLinks } from '../shell/settingsLinks';
 import { useConsoleTimeZone } from '../lib/clock';
 
 // ---------------------------------------------------------------------------
@@ -495,6 +498,19 @@ export function hostColumns(
   );
 }
 
+/** The window of the Events column, for the note beside the time filter. An
+ *  older server sends no days. */
+export function eventsWindowNote(lookbackDays: number | null | undefined): string {
+  return typeof lookbackDays === 'number' && lookbackDays > 0
+    ? `Events: the ${plural(lookbackDays, 'day')} before the last sweep.`
+    : 'Events: the window of the last sweep.';
+}
+
+/** The width where the panel of the list shows the Work column. In a narrower
+ *  window the column that explains the order was off the screen, so its cell
+ *  moves under the host name (HHC-50). */
+const WORK_COLUMN_QUERY = '(min-width: 768px)';
+
 /** The Work cell: what waits on the analyst first, then the open leads and
  *  the departures of 7 days. These are the counts of the attention order, in
  *  that order, so the cell shows the values that the order reads. The Host
@@ -505,11 +521,23 @@ export function hostColumns(
  *  them waited (review R17). The order has no key for that count, so a red
  *  row sorted among the rows that read "none". A server that sends `waiting`
  *  sorts on the attention order, and the cell leaves that count out. An
- *  older server sends no `waiting`, and its cell keeps the count. */
-function FindingsCell({ row, windowWords = DEFAULT_WINDOW_WORDS }: { row: MachineRow; windowWords?: string }) {
+ *  older server sends no `waiting`, and its cell keeps the count.
+ *
+ *  `underName` is the cell under the host name of a narrow window. It has no
+ *  column head, so a machine with no work prints nothing. */
+function FindingsCell({
+  row,
+  windowWords = DEFAULT_WINDOW_WORDS,
+  underName = false,
+}: {
+  row: MachineRow;
+  windowWords?: string;
+  underName?: boolean;
+}) {
   const headerTitle = findingsHeaderTitle(windowWords);
   const f = row.findings;
   if (!f) {
+    if (underName) return null;
     return (
       <span className="text-meta text-faint" title="This server sends no findings count.">
         not counted
@@ -538,6 +566,7 @@ function FindingsCell({ row, windowWords = DEFAULT_WINDOW_WORDS }: { row: Machin
   // objects-f2). The line counts in the check of "none".
   const campaignWaits = row.campaign && row.campaign.decision === null ? row.campaign : null;
   if (tps.count === 0 && leads.count === 0 && leadsWaiting === 0 && waiting === 0 && departures.count === 0 && !campaignWaits) {
+    if (underName) return null;
     return (
       <span className="text-meta text-faint" title={headerTitle}>
         none
@@ -733,12 +762,13 @@ function RoleCell({ row }: { row: MachineRow }) {
     // The guess sits whole in the chip and the state words follow it, as the
     // "inferred" note follows an answer. One chip cut "low confidence:
     // security appliance" to "security applianc" in the Role column. The
-    // pair wraps to a second line when the cell is narrow.
+    // state words are always on the second line: some rows held them beside
+    // the role and some under it (HHC-42).
     return (
       <span
         data-testid={`role-${view.state === 'stale' ? 'stale' : 'low-confidence'}`}
         title={view.title}
-        className="inline-flex max-w-full flex-wrap items-baseline gap-x-1.5"
+        className="inline-flex max-w-full flex-col items-start"
       >
         {/* The guess and its words are neutral. Amber is for a wait on the
             analyst, and the Work column holds that (review 2026-12-05,
@@ -761,9 +791,9 @@ function RoleCell({ row }: { row: MachineRow }) {
     );
   }
   return (
-    <span className="inline-flex max-w-full flex-wrap items-baseline gap-x-1.5" title={view.title}>
+    <span className="inline-flex max-w-full flex-col items-start" title={view.title}>
       {/* A role is no condition, so the chip is neutral (design system,
-          2026-12-05). The note wraps under a long role, so the role keeps
+          2026-12-05). The note is on the second line, so the role keeps
           the width of the cell (objects-19). The role is words with no
           chip: a declared role of four words wrapped to a chip of four
           lines at 1100 px (review 2026-12-06). */}
@@ -888,10 +918,13 @@ function MachineTableRow({
   lastEvent,
   sortedOnShown = false,
   windowWords = DEFAULT_WINDOW_WORDS,
+  workColumn = true,
 }: {
   row: MachineRow;
   /** The window of the page in words, for the hovers of the row: "last 7 days". */
   windowWords?: string;
+  /** False in a narrow window: the work stands under the host name. */
+  workColumn?: boolean;
   /** The newest grid event of the row, read live for the page. Null when
    *  the read failed or found none in its window. */
   lastEvent?: string | null;
@@ -980,6 +1013,11 @@ function MachineTableRow({
             </span>
           </div>
         )}
+        {!workColumn && (
+          <span className="relative z-[1] block pr-2.5 empty:hidden">
+            <FindingsCell row={row} windowWords={windowWords} underName />
+          </span>
+        )}
         {/* The campaign of the machine, so a party of an authorized test
             reads as one (study 2026-11-22, C15). */}
         {row.campaign && (
@@ -1055,19 +1093,21 @@ function MachineTableRow({
                 overflow-wrap: break-word, which still breaks inside a word
                 that does not fit, so the defect came back at 1100 px (review
                 2026-12-06, objects-f9). A name equal to the host name is
-                not repeated: the hover of the cell names the agent. */}
+                not repeated: the cell says "installed", and its hover names
+                the agent. The cell said "same name", and nothing told what
+                has the same name (HHC-42). */}
             <div className="flex min-w-0 flex-wrap items-center gap-1">
               {sameName(row.agent.name, row.name) ? (
                 <span data-testid={`agent-same-${row.key}`} className="text-meta text-faint">
-                  same name
+                  installed
                 </span>
               ) : (
                 <span className="min-w-0 font-mono text-meta text-text-2 [overflow-wrap:normal]">
                   {hyphenBreaks(row.agent.name)}
                 </span>
               )}
-              {/* "stale" is a second fact: a neutral state chip, so "same
-                  name stale" does not read as one phrase (review
+              {/* "stale" is a second fact: a neutral state chip, so "installed
+                  stale" does not read as one phrase (review
                   2026-12-06, round 3, O4). */}
               {staleTitle && (
                 <StateChip
@@ -1096,11 +1136,13 @@ function MachineTableRow({
           <RoleCell row={row} />
         </span>
       </td>
-      <td className="min-w-0 px-2.5 py-2 align-middle">
-        <span className="relative z-[1]">
-          <FindingsCell row={row} windowWords={windowWords} />
-        </span>
-      </td>
+      {workColumn && (
+        <td className="min-w-0 px-2.5 py-2 align-middle">
+          <span className="relative z-[1]">
+            <FindingsCell row={row} windowWords={windowWords} />
+          </span>
+        </td>
+      )}
       <td className="px-2.5 py-2 text-right align-middle font-mono text-meta text-dim">
         {row.events.toLocaleString()}
       </td>
@@ -1439,6 +1481,7 @@ export function Hosts() {
       });
   }, []);
   const isAdmin = me?.role === 'admin';
+  const settingsLinks = useSettingsLinks();
 
   // Sweep status. The FULL record is an admin-gated GET; every other role
   // reads the closed sweep-health projection. Polling is armed but SKIPPED
@@ -1768,7 +1811,15 @@ export function Hosts() {
   if (state.conflict) activeChips.push({ key: 'conflict', label: 'A declaration and the sweep disagree' });
 
   const machines = kpis.data?.machines;
-  const columns = hostColumns(kpis.data?.lookback_days, kpis.data?.last_sweep_at, page.window.label);
+  // Without the Work column the Host column holds its lines, so it is wider.
+  // The Attention order chip sorts on them.
+  const workColumn = useMediaQuery(WORK_COLUMN_QUERY);
+  const allColumns = hostColumns(kpis.data?.lookback_days, kpis.data?.last_sweep_at, page.window.label);
+  const columns = workColumn
+    ? allColumns
+    : allColumns
+        .filter((c) => c.key !== 'attention')
+        .map((c) => (c.key === 'name' ? { ...c, width: 'w-[20%]' } : c));
   // A link of a census card keeps the window of the page. The card of the
   // new machines counts the window, and its list must read the same window.
   const censusLinkFor = (patch: Record<string, string | null>): string => {
@@ -1835,11 +1886,12 @@ export function Hosts() {
       />
 
       {/* The time filter. It states its window, and each count of a row
-          states its own: "in 7 days" or "at any age". */}
+          states its own: "in 7 days" or "at any age". The note names the
+          window of Events too, which the filter does not set (HHC-13). */}
       <div data-testid="hosts-window" className="mb-3 flex flex-wrap items-center gap-2">
         <TimeRangeFilter {...page.filterProps} />
         <span className="text-meta text-faint">
-          {`Findings, departures and new machines: ${page.window.label}. Waits and open leads: at any age.`}
+          {`Findings, departures and new machines: ${page.window.label}. Waits and open leads: at any age. ${eventsWindowNote(kpis.data?.lookback_days)}`}
         </span>
       </div>
       {list.failCount >= 2 && (
@@ -2241,14 +2293,16 @@ export function Hosts() {
                   An admin starts it from this screen. An admin can also turn on the schedule.
                 </div>
               )}
-              <div className="mt-2">
-                <Link
-                  to={DOSSIER_CONFIG_HREF}
-                  className="text-body font-semibold text-accent hover:underline"
-                >
-                  Turn on scheduled sweeps
-                </Link>
-              </div>
+              {settingsLinks && (
+                <div className="mt-2">
+                  <Link
+                    to={DOSSIER_CONFIG_HREF}
+                    className="text-body font-semibold text-accent hover:underline"
+                  >
+                    Turn on scheduled sweeps
+                  </Link>
+                </div>
+              )}
             </div>
           </EmptyState>
         </Panel>
@@ -2282,7 +2336,9 @@ export function Hosts() {
               </span>
             }
           />
-          <div className="overflow-x-auto">
+          {/* No size container: the filter menus of the head are fixed to the
+              window, and a container can take their place and clip them. */}
+          <SidewaysScroll label="Hosts" testId="hosts-table-scroll" sizeContainer={false}>
             {/* The table keeps a width that holds each column whole. A narrow
                 window scrolls the table inside its panel. */}
             <table data-testid="hosts-table" className="w-full min-w-[830px] table-fixed border-collapse text-body">
@@ -2390,19 +2446,19 @@ export function Hosts() {
               <tbody>
                 {list.loading && !listData ? (
                   <tr>
-                    <td colSpan={COLUMNS.length + (isAdmin ? 1 : 0)}>
+                    <td colSpan={columns.length + (isAdmin ? 1 : 0)}>
                       <SkeletonRows label="Loading machines" />
                     </td>
                   </tr>
                 ) : list.error ? (
                   <tr>
-                    <td colSpan={COLUMNS.length + (isAdmin ? 1 : 0)} className="p-3.5">
+                    <td colSpan={columns.length + (isAdmin ? 1 : 0)} className="p-3.5">
                       <ErrorState error={list.error} onRetry={list.refetch} label="the host list" />
                     </td>
                   </tr>
                 ) : rows.length === 0 ? (
                   <tr>
-                    <td colSpan={COLUMNS.length + (isAdmin ? 1 : 0)}>
+                    <td colSpan={columns.length + (isAdmin ? 1 : 0)}>
                       <EmptyState>
                         {state.q
                           ? `No machine matches "${state.q}". The search reads every name, address, MAC, OS, role and agent name.`
@@ -2414,6 +2470,7 @@ export function Hosts() {
                   rows.map((row, i) => (
                     <MachineTableRow
                       key={row.key}
+                      workColumn={workColumn}
                       tourAnchor={i === 0 ? 'hosts-row' : undefined}
                       row={row}
                       selectable={isAdmin}
@@ -2430,7 +2487,7 @@ export function Hosts() {
                 )}
               </tbody>
             </table>
-          </div>
+          </SidewaysScroll>
 
           {listData && !list.error && rows.length > 0 && (
             <Pager

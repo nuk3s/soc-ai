@@ -83,7 +83,7 @@ beforeEach(() => {
 
 /** A campaign closed at CLOSE_AT. `asked`: the close asked for the
  *  acknowledgement. `ack`: the acknowledgement change after the close. */
-function closedWith(asked: boolean, ack?: { alerts: number; failed: number }): CampaignDetail {
+function closedWith(asked: boolean, ack?: { alerts: number; failed: number; unread?: boolean }): CampaignDetail {
   const changes: CampaignChange[] = [
     { id: 8, type: 'decided', at: CLOSE_AT, detail: { decision: 'closed', reason: 'test_over', by: 'admin', acknowledge: asked } },
   ];
@@ -136,19 +136,20 @@ describe('Acknowledge the remaining alerts', () => {
     expect(button).toHaveTextContent('Acknowledge the remaining alerts');
     await waitFor(() => expect(within(button).getByTestId('campaign-acknowledge-count')).toHaveTextContent('1,083'));
     expect(getCampaignCloseScope).toHaveBeenCalledWith(CAMPAIGN_CLOSED.id);
+    expect(banned(screen.getByTestId('campaign-acknowledge-rest-row'))).toEqual([]);
     vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 0, rules: 7, capped: false });
     fireEvent.click(button);
     await waitFor(() => expect(onDecided).toHaveBeenCalledWith(next));
     expect(acknowledgeCampaign).toHaveBeenCalledWith(CAMPAIGN_CLOSED.id);
-    // The press reads the scope again.
+    // The press reads the scope again, and at a count of 0 the button goes.
     await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalledTimes(2));
-    expect(banned(screen.getByTestId('campaign-acknowledge-rest-row'))).toEqual([]);
+    await waitFor(() => expect(screen.queryByTestId('campaign-acknowledge-rest-row')).toBeNull());
   });
 
-  it('offers the rest when the acknowledgement failed for some alerts', async () => {
+  it('offers the rest when the acknowledgement failed and the grid gives no count', async () => {
+    vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: null, rules: null, capped: false });
     mountRest(closedWith(true, { alerts: 1081, failed: 2 }));
     const button = await screen.findByTestId('campaign-acknowledge-rest');
-    // The grid counts none, so the button states no count.
     await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalled());
     expect(within(button).queryByTestId('campaign-acknowledge-count')).toBeNull();
   });
@@ -158,6 +159,18 @@ describe('Acknowledge the remaining alerts', () => {
     mountRest(closedWith(false));
     const button = await screen.findByTestId('campaign-acknowledge-rest');
     expect(await within(button).findByTestId('campaign-acknowledge-count')).toHaveTextContent('5');
+  });
+
+  // F8: a press on 0 alerts can change nothing, so no button shows. The grid
+  // read is the default of this file: 0 alerts.
+  it.each([
+    ['the close asked and no acknowledgement followed', undefined],
+    ['the acknowledgement failed for 2 alerts that a person then acknowledged', { alerts: 5, failed: 2 }],
+  ])('offers nothing at a count of 0 when %s', async (_case, ack) => {
+    mountRest(closedWith(true, ack));
+    await waitFor(() => expect(getCampaignCloseScope).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId('campaign-acknowledge-rest')).toBeNull());
+    expect(screen.queryByTestId('campaign-acknowledge-pending')).toBeNull();
   });
 
   it('offers nothing when no alert remains', async () => {
@@ -188,6 +201,7 @@ describe('Acknowledge the remaining alerts', () => {
   });
 
   it('states the failure of the press and sends no request in the demo', async () => {
+    vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 1, rules: 1, capped: false });
     vi.mocked(acknowledgeCampaign).mockRejectedValue(new Error('This campaign is not closed.'));
     const { unmount } = mountRest(closedWith(true));
     fireEvent.click(await screen.findByTestId('campaign-acknowledge-rest'));
@@ -202,7 +216,7 @@ describe('Acknowledge the remaining alerts', () => {
 });
 
 describe('DecisionBar', () => {
-  it('states that the campaign waits since its first event and offers the close', () => {
+  it('states that the campaign waits since the start of its wait and offers the close', () => {
     const { onCloseRequest } = mount(CAMPAIGN_WAITS);
     const bar = screen.getByTestId('campaign-decision');
     expect(bar).toHaveAttribute('data-state', 'waits');
@@ -235,6 +249,16 @@ describe('DecisionBar', () => {
     expect(banned(bar)).toEqual([]);
   });
 
+  // F8: a scope that soc-ai could not read stood as "acknowledged 0 alerts".
+  it('states that the grid gave no answer in place of a count of 0', () => {
+    mount(closedWith(true, { alerts: 0, failed: 0, unread: true }));
+    const line = screen.getByTestId('campaign-decision-ack');
+    expect(line).toHaveTextContent(
+      'soc-ai could not read the alerts of the campaign from the grid. It acknowledged no alert in Security Onion.',
+    );
+    expect(line).not.toHaveTextContent('0 alerts');
+  });
+
   it('shows no acknowledgement that belongs to an earlier close', () => {
     // Negative control: the only acknowledgement is older than the close that stands.
     const older = (CAMPAIGN_CLOSED.changes ?? []).filter((c) => c.id !== 9);
@@ -254,6 +278,21 @@ describe('DecisionBar', () => {
     fireEvent.click(within(confirm).getByRole('button', { name: 'Open again' }));
     await waitFor(() => expect(onDecided).toHaveBeenCalledWith(next));
     expect(reopenCampaign).toHaveBeenCalledWith(CAMPAIGN_CLOSED.id, { note: 'The test goes on.' });
+  });
+
+  it.each([
+    ['Open again', CAMPAIGN_CLOSED, 'Note'],
+    ['Revoke', CAMPAIGN_AUTHORIZED, 'Reason'],
+  ])('puts the focus of %s in the field, and gives it back on Escape and Cancel (M6)', (name, campaign, field) => {
+    mount(campaign);
+    const opener = () => screen.getByRole('button', { name });
+    fireEvent.click(opener());
+    expect(screen.getByLabelText(field)).toHaveFocus();
+    fireEvent.keyDown(screen.getByLabelText(field), { key: 'Escape' });
+    expect(opener()).toHaveFocus();
+    fireEvent.click(opener());
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(opener()).toHaveFocus();
   });
 
   it('keeps the confirm and states the failure when Open again fails', async () => {

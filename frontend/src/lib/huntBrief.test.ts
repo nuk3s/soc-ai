@@ -14,6 +14,7 @@ import {
   findingsByType,
   huntMetaLine,
   huntType,
+  leadBarSentence,
   leadHead,
   leadObservationLines,
   newerHuntLine,
@@ -25,12 +26,12 @@ import {
   statedAssessment,
   supportLine,
   threatCounts,
-  verdictSentence,
   confirmedVerdict,
   splitSupportLine,
   whyContent,
   type BriefLead,
 } from './huntBrief';
+import { answerSetsTone } from './leadWords';
 import type { HuntDetailData } from './types';
 
 const finding = (title: string, over: Partial<FlowFinding> = {}): FlowFinding => ({
@@ -122,13 +123,13 @@ describe('the type of a hunt', () => {
 describe('the meta line', () => {
   it('states the type, the start time in UTC, the elapsed time and the starter', () => {
     expect(huntMetaLine({ ...hunt({ kind: 'lead', starter: 'lead', startedBy: 'auto-hunt' }) })).toBe(
-      'Lead hunt · started 2026-11-24 20:40 UTC · 3m 50s · by auto-hunt',
+      'Lead hunt · started 2026-11-24 20:40 UTC · 3m 50s · by soc-ai',
     );
     expect(huntMetaLine(hunt({ kind: 'triggered', starter: 'catalog', startedBy: 'hunt-catalog' }))).toBe(
-      'Catalog hunt · started 2026-11-24 20:40 UTC · 3m 50s · by the catalog sweep',
+      'Catalog hunt · started 2026-11-24 20:40 UTC · 3m 50s · by soc-ai',
     );
     expect(huntMetaLine(hunt({ kind: 'scheduled', starter: 'schedule', startedBy: 'scheduler' }))).toBe(
-      'Scheduled hunt · started 2026-11-24 20:40 UTC · 3m 50s · by the scheduler',
+      'Scheduled hunt · started 2026-11-24 20:40 UTC · 3m 50s · by soc-ai',
     );
     expect(huntMetaLine(hunt({ kind: 'campaign', starter: 'campaign', startedBy: 'campaign-hunt' }))).toBe(
       'Campaign hunt · started 2026-11-24 20:40 UTC · 3m 50s · by soc-ai',
@@ -539,8 +540,8 @@ describe('what waits on you', () => {
       { key: 'lead-decision' },
       {
         key: 'actions',
-        text: '2 actions wait for you on finding F1.',
-        hint: 'Press Acknowledge or Escalate to case on the investigation page.',
+        text: '2 actions wait on you for finding F1.',
+        hint: 'Open the investigation and decide.',
         investigationId: 'inv-1',
       },
     ]);
@@ -557,7 +558,7 @@ describe('what waits on you', () => {
       findings: [finding('a', inv), finding('b', inv)],
     });
     expect(got).toEqual([
-      expect.objectContaining({ key: 'actions', text: '1 action waits for you on findings F1 and F2.' }),
+      expect.objectContaining({ key: 'actions', text: '1 action waits on you for findings F1 and F2.' }),
     ]);
   });
 
@@ -700,10 +701,6 @@ describe('the answer split', () => {
     const data = { assessment: null, narrative: 'No malicious indication: x.', findings: [tp('low')], findingsConfirmed: 1 };
     expect(answerSplit(data as never, 'threats_confirmed')).toEqual({
       assessment: 'no_malicious_indication',
-      chip: 'No malicious indication',
-      verdicts: 'The investigation of F1 confirmed a threat. Severity low.',
-      // A confirmed threat keeps the chip of the verdicts (round 3, H8).
-      answerLeads: false,
       // Seam X2: the brief states the verdict in the answer size.
       confirmed: {
         sentence: 'The investigation of finding F1 confirmed a threat.',
@@ -712,10 +709,14 @@ describe('the answer split', () => {
       },
     });
     // NEGATIVE CONTROL: verdicts that found no threat state no confirmed verdict.
-    expect(answerSplit({ ...data, narrative: 'Malicious: x.' } as never, 'no_threat_confirmed')?.confirmed).toBeNull();
-    // Verdicts that found no threat under a "Malicious" answer leave the
-    // chip to the answer.
-    expect(answerSplit({ ...data, narrative: 'Malicious: x.' } as never, 'no_threat_confirmed')?.answerLeads).toBe(true);
+    // The split stays on record, because the hunt page marks no host affected
+    // on it. The chip keeps the verdicts (decision D-39 of 2026-12-25, which
+    // reverses the rule that left the chip to the answer).
+    expect(answerSplit({ ...data, narrative: 'Malicious: x.' } as never, 'no_threat_confirmed')).toEqual({
+      assessment: 'malicious',
+      confirmed: null,
+    });
+    expect(answerSetsTone('no_threat_confirmed', 'malicious')).toBe(false);
     // NEGATIVE CONTROLS: an outcome of the report, a suspicion, and no stated answer.
     expect(answerSplit(data as never, 'threat_found')).toBeNull();
     expect(answerSplit({ ...data, narrative: 'Suspicious: x.' } as never, 'threats_confirmed')).toBeNull();
@@ -742,9 +743,7 @@ describe('the answer split', () => {
   });
 
   it('names the highest severity of several true positives', () => {
-    expect(verdictSentence('threats_confirmed', [tp('low'), tp('high')])).toBe(
-      'The investigations of F1 and F2 confirmed a threat. The highest severity is high.',
-    );
+    expect(confirmedVerdict([tp('low'), tp('high')]).severity).toBe('The highest severity is high.');
   });
 });
 
@@ -767,5 +766,35 @@ describe('newerHuntLine', () => {
     expect(newerHuntLine('H-other', lead)).toBeNull();
     expect(newerHuntLine('H-old', { id: 2 })).toBeNull();
     expect(newerHuntLine('H-old', null)).toBeNull();
+  });
+});
+
+// M9: the line of a lead decision named a gap that no finding of the hunt
+// held. The outcome "no_answer" says only that the hunt did not decide.
+describe('leadBarSentence', () => {
+  it.each([
+    ['no_answer', [], 'The hunt has no answer. Hunt again, or dismiss the lead.'],
+    [
+      'no_answer',
+      [1],
+      'The hunt has no answer. Finding F2 names the gap. Hunt again after the gap closes, or dismiss the lead.',
+    ],
+    [
+      'no_answer',
+      [0, 2],
+      'The hunt has no answer. Findings F1 and F3 name the gaps. Hunt again after the gaps close, or dismiss the lead.',
+    ],
+    [
+      'no_threat_gap',
+      [],
+      'The hunt found no threat. It could not see all of the data. Hunt again, or dismiss the lead.',
+    ],
+  ] as const)('states a %s hunt with the gap findings %j', (outcome, gaps, text) => {
+    expect(leadBarSentence(outcome, gaps)).toBe(text);
+  });
+
+  it('NEGATIVE CONTROL: an outcome with an answer names no gap', () => {
+    expect(leadBarSentence('no_threat', [1])).toBe('The hunt found no threat. Dismiss the lead if it is noise.');
+    expect(leadBarSentence('could_not_run', [1])).toBe('The hunt could not run. Hunt again, or dismiss the lead.');
   });
 });

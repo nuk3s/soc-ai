@@ -112,12 +112,13 @@ export function pageLabel(path: string): string {
   const pathname = path.split(/[?#]/, 1)[0];
   const search = path.includes('?') ? path.slice(path.indexOf('?')).split('#', 1)[0] : '';
   const { crumb, crumb2 } = crumbFor(pathname, search);
-  if (pathname.startsWith('/leads/') && crumb2) return crumb2;
+  // A lead and a rule page name themselves: "Lead 18", "Rule".
+  if (/^\/(leads|needs-you)\//.test(pathname) && crumb2) return crumb2;
   if (pathname.startsWith('/investigation/')) return 'Investigation';
   if (pathname.startsWith('/hunts/')) return 'Hunt';
   if (pathname.startsWith('/campaigns/')) return 'Campaign';
   if (pathname.startsWith('/entity/') && entityHint(search)) return crumb;
-  if (pathname.startsWith('/hosts/') || pathname.startsWith('/entity/')) return 'Host';
+  if (/^\/(hosts|entity)\//.test(pathname)) return 'Host';
   // An address that is no page is no place to return to.
   return crumb === NO_PAGE_CRUMB ? '' : crumb;
 }

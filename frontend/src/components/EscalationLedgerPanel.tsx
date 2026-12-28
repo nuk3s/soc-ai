@@ -1,11 +1,13 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { checkEscalationClaim, getStrandedEscalations, type StrandedClaim } from '../lib/api';
+import { rowName } from '../lib/rowName';
 import { STATUS_DEFAULT_WINDOW, statusWindowOf, type StatusWindow } from '../lib/statusWindow';
 import { agoWords, timeTitle } from '../lib/timeRange';
 import { useAsync } from '../lib/useAsync';
 import { Panel, PanelHeader } from './Panel';
 import { EmptyState, Freshness, LoadingState } from './States';
+import { TimeText } from './TimeText';
 import { Button } from './ui/Button';
 import { DataToken, StateChip } from './ui/Chip';
 import { NavArrow } from './ui/NavArrow';
@@ -109,8 +111,9 @@ function ClaimRow({ claim, check }: { claim: StrandedClaim; check: CheckState })
         </div>
         {/* The age is the fact: four minutes is a request in flight, and five
             days is an alert nobody can escalate. */}
-        <div className="mt-0.5 text-meta text-dim" title={timeTitle(claim.claimed_at)}>
-          Escalation sent {agoWords(claim.claimed_at)}. Security Onion has not confirmed a case.
+        <div className="mt-0.5 break-words text-meta text-dim" title={timeTitle(claim.claimed_at)}>
+          Escalation sent {agoWords(claim.claimed_at)}.{' '}
+          <TimeText text={claim.note || 'Security Onion has not confirmed a case.'} />
         </div>
       </div>
       <span className="flex flex-none flex-col items-end gap-0.5 text-meta">
@@ -124,6 +127,7 @@ function ClaimRow({ claim, check }: { claim: StrandedClaim; check: CheckState })
           onClick={() => check.onCheck(claim)}
           disabled={check.running !== null}
           loading={mine}
+          aria-label={`${mine ? 'Checking Security Onion' : 'Check Security Onion now'}: ${rowName(claim.rule_name, claim.host, `alert ${claim.alert_id}`)}`}
           className="mt-0.5"
           title={
             check.running !== null && !mine ? 'A check is running. Wait for its result.' : undefined
@@ -197,10 +201,17 @@ const OUTCOME_COLOR: Record<CheckOutcome['tone'], string> = {
   error: 'text-danger',
 };
 
-export function EscalationLedgerPanel({ window: given }: { window?: StatusWindow } = {}) {
-  // The window of the Status page: 30 days by default (bulk plan, decision
-  // 45). The list and its count read the claims of the window. A mount with
-  // no page window, such as a test, reads the default.
+export function EscalationLedgerPanel({
+  window: given,
+  filter,
+}: {
+  window?: StatusWindow;
+  /** The time filter that sets `window`, for the head of the panel. */
+  filter?: ReactNode;
+} = {}) {
+  // The window of the time filter in the head: 30 days by default. The list and
+  // its count read the claims of the window. A mount with no window, such as a
+  // test, reads the default.
   const win = given ?? statusWindowOf(STATUS_DEFAULT_WINDOW);
   // Each answer keeps the window that it read. The read keeps the last
   // answer while the next read is in work, and the count of the old window
@@ -248,16 +259,19 @@ export function EscalationLedgerPanel({ window: given }: { window?: StatusWindow
       .finally(() => setRunning(null));
   };
   return (
-    <Panel className="md:col-span-2">
+    // A panel cuts what passes its frame, and the menu of the custom range hangs
+    // under the head. This panel is short with no claim, so it cuts nothing.
+    <Panel className="!overflow-visible md:col-span-2">
       <PanelHeader
         title="Escalations awaiting an answer"
         right={
-          <span className="flex items-center gap-2">
+          <>
             {data && data.total > 0 && (
               <CountLine total={data.total} shown={data.claims.length} windowLabel={shownWin.window.label} />
             )}
             <Freshness at={ledger.lastUpdated} />
-          </span>
+            {filter}
+          </>
         }
       />
       {outcome && (
@@ -287,8 +301,8 @@ export function EscalationLedgerPanel({ window: given }: { window?: StatusWindow
           {/* Two sentences, and the second is the whole point: the panel is
               about claims that never came back, so "nothing here" has to say
               what it means rather than trail off into the settling window.
-              The sentence names the window of the page: an older claim can
-              still wait (bulk plan, decision 45). */}
+              The sentence names the window of the filter: an older claim can
+              still wait. */}
           {shownWin.allTime
             ? 'All escalations have an answer.'
             : `All escalations of the ${shownWin.window.label} have an answer. A wider window on the time filter shows older escalations.`}

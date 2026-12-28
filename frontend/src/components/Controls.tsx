@@ -193,7 +193,7 @@ export function Select({ value, options, onChange, label }: SelectProps) {
         onChange={(e) => onChange?.(e.target.value)}
         // Sans: a select names a choice in words. Mono is for data only
         // (design system, 2026-12-05, finding system-12).
-        className="h-full cursor-pointer appearance-none bg-transparent pl-3 pr-5 text-body font-medium text-text outline-none"
+        className="h-full cursor-pointer appearance-none bg-transparent pl-3 pr-5 text-body font-medium text-text focus-visible:-outline-offset-2"
       >
         {opts.map((o) => (
           <option key={o.value} value={o.value} className="bg-surface-1 text-text">
@@ -231,8 +231,9 @@ interface CheckboxProps {
   /** Renders inert (dimmed, no click) — a row that bulk actions can't reach. */
   disabled?: boolean;
   'aria-label'?: string;
+  testId?: string;
 }
-export function Checkbox({ checked, onClick, onChange, title, indeterminate, disabled, 'aria-label': ariaLabel }: CheckboxProps) {
+export function Checkbox({ checked, onClick, onChange, title, indeterminate, disabled, 'aria-label': ariaLabel, testId }: CheckboxProps) {
   const active = checked || !!indeterminate;
   const handleClick = (e: React.MouseEvent) => {
     if (disabled) return;
@@ -247,11 +248,12 @@ export function Checkbox({ checked, onClick, onChange, title, indeterminate, dis
       aria-disabled={disabled || undefined}
       disabled={disabled}
       aria-label={ariaLabel}
+      data-testid={testId}
       title={title}
       onClick={handleClick}
       className={`flex h-4 w-4 flex-none items-center justify-center rounded-chip border-[1.5px] p-0 ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
       style={{
-        borderColor: active ? 'rgb(var(--accent))' : 'rgb(var(--border-strong))',
+        borderColor: active ? 'rgb(var(--accent))' : 'rgb(var(--border-input))',
         background: active ? 'rgb(var(--accent))' : 'transparent',
       }}
     >

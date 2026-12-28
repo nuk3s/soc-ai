@@ -151,7 +151,7 @@ describe('HuntDetail — a catalog hunt makes no model call', () => {
     // "0.00 CONFIDENCE" in 30px type next to MALICIOUS ACTIVITY FOUND reads as
     // "the system has zero confidence in this". Nothing scored it at all.
     expect(screen.queryByText('0.00')).toBeNull();
-    expect(screen.queryByText(/^confidence$/i)).toBeNull();
+    expect(screen.queryByText(/^confidence of the hunt$/i)).toBeNull();
     // Something honest in its place, not a silent gap. Anchored, so the
     // narrative's own "with no model call" sentence cannot satisfy it.
     expect(screen.getByText(/^no model call$/i)).toBeInTheDocument();
@@ -179,7 +179,7 @@ describe('HuntDetail — a catalog hunt makes no model call', () => {
     mount();
     await screen.findByText(catalogFinding.title);
     expect(screen.queryByText('0.00')).toBeNull();
-    expect(screen.queryByText(/^confidence$/i)).toBeNull();
+    expect(screen.queryByText(/^confidence of the hunt$/i)).toBeNull();
     expect(screen.queryByText(/^no model call$/i)).toBeNull();
   });
 
@@ -200,7 +200,7 @@ describe('HuntDetail — a catalog hunt makes no model call', () => {
     mount();
     await screen.findByText(catalogFinding.title);
     expect(screen.getByText('0.00')).toBeInTheDocument();
-    expect(screen.getByText(/^confidence$/i)).toBeInTheDocument();
+    expect(screen.getByText(/^confidence of the hunt$/i)).toBeInTheDocument();
     expect(screen.queryByText(/^no model call$/i)).toBeNull();
   });
 
@@ -220,7 +220,7 @@ describe('HuntDetail — a catalog hunt makes no model call', () => {
     mount();
     await screen.findByText(catalogFinding.title);
     expect(screen.getByText('0.62')).toBeInTheDocument();
-    expect(screen.getByText(/^confidence$/i)).toBeInTheDocument();
+    expect(screen.getByText(/^confidence of the hunt$/i)).toBeInTheDocument();
   });
 });
 
@@ -240,7 +240,7 @@ describe("HuntDetail — a catalog finding's authoring-time prose vs this run", 
   it("labels the spec's prose as written when the detection was authored", async () => {
     mount();
     await screen.findByText(catalogFinding.title);
-    expect(screen.getByText(/the author wrote this text before this run/i)).toBeInTheDocument();
+    expect(screen.getByText(/the author wrote this text before this hunt/i)).toBeInTheDocument();
     const rationale = screen.getByText(/^An OpenCanary honeypot recorded/);
     expect(rationale.textContent).toContain('the range currently holds only 14 documents');
     expect(rationale.textContent).not.toMatch(/Matched 4 documents/);
@@ -263,7 +263,7 @@ describe("HuntDetail — a catalog finding's authoring-time prose vs this run", 
     );
     mount();
     await screen.findByText(gapFinding.title);
-    expect(screen.getByText(/the author wrote this text before this run/i)).toBeInTheDocument();
+    expect(screen.getByText(/the author wrote this text before this hunt/i)).toBeInTheDocument();
     const run = screen.getByText(/^This spec found nothing, but it also could not see/);
     expect(run.textContent).not.toMatch(/14 documents/);
     const rationale = screen.getByText(/^An OpenCanary honeypot recorded/);
@@ -296,7 +296,7 @@ describe("HuntDetail — a catalog finding's authoring-time prose vs this run", 
     mount();
     await screen.findByText(mismatched.title);
     expect(screen.getByText(mismatched.detail)).toBeInTheDocument();
-    expect(screen.queryByText(/the author wrote this text before this run/i)).toBeNull();
+    expect(screen.queryByText(/the author wrote this text before this hunt/i)).toBeNull();
   });
 
   it("leaves a model hunt's detail alone even when it reads the same way", async () => {
@@ -315,7 +315,7 @@ describe("HuntDetail — a catalog finding's authoring-time prose vs this run", 
     );
     mount();
     await screen.findByText(catalogFinding.title);
-    expect(screen.queryByText(/the author wrote this text before this run/i)).toBeNull();
+    expect(screen.queryByText(/the author wrote this text before this hunt/i)).toBeNull();
     // Round 3 part 2, P1: the detail states each ISO time in the UTC form.
     // Each time is a <time> of its own, so the sentence is read from the page.
     expect(document.body.textContent).toContain(utcTimesInText(catalogFinding.detail));
@@ -494,11 +494,11 @@ describe('HuntDetail: a catalog hunt that could not run', () => {
 
 // R3 STE 11: the meta strip read "started by hunt-catalog", the raw actor.
 describe('HuntDetail: the starter of a catalog hunt', () => {
-  it('reads the catalog sweep', async () => {
+  it('reads soc-ai, and the type names the catalog', async () => {
     mount();
     const meta = await screen.findByTestId('hunt-meta');
-    expect(meta.textContent).toMatch(/^Catalog hunt · started \d{4}-\d\d-\d\d \d\d:\d\d UTC · .+ · by the catalog sweep$/);
-    expect(within(meta).getByText('the catalog sweep')).toBeTruthy();
+    expect(meta.textContent).toMatch(/^Catalog hunt · started \d{4}-\d\d-\d\d \d\d:\d\d UTC · .+ · by soc-ai$/);
+    expect(within(meta).getByText('soc-ai')).toBeTruthy();
     expect(screen.queryByText('hunt-catalog')).toBeNull();
     // R3-D15: the tab named no hunt. The title is set in an effect. The tab
     // reads the name of the breadcrumb and the top bar (O13).

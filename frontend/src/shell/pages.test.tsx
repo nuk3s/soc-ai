@@ -81,6 +81,14 @@ describe('pageLabel', () => {
     expect(pageLabel('/campaigns')).toBe('Campaigns');
     expect(pageLabel('/campaigns/7')).toBe('Campaign');
   });
+
+  // Panel of 1.6.2, L5: the back link "Needs you" opened a rule page.
+  it('names the rule page', () => {
+    expect(pageLabel('/needs-you/rule/ET%20SCAN')).toBe('Rule');
+    // NEGATIVE CONTROL: the list keeps its name.
+    expect(pageLabel('/needs-you')).toBe('Needs you');
+    expect(pageLabel('/needs-you?type=rule')).toBe('Needs you');
+  });
 });
 
 function Probe() {

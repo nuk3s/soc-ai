@@ -17,7 +17,7 @@ describe('a lead starts its own hunt', () => {
     expect(TIP.LEGEND_AUTO_HUNT).toBe('A new lead starts its own hunt.');
     expect(TIP.LEADS_NOTE_AUTO_HUNT).toBe(
       'soc-ai starts a hunt on every new lead, except a shadow lead, a reopened lead and a ' +
-        'lead with no documents. A shadow lead comes from a shadow analytic. ' +
+        'lead with no events. A shadow lead comes from a shadow analytic. ' +
         'You decide what the hunt found.',
     );
     expect(TIP.ACTION_HUNT_NOW).toBe('Start the hunt now. The lead does not wait for auto-hunt.');
@@ -29,7 +29,7 @@ describe('a lead starts its own hunt', () => {
   it('states why auto-hunt leaves one lead alone', () => {
     expect(TIP.CHIP_LEFT_TO_YOU).toBe(
       'Auto-hunt starts no hunt here: a shadow lead, a reopened lead, or a lead with no ' +
-        'documents. A shadow lead comes from a shadow analytic. Hunt it by hand.',
+        'events. A shadow lead comes from a shadow analytic. Hunt it by hand.',
     );
   });
 });
@@ -110,7 +110,7 @@ describe('a hunt is the subject of an investigation', () => {
     );
     expect(TIP.SUBJECT_FINDINGS).toBe('The findings of the hunt this investigation read.');
     expect(TIP.SUBJECT_DOCUMENTS).toBe(
-      'The documents the findings cite. The investigation read every one of them.',
+      'The events the findings cite. The investigation read every one of them.',
     );
     expect(TIP.SUBJECT_HUNT_LINK).toBe('Open the hunt this investigation read.');
     expect(TIP.SUBJECT_LEAD).toBe(

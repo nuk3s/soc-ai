@@ -137,6 +137,13 @@ class BulkItemOut(BaseModel):
     hint: str | None = None
 
 
+class BulkRuleAlertsOut(BaseModel):
+    """The alerts of one rule that an Acknowledge press closed. ``id`` is the rule name."""
+
+    id: str
+    alerts: int
+
+
 class BulkPressOut(BaseModel):
     """One press: its state, its counts and the targets that it left.
 
@@ -165,6 +172,9 @@ class BulkPressOut(BaseModel):
     at: datetime
     reason: str = ""
     note: str = ""
+    # The reason of the leads of a Dismiss that holds leads and other items.
+    # ``reason`` is then the reason of the other items.
+    lead_reason: str | None = None
     done: int = 0
     skipped: list[BulkItemOut] = Field(default_factory=list)
     failed: list[BulkItemOut] = Field(default_factory=list)
@@ -182,6 +192,9 @@ class BulkPressOut(BaseModel):
     alerts_unconfirmed: int | None = 0
     alerts_no_write: int | None = 0
     alerts_planned: int | None = None
+    # The part of ``alerts`` of each rule, for an Acknowledge of two or more
+    # rules. Empty for each other press.
+    rule_alerts: list[BulkRuleAlertsOut] = Field(default_factory=list)
     # The alerts that an Acknowledge of rules left open for a feed hit, and
     # the sentence that states them. No other count of the press holds them.
     held_feed: int = 0

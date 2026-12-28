@@ -1,5 +1,5 @@
 import { AlertTriangle, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type RefObject } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ApiError,
@@ -12,26 +12,34 @@ import {
 } from '../lib/api';
 import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, actionsClosed, useDemo } from '../lib/demo';
 import { withCaseNote } from '../lib/demoWords';
+import { ESCALATE_SCOPE, ONE_ALERT_MARK } from '../lib/escalateScope';
 import { dismissScopeNote, useDismissScope } from '../lib/dismissScope';
 import { plainHeadline } from '../lib/headline';
 import { plural } from '../lib/plural';
+import { rowName } from '../lib/rowName';
 import { useToast } from '../lib/toast';
+import { focusContainer, hasFocus } from '../lib/useInlineConfirmFocus';
 import type { InvestigationRow, WaitingAction } from '../lib/types';
 import { NO_UNDO, failedCauseWords } from '../lib/writeWords';
 import {
   ACK_COUNTING,
+  ACK_COUNT_CHANGED,
   ACK_COUNT_FAILED,
+  ACK_COUNT_FRESH_MS,
   ACK_RULE_WINDOW,
   ACK_THIS_ALERT,
   ACTION_VERB,
   AckRuleLabel,
   CasesLine,
-  DISMISS_CONFIRM_TEXT,
+  CommentText,
+  PairCasesLine,
+  PairNoteLine,
   FINDING_CASE_COUNTING,
   FINDING_CASE_COUNT_FAILED,
   NO_SECOND_CASE,
   ackRuleButton,
   confirmLabel,
+  dismissConfirmText,
   writeIconOf,
 } from './ActionCard';
 import { isBacktestReplay } from './BacktestReplayChip';
@@ -72,17 +80,7 @@ import { PressError } from './PressError';
 /** How near the window a row reads its scope, in px. */
 const SEEN_MARGIN = 200;
 
-/** The age of a count after which the pointer or the focus on the rule
- *  button reads it again, in ms. The label read the count once, when the
- *  row came into view, and a page that stayed open stated an old count
- *  (review of the bar 2026-12-19, finding 3). The press also sends the
- *  count of the label, and the server writes nothing when its plan holds
- *  another count. */
-export const ACK_COUNT_FRESH_MS = 15_000;
-
-/** The reason of the server for a group ack whose plan holds another count
- *  than the label stated. The row reads the count again. */
-export const ACK_COUNT_CHANGED = 'ack_count_changed';
+export { ACK_COUNT_CHANGED, ACK_COUNT_FRESH_MS };
 
 /** True once the element came within 200 px of the window. An element that
  *  is there at mount, and a browser with no IntersectionObserver, read at
@@ -122,6 +120,9 @@ export const REPLAY_ACTION_NOTE = 'Not executable. This investigation is a backt
 export const BLOCKED_CASE_ROW =
   'The case request did not finish. Open the investigation to try again.';
 
+/** The confirm of a comment whose text did not arrive. */
+export const COMMENT_TEXT_FAILED = 'soc-ai could not read the text of the comment.';
+
 /** The link of a blocked row. */
 export const BLOCKED_CASE_LINK = 'Open the investigation';
 
@@ -144,6 +145,10 @@ export function actionTargetText(a: WaitingAction, rule: string): string {
   return a.type === 'ack' ? `The alerts of ${name}` : `The alert of ${name}`;
 }
 
+/** The consequence of the escalate of an alert, for the name of its rule. */
+const ruleCaseHint = (rule: string): string =>
+  `Opens one Security Onion case for the alerts of ${rule} on these machines.`;
+
 /** The one consequence sentence of line 3 of a Needs you row: the write,
  *  with the target as its object. "The finding X. Opens a case in Security
  *  Onion from the stored finding." opened with a noun phrase and wrapped to
@@ -152,6 +157,11 @@ export function actionTargetText(a: WaitingAction, rule: string): string {
 export function consequenceText(a: WaitingAction, rule: string): string {
   const target = actionTargetText(a, rule);
   const object = target.startsWith('The ') ? `the ${target.slice(4)}` : target;
+  // The case of an alert takes the other alerts of the rule on the same
+  // machines too (NY-09). The confirm states the count.
+  if (a.type === 'escalate' && a.targetType !== 'finding' && a.targetType !== 'lead' && a.targetType !== 'case') {
+    return ruleCaseHint(a.target || rule);
+  }
   if (a.type === 'escalate') return `Opens a Security Onion case for ${object}.`;
   if (a.type === 'comment' && a.targetType === 'case' && a.target) return `Adds a comment to ${target}.`;
   const why = a.rationale ? withoutDocIds(rationaleWithoutAnyOverride(a.rationale)) : '';
@@ -204,6 +214,10 @@ export function dismissedByWords(a: WaitingAction, rule: string, who: string | n
   return who ? `${who} dismissed ${actionNoun(a, rule)}.` : dismissedWords(a, rule);
 }
 
+/** The alerts that an acknowledge leaves open because of their verdict. */
+const heldSentence = (held: number): string =>
+  `soc-ai leaves ${plural(held, 'alert')} with a true positive or needs more info verdict open.`;
+
 /** The consequence of the write, in one sentence, stated in the confirm. An
  *  ack reads its count from the server first, like the action card. */
 export function actionConfirmText(
@@ -216,7 +230,8 @@ export function actionConfirmText(
   if (a.type === 'escalate') {
     // A promoted finding has no alert. Its case comes from the finding, and
     // the server states the alerts that the case attaches.
-    if (a.targetType !== 'finding') return `Open a Security Onion case for the alert of ${name}.`;
+    if (a.targetType !== 'finding' && scope?.pairAlerts) return scope.sentence;
+    if (a.targetType !== 'finding') return `Open a Security Onion case for the alert of ${name}. ${ONE_ALERT_MARK}`;
     if (scope?.scope === 'finding') return scope.sentence;
     // The words of the action card while the count is not known. The
     // sentence named no alert while the case attached the cited alerts
@@ -238,26 +253,32 @@ export function actionConfirmText(
   if (scope?.scope === 'group' && scope.count != null) {
     if (scope.count === 0) return scope.sentence;
     const head = `Acknowledge ${plural(scope.count, 'alert')} of ${name} in Security Onion.`;
-    return scope.held > 0
-      ? `${head} soc-ai leaves ${plural(scope.held, 'alert')} with a true positive or needs more info verdict open.`
-      : head;
+    return scope.held > 0 ? `${head} ${heldSentence(scope.held)}` : head;
   }
-  return `Acknowledge the alert of ${name} in Security Onion.`;
+  const one = `Acknowledge the alert of ${name} in Security Onion.`;
+  return scope?.scope === 'alert' && scope.held > 0 ? `${one} ${heldSentence(scope.held)}` : one;
 }
 
 /** The facts of the investigation that a line reads. A row of the
  *  Investigations list and an item of the queue both hold them. */
-export type WaitingActionRow = Pick<InvestigationRow, 'id' | 'name' | 'ranBy'>;
+export type WaitingActionRow = Pick<InvestigationRow, 'id' | 'name' | 'ranBy'> & {
+  /** The verdict in force. The Dismiss question names a true positive. */
+  verdict?: string | null;
+  /** What tells this row from another row of the same rule: a time, a host. */
+  which?: string | null;
+};
 
 /** The key of one action across the list: the run and the report position. */
 export const waitingKey = (runId: string, index: number): string => `${runId}:${index}`;
 
 export function WaitingActions({
   row,
+  which,
   onDone,
   onRestored,
 }: {
   row: InvestigationRow;
+  which?: string | null;
   /** The action left the pending set: executed or dismissed. */
   onDone: (key: string) => void;
   /** An undo put a dismissed action back. */
@@ -266,20 +287,43 @@ export function WaitingActions({
   const actions = row.waitingActions ?? [];
   if (actions.length === 0) return null;
   return (
-    <div data-testid={`waiting-actions-${row.id}`} data-waiting-row={row.id} className="flex flex-col gap-2">
+    <FocusHolder rowId={row.id}>
       {/* One filled button for one row: the first line leads, as on the
           row of Needs you. The list showed "Escalate to case" and
           "Acknowledge rule" both filled (recheck of round 2, RC-CON-09). */}
       {actions.map((a, i) => (
         <WaitingActionLine
           key={a.id}
-          row={row}
+          row={{ ...row, which }}
           action={a}
           onDone={onDone}
           onRestored={onRestored}
           primary={i === 0}
         />
       ))}
+    </FocusHolder>
+  );
+}
+
+/** The part of a row that holds the focus after a write. It goes away with the
+ *  last action, and the focus fell on the body. It then goes to the next row
+ *  with a waiting action, to the row before it, or to the page. */
+function FocusHolder({ rowId, children }: { rowId: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    return () => {
+      if (!el?.contains(document.activeElement)) return;
+      const rows = Array.from(document.querySelectorAll<HTMLElement>('[data-waiting-row]'));
+      const at = rows.indexOf(el);
+      const next = rows[at + 1] ?? rows[at - 1];
+      if (next) next.focus({ preventScroll: true });
+      else focusContainer(el.parentElement);
+    };
+  }, []);
+  return (
+    <div ref={ref} data-testid={`waiting-actions-${rowId}`} data-waiting-row={rowId} tabIndex={-1} className="flex flex-col gap-2">
+      {children}
     </div>
   );
 }
@@ -362,6 +406,11 @@ export function WaitingActionLine({
   // confirm states the count, and the press waits for it. An ack opens no
   // confirm: its rule button states the count (owner decision B).
   const counted = a.type === 'escalate' && a.targetType === 'finding';
+  // A comment without its text reads it when the confirm opens. The press
+  // needs the text: a comment has no undo, so the analyst sees what the write
+  // sends (CI-31).
+  const commentRead = a.type === 'comment' && !a.commentText;
+  const commentText = a.type === 'comment' ? a.commentText || scope?.commentText : null;
   const rule = row.name;
   // A replay offers no action at all. The server closes every action of a
   // replay and refuses each write, the dismissal too. The client keeps the
@@ -384,13 +433,16 @@ export function WaitingActionLine({
   const what = `${verb} for ${rule}`;
   // The action as a noun, for the toasts: "the escalation of ET X".
   const noun = actionNoun(a, rule);
-  // Each button reads the target as its description, so a screen reader
-  // tells two rows apart.
+  // The name of each button ends with the action and the row, because a list
+  // of the buttons of a page reads names only (panel 1.6.2, M16).
+  const onRow = rowName(a.targetType === 'case' && a.target ? `Security Onion case ${a.target}, ${rule}` : a.target || rule, row.which);
+  const onAction = rowName(noun, row.which);
+  // Each button reads the target and the write as its description.
   const targetId = useId();
   // Line 3 of a row reads the decision, then one consequence sentence: the
   // target and what the press writes in one dim span.
   // The row names the rule on line 2. An escalate of the alert of that rule
-  // reads "for the alert" on screen, and keeps the rule name for a screen
+  // reads "of this rule" on screen, and keeps the rule name for a screen
   // reader, so two rows stay apart (walk 3 2026-12-06, decide-x6). While the
   // confirm of the write is open, the confirm states the write, and the
   // line hides the same sentence (decide-x13).
@@ -406,7 +458,9 @@ export function WaitingActionLine({
     >
       {rowAlert || rowFinding ? (
         <>
-          <span aria-hidden>{`Opens a Security Onion case for the ${rowFinding ? 'finding' : 'alert'}.`}</span>
+          <span aria-hidden>
+            {rowFinding ? 'Opens a Security Onion case for the finding.' : ruleCaseHint('this rule')}
+          </span>
           <span className="sr-only">{consequenceText(a, rule)}</span>
         </>
       ) : (
@@ -419,13 +473,14 @@ export function WaitingActionLine({
     </span>
   );
 
-  // An escalate names the cases the alert is already on. The read happens
+  // An escalate names the cases the alert is already on, and a comment names
+  // its text when the row does not hold it. The read happens
   // when the confirm opens: one read per press, never one per row on the
   // list. Until the read of an alert escalate answers, the confirm states the
   // default write. The execute route opens no second case whatever the
   // confirm said.
   useEffect(() => {
-    if (confirm !== 'write' || a.type !== 'escalate') return;
+    if (confirm !== 'write' || (a.type !== 'escalate' && !commentRead)) return;
     let live = true;
     setScopeState('loading');
     // A row that left the page before the read starts sends no read.
@@ -434,13 +489,19 @@ export function WaitingActionLine({
       .then((s) => {
         if (!live) return;
         setScope(s ?? null);
-        setScopeState('idle');
+        // An answer with no text leaves the analyst as a failed read does.
+        setScopeState(commentRead && !s?.commentText ? 'error' : 'idle');
       })
-      .catch(() => live && setScopeState('error'));
+      .catch(() => {
+        if (!live) return;
+        // The count of an earlier read does not stand for this press.
+        setScope(null);
+        setScopeState('error');
+      });
     return () => {
       live = false;
     };
-  }, [confirm, a.type, a.index, row.id]);
+  }, [confirm, a.type, a.index, row.id, commentRead]);
 
   // An ack states its count on the rule button before the press. The row
   // reads the scope when it comes into view (owner decision B), and again
@@ -540,7 +601,14 @@ export function WaitingActionLine({
     return () => button.removeEventListener(KEY_DISMISS_EVENT, onKeyDismiss);
   }, [confirmKeyDismiss]);
 
+  // A write takes its confirm away or turns its button off. The row takes the
+  // focus before that, never another write button (panel 1.6.2, M4).
+  const holdFocus = () => {
+    if (hasFocus(lineRef.current)) focusContainer(lineRef.current);
+  };
+
   const execute = (writeScope: 'group' | 'alert') => {
+    holdFocus();
     setConfirm(null);
     if (demoPress) {
       setDemoResult(DEMO_ESCALATE_RESULT);
@@ -559,7 +627,10 @@ export function WaitingActionLine({
     const expected = a.type === 'ack' && writeScope === 'group' ? statedCount : null;
     (expected != null
       ? executeAction(row.id, a.index, 'group', false, null, expected)
-      : executeAction(row.id, a.index, a.type === 'ack' ? writeScope : undefined)
+      : a.type === 'escalate' && !counted && scope?.pairAlerts
+        ? // The confirm stated the other alerts of the rule on the same machines.
+          executeAction(row.id, a.index, undefined, false, null, null, scope.pairAlerts)
+        : executeAction(row.id, a.index, a.type === 'ack' ? writeScope : undefined)
     )
       .then((res) => {
         // The reason of the failed writes of a group ack, in words (walk
@@ -626,6 +697,7 @@ export function WaitingActionLine({
   };
 
   const dismiss = () => {
+    holdFocus();
     setConfirm(null);
     if (actionsClosed(demo)) {
       setError(null);
@@ -676,6 +748,7 @@ export function WaitingActionLine({
               // A navigation is a NavArrow, not a button (finding system-2).
               <NavArrow
                 to={`/investigation/${encodeURIComponent(row.id)}`}
+                aria-label={`${BLOCKED_CASE_LINK}: ${onRow}`}
                 aria-describedby={targetId}
                 data-testid="waiting-action-open-investigation"
               >
@@ -691,6 +764,7 @@ export function WaitingActionLine({
                   data-testid="waiting-action-ack-alert"
                   variant={primary && !ruleButton.shown ? 'primary' : 'secondary'}
                   icon={writeIcon(a.type)}
+                  aria-label={`${ACK_THIS_ALERT}: ${onRow}`}
                   aria-describedby={targetId}
                   disabled={busy !== null || !canExecute}
                   loading={busy === 'executing' && pressed === 'alert'}
@@ -709,6 +783,7 @@ export function WaitingActionLine({
                     // button shrinks to the row, and the label wraps inside its border.
                     className="wrap-label shrink max-w-full"
                     icon={writeIcon(a.type)}
+                    aria-label={`${ruleButton.label}: ${onRow}`}
                     aria-describedby={targetId}
                     disabled={busy !== null || !canExecute || ruleButton.off}
                     loading={busy === 'executing' && pressed === 'group'}
@@ -729,6 +804,7 @@ export function WaitingActionLine({
                 data-key-action={a.type}
                 variant={confirm === 'write' || !primary ? 'secondary' : 'primary'}
                 icon={writeIcon(a.type)}
+                aria-label={`${verb}: ${onRow}`}
                 aria-describedby={targetId}
                 aria-expanded={confirm === 'write'}
                 disabled={busy !== null || !canExecute}
@@ -747,6 +823,8 @@ export function WaitingActionLine({
               data-key-confirm={confirmKeyDismiss ? 'true' : undefined}
               variant={buttonsFirst ? 'quiet' : 'secondary'}
               icon={buttonsFirst ? undefined : <X size={13} />}
+              // A row can hold two actions, so the name says which one.
+              aria-label={`Dismiss: ${onAction}`}
               aria-describedby={targetId}
               aria-expanded={confirmDismiss || confirmKeyDismiss ? confirm === 'dismiss' : undefined}
               disabled={busy !== null}
@@ -773,6 +851,13 @@ export function WaitingActionLine({
           {ACK_RULE_WINDOW}
         </div>
       )}
+      {/* The rule button holds this fact in its hover. With the scope of one
+          alert, the row has no rule button (AL-18). */}
+      {isAck && canExecute && scope?.scope === 'alert' && scope.held > 0 && (
+        <div data-testid="waiting-action-held" className="text-meta leading-[1.5] text-dim">
+          {heldSentence(scope.held)}
+        </div>
+      )}
       {/* The sentence of an override goes: the headline and the chip of
           the row state the verdict (triage-w7). */}
       {a.rationale && !buttonsFirst && rationaleWithoutAnyOverride(a.rationale) && (
@@ -780,6 +865,8 @@ export function WaitingActionLine({
           {withoutDocIds(rationaleWithoutAnyOverride(a.rationale))}
         </div>
       )}
+      {/* A row of Needs you stays short: its confirm holds the text. */}
+      {!buttonsFirst && confirm !== 'write' && <CommentText text={commentText} />}
       {blockedCase && (
         <div data-testid="waiting-action-blocked" className="text-meta leading-[1.5] text-warn">
           {BLOCKED_CASE_ROW}
@@ -829,16 +916,36 @@ export function WaitingActionLine({
             ) : (
               <span>
                 {confirm === 'write'
-                  ? actionConfirmText(a, rule, scope, counted ? scopeState : 'idle')
+                  ? demoPress && !counted
+                    ? ESCALATE_SCOPE
+                    : actionConfirmText(a, rule, scope, counted ? scopeState : 'idle')
                   : dismissNote
-                    ? `${DISMISS_CONFIRM_TEXT} ${dismissNote}`
-                    : DISMISS_CONFIRM_TEXT}
+                    ? `${dismissConfirmText(row.verdict)} ${dismissNote}`
+                    : dismissConfirmText(row.verdict)}
                 {/* The words of the action card. An escalate of an alert on
                     a case writes nothing, and takes the branch above. */}
                 {confirm === 'write' && <span data-testid="waiting-action-no-undo"> {NO_UNDO}</span>}
+                {confirm === 'write' && a.type === 'escalate' && (scope?.pairCases?.length ?? 0) > 0 && (
+                  <PairCasesLine cases={scope?.pairCases ?? []} className="mt-1" />
+                )}
+                {confirm === 'write' && a.type === 'escalate' && scope?.pairNote && (
+                  <PairNoteLine note={scope.pairNote} className="mt-1" />
+                )}
               </span>
             )}
           </div>
+          {confirm === 'write' && <CommentText text={commentText} className="mb-2.5" />}
+          {confirm === 'write' && commentRead && scopeState === 'error' && (
+            <div className="mb-2.5 flex flex-wrap items-baseline gap-x-2 text-meta leading-[1.5] text-dim">
+              {COMMENT_TEXT_FAILED}
+              <NavArrow
+                to={`/investigation/${encodeURIComponent(row.id)}`}
+                aria-label={`${BLOCKED_CASE_LINK}: ${onRow}`}
+              >
+                {BLOCKED_CASE_LINK}
+              </NavArrow>
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {confirm === 'write' ? (
               <>
@@ -849,18 +956,21 @@ export function WaitingActionLine({
                   // The count of a finding case is the scope of the press.
                   // The press waits for it, as the Dismiss waits for its
                   // scope.
-                  disabled={counted && scopeState === 'loading'}
+                  disabled={
+                    ((counted || commentRead) && scopeState === 'loading') || (commentRead && !commentText)
+                  }
+                  aria-label={`${confirmLabel(a.type, scope, !!onCases)}: ${onRow}`}
                 >
                   {confirmLabel(a.type, scope, !!onCases)}
                 </Button>
               </>
             ) : (
               // A dismissal has an undo, so it is no red (finding queue-12).
-              <Button icon={<X size={13} />} onClick={dismiss} disabled={dismissScope.state === 'reading'}>
+              <Button icon={<X size={13} />} onClick={dismiss} disabled={dismissScope.state === 'reading'} aria-label={`Confirm dismiss: ${onAction}`}>
                 Confirm dismiss
               </Button>
             )}
-            <Button ref={cancelRef} variant="quiet" onClick={close}>
+            <Button ref={cancelRef} variant="quiet" onClick={close} aria-label={`Cancel: ${onAction}`}>
               Cancel
             </Button>
           </div>

@@ -34,13 +34,16 @@ import {
 } from '../../lib/campaignWords';
 import { plural } from '../../lib/plural';
 import { VerdictPill } from '../Badges';
-import { CHIP_IMPACT } from '../../lib/tooltips';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
 import { Panel, PanelHeader } from '../Panel';
+import { useFormInPlace } from '../../lib/useInlineConfirmFocus';
+import { useMediaQuery } from '../../lib/useMediaQuery';
 import { RowConfirm } from './RowWrite';
 import { Button } from '../ui/Button';
 import { StateChip } from '../ui/Chip';
 import { NavArrow } from '../ui/NavArrow';
+import { SidewaysScroll } from '../ui/SidewaysScroll';
+import { MemberImpact } from './MemberImpact';
 import { selectionHolds, type CampaignSelection } from './selection';
 import { runHref } from './shared';
 import { UtcTime } from '../UtcTime';
@@ -56,6 +59,11 @@ export interface MemberWrites {
   outside?: ReadonlySet<string>;
 }
 
+/** Tailwind's `sm` breakpoint. Under it each investigation is a block: the
+ *  table was 786 px wide in a panel of 340 px, and the verdict was out of
+ *  view (dogfood 1.6.3, CI-14). */
+const TABLE_QUERY = '(min-width: 640px)';
+
 const TH = 'px-2.5 py-2 text-left font-semibold';
 
 type LinkFilter = CampaignLink | 'all';
@@ -69,26 +77,6 @@ type LinkFilter = CampaignLink | 'all';
  *  names it and a button that clears it. The link buttons then count those
  *  investigations. `embedded` drops the panel and the title: a fold of the
  *  page holds them. */
-/** The impact of an investigation in the verdict cell. A succeeded attack
- *  is a threat and wears the threat tone. Any other impact is dim words: the
- *  amber chip "Attack attempted" marked no wait (review 2026-12-06,
- *  objects-r3). */
-function MemberImpact({ impact }: { impact: NonNullable<CampaignMember['impact']> }) {
-  const meta = CHIP_IMPACT[impact as keyof typeof CHIP_IMPACT] ?? { label: String(impact), title: '' };
-  if (impact === 'succeeded') {
-    return (
-      <StateChip tone="threat" testId="impact-chip" data-impact={impact} title={meta.title || undefined} className="whitespace-nowrap">
-        {meta.label}
-      </StateChip>
-    );
-  }
-  return (
-    <span data-testid="impact-chip" data-impact={impact} title={meta.title || undefined} className="whitespace-nowrap text-meta text-dim">
-      {meta.label}
-    </span>
-  );
-}
-
 export function CampaignMembers({
   members,
   parties,
@@ -118,6 +106,7 @@ export function CampaignMembers({
   onShowAll?: () => void;
 }) {
   const [filter, setFilter] = useState<LinkFilter>('all');
+  const table = useMediaQuery(TABLE_QUERY);
   // The new investigations are the rows of the control "Show the new
   // investigations": a new one whose verdict differs is one of them too, so
   // the count of the server and the rows are the same list.
@@ -162,6 +151,19 @@ export function CampaignMembers({
     </button>
   );
 
+  const list = shown.map((m) => (
+    <MemberRow
+      key={m.runId}
+      m={m}
+      names={names}
+      labels={labels}
+      writes={writes}
+      held={held}
+      isNew={fresh?.has(m.runId) ?? false}
+      block={!table}
+    />
+  ));
+
   const body = (
     <>
       {newOnly && (
@@ -197,7 +199,9 @@ export function CampaignMembers({
         {button('all', 'All', picked.length)}
         {links.map((l) => button(l, linkLabel(l), counts.get(l) ?? 0))}
       </div>
-      <div className="overflow-x-auto">
+      {table ? (
+        // The confirm of a row is sticky, so the box is no size container.
+        <SidewaysScroll label="Investigations" sizeContainer={false}>
         <table data-testid="campaign-members" className="w-full text-body">
           <thead className="label-caps border-b border-border bg-surface-2">
             <tr>
@@ -222,21 +226,14 @@ export function CampaignMembers({
               </th>
             </tr>
           </thead>
-          <tbody>
-            {shown.map((m) => (
-              <MemberRow
-                key={m.runId}
-                m={m}
-                names={names}
-                labels={labels}
-                writes={writes}
-                held={held}
-                isNew={fresh?.has(m.runId) ?? false}
-              />
-            ))}
-          </tbody>
+          <tbody>{list}</tbody>
         </table>
-      </div>
+        </SidewaysScroll>
+      ) : (
+        <ul data-testid="campaign-members" aria-label="Investigations" className="text-body">
+          {list}
+        </ul>
+      )}
     </>
   );
   if (embedded) return body;
@@ -255,6 +252,7 @@ function MemberRow({
   writes,
   held,
   isNew = false,
+  block = false,
 }: {
   m: CampaignMember;
   names: Record<string, string>;
@@ -265,8 +263,11 @@ function MemberRow({
   held: string;
   /** The event of the investigation is after the earlier decision. */
   isNew?: boolean;
+  /** A block of a list in a narrow window, else a row of the table. */
+  block?: boolean;
 }) {
   const [confirming, setConfirming] = useState(false);
+  const form = useFormInPlace(confirming, () => setConfirming(false));
   const outside = writes?.outside?.has(m.runId) ?? false;
   const included = m.included === true || m.link === 'included';
   // The confirm of an exclude states when the campaign is then withdrawn
@@ -289,110 +290,142 @@ function MemberRow({
       live = false;
     };
   }, [readsScope, campaignId, m.runId, held]);
+  const time = m.eventAt ? <UtcTime iso={m.eventAt} /> : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>;
+  const name = (
+    <>
+      <Link to={runHref(m.runId)} className="break-words text-accent hover:underline">
+        {m.label}
+      </Link>
+      {(m.authorized || included || outside || isNew) && (
+        <div className="mt-1 flex flex-wrap gap-1.5">
+          {isNew && (
+            <StateChip tone="waits" testId="member-new" title={NEW_CHIP_TITLE}>
+              {NEW_CHIP}
+            </StateChip>
+          )}
+          {m.authorized && (
+            <StateChip tone="neutral" testId="member-authorized" title={AUTHORIZED_CHIP_TITLE}>
+              {AUTHORIZED_CHIP}
+            </StateChip>
+          )}
+          {included && (
+            <StateChip tone="info" testId="member-included" title={INCLUDED_CHIP_TITLE}>
+              {INCLUDED_CHIP}
+            </StateChip>
+          )}
+          {outside && (
+            <StateChip tone="threat" testId="member-outside">
+              {OUTSIDE_MARK}
+            </StateChip>
+          )}
+        </div>
+      )}
+    </>
+  );
+  // The row actions on one line: the hunt of a finding, then the quiet
+  // write. Exclude sat alone under each title (objects-8).
+  const actions = ((m.kind === 'finding' && m.huntId) || (writes && !confirming)) && (
+    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+      {m.kind === 'finding' && m.huntId && (
+        <NavArrow to={`/hunts/${encodeURIComponent(m.huntId)}`}>{VIEW_HUNT}</NavArrow>
+      )}
+      {writes && !confirming && (
+        <Button
+          ref={form.openerRef}
+          variant="quiet"
+          // The quiet button aligns its word with the title when it
+          // leads the line.
+          className={m.kind === 'finding' && m.huntId ? undefined : '-ml-2.5'}
+          data-testid={included ? 'member-undo' : 'member-exclude'}
+          onClick={() => setConfirming(true)}
+          aria-label={`${included ? UNDO_ACTION : EXCLUDE_ACTION}: ${m.label}`}
+        >
+          {included ? UNDO_ACTION : EXCLUDE_ACTION}
+        </Button>
+      )}
+    </div>
+  );
+  const verdict = (
+    <>
+      <VerdictPill verdict={m.verdict} showConf={false} />
+      {m.impact && <MemberImpact impact={m.impact} stage={m.stage} />}
+      <span data-testid="member-stage" className="text-meta text-text-2 empty:hidden">
+        {m.stage ? stageLabel(m.stage) : ''}
+      </span>
+    </>
+  );
+  const link = (
+    <>
+      <div className="font-medium text-text">{linkLabel(m.link)}</div>
+      <LinkSentence m={m} names={names} labels={labels} />
+    </>
+  );
+  const confirm = writes && confirming && (
+    <RowConfirm
+      testId={included ? 'member-undo-confirm' : 'member-exclude-confirm'}
+      sentence={included ? UNDO_INCLUDE_CONFIRM : EXCLUDE_CONFIRM}
+      action={included ? UNDO_ACTION : EXCLUDE_ACTION}
+      needsReason={!included}
+      note={included ? null : scope.reading ? EXCLUDE_SCOPE_READING : scope.note}
+      hold={!included && scope.reading}
+      write={(reason) =>
+        included
+          ? undoCampaignOverride(writes.campaignId, m.runId)
+          : excludeFromCampaign(writes.campaignId, { runId: m.runId, reason })
+      }
+      onDone={(next) => {
+        setConfirming(false);
+        writes.onChanged(next);
+      }}
+      form={form}
+    />
+  );
+  if (block) {
+    return (
+      <li
+        data-testid={`member-${m.runId}`}
+        data-link={m.link}
+        className="border-b border-border-faint px-4 py-3 last:border-b-0"
+      >
+        {name}
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">{verdict}</div>
+        <div className="mt-1.5 flex flex-wrap gap-x-2.5 text-meta text-text-2">
+          <span className="font-mono">{time}</span>
+          <span>{memberTypeLabel(m.kind)}</span>
+        </div>
+        <div className="mt-1.5">{link}</div>
+        {actions}
+        {confirm && <div className="mt-2">{confirm}</div>}
+      </li>
+    );
+  }
   return (
     <>
-    <tr
-      data-testid={`member-${m.runId}`}
-      data-link={m.link}
-      className={`align-top ${confirming ? '' : 'border-b border-border-faint last:border-b-0'}`}
-    >
-      <td className="whitespace-nowrap px-4 py-2.5 font-mono text-meta text-text-2">
-        {m.eventAt ? <UtcTime iso={m.eventAt} /> : <span className={UNKNOWN_TONE}>{UNKNOWN}</span>}
-      </td>
-      <td className="px-2.5 py-2.5 text-text-2">{memberTypeLabel(m.kind)}</td>
-      <td className="min-w-[11rem] px-2.5 py-2.5">
-        <Link to={runHref(m.runId)} className="break-words text-accent hover:underline">
-          {m.label}
-        </Link>
-        {(m.authorized || included || outside || isNew) && (
-          <div className="mt-1 flex flex-wrap gap-1.5">
-            {isNew && (
-              <StateChip tone="waits" testId="member-new" title={NEW_CHIP_TITLE}>
-                {NEW_CHIP}
-              </StateChip>
-            )}
-            {m.authorized && (
-              <StateChip tone="neutral" testId="member-authorized" title={AUTHORIZED_CHIP_TITLE}>
-                {AUTHORIZED_CHIP}
-              </StateChip>
-            )}
-            {included && (
-              <StateChip tone="info" testId="member-included" title={INCLUDED_CHIP_TITLE}>
-                {INCLUDED_CHIP}
-              </StateChip>
-            )}
-            {outside && (
-              <StateChip tone="threat" testId="member-outside">
-                {OUTSIDE_MARK}
-              </StateChip>
-            )}
-          </div>
-        )}
-        {/* The row actions on one line: the hunt of a finding, then the
-            quiet write. Exclude sat alone under each title (objects-8). */}
-        {((m.kind === 'finding' && m.huntId) || (writes && !confirming)) && (
-          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
-            {m.kind === 'finding' && m.huntId && (
-              <NavArrow to={`/hunts/${encodeURIComponent(m.huntId)}`}>{VIEW_HUNT}</NavArrow>
-            )}
-            {writes && !confirming && (
-              <Button
-                variant="quiet"
-                // The quiet button aligns its word with the title when it
-                // leads the line.
-                className={m.kind === 'finding' && m.huntId ? undefined : '-ml-2.5'}
-                data-testid={included ? 'member-undo' : 'member-exclude'}
-                onClick={() => setConfirming(true)}
-                aria-label={`${included ? UNDO_ACTION : EXCLUDE_ACTION}: ${m.label}`}
-              >
-                {included ? UNDO_ACTION : EXCLUDE_ACTION}
-              </Button>
-            )}
-          </div>
-        )}
-      </td>
-      <td className="px-2.5 py-2.5">
-        <div className="flex flex-col items-start gap-1">
-          <VerdictPill verdict={m.verdict} showConf={false} />
-          {m.impact && <MemberImpact impact={m.impact} />}
-          <span data-testid="member-stage" className="text-meta text-text-2 empty:hidden">
-            {m.stage ? stageLabel(m.stage) : ''}
-          </span>
-        </div>
-      </td>
-      <td className="min-w-[14rem] px-4 py-2.5">
-        <div className="font-medium text-text">{linkLabel(m.link)}</div>
-        <LinkSentence m={m} names={names} labels={labels} />
-      </td>
-    </tr>
-    {writes && confirming && (
-      <tr className="border-b border-border-faint last:border-b-0">
-        <td colSpan={5} className="px-4 pb-2.5">
-          {/* The table can be wider than the panel. The confirm holds to the
-              left edge of the view, so no part of it scrolls out of sight. */}
-          <div className="sticky left-[15px] max-w-[40rem]">
-          <RowConfirm
-            testId={included ? 'member-undo-confirm' : 'member-exclude-confirm'}
-            sentence={included ? UNDO_INCLUDE_CONFIRM : EXCLUDE_CONFIRM}
-            action={included ? UNDO_ACTION : EXCLUDE_ACTION}
-            needsReason={!included}
-            note={included ? null : scope.reading ? EXCLUDE_SCOPE_READING : scope.note}
-            hold={!included && scope.reading}
-            write={(reason) =>
-              included
-                ? undoCampaignOverride(writes.campaignId, m.runId)
-                : excludeFromCampaign(writes.campaignId, { runId: m.runId, reason })
-            }
-            onDone={(next) => {
-              setConfirming(false);
-              writes.onChanged(next);
-            }}
-            onCancel={() => setConfirming(false)}
-          />
-          </div>
+      <tr
+        data-testid={`member-${m.runId}`}
+        data-link={m.link}
+        className={`align-top ${confirming ? '' : 'border-b border-border-faint last:border-b-0'}`}
+      >
+        <td className="whitespace-nowrap px-4 py-2.5 font-mono text-meta text-text-2">{time}</td>
+        <td className="px-2.5 py-2.5 text-text-2">{memberTypeLabel(m.kind)}</td>
+        <td className="min-w-[11rem] px-2.5 py-2.5">
+          {name}
+          {actions}
         </td>
+        <td className="px-2.5 py-2.5">
+          <div className="flex flex-col items-start gap-1">{verdict}</div>
+        </td>
+        <td className="min-w-[14rem] px-4 py-2.5">{link}</td>
       </tr>
-    )}
+      {confirm && (
+        <tr className="border-b border-border-faint last:border-b-0">
+          <td colSpan={5} className="px-4 pb-2.5">
+            {/* The table can be wider than the panel. The confirm holds to the
+                left edge of the view, so no part of it scrolls out of sight. */}
+            <div className="sticky left-[15px] max-w-[40rem]">{confirm}</div>
+          </td>
+        </tr>
+      )}
     </>
   );
 }

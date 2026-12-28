@@ -1,10 +1,10 @@
 // Re-check on Status and the shared system state (design refresh review, R8).
 //
-// The Operator mark of the sidebar and the situation strip of the home page
-// read one shared summary of the setup checks, on a cadence of 5 minutes.
-// Re-check refreshed only the read of the Setup health card. The card then
-// read "All checks pass." while the strip and the mark kept "1 setup check
-// warns." for up to 5 minutes.
+// The Operator mark of the sidebar reads the shared summary of the setup
+// checks, on a cadence of 5 minutes. Re-check refreshed only the read of the
+// Setup health card. The card then read "All checks pass." while the mark kept
+// "1 setup check warns." for up to 5 minutes. The probe below reads the shared
+// state as the mark does.
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -35,8 +35,7 @@ vi.mock('../../lib/api', async (importOriginal) => ({
 }));
 
 import { getPreflight, getPreflightDetail, refreshPreflight } from '../../lib/api';
-import { SystemStateProvider } from '../../lib/systemState';
-import { SituationStrip } from '../queue/SituationStrip';
+import { SystemStateProvider, systemStateSentence, systemWarningCount, useSystemState } from '../../lib/systemState';
 import { OperatorPanels } from './OperatorPanels';
 
 const AT = '2026-11-22T10:00:00+00:00';
@@ -50,18 +49,29 @@ const WARN_ROWS: PreflightDetail = {
 /** The answer of the server cache. A re-check that fixes the check moves it. */
 let cached: PreflightSummary = WARNS;
 
+/** A second reader of the shared state, with the count and the words of the
+ *  Operator mark. */
+function Probe() {
+  const system = useSystemState();
+  return (
+    <span data-testid="system-probe" data-count={systemWarningCount(system) ?? ''}>
+      {systemStateSentence(system)}
+    </span>
+  );
+}
+
 function mount() {
   return render(
     <MemoryRouter>
       <SystemStateProvider enabled>
         <OperatorPanels />
-        <SituationStrip />
+        <Probe />
       </SystemStateProvider>
     </MemoryRouter>,
   );
 }
 
-const sentence = () => screen.getByTestId('situation-system-sentence');
+const sentence = () => screen.getByTestId('system-probe');
 
 beforeEach(() => {
   cached = WARNS;
@@ -83,14 +93,14 @@ describe('Re-check on Status', () => {
     const card = screen.getByTestId('status-setup-health');
     fireEvent.click(await within(card).findByRole('button', { name: /Re-check/ }));
     await within(card).findByText('All checks pass.');
-    // The strip states the new summary beside the card. The poll of the
+    // The probe states the new summary beside the card. The poll of the
     // shared read is 5 minutes, and no timer moves in this test.
     await waitFor(() => expect(sentence()).toHaveTextContent('Each dependency answers. Each setup check passes.'));
-    expect(sentence()).toHaveAttribute('data-state', 'ok');
+    expect(sentence()).toHaveAttribute('data-count', '0');
   });
 
   // NEGATIVE CONTROL. A re-check that finds the check still warning keeps
-  // the count of 1 on the card and in the strip.
+  // the count of 1 on the card and in the shared state.
   it('keeps the warning when the re-check finds the check still warning', async () => {
     vi.mocked(refreshPreflight).mockResolvedValue(WARN_ROWS);
     mount();
@@ -101,6 +111,6 @@ describe('Re-check on Status', () => {
     await waitFor(() => expect(within(card).getByRole('button', { name: 'Re-check' })).toBeEnabled());
     expect(within(card).getByText('1 check warning')).toBeTruthy();
     expect(sentence()).toHaveTextContent('1 setup check warns.');
-    expect(sentence()).toHaveAttribute('data-state', 'warn');
+    expect(sentence()).toHaveAttribute('data-count', '1');
   });
 });

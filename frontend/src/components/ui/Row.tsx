@@ -17,7 +17,8 @@ import { cn } from '../../lib/cn';
  *   secondary actions and one consequence sentence. No box frames it.
  * - The right column holds the wait age in amber and the event time in mono.
  *
- * `active` is the keyboard position: a 2 px accent rail at the left.
+ * `active` is the keyboard position: a 2 px accent rail at the left and a
+ * frame of 1 px, as on Alerts.
  *
  * `select` is the checkbox of a list with bulk actions: the leads of Hunts
  * and the Investigations list. It takes a column of 24 px before the state
@@ -35,8 +36,9 @@ import { cn } from '../../lib/cn';
  *
  * `decided` is the state after a decision of the analyst on this page. The
  * row stays in place, dims, and shows the `receipt` in place of line 3. A
- * decided row shows no state chip, no wait age and no decision. The caller
- * gives a `sentence` that states no wait.
+ * decided row shows no `state`, no wait age and no decision. The caller
+ * gives a `sentence` that states no wait. `decidedState` is a fact that the
+ * decision does not change, such as the verdict of an investigation (D-26).
  */
 export interface RowProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   /** The element of the row: `li` in a list, `div` elsewhere. */
@@ -83,6 +85,8 @@ export interface RowProps extends Omit<HTMLAttributes<HTMLElement>, 'title'> {
   active?: boolean;
   /** The analyst decided on this row on this page. */
   decided?: boolean;
+  /** The state column of a decided row, in a calm tone. None by default. */
+  decidedState?: ReactNode;
   /** The `Receipt` of the decision. It shows in place of line 3. */
   receipt?: ReactNode;
   /** The width of the state column: 96 px by default, 128 px for `wide`. */
@@ -114,13 +118,14 @@ export function Row({
   right,
   active = false,
   decided = false,
+  decidedState,
   receipt,
   stateWidth = 'default',
   children,
   className,
   ...rest
 }: RowProps) {
-  const headCls = cn('transition-colors duration-120 ease-out hover:text-accent hover:underline', headlineClassName);
+  const headCls = cn('rounded-chip transition-colors duration-120 ease-out hover:text-accent hover:underline', headlineClassName);
   const head = to ? (
     <Link to={to} state={linkState} title={headlineTitle} className={headCls}>
       {headline}
@@ -144,6 +149,8 @@ export function Row({
       className={cn(
         'relative border-t border-border-2 first:border-t-0 transition-colors duration-120 ease-out',
         selected ? 'bg-accent/[0.06]' : 'hover:bg-surface-3/40',
+        // The frame and the rail of the highlighted row, as on Alerts (WK-15).
+        active && 'ring-1 ring-inset ring-accent',
         className,
       )}
       {...rest}
@@ -162,12 +169,12 @@ export function Row({
         )}
       >
         {select != null && <div className="row-span-3 flex items-start pt-0.5 md:row-span-1">{select}</div>}
-        <div className={cn('flex min-w-0 flex-col items-start gap-1.5', col)}>{!decided && state}</div>
+        <div className={cn('flex min-w-0 flex-col items-start gap-1.5', col)}>{decided ? decidedState : state}</div>
 
         <div className={cn('flex min-w-0 flex-col gap-1', col)}>
           <div
             data-testid={headlineTestId}
-            className={cn('break-words text-body font-medium', decided ? 'text-dim' : 'text-text')}
+            className={cn('max-w-[80ch] break-words text-body font-medium', decided ? 'text-dim' : 'text-text')}
           >
             {head}
           </div>
@@ -195,12 +202,9 @@ export function Row({
           {decided && receipt}
         </div>
 
-        <div
-          className={cn(
-            'flex min-w-0 flex-row flex-wrap items-start gap-x-4 gap-y-1 md:flex-col md:items-end md:text-right',
-            col,
-          )}
-        >
+        {/* One layout at each width: one digit of the wait put the time
+            beside it or under it (dogfood 2026-12-25, NY-26). */}
+        <div className={cn('flex min-w-0 flex-col items-start gap-1 md:items-end md:text-right', col)}>
           {/* The wait age wraps inside the column: "Waits for less than a
               minute" is wider than 140 px (review 2026-12-06, decide-f15). */}
           {!decided && waitAge != null && (

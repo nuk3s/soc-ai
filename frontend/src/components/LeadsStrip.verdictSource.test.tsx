@@ -85,7 +85,7 @@ describe('a lead row whose result the verdicts decide', () => {
     );
     // The verdicts first, then the named model sentence (hunt-x1).
     expect(line.textContent).toBe(
-      'An investigation of a hunt finding confirmed a threat. Hunt answer: no malicious indication.',
+      'A hunt finding has a true positive verdict. Hunt answer: no malicious indication.',
     );
     // The outcome code and the key of the result stay.
     expect(line.getAttribute('data-hunt-result')).toBe('threat');

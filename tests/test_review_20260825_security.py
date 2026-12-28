@@ -475,14 +475,19 @@ def test_triage_non_id_citation_kinds_still_resolve() -> None:
         tool_name: ClassVar[str] = "t_enrich_ip"
         args: ClassVar[dict[str, str]] = {"ip": "203.0.113.66"}
 
+    class _ToolReturn:
+        part_kind: ClassVar[str] = "tool-return"
+        tool_name: ClassVar[str] = "t_enrich_ip"
+        content: ClassVar[dict[str, Any]] = {"ip": "203.0.113.66", "blocklist_hits": []}
+
     class _Msg:
-        parts: ClassVar[list[Any]] = [_ToolCall()]
+        parts: ClassVar[list[Any]] = [_ToolCall(), _ToolReturn()]
 
     ctx = _planted_triage_ctx()
     res = _resolve_citations(
         [
             "alert.dns_query",  # strict path
-            "(tool t_enrich_ip)",  # strict tool (a real ToolCallPart exists)
+            "(tool t_enrich_ip)",  # strict tool (the call has an answer)
             "beacon endpoint evil-c2.example in payload",  # semantic value
         ],
         ctx,

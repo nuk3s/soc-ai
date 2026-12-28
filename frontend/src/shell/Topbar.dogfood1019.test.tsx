@@ -60,7 +60,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-// R1-D18. The badge read "34+" and the accessible name read "34 need you".
+// R1-D18. The accessible name read "34 need you" for a count of "34+". The bell
+// shows no number since 2026-12-25 (decision D-30).
 describe('bell name states a floor', () => {
   it('says "or more" when a part of the count is unknown', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(
@@ -68,7 +69,7 @@ describe('bell name states a floor', () => {
     );
     const { container } = mount();
     await flush();
-    expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('34+');
+    expect(container.querySelector('[data-testid="notif-badge"]')).toBeNull();
     expect(bell()).toHaveAccessibleName('Notifications, 34 or more need you');
   });
 
@@ -115,7 +116,7 @@ describe('health pill separates down from degraded', () => {
     });
     mount();
     await flush();
-    const pill = screen.getByTitle('Upstream health');
+    const pill = screen.getByTitle('Dependencies');
     expect(pill.textContent).toBe('3 down');
     expect(pill.getAttribute('data-state')).toBe('down');
   });
@@ -129,7 +130,7 @@ describe('health pill separates down from degraded', () => {
     });
     mount();
     await flush();
-    const pill = screen.getByTitle('Upstream health');
+    const pill = screen.getByTitle('Dependencies');
     expect(pill.textContent).toBe('2 degraded');
     expect(pill.getAttribute('data-state')).toBe('degraded');
   });
@@ -143,11 +144,11 @@ describe('health pill separates down from degraded', () => {
     });
     mount();
     await flush();
-    const pill = screen.getByTitle('Upstream health');
+    const pill = screen.getByTitle('Dependencies');
     expect(pill.textContent).toBe('1 down, 1 degraded');
     act(() => pill.click());
-    const panel = screen.getByRole('dialog', { name: 'Upstream health' });
-    expect(panel.textContent).toContain('Grid: Elasticsearch degraded');
+    const panel = screen.getByRole('dialog', { name: 'Dependencies' });
+    expect(panel.textContent).toContain('Elasticsearch slow');
     expect(panel.textContent).toContain('Model gateway down');
   });
 
@@ -164,10 +165,10 @@ describe('health pill separates down from degraded', () => {
     });
     const { unmount } = mount();
     await flush();
-    const pill = screen.getByTitle('Upstream health');
+    const pill = screen.getByTitle('Dependencies');
     expect(pill.textContent).toBe('1 down');
     act(() => pill.click());
-    const panel = screen.getByRole('dialog', { name: 'Upstream health' });
+    const panel = screen.getByRole('dialog', { name: 'Dependencies' });
     expect(panel.textContent).toContain('Audit trail down');
     expect(panel.textContent).toContain('The last 412 audit writes failed.');
     unmount();
@@ -181,7 +182,7 @@ describe('health pill separates down from degraded', () => {
     });
     mount();
     await flush();
-    expect(screen.getByTitle('Upstream health').textContent).toBe('1 degraded');
+    expect(screen.getByTitle('Dependencies').textContent).toBe('1 degraded');
   });
 });
 

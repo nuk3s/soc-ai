@@ -62,7 +62,7 @@ describe('the empty list of the notifications', () => {
     read.empty = true;
     const { container } = mount();
     expect(await screen.findByText(NO_NOTIFICATION_SENTENCE)).toBeInTheDocument();
-    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
+    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Checked at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
     expect(container).not.toHaveTextContent('0 notifications');
     expect(container.querySelector('[data-tour="notifications-filters"]')).toBeNull();
     read.empty = false;

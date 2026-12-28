@@ -27,7 +27,10 @@ describe('Brief', () => {
     expect(h1.textContent).toBe('Lead 22 hunt: 192.0.2.10');
     expect(h1.className).toContain('text-title');
     expect(h1.getAttribute('title')).toBe('The whole objective.');
-    expect(screen.getAllByRole('heading')).toHaveLength(1);
+    // The page has one h1, and the label of each section is an h2 (panel of
+    // 1.6.2, L15).
+    expect(screen.getAllByRole('heading')).toHaveLength(2);
+    expect(screen.getByRole('heading', { level: 2 }).textContent).toBe('Why soc-ai hunted');
     expect(screen.getByTestId('chip')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Hunt again' })).toBeInTheDocument();
     const frame = screen.getByTestId('brief');

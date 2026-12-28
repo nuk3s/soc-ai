@@ -222,3 +222,41 @@ describe('the result line of a chat card of one type', () => {
     expect(bulkResultLine(base, 'press')).toBe('Dismissed 2 items.');
   });
 });
+
+// Panel 1.6.2, M1: the line of a Dismiss names the true positives.
+// tests/test_bulk_dismiss_line.py holds the same five lines for the chat card.
+describe('bulkEffectLine: the true positives of a Dismiss', () => {
+  it.each([
+    [19, 13, 'Takes 19 investigations out of Needs you, 13 of them true positives, and declines their waiting actions.'],
+    [19, 1, 'Takes 19 investigations out of Needs you, 1 of them a true positive, and declines their waiting actions.'],
+    [3, 3, 'Takes 3 investigations, all true positives, out of Needs you and declines their waiting actions.'],
+    [1, 1, 'Takes 1 investigation, a true positive, out of Needs you and declines its waiting actions.'],
+    // NEGATIVE CONTROL: with no true positive the line names none.
+    [2, 0, 'Takes 2 investigations out of Needs you and declines their waiting actions.'],
+  ])('%i investigations, %i true positives', (n, tps, sentence) => {
+    const dismiss = {
+      ...plan('dismiss', n),
+      by_type: { investigation: n },
+      options: tps > 0 ? { true_positives: tps } : {},
+    };
+    expect(bulkEffectLine('dismiss', dismiss, { investigation: n })).toBe(
+      `${sentence} Writes nothing to Security Onion.`,
+    );
+  });
+});
+
+// Panel 1.6.2, O12: a success closes by itself, so a press that left a record
+// is a warning, which stays.
+describe('bulkTone: a press that left records', () => {
+  const skip = (reason: string) => ({ type: 'rule' as const, id: 'r1', reason });
+
+  it('is a warning for a skipped record and for a held feed hit', () => {
+    expect(bulkTone(press({ skipped: [skip('changed')] }))).toBe('warn');
+    expect(bulkTone(press({ held_feed: 2, held_feed_note: 'A blocklist lists 2 alerts.' }))).toBe('warn');
+  });
+
+  it('NEGATIVE CONTROL: a record with no open alert was handled before the press', () => {
+    expect(bulkTone(press({ skipped: [skip('no_open_alerts')] }))).toBe('success');
+    expect(bulkTone(press())).toBe('success');
+  });
+});

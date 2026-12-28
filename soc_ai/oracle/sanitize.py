@@ -21,7 +21,8 @@ WHAT IS REDACTED
   (``oracle_internal_suffixes`` setting, default ``.lan .local .internal
   .corp``) or bare hostnames provided via ``extra_hosts``.
 - Internal-domain emails — ``local@internal-suffix-domain``.
-- ``/home/<user>/`` paths — only the ``<user>`` component.
+- ``/home/<user>/`` and macOS ``/Users/<user>/`` paths — only the ``<user>``
+  component.
 - Windows user-profile paths (``C:\\Users\\<user>\\``,
   ``\\Documents and Settings\\<user>\\``) — only the ``<user>`` component.
 - UNC share paths (``\\<host>\\<share>``) — only the ``<host>`` component.
@@ -56,6 +57,7 @@ from soc_ai.oracle._cred_data import (
     plausible_learned_host,
     plausible_netbios_domain,
 )
+from soc_ai.oracle._evidence_words import is_evidence_user, is_evidence_word
 
 # ---------------------------------------------------------------------------
 # Compiled patterns  (module-level — compiled once, reused everywhere)
@@ -87,7 +89,8 @@ _IPV6_RE = re.compile(
     r"|(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?::"
     r"(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?"
     r")"
-    r"(?![:\w.])"
+    # A full stop that ends a sentence ends the address too (finding F7).
+    r"(?![:\w]|\.\w)"
 )
 
 # MAC addresses (colon or hyphen separated).
@@ -100,15 +103,30 @@ _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
 # these, so matching is unchanged for real input.
 _EMAIL_RE = re.compile(r"\b[\w.+-]{1,64}@([\w.-]{1,255}\.[A-Za-z]{2,63})\b")
 
-# /home/<user>/ — redact username only, preserve path tail.
-_HOMEPATH_RE = re.compile(r"(/home/)([A-Za-z_][A-Za-z0-9_-]{0,31})(/|\b)")
+# /home/<user>/ and the macOS /Users/<user>/ — redact username only, preserve
+# path tail.  The user is the whole path segment, dots included
+# (``jane.doe``); a full stop that ends a sentence is not part of it.  The
+# lookbehind keeps ``evil.com/Users/list`` as evidence: there ``/Users/`` is a
+# URL path (finding F7).  A known mount can stand before ``/Users/``: the data
+# volume of macOS, a volume by name, a Windows drive under WSL, Cygwin or Git
+# Bash, and a file share.
+_USERS_MOUNT = (
+    r"(?:/System/Volumes/Data"
+    r"|/Volumes/(?:[^/\\\s\"]{1,64}|[^/\\\r\n\".:]{1,64})"
+    r"|(?:/mnt|/cygdrive)?/[A-Za-z]"
+    r"|\b(?:smb|afp|nfs|cifs|file)://[^/\\\s\"]{1,255})"
+)
+_HOMEPATH_RE = re.compile(
+    r"(/home/|(?<![\w.])" + _USERS_MOUNT + r"?/Users/)([^\W\d][\w-]*(?:\.+[\w-]+)*)"
+)
 
 # Windows user-profile paths — redact the <user> component only (the Windows
 # analogue of _HOMEPATH_RE).  Covers modern ``C:\Users\<user>\`` and legacy
 # ``\Documents and Settings\<user>\``.  The username runs up to the next path
-# separator (Windows account names may contain spaces).
+# separator (Windows account names may contain spaces).  A separator is one or
+# more backslashes: a nested-JSON message field holds them doubled.
 _WINPROFILE_RE = re.compile(
-    r"([A-Za-z]:\\Users\\|\\Documents and Settings\\)"
+    r"([A-Za-z]:\\{1,8}Users\\{1,8}|\\{1,8}Documents and Settings\\{1,8})"
     r"([^\\/:*?\"<>|\r\n]+)",
     re.IGNORECASE,
 )
@@ -117,8 +135,12 @@ _WINPROFILE_RE = re.compile(
 # Structural: two backslashes at a boundary, a host label, then the share
 # separator.  Independent of the credential ``DOMAIN\user`` rule (redact.py,
 # which deliberately rejects a preceding backslash), so an SMB file-server name
-# that appears only in free text still cannot egress.
-_UNC_HOST_RE = re.compile(r"(?<![\w\\])\\\\([A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)(?=\\)")
+# that appears only in free text still cannot egress.  After a drive letter the
+# two backslashes are one doubled separator (``C:\\Users``), so ``Users`` is a
+# folder and no host (finding L7).
+_UNC_HOST_RE = re.compile(
+    r"(?<![\w\\])(?<!\b[A-Za-z]:)\\\\([A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)(?=\\)"
+)
 
 # Opaque-label shape (USER_01, HOST_02, …) — used to avoid re-tokenising an
 # already-redacted value on a second pass over the Windows-path rules.
@@ -176,6 +198,92 @@ _WINPROFILE_STOPSET: frozenset[str] = frozenset(
     {"public", "default", "default user", "all users", "administrator", "guest"}
 )
 
+# The names under ``/Users/`` that identify nobody. ``/Users/`` is also a common
+# path of a web request, so a word that is no account name stays readable. The
+# residue sweep reads the same data, so the two rules agree on it.
+_MACHOME_STOPSET: frozenset[str] = _WINPROFILE_STOPSET | CRED_VALUE_STOPSET | {"shared"}
+
+# The first label of an internal host name joins the learned names (finding F7),
+# but not when it is one of these words: it names a service or a role, so it
+# identifies no machine, and a replace would rewrite the prose, the field names
+# and the prompt text that hold the word.
+_GENERIC_FIRST_LABELS: frozenset[str] = frozenset(
+    {
+        "account", "address", "agent", "alert", "alerts", "analytics", "api", "apps", "assets",
+        "auth", "cache", "client", "computer", "config", "console", "database", "destination",
+        "devices", "docs", "domain", "download", "email", "event", "events", "example", "file",
+        "files", "firewall", "gateway", "group", "groups", "hits", "host", "hosts", "hostname",
+        "http", "https", "images", "internal", "kerberos", "ldap", "login", "logon", "logs",
+        "message", "monitor", "network", "observer", "payload", "portal", "print", "printer",
+        "process", "query", "realm", "registry", "remote", "report", "reports", "resolver",
+        "result", "results", "router", "search", "secure", "security", "server", "servers",
+        "session", "share", "smtp", "software", "source", "static", "status", "storage", "switch",
+        "test", "traffic", "update", "updates", "upload", "user", "users", "vpn", "webmail",
+        "windows", "workstation", "wpad",
+        # Words of the field names that no other list holds.
+        "agents", "answers", "certificate", "changes", "cookie", "coverage", "dhcp", "names",
+        "original", "related", "request", "target",
+    }
+)  # fmt: skip
+
+# A first label of 3 characters or fewer (``www``, ``dc``) is not learned: a
+# global replace would rewrite public names. The DOMAIN_LIKE rule of redact.py.
+_FIRST_LABEL_MIN_LEN = 4
+
+
+# The most evidence words that one mapping keeps.
+_MAX_EVIDENCE_WORDS = 50_000
+
+
+def identifying_first_label(short: str) -> bool:
+    """True if *short*, the first label of a host name, may join the learned names."""
+    low = short.lower()
+    return (
+        len(short) >= _FIRST_LABEL_MIN_LEN
+        # ``_ldap`` and ``_aaplcache`` are DNS service labels, not machines.
+        and not short.startswith("_")
+        and any(c.isalpha() for c in short)
+        and plausible_learned_host(short)
+        and low not in CRED_VALUE_STOPSET
+        and low not in _GENERIC_FIRST_LABELS
+        # The sender of the traffic can choose the name (review 1 of F7).
+        and not is_evidence_word(low)
+    )
+
+
+def labels_before_suffix(name: str, suffixes: Iterable[str]) -> list[str] | None:
+    """The labels of *name* before its longest internal suffix, else None."""
+    low = name.strip().rstrip(".").lower()
+    matched = max((s for s in suffixes if low.endswith(s)), key=len, default="")
+    if not matched:
+        return None
+    return name.strip()[: len(low) - len(matched)].split(".")
+
+
+def alias_first_label(name: str, label: str, mapping: Mapping, suffixes: Iterable[str]) -> None:
+    """Give the first label of the internal *name* the *label* of the name.
+
+    ``filesrv.corp.example`` in text named the machine ``filesrv``, and the bare
+    ``FILESRV`` beside it left in clear (finding F7). Only when one label stands
+    before the suffix: a DNS search suffix makes ``github.com.corp.example``,
+    and ``github`` of that name is public.
+
+    The alias is strict: it is replaced as a whole token only. The sender of the
+    traffic can choose such a name, so ``intranet`` must not rewrite
+    ``intranet-cdn.evil.com``. A word that the evidence and the prompts use
+    (``mimikatz``, ``severity``) is refused, so no query can take it out of the
+    text that the model reads. A word that an evidence field of the case holds
+    is refused too, see :meth:`Mapping.protect`.
+    """
+    head = labels_before_suffix(name, suffixes)
+    if head is None or len(head) != 1 or not identifying_first_label(head[0]):
+        return
+    if head[0].casefold() in mapping.evidence_words:
+        mapping.refused_words.add(head[0].casefold())
+        return
+    mapping.alias(head[0], label, strict=True)
+
+
 # CGNAT range — Python's IPv4Address.is_private omits this on 3.12.
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 
@@ -188,6 +296,16 @@ _ALLOW_PLACEHOLDER = "\x00ALLOW{}\x00"
 # ---------------------------------------------------------------------------
 # Mapping
 # ---------------------------------------------------------------------------
+
+
+class WholeToken(str):
+    """A learned value that counts only as a whole token.
+
+    ``intranet`` is residue in ``the intranet page`` and not in
+    ``intranet-cdn.evil.com``. See :meth:`Mapping.learned_values`.
+    """
+
+    __slots__ = ()
 
 
 @dataclass
@@ -232,6 +350,61 @@ class Mapping:
     # They stay out of the global replace, and a text rule replaces them after
     # a word such as ``domain:`` only (finding N10 of the recheck).
     realms: set[str] = field(default_factory=set)
+    # The first labels of host names, each with the label of the full name
+    # (:meth:`alias`). ``reverse`` holds the full name only, so the residue
+    # sweep reads the short names here.
+    host_aliases: set[str] = field(default_factory=set)
+    # The same for the first part of a dotted user (``jane`` of ``jane.doe``).
+    user_aliases: set[str] = field(default_factory=set)
+    # The aliases that are replaced as a whole token only, see
+    # :func:`alias_first_label`.
+    strict_aliases: set[str] = field(default_factory=set)
+    # The strict aliases without case. A text rule tests each string against
+    # this set, so it does not fold each alias again for each string.
+    strict_folds: set[str] = field(default_factory=set)
+    # The words that the evidence fields of the payloads hold (a process name,
+    # a command line, a rule name), without case. None of them is a strict
+    # alias, see :meth:`protect`. ``refused_words`` are the ones a name of the
+    # traffic asked for, which the next turn of a chat must know.
+    evidence_words: set[str] = field(default_factory=set)
+    refused_words: set[str] = field(default_factory=set)
+
+    def protect(self, words: Iterable[str]) -> None:
+        """Keep the evidence *words* readable when only traffic names a host so.
+
+        A query for ``ntdsutil.corp.example`` made ``ntdsutil`` a short name,
+        and the command line lost the word. No list holds every tool, so the
+        evidence itself says which words it uses. A strict alias that is one of
+        them is dropped. An alias of a machine field stays.
+        """
+        new = {w.casefold() for w in words} - self.evidence_words
+        room = max(0, _MAX_EVIDENCE_WORDS - len(self.evidence_words))
+        self.evidence_words.update(sorted(new)[:room])
+        for value in [v for v in self.strict_aliases if v.casefold() in self.evidence_words]:
+            self.refused_words.add(value.casefold())
+            self.strict_aliases.discard(value)
+            self.strict_folds.discard(value.casefold())
+            self.host_aliases.discard(value)
+            self.forward.pop(value, None)
+            self.folded.pop(f"HOST:{value.casefold()}", None)
+
+    def hold_strict(self, value: str) -> None:
+        """Mark the alias *value* as strict: it is replaced as a whole token only."""
+        self.strict_aliases.add(value)
+        self.strict_folds.add(value.casefold())
+
+    def lift(self, original: str) -> None:
+        """Make the strict alias *original*, in any casing, a learned name.
+
+        A rule that reads more than traffic named it: a user field, a
+        credential text, a network path, a machine field. From here on it is
+        replaced like each other learned name, and :meth:`protect` does not
+        drop it (review 4 of F7).
+        """
+        fold = original.casefold()
+        if self.strict_aliases and f"HOST:{fold}" in self.folded:
+            self.strict_aliases -= {v for v in self.strict_aliases if v.casefold() == fold}
+            self.strict_folds.discard(fold)
 
     def label_for(self, original: str, category: str, *, text_rule: str = "") -> str:
         """Return (and allocate if needed) the opaque label for *original*.
@@ -245,8 +418,12 @@ class Mapping:
         if text_rule and category == "HOST":
             where = self.scan_field or "free text"
             self.sources.setdefault(original, f"the {text_rule} rule in {where}")
+        if not text_rule or category == "HOST":
+            self.lift(original)
         if original in self.forward:
-            if not text_rule:
+            # A host name with a good shape joins the learned set from a text
+            # rule too, also when a web path labelled it in its place first.
+            if not text_rule or (category == "HOST" and plausible_learned_host(original)):
                 self.in_place_only.discard(original)
             return self.forward[original]
         fold_key = _fold_key(original, category)
@@ -272,26 +449,72 @@ class Mapping:
             self.in_place_only.add(original)
         return label
 
-    def alias(self, original: str, label: str) -> None:
+    def alias(self, original: str, label: str, *, strict: bool = False) -> None:
         """Give *original* the existing *label* without a new restore form.
 
         The short name of a host learned as an FQDN (``filesrv`` of
         ``filesrv.corp.example``) takes the label of the FQDN, so free text
         that names the short form is replaced too (finding D8). The restore of
         the label writes the FQDN. A value that already has a label keeps it.
+        A *strict* alias is replaced as a whole token only. A later alias that
+        is not strict lifts that limit, and it also takes the name out of
+        ``in_place_only``, where a weaker rule put it first.
         """
+        if not strict:
+            self.lift(original)
+            fold = original.casefold()
+            self.in_place_only -= {v for v in self.in_place_only if v.casefold() == fold}
         if original in self.forward or label not in self.reverse:
             return
         fold_key = _fold_key(original, label.rsplit("_", 1)[0])
         if fold_key is not None and fold_key in self.folded:
-            return
+            if strict:
+                return
+            # Another casing of a known name, as in :meth:`label_for`. The
+            # residue sweep compares a host without case, so the first form is
+            # enough there.
+            label = self.folded[fold_key]
+            if label.startswith("HOST_"):
+                self.forward[original] = label
+                return
         self.forward[original] = label
         if fold_key is not None:
             self.folded[fold_key] = label
+        if label.startswith("USER_"):
+            self.user_aliases.add(original)
+        if label.startswith("HOST_"):
+            self.host_aliases.add(original)
+            if strict:
+                self.hold_strict(original)
 
     def learned_values(self) -> tuple[str, ...]:
-        """The real values in the learned set: every value but the in-place ones."""
-        return tuple(v for v in self.reverse.values() if v not in self.in_place_only)
+        """The real values in the learned set: every value but the in-place ones.
+
+        The short names of the learned hosts and users are in it too. A strict
+        one is a :class:`WholeToken`, so the residue sweep looks for it with
+        the border that the replacer uses and does not refuse a public name
+        that holds it.
+        """
+        values = [v for v in self.reverse.values() if v not in self.in_place_only]
+        values.extend(
+            WholeToken(v) if v in self.strict_aliases else v
+            for v in sorted(self.host_aliases)
+            if v not in self.in_place_only and identifying_first_label(v)
+        )
+        values.extend(v for v in sorted(self.user_aliases) if v not in self.in_place_only)
+        return tuple(values)
+
+    def label_path_user(self, user: str, *, in_place: bool) -> str:
+        """The label of the *user* of a path, learned for free text or not."""
+        key = _fold_key(user, "USER") or user
+        first = self.reverse.get(self.folded.get(key, ""))
+        known = user in self.forward or first is not None
+        if not in_place:
+            return self.label_for(user, "USER")
+        label = self.label_for(user, "USER", text_rule="path")
+        if not known or first in self.in_place_only:
+            self.in_place_only.add(user)
+        return label
 
 
 # The categories whose values compare without case: a host name and a user
@@ -396,6 +619,103 @@ def reverse_dns_address(name: str) -> str | None:
     return None
 
 
+def _label_home_users(text: str, mapping: Mapping, *, before_emails: bool = False) -> str:
+    """Label the user of each ``/home/<user>`` and ``/Users/<user>`` path.
+
+    With *before_emails* a segment that an ``@`` follows stays for the email
+    rule, which takes the whole ``jane.doe@corp.example``.
+    """
+    web_field = not _WEB_PATH_KEYS.isdisjoint(mapping.scan_field.lower().split("."))
+
+    def _home(m: re.Match[str]) -> str:
+        head, user = m.group(1), m.group(2)
+        # If the username is already an opaque label (USER_01, IP_03, etc.),
+        # don't re-tokenize it — that would create double redaction on a
+        # second sanitize pass over an already-sanitized string.
+        if _LABEL_FULLMATCH_RE.fullmatch(user):
+            return m.group(0)
+        if head.endswith("/Users/") and user.lower() in _MACHOME_STOPSET:
+            return m.group(0)
+        if before_emails and m.string[m.end() : m.end() + 1] == "@":
+            return m.group(0)
+        # The sender of a web request chooses its path (review 2 of F7), so a
+        # word of the evidence gets its label in the path only. A host writes
+        # each other path, and the user of ``/home/`` leaves no text in clear
+        # there (review 3).
+        web = web_field or _in_request_line(m)
+        if head == "/home/":
+            in_place = web and is_evidence_user(user)
+        else:
+            in_place = web or is_evidence_user(user) or user.casefold() in mapping.evidence_words
+        label = mapping.label_path_user(user, in_place=in_place)
+        first = _FIRST_USER_PART_RE.match(user)
+        if head == "/home/" and first and not (web and is_evidence_user(first.group(1))):
+            # ``jane`` of ``/home/jane.doe`` names the same person.
+            mapping.alias(first.group(1), label)
+        return f"{head}{label}"
+
+    return _HOMEPATH_RE.sub(_home, text)
+
+
+# The part of a dotted user before the first dot.
+_FIRST_USER_PART_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_-]{0,31})\.")
+# The method that stands before the path of a raw HTTP request.
+_REQUEST_METHOD_RE = re.compile(
+    r"\b(?:GET|HEAD|POST|PUT|DELETE|PATCH|OPTIONS|TRACE|PROPFIND)[ \t]+\Z"
+)
+# The field names whose value is a URL or the path of one.
+_WEB_PATH_KEYS: frozenset[str] = frozenset(
+    {"url", "uri", "http_uri", "zeek_http_uri", "http_refer", "referrer"}
+)
+
+
+def _in_request_line(m: re.Match[str]) -> bool:
+    return _REQUEST_METHOD_RE.search(m.string[max(0, m.start() - 12) : m.start()]) is not None
+
+
+def _label_profile_users(text: str, mapping: Mapping) -> str:
+    """Label the user of each Windows profile path (the mirror of ``/home``)."""
+
+    def _winprofile(m: re.Match[str]) -> str:
+        head, user = m.group(1), m.group(2)
+        if _LABEL_FULLMATCH_RE.fullmatch(user) or user.lower() in _WINPROFILE_STOPSET:
+            return m.group(0)
+        if "\x00" in user:
+            # The placeholder of an allowlisted name: it must pass through.
+            return m.group(0)
+        return f"{head}{mapping.label_for(user, 'USER')}"
+
+    return _WINPROFILE_RE.sub(_winprofile, text)
+
+
+def _park_allowlist(text: str, orig_to_ph: dict[str, str]) -> str:
+    """Replace each allowlisted token with its placeholder."""
+    for original, ph in orig_to_ph.items():
+        text = re.sub(rf"(?<!\w){re.escape(original)}(?!\w)", ph, text)
+    return text
+
+
+def _unpark_allowlist(text: str, orig_to_ph: dict[str, str]) -> str:
+    """Write each allowlisted token back in place of its placeholder."""
+    for original, ph in orig_to_ph.items():
+        text = text.replace(ph, original)
+    return text
+
+
+def label_path_users(text: str, mapping: Mapping, orig_to_ph: dict[str, str]) -> str:
+    """The path rules alone, for a caller that replaces learned names next.
+
+    A learned ``jane`` turned ``/home/jane.doe`` into ``/home/USER_01.doe``
+    before the path rule read the segment (finding F7), so the field-aware pass
+    calls this first. The allowlist is parked here too: an allowed name in a
+    path must not get a label.
+    """
+    text = _park_allowlist(text, orig_to_ph)
+    text = _label_home_users(text, mapping, before_emails=True)
+    text = _label_profile_users(text, mapping)
+    return _unpark_allowlist(text, orig_to_ph)
+
+
 def _sanitize_str(
     text: str,
     mapping: Mapping,
@@ -417,8 +737,7 @@ def _sanitize_str(
     text = _DEFANG_HXXP_RE.sub(r"http\1", text)
 
     # --- Park allowlisted tokens (replace original with placeholder) -----
-    for original, ph in orig_to_ph.items():
-        text = re.sub(rf"(?<!\w){re.escape(original)}(?!\w)", ph, text)
+    text = _park_allowlist(text, orig_to_ph)
 
     # 0. Reserve the indices of PLANTED / pre-existing label-shaped tokens
     # (IP_01 …) the mapping did not allocate, BEFORE any rule below can
@@ -465,7 +784,10 @@ def _sanitize_str(
     host_re = _build_host_re(suffixes, extra_hosts)
 
     def _host(m: re.Match[str]) -> str:
-        return mapping.label_for(m.group(0).lower(), "HOST", text_rule="internal host name")
+        name = m.group(0).lower()
+        label = mapping.label_for(name, "HOST", text_rule="internal host name")
+        alias_first_label(name, label, mapping, suffixes)
+        return label
 
     text = host_re.sub(_host, text)
 
@@ -478,26 +800,11 @@ def _sanitize_str(
 
     text = _EMAIL_RE.sub(_email, text)
 
-    # 6. /home/<user>/ — username only; skip if user is already a label
-    def _home(m: re.Match[str]) -> str:
-        head, user, tail = m.group(1), m.group(2), m.group(3)
-        # If the username is already an opaque label (USER_01, IP_03, etc.),
-        # don't re-tokenize it — that would create double redaction on a
-        # second sanitize pass over an already-sanitized string.
-        if re.fullmatch(r"(?:USER|HOST|IP|MAC|EMAIL)_\d+", user):
-            return m.group(0)
-        return f"{head}{mapping.label_for(user, 'USER')}{tail}"
-
-    text = _HOMEPATH_RE.sub(_home, text)
+    # 6. /home/<user>/ and /Users/<user>/ — username only.
+    text = _label_home_users(text, mapping)
 
     # 7. Windows user-profile paths — username component only (mirror of /home).
-    def _winprofile(m: re.Match[str]) -> str:
-        head, user = m.group(1), m.group(2)
-        if _LABEL_FULLMATCH_RE.fullmatch(user) or user.lower() in _WINPROFILE_STOPSET:
-            return m.group(0)
-        return f"{head}{mapping.label_for(user, 'USER')}"
-
-    text = _WINPROFILE_RE.sub(_winprofile, text)
+    text = _label_profile_users(text, mapping)
 
     # 8. UNC share host — \\<host>\<share>; host component only.
     def _unc(m: re.Match[str]) -> str:
@@ -514,10 +821,7 @@ def _sanitize_str(
     text = _UNC_HOST_RE.sub(_unc, text)
 
     # --- Restore allowlisted tokens (replace placeholder with original) --
-    for original, ph in orig_to_ph.items():
-        text = text.replace(ph, original)
-
-    return text
+    return _unpark_allowlist(text, orig_to_ph)
 
 
 # ---------------------------------------------------------------------------
@@ -567,6 +871,23 @@ def _resolve_suffixes(extra_suffixes: Iterable[str]) -> tuple[str, ...]:
 # ---------------------------------------------------------------------------
 
 
+def keep_each_key(items: Iterable[tuple[Any, Any]]) -> dict[Any, Any]:
+    """A dict of *items* in which two equal keys keep both values.
+
+    The full name and the short name of one host are two keys of an
+    aggregation, and both get ``HOST_01``. The second key becomes
+    ``HOST_01 (2)``, so its count is not lost.
+    """
+    out: dict[Any, Any] = {}
+    for key, value in items:
+        free, n = key, 1
+        while free in out:
+            n += 1
+            free = f"{key} ({n})"
+        out[free] = value
+    return out
+
+
 def sanitize(
     obj: Any,
     mapping: Mapping,
@@ -614,7 +935,7 @@ def sanitize(
                 node, mapping, suffixes=suffixes, extra_hosts=hosts, orig_to_ph=orig_to_ph
             )
         if isinstance(node, dict):
-            return {_walk(k): _walk(v) for k, v in node.items()}
+            return keep_each_key((_walk(k), _walk(v)) for k, v in node.items())
         if isinstance(node, list):
             return [_walk(item) for item in node]
         if isinstance(node, tuple):
@@ -772,7 +1093,7 @@ def find_unknown_oracle_labels(obj: Any, mapping: Mapping) -> list[str]:
     return sorted(found)
 
 
-def unsafe_residue(  # noqa: PLR0915 - one linear sweep, one step per identifier class
+def unsafe_residue(
     text: str,
     *,
     allowlist: Iterable[str] = (),
@@ -860,7 +1181,7 @@ def unsafe_residue(  # noqa: PLR0915 - one linear sweep, one step per identifier
         r"|(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?::"
         r"(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?"
         r")"
-        r"(?![:\w.])"
+        r"(?![:\w]|\.\w)"
     )
 
     def _private_v6(addr: str) -> bool:
@@ -915,16 +1236,8 @@ def unsafe_residue(  # noqa: PLR0915 - one linear sweep, one step per identifier
             if tok not in allow and tok.lower() not in allow:
                 issues.append(f"residual internal email: {tok}")
 
-    # --- 6. /home/<user>/ --------------------------------------------------
-    _home_re = re.compile(r"(/home/)([A-Za-z_][A-Za-z0-9_-]{0,31})(/|\b)")
-    for mat in _home_re.finditer(text):
-        username = mat.group(2)
-        # Labels like USER_01 or IP_03 placed by sanitize() are NOT leaks.
-        if re.fullmatch(r"(?:USER|HOST|IP|MAC|EMAIL)_\d+", username):
-            continue
-        tok = mat.group(0)
-        if tok not in allow and username not in allow:
-            issues.append(f"residual /home/<user>: {tok}")
+    # --- 6. /home/<user>/ and /Users/<user>/ -------------------------------
+    issues.extend(_residue_home_paths(text, allow))
 
     # --- 7. Learned known values (bare hostnames / usernames) ---------------
     issues.extend(_residue_known_values(text, known_values, allow))
@@ -960,6 +1273,48 @@ def unsafe_residue(  # noqa: PLR0915 - one linear sweep, one step per identifier
 
 _OPAQUE_LABEL_RE = re.compile(r"(?:USER|HOST|IP|MAC|EMAIL)_\d+")
 
+# Independent (do-not-share-with-the-replacer) home path net.  It takes the
+# WHOLE path segment, so a label with a rest behind it (``USER_01.doe``, a
+# half-replaced dotted user) is residue and only a full label passes.  In a
+# json.dumps blob the escape letter of a newline (``\n/Users/``) stands before
+# the path and is no part of a URL.
+_RESIDUE_HOME_RE = re.compile(
+    r"(?:/home|(?:(?<![\w.])|(?<=\\[nrt]))"
+    # The known mounts before ``/Users/``, stated again for this net.
+    r"(?:/System/Volumes/Data|(?:/mnt|/cygdrive)?/[A-Za-z]"
+    r"|/Volumes/(?:[^/\\\s\"]{1,64}|[^/\\\r\n\".:]{1,64})"
+    r"|\b(?:smb|afp|nfs|cifs|file)://[^/\\\s\"]{1,255})?"
+    r"/(?P<mac>Users))/(?P<user>[^\W\d][\w.-]*)"
+)
+
+
+def _residue_holds_allowed(user: str, allow: set[str]) -> bool:
+    """True if a path segment holds an allowed token as a word.
+
+    The replacer parks an allowed token wherever it stands as a word, so
+    ``jane`` on the allowlist also lets ``/home/jane.doe`` pass.
+    """
+    return any(a and re.search(rf"(?<!\w){re.escape(a)}(?!\w)", user) for a in allow)
+
+
+def _residue_home_paths(text: str, allow: set[str]) -> list[str]:
+    """Flag a home path whose ``<user>`` segment survived."""
+    issues: list[str] = []
+    for mat in _RESIDUE_HOME_RE.finditer(text):
+        # The full stop of a sentence is no part of the name.
+        user = mat.group("user").rstrip(".")
+        if _OPAQUE_LABEL_RE.fullmatch(user):
+            continue
+        if mat.group("mac") and user.lower() in _MACHOME_STOPSET:
+            continue
+        if _residue_holds_allowed(user, allow):
+            continue
+        tok = mat.group(0).rstrip(".")
+        if tok not in allow:
+            issues.append(f"residual /home/<user>: {tok}")
+    return issues
+
+
 # Independent re-fang for the residue sweep.  Deliberately re-declared (NOT
 # shared with the replacer's _DEFANG_*_RE) so the two paths cannot fail
 # together; keep the accepted notation aligned with the replacer when editing
@@ -979,7 +1334,8 @@ def _residue_refang(text: str) -> str:
 # Independent (do-not-share-with-redact) NetBIOS/Windows bare-hostname patterns.
 # Mirrors the conservative shape used by the redacter but is re-declared here so
 # the two detection paths cannot fail together.  Same affix allow-set, same
-# dot-disqualification (a dot ⇒ FQDN ⇒ suffix rules' job, not this net).
+# dot-disqualification (a dot before a label ⇒ FQDN ⇒ suffix rules' job, not
+# this net; the full stop of a sentence ends the name).
 #
 # The boundaries reject a preceding BACKSLASH (``\\`` added to the lookbehind).
 # This net runs over a ``json.dumps`` blob too, where a real newline/tab renders
@@ -994,13 +1350,13 @@ def _residue_refang(text: str) -> str:
 _RESIDUE_NETBIOS_PREFIX_RE = re.compile(
     r"(?<![\w.\\-])"
     r"(?:DESKTOP|LAPTOP|WIN|WORKSTATION|PC|WKS|SRV|DC)-[A-Z0-9-]*[A-Z0-9]"
-    r"(?![\w.-])",
+    r"(?![\w-]|\.[\w-])",
     re.IGNORECASE,
 )
 _RESIDUE_NETBIOS_SUFFIX_RE = re.compile(
     r"(?<![\w.\\-])"
     r"[A-Z0-9][A-Z0-9-]*-(?:PC|LAPTOP|DESKTOP|WKS|WS|WORKSTATION|SRV)"
-    r"(?![\w.-])",
+    r"(?![\w-]|\.[\w-])",
     re.IGNORECASE,
 )
 
@@ -1090,11 +1446,11 @@ _RESIDUE_CRED_ACCOUNT_DOMAIN_RE = re.compile(
 # the hive-prefix skip (``HKLM\…``) in both modes.
 _RESIDUE_CRED_NETBIOS_RE_RAW = re.compile(
     r"(?<![\w.\\])(?P<dom>[A-Za-z0-9][A-Za-z0-9._-]{1,62})\\{1,4}"
-    r"(?P<val>" + _RESIDUE_CRED_VALUE + r")(?![\w.\\@-])"
+    r"(?P<val>" + _RESIDUE_CRED_VALUE + r")(?![\w\\@-]|\.[\w-])"
 )
 _RESIDUE_CRED_NETBIOS_RE_WIRE = re.compile(
     r"(?<![\w.\\])(?P<dom>[A-Za-z0-9][A-Za-z0-9._-]{1,62})\\{2,4}"
-    r"(?P<val>" + _RESIDUE_CRED_VALUE + r")(?![\w.\\@-])"
+    r"(?P<val>" + _RESIDUE_CRED_VALUE + r")(?![\w\\@-]|\.[\w-])"
 )
 # NetBIOS authorities / registry hives that are NOT internal-identifying: the bare
 # ``nt`` (the ``Account Domain:  NT AUTHORITY`` capture stops at the first space),
@@ -1197,13 +1553,16 @@ def _residue_credentials(text: str, allow: set[str], *, wire_escaped: bool = Fal
 # on ``json.dumps`` output where every backslash is doubled: a real UNC ``\\``
 # (two raw backslashes) becomes four, while a single-backslash hex escape
 # (``\x90``) becomes only two — so ``\\{4}`` on the UNC prefix never trips on
-# shellcode, while ``\\{1,2}`` on the profile separators tolerates both the raw
-# dict value and the JSON-escaped form.
+# shellcode, while ``\\{1,16}`` on the profile separators tolerates the raw dict
+# value, the JSON-escaped form and a doubled separator inside either.
 _RESIDUE_WINPROFILE_RE = re.compile(
-    r"(?:[A-Za-z]:\\{1,2}Users|\\{1,2}Documents and Settings)\\{1,2}"
+    r"(?:[A-Za-z]:\\{1,16}Users|\\{1,16}Documents and Settings)\\{1,16}"
     r"([^\\/:*?\"<>|\r\n]+)",
     re.IGNORECASE,
 )
+# A drive letter before the backslashes makes them the doubled separators of a
+# path, never a UNC prefix (``C:\\Users``): the replacer applies the same rule.
+_RESIDUE_DRIVE_BEFORE_RE = re.compile(r"(?:^|\W|\\[nrt])[A-Za-z]:\\*\Z")
 _RESIDUE_UNC_HOST_RE = re.compile(r"\\{4}([A-Za-z0-9](?:[A-Za-z0-9._-]{0,61}[A-Za-z0-9])?)\\{2}")
 
 
@@ -1224,7 +1583,7 @@ def _residue_winprofile(text: str, allow: set[str]) -> list[str]:
         seen.add(key)
         if _OPAQUE_LABEL_RE.fullmatch(user) or key in _WINPROFILE_STOPSET:
             continue
-        if user in allow or key in allow:
+        if key in allow or _residue_holds_allowed(user, allow):
             continue
         issues.append(f"residual Windows profile user: {user}")
     return issues
@@ -1239,6 +1598,8 @@ def _residue_unc_hosts(text: str, allow: set[str]) -> list[str]:
     issues: list[str] = []
     seen: set[str] = set()
     for mat in _RESIDUE_UNC_HOST_RE.finditer(text):
+        if _RESIDUE_DRIVE_BEFORE_RE.search(text[max(0, mat.start() - 20) : mat.start()]):
+            continue
         host = mat.group(1)
         key = host.lower()
         if key in seen:
@@ -1285,8 +1646,14 @@ def _residue_known_values(
         if _OPAQUE_LABEL_RE.fullmatch(kv):
             continue
         # Word-boundary check — case-insensitive so FINANCE-PC fires on
-        # "finance-pc" and vice-versa.
-        if re.search(r"(?<!\w)" + re.escape(kv) + r"(?!\w)", text, re.IGNORECASE):
+        # "finance-pc" and vice-versa. A whole-token value has the strict
+        # border of the replacer.
+        before, after = (
+            (r"(?<![\w.-])", r"(?![\w-]|\.[\w-])")
+            if isinstance(kv, WholeToken)
+            else (r"(?<!\w)", r"(?!\w)")
+        )
+        if re.search(before + re.escape(kv) + after, text, re.IGNORECASE):
             issues.append(f"residual learned value: {kv}")
     return issues
 

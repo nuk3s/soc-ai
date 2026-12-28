@@ -65,7 +65,8 @@ _LOGGER = logging.getLogger(__name__)
 # The version of the facts. A new version reads every run again. Version 2
 # adds the label of each document. Version 4 applies the relay rule
 # (soc_ai.store.relay): a lookup through an internal DNS server has no target.
-FACTS_VERSION = 4
+# Version 5 adds ``impact_lowered``.
+FACTS_VERSION = 5
 # The joins that make an address the end of a party.
 PARTY_JOINS = frozenset({"agent", "dhcp", "network"})
 # The most documents that the facts of one run hold.
@@ -105,6 +106,21 @@ def basis_of(inv: Investigation) -> str:
     finished = inv.finished_at.isoformat() if inv.finished_at is not None else ""
     resolved_text = str(resolved)[:64] if resolved else ""
     return f"{inv.verdict or ''}|{finished}|{resolved_text}|v{FACTS_VERSION}"
+
+
+def _impact_lowered(inv: Investigation) -> bool:
+    """Whether the impact guard lowered a stated ``succeeded``, and the change still stands.
+
+    The rule of the investigation page (``_timeline._impact_change_out``): an
+    analyst verdict ends the change, and so does another impact.
+    """
+    report = inv.report if isinstance(inv.report, dict) else {}
+    change = report.get("impact_change")
+    if not isinstance(change, dict) or report.get("resolution"):
+        return False
+    return change.get("from_impact") == "succeeded" and change.get("to_impact") == stored_impact(
+        report, inv.verdict
+    )
 
 
 def run_kind(inv: Investigation) -> str:
@@ -525,6 +541,7 @@ def _facts(
         target_join=target.kind if target is not None else None,
         attack_class=read.attack_class,
         impact=stored_impact(inv.report, inv.verdict),
+        impact_lowered=_impact_lowered(inv),
         stage_claim=stored_stage(inv.report, inv.verdict),
         rules=read.rules,
         cves=read.cves,

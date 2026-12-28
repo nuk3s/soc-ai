@@ -145,6 +145,13 @@ describe('stepRowsBounds', () => {
       'This page shows the first 50 of the 60 rows that the model saw.',
     ]);
   });
+  it('says "at least" when the grid stopped its count (F3 of the 1.6.2 panel)', () => {
+    const step = { rows: Array(16).fill({ fields: {} }), rowsSeen: 16, rowsFound: 10000, rowsFoundAtLeast: true };
+    expect(stepRowsBounds(step)).toEqual(['The tool found at least 10,000 records. The model saw 16 of them.']);
+    expect(stepRowsBounds({ ...step, rowsFoundAtLeast: false })).toEqual([
+      'The tool found 10,000 records. The model saw 16 of them.',
+    ]);
+  });
   it('NEGATIVE CONTROL: states nothing when the page shows each row the tool found', () => {
     expect(stepRowsBounds({ rows: Array(3).fill({ fields: {} }), rowsSeen: 3, rowsFound: 3, rowsBound: null })).toEqual([]);
   });

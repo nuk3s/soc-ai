@@ -315,6 +315,26 @@ def test_a_true_positive_of_the_finding_that_waits_says_so(client: TestClient) -
     assert (answer["findingVerdict"], answer["findingWaits"]) == ("false_positive", False)
 
 
+def test_a_failed_investigation_with_a_verdict_gives_the_answer_its_verdict(
+    client: TestClient,
+) -> None:
+    # The hunt page shows this verdict, so the campaign page states it too.
+    campaign_id = _seed(client)["campaign"]
+    run_id = _threat_hunt(client, "01HUNTERR", campaign_id, verdict="true_positive")
+
+    async def failed(db: Any) -> None:
+        await db.execute(
+            update(Investigation).where(Investigation.id == run_id).values(status="error")
+        )
+        await db.commit()
+
+    _do(client, failed)
+    (answer,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["answers"]
+    assert (answer["findingRunId"], answer["findingVerdict"]) == (run_id, "true_positive")
+    # The rule of Needs you is unchanged: only a complete one waits.
+    assert answer["findingWaits"] is False
+
+
 def test_a_finding_with_no_investigation_has_no_verdict(client: TestClient) -> None:
     seeded = _seed(client)
     campaign_id = seeded["campaign"]

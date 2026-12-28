@@ -227,7 +227,7 @@ describe('an event acknowledge reports its result (R2-D7, R2-I1)', () => {
     await expandGroup();
     fireEvent.click(screen.getAllByRole('checkbox', { name: /^Select the event at / })[0]);
     fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge 1 event' }));
-    const msg = await screen.findByText('grid unavailable');
+    const msg = await screen.findByText('The result of the acknowledge of the selected events is not known. grid unavailable.');
     expect(toneOf(msg)).toBe('danger');
     expect(screen.getByTestId('list-toolbar-selection')).toBeTruthy();
   });
@@ -300,10 +300,14 @@ describe('the escalate confirm states what one press does (R2-D8, R2-I2)', () =>
     vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ count: 51 })]));
     const dialog = await openConfirm();
     expect(dialog.textContent).toContain(
-      `Open 25 Security Onion cases for 25 of the 51 alerts of ${NAME}.`,
+      `Open one Security Onion case for each pair of machines and attach 25 of the 51 alerts of ${NAME}.`,
     );
-    expect(dialog.textContent).toContain('One press opens at most 25 cases. Press Escalate again for the other 26 alerts.');
-    expect(within(dialog).getByRole('button', { name: 'Open 25 cases' })).toBeTruthy();
+    expect(dialog.textContent).toContain('26 alerts stay for another press.');
+    // The fold holds the cap and the earlier case (visual dogfood, AL-04).
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Details' }));
+    expect(dialog.textContent).toContain('One press takes at most 25 alerts. Press Escalate again for the other alerts.');
+    expect(dialog.textContent).toContain('soc-ai looks for an earlier case of each pair on the newest 500 alerts of the rule. It also looks at its cases of the last 30 days. When the case is open, the alerts go on it.');
+    expect(within(dialog).getByRole('button', { name: 'Open cases for 25 alerts' })).toBeTruthy();
   });
 
   it('counts only the alerts still to write when Hide acknowledged is off', async () => {
@@ -311,10 +315,10 @@ describe('the escalate confirm states what one press does (R2-D8, R2-I2)', () =>
       queueOf([mkGroup({ count: 1531, ackedCount: 1520, escalatedCount: 4 })]),
     );
     const dialog = await openConfirm();
-    expect(dialog.textContent).toContain(`Open 11 Security Onion cases for 11 of the 1,531 alerts of ${NAME}.`);
-    expect(dialog.textContent).toContain('4 alerts are already on a case. 1,516 alerts are already acknowledged.');
-    expect(dialog.textContent).not.toMatch(/Press Escalate again/);
-    expect(within(dialog).getByRole('button', { name: 'Open 11 cases' })).toBeTruthy();
+    expect(dialog.textContent).toContain(`Open one Security Onion case for each pair of machines and attach 11 of the 1,531 alerts of ${NAME}.`);
+    expect(dialog.textContent).toContain('4 alerts are already on a case.1,516 alerts are already acknowledged.');
+    expect(dialog.textContent).not.toMatch(/another press/);
+    expect(within(dialog).getByRole('button', { name: 'Open cases for 11 alerts' })).toBeTruthy();
   });
 
   it('says a group already on a case opens no case, and offers no write', async () => {
@@ -322,7 +326,7 @@ describe('the escalate confirm states what one press does (R2-D8, R2-I2)', () =>
       queueOf([mkGroup({ count: 1, ackedCount: 1, escalatedCount: 1 })]),
     );
     const dialog = await openConfirm();
-    expect(dialog.textContent).toContain(`The alert of ${NAME} is already on a case. soc-ai opens no case.`);
+    expect(dialog.textContent).toContain(`The alert of ${NAME} is already on a case.soc-ai opens no case.`);
     expect(within(dialog).queryByRole('button', { name: /^Open/ })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: 'Close' }));
     expect(screen.queryByTestId('escalate-confirm')).toBeNull();
@@ -335,17 +339,21 @@ describe('the escalate confirm states what one press does (R2-D8, R2-I2)', () =>
     );
     const dialog = await openConfirm();
     expect(dialog.textContent).toContain(
-      `Open at most 16 Security Onion cases for the 16 alerts of ${NAME}. ` +
-        'soc-ai skips an alert that is already acknowledged or on a case.',
+      `Open one Security Onion case for each pair of machines and attach at most 16 of the 16 alerts of ${NAME}.`,
     );
-    expect(within(dialog).getByRole('button', { name: 'Open at most 16 cases' })).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Details' }));
+    expect(dialog.textContent).toContain('soc-ai skips an alert that is already acknowledged or on a case.');
+    expect(within(dialog).getByRole('button', { name: 'Open cases for at most 16 alerts' })).toBeTruthy();
   });
 
-  it('NEGATIVE CONTROL: a small open group keeps the plain sentence', () => {
-    const g = mkGroup({ count: 1 });
-    expect(escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP))).toBe(
-      `Open 1 Security Onion case for the alert of ${NAME}.`,
-    );
+  it('NEGATIVE CONTROL: a small open group states no count of handled alerts and no cap', () => {
+    const g = mkGroup({ count: 1, verdict: 'true_positive' });
+    expect(escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP))).toEqual({
+      lines: [`Open 1 Security Onion case for the alert of ${NAME}.`],
+      details: [
+        'soc-ai looks for an earlier case of each pair on the newest 500 alerts of the rule. It also looks at its cases of the last 30 days. When the case is open, the alerts go on it.',
+      ],
+    });
   });
 });
 
@@ -443,24 +451,24 @@ describe('a bulk ack of several groups says which wrote nothing (R2-D15)', () =>
 
   it('says nothing was written when no group wrote, with no check', () => {
     expect(bulkAckMessage([{ g: a, r: r({ already_acked: 3 }) }, { g: b, r: r({ already_acked: 2 }) }], 0, 0)).toEqual([
-      '5 alerts of the 2 groups are already acknowledged. soc-ai wrote nothing.',
+      '5 alerts of the 2 alert groups are already acknowledged. soc-ai wrote nothing.',
       'info',
     ]);
     expect(bulkAckMessage([{ g: a, r: r({ already_acked: 1 }) }, { g: b, r: r({}) }], 0, 0)[0]).toBe(
-      '1 alert of the 2 groups is already acknowledged. soc-ai wrote nothing.',
+      '1 alert of the 2 alert groups is already acknowledged. soc-ai wrote nothing.',
     );
   });
 
   it('keeps the groups that wrote apart from the groups that did not', () => {
     expect(bulkAckMessage([{ g: a, r: r({ acked: 4, total: 4 }) }, { g: b, r: r({ already_acked: 2 }) }], 0, 0)).toEqual([
-      'Acknowledged 4 alerts across 1 group · 1 group already acknowledged',
+      'Acknowledged 4 alerts across 1 alert group · 1 alert group already acknowledged',
       'success',
     ]);
   });
 
   it('NEGATIVE CONTROL: a failed group still reads as a failure', () => {
     const [text, tone] = bulkAckMessage([{ g: a, r: r({ acked: 4, total: 4 }) }], 1, 0);
-    expect(text).toMatch(/1 group failed\. The failed groups stay selected\./);
+    expect(text).toMatch(/1 alert group failed\. The failed alert groups stay selected\./);
     expect(tone).toBe('danger');
   });
 
@@ -478,7 +486,7 @@ describe('a bulk ack of several groups says which wrote nothing (R2-D15)', () =>
     );
     expect(tone).toBe('danger');
     expect(text).not.toContain(' · ');
-    expect(text).toMatch(/1 group did not answer yet\. 2 alerts already acknowledged in Security Onion\. /);
+    expect(text).toMatch(/1 alert group did not answer yet\. 2 alerts already acknowledged in Security Onion\. /);
     expect(text.endsWith('4 alerts left. Press again to continue.')).toBe(true);
   });
 });
@@ -491,7 +499,7 @@ describe('the empty list offers the window the probe found (R2-D20, R2-I8)', () 
     byRange({ '30d': [mkGroup({ name: 'ET OLD Detection' })] });
     renderAlerts('/alerts?range=24h');
     const widen = await screen.findByTestId('alerts-widen');
-    expect(widen.textContent).toBe('Show the last 30 days · 1 detection');
+    expect(widen.textContent).toBe('Show the last 30 days · 1 alert group');
     fireEvent.click(widen);
     expect(await screen.findByText('ET OLD Detection')).toBeTruthy();
   });
@@ -499,7 +507,7 @@ describe('the empty list offers the window the probe found (R2-D20, R2-I8)', () 
   it('NEGATIVE CONTROL: offers no window when no wider window holds a detection', async () => {
     byRange({});
     renderAlerts('/alerts?range=24h');
-    await screen.findByText(/No open detection in this window/);
+    await screen.findByText(/No open alert group in this window/);
     await waitFor(() =>
       expect(vi.mocked(getAlerts).mock.calls.some((c) => c[0]?.range === '30d')).toBe(true),
     );
@@ -517,7 +525,7 @@ describe('the empty list offers the window the probe found (R2-D20, R2-I8)', () 
     });
     renderAlerts('/alerts?range=24h&verdict=true_positive');
     const widen = await screen.findByTestId('alerts-widen');
-    expect(widen.textContent).toBe('Show the last 30 days · 1 detection');
+    expect(widen.textContent).toBe('Show the last 30 days · 1 alert group');
   });
 });
 
@@ -612,8 +620,8 @@ describe('a custom window reaches the API as UTC', () => {
 describe('STE text (items 19 and 20)', () => {
   it('names the index of the detection', () => {
     expect(COUNTS_UNKNOWN).toBe(
-      'Security Onion cannot count the acknowledged and escalated alerts of this detection. ' +
-        'The index of this detection cannot search the flags. Expand the group to see what each event says.',
+      'Security Onion cannot count the acknowledged and escalated alerts of this alert group. ' +
+        'The index of these alerts cannot search the flags. Expand the row to see what each event says.',
     );
   });
 });
@@ -634,7 +642,7 @@ describe('the row names an analyst verdict a newer run hides (V1-A3)', () => {
     vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup(hidden)]));
     renderAlerts();
     const chip = await screen.findByTestId('analyst-verdict-es-1');
-    expect(chip.textContent).toBe('· analyst: true positive');
+    expect(chip.textContent).toBe('analyst: true positive');
     expect(chip.getAttribute('title')).toBe(
       'alice set the verdict of this alert to true positive on another investigation. Open that investigation.',
     );

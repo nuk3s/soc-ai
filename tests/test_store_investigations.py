@@ -734,6 +734,39 @@ async def test_latest_complete_for_rules_window_bounds_inheritance(
     await engine.dispose()
 
 
+async def test_a_held_alert_takes_no_verdict_of_another_pair(settings_kratos: Settings) -> None:
+    """The hold of an alert ends on a new verdict of its own pair only (panel 1.6.2, F9).
+
+    The event rows of the Alerts page lend a verdict to the same rule and pair,
+    and the hold reads the same tier.
+    """
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        other = await inv_svc.create(
+            db,
+            alert_es_id="e1",
+            started_by="t",
+            rule_name="RULE A",
+            src_ip="10.0.0.9",
+            dest_ip="9.9.9.9",
+        )
+        await inv_svc.finalize(
+            db, other.id, status="complete", verdict="true_positive", confidence=0.9
+        )
+        held = [
+            inv_svc.HeldInheritedAlert(
+                alert_es_id=es_id, reason="ioc_hit", rule_name="RULE A", src_ip=src, dest_ip=dest
+            )
+            for es_id, src, dest in (
+                ("held-other-pair", "10.0.0.1", "1.2.3.4"),
+                ("held-same-pair", "10.0.0.9", "9.9.9.9"),
+            )
+        ]
+        got = await inv_svc._inherits_other_verdict(db, held, window_days=7)
+        assert got == {"held-same-pair"}
+    await engine.dispose()
+
+
 async def _age(db, inv_id: str, minutes: int) -> None:  # type: ignore[no-untyped-def]
     """Backdate a row's created_at so the periodic reaper sees it as stale."""
     row = await db.get(Investigation, inv_id)

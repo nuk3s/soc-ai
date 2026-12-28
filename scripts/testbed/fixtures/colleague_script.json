@@ -1,0 +1,8 @@
+{
+ "XvDRLPU7COGGpU1nT4Ug": {
+  "verdict": "true_positive",
+  "confidence": 0.8,
+  "impact": "attempted",
+  "summary": "10.20.0.60 sent an OGNL expression to 10.20.0.30 on port 8080. No HTTP record shows an answer."
+ }
+}

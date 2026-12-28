@@ -410,10 +410,10 @@ const clickIfPresent = async (page, locator, { timeout = 8000 } = {}) => {
  *  Group ack and escalate are the two writes MR !70's sibling finding (G10)
  *  said 500 before acking anything, so both are worth a real click. The row
  *  checkboxes are `button[role=checkbox]` labelled "Select <rule name>"; the
- *  "Select all detections" one is excluded so the shot shows a single group. */
+ *  "Select all alert groups" one is excluded so the shot shows a single group. */
 const selectFirstGroupThen = async (page, buttonName) => {
   const box = page.locator(
-    'button[role="checkbox"][aria-label^="Select "]:not([aria-label="Select all detections"])',
+    'button[role="checkbox"][aria-label^="Select "]:not([aria-label="Select all alert groups"])',
   );
   if (!(await clickIfPresent(page, box))) return false;
   await page.waitForTimeout(400); // the selection strip animates in
@@ -542,7 +542,7 @@ const plan = (ctx) => [
           // individual one, so this is how an analyst re-runs in bulk.
           if (!(await clickIfPresent(page, page.locator('[role="checkbox"], input[type="checkbox"]')))) return false;
           await page.waitForTimeout(400);
-          return clickIfPresent(page, page.getByRole('button', { name: /Re-investigate/ }));
+          return clickIfPresent(page, page.getByRole('button', { name: /^Investigate again \(/ }));
         },
         JOB,
       ],
@@ -553,7 +553,7 @@ const plan = (ctx) => [
     // whose evidence the analyst would be re-reading during an outage.
     name: 'investigation',
     path: `/app/investigation/${manifest.inv_emotet}`,
-    actions: [['re-run', (page) => clickIfPresent(page, page.getByRole('button', { name: /Re-run investigation/ })), JOB]],
+    actions: [['re-run', (page) => clickIfPresent(page, page.getByRole('button', { name: /^Investigate again$/ })), JOB]],
   },
   {
     // A SECOND investigation on purpose: "Request more info" only renders on a
@@ -561,7 +561,7 @@ const plan = (ctx) => [
     name: 'investigation-needs-info',
     path: `/app/investigation/${manifest.inv_dnstop}`,
     actions: [
-      ['request-more-info', (page) => clickIfPresent(page, page.getByRole('button', { name: /Request more info/ })), JOB],
+      ['request-more-info', (page) => clickIfPresent(page, page.getByRole('button', { name: /^Investigate again/ })), JOB],
     ],
   },
   {
@@ -629,9 +629,9 @@ const plan = (ctx) => [
   {
     name: 'config-diagnostics',
     path: '/app/config#diagnostics',
-    // "Test ES" is the grid connection test — the one control on Config whose
+    // "Test Elasticsearch" is the grid connection test — the one control on Config whose
     // entire job is to tell the truth about the grid.
-    actions: [['connection-test', (page) => clickIfPresent(page, page.getByRole('button', { name: /^Test ES$/ }))]],
+    actions: [['connection-test', (page) => clickIfPresent(page, page.getByRole('button', { name: /^Test Elasticsearch$/ }))]],
   },
 ];
 

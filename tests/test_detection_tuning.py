@@ -117,7 +117,7 @@ def test_assess_burst_with_analyst_overrides_only_monitors() -> None:
     assert rec == "monitor"
     assert is_noisy is True
     assert "burst" in reason
-    assert "analyst FP-overrides" in reason
+    assert "an analyst changed" in reason
 
 
 def test_assess_negative_control_steady_high_volume_still_mutes() -> None:
@@ -162,7 +162,7 @@ def test_assess_override_fp_upgrades_thin_ai_history() -> None:
     is_noisy, rec, reason = dt.assess(alert_count=300, fp=1, tp=0, nmi=0, override_fp=3)
     assert is_noisy is True
     assert rec == "mute"  # high volume + strong analyst signal
-    assert "analyst FP-overrides" in reason
+    assert "an analyst changed" in reason
 
 
 def test_assess_override_fp_surfaces_below_volume_floor() -> None:
@@ -171,7 +171,7 @@ def test_assess_override_fp_surfaces_below_volume_floor() -> None:
     is_noisy, rec, reason = dt.assess(alert_count=5, fp=0, tp=0, nmi=0, override_fp=2)
     assert is_noisy is True
     assert rec == "monitor"
-    assert "analyst FP-overrides" in reason
+    assert "an analyst changed" in reason
 
 
 def test_assess_override_fp_upgrades_monitor_to_mute_below_bar() -> None:
@@ -180,7 +180,7 @@ def test_assess_override_fp_upgrades_monitor_to_mute_below_bar() -> None:
     is_noisy, rec, reason = dt.assess(alert_count=50, fp=4, tp=0, nmi=1, override_fp=2)
     assert is_noisy is True
     assert rec == "mute"
-    assert "analyst FP-overrides" in reason
+    assert "an analyst changed" in reason
 
 
 def test_assess_override_fp_below_signal_is_unchanged() -> None:
@@ -384,7 +384,7 @@ async def test_nominate_surfaces_analyst_overrides(settings_kratos: Settings) ->
     assert fb["chat_resolved"] == 1
     assert fb["manual_resolved"] == 1
     assert fb["recommendation"] in ("mute", "monitor")
-    assert "analyst FP-override" in fb["reason"]
+    assert "an analyst changed" in fb["reason"]
     # ET PLAIN: unchanged AI-only behavior; no analyst feedback.
     plain = by_name["ET PLAIN"]
     assert plain["recommendation"] == "mute"

@@ -7,10 +7,12 @@ import { StatusJobsPanel } from '../components/StatusJobsPanel';
 import { NavArrow } from '../components/ui/NavArrow';
 import { PageHeader } from '../components/ui/PageHeader';
 import { pageFrame } from '../components/ui/PageFrame';
+import { seesAdminControls } from '../lib/adminRead';
 import { usePageScroll } from '../lib/pageScroll';
 import { STATUS_DEFAULT_WINDOW, statusWindowOf } from '../lib/statusWindow';
 import { usePageWindow } from '../lib/usePageWindow';
 import { TimeRangeFilter } from '../components/TimeRangeFilter';
+import { useSession } from '../shell/Session';
 import { useMemo } from 'react';
 
 // ---------------------------------------------------------------------------
@@ -34,9 +36,10 @@ import { useMemo } from 'react';
 // The dependency block and the job list come first (H1-D14, R5-I4). The page
 // showed no dependency state and listed one unattended loop of six, so an
 // operator who opened it during an outage read green analytics rows and no
-// word about the grid. The dependency block reads GET /health, the same probe
-// the header pill reads. The job list reads the existing status route of each
-// job, plus GET /audit/verify-schedule. Both poll on the 5-minute cadence.
+// word about the grid. The dependency block shows the shared health read of the
+// shell, the same read as the header pill (lib/systemState.tsx). The job list
+// reads the existing status route of each job, plus GET /audit/verify-schedule,
+// on a 5-minute cadence.
 //
 // The hunt catalog runs unattended — a scheduler sweep with no model call and,
 // when nothing fires, no visible trace anywhere else — so this is the one page
@@ -115,10 +118,16 @@ export function Operate() {
   // The place of the page on Back (seams Y6). The panels read their own
   // data, and the hook tries again while the page grows.
   const pageScrollRef = usePageScroll(true);
-  // The time filter of the page: 30 days by default (bulk plan, decision
-  // 45). It scopes the failed investigations and the escalations that wait
-  // on an answer. The other panels state a state of now, or the window of
-  // their own read.
+  // A known role that cannot open Settings gets no link to it and no panel that
+  // only an admin can read (dogfood of 1.6.2, SS-01). An unknown role keeps the
+  // whole page: the server refuses what it must.
+  const { me } = useSession();
+  const adminView = me == null || seesAdminControls(me.role);
+  // The time filter of the escalations that wait on an answer: 30 days by
+  // default. It stands in the head of that panel, the one panel that it
+  // changes (decision D-34 of the dogfood of 1.6.2). The other panels state a
+  // state of now, or the window of their own read. The range stays in the
+  // address, so an old link works.
   const page = usePageWindow(STATUS_DEFAULT_WINDOW, { allTime: true });
   const customKey = page.custom ? `${page.custom.from}|${page.custom.to}` : '';
   const win = useMemo(
@@ -139,12 +148,7 @@ export function Operate() {
         tour="status-header"
         testId="status-header"
         sentence="The state of the grid, the model gateway and the automatic work."
-        actions={<TimeRangeFilter {...page.filterProps} />}
-      >
-        <p data-testid="status-window-scope" className="-mt-2 text-meta text-faint">
-          {`The time filter sets the window of the failed investigations and the escalations: ${win.phrase}. The other panels state their own window.`}
-        </p>
-      </PageHeader>
+      />
 
       <div className="grid gap-6 md:grid-cols-2">
         {/* First, because every job below needs them: is the grid up, and
@@ -159,9 +163,9 @@ export function Operate() {
             then Auto-Investigate, Verdict quality and Enrichment posture
             (design refresh 2026-11-22). Status is the one source of system
             state. */}
-        <OperatorPanels window={win} />
+        <OperatorPanels adminPanels={adminView} />
         <div data-tour="status-jobs" className="md:col-span-2">
-          <StatusJobsPanel />
+          <StatusJobsPanel settingsLinks={adminView} />
         </div>
         {/* Full-width, in the same grid as the link cards rather than a
             block of its own: the reason an operator comes here ("is it
@@ -172,28 +176,34 @@ export function Operate() {
             alert that cannot be escalated, which is a live operational fact
             and not an orientation link. */}
         <div data-tour="status-escalations" className="md:col-span-2">
-          <EscalationLedgerPanel window={win} />
+          <EscalationLedgerPanel window={win} filter={<TimeRangeFilter {...page.filterProps} />} />
         </div>
         {/* The three links to Settings stand in one panel, one row each.
             Three panels of one sentence and one link each read as stubs
             (walk 3, 2026-12-06, shell-x6). */}
-        <Panel className="md:col-span-2">
-          <PanelHeader title="Checks in Settings" />
-          <div data-testid="status-settings-checks">
-            {CARD_DEFS.map(({ title, purpose, to }) => (
-              <div
-                key={title}
-                className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-border-2 px-4 py-3 first:border-t-0"
-              >
-                <span className="w-[140px] flex-none text-body font-medium text-text">{title}</span>
-                <span className="min-w-0 flex-1 text-body text-dim">{purpose}</span>
-                <NavArrow size="body" to={to} aria-label={`Open ${title}`}>
-                  Open
-                </NavArrow>
-              </div>
-            ))}
-          </div>
-        </Panel>
+        {adminView ? (
+          <Panel className="md:col-span-2">
+            <PanelHeader title="Checks in Settings" />
+            <div data-testid="status-settings-checks">
+              {CARD_DEFS.map(({ title, purpose, to }) => (
+                <div
+                  key={title}
+                  className="flex flex-wrap items-baseline gap-x-4 gap-y-1 border-t border-border-2 px-4 py-3 first:border-t-0"
+                >
+                  <span className="w-[140px] flex-none text-body font-medium text-text">{title}</span>
+                  <span className="min-w-0 flex-1 text-body text-dim">{purpose}</span>
+                  <NavArrow size="body" to={to} aria-label={`Open ${title}`}>
+                    Open
+                  </NavArrow>
+                </div>
+              ))}
+            </div>
+          </Panel>
+        ) : (
+          <p data-testid="status-admin-line" className="text-meta text-faint md:col-span-2">
+            An admin changes these values in Settings.
+          </p>
+        )}
       </div>
     </div>
   );

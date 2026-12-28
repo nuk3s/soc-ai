@@ -118,7 +118,7 @@ export function AddressActivity({ ip, activity, state, error, loading, win, onRe
         <p data-testid="address-talkers-line" className="border-b border-border-faint px-4 py-2 text-body text-text-2">
           <TimeText text={talkersLine(activity, win)} />
           {state === 'stale' && (
-            <span className="text-warn"> The console could not read the grid again. This is the last good read.</span>
+            <span className="text-warn"> The console could not read the grid again. This is the last read.</span>
           )}
         </p>
         {activity.peers.length === 0 ? (

@@ -40,6 +40,7 @@ from soc_ai.audit.write_health import (
     fallback_sentence,
 )
 from soc_ai.config import Settings
+from soc_ai.store.audit_outbox import MAX_WAITING
 from soc_ai.tools.write_exec import GRID_CHECK, audit_stopped_text
 from soc_ai.webui.autotriage_health import WRITE_CAUSE_AUDIT, WritePause
 
@@ -73,6 +74,10 @@ def _console_constant(name: str) -> str:
 )
 def test_the_console_states_the_sentences_of_the_server(name: str, value: str) -> None:
     assert _console_constant(name) == value
+
+
+def test_the_sentence_of_the_waiting_records_states_the_limit_of_the_queue() -> None:
+    assert f"up to {MAX_WAITING:,} audit records" in AUDIT_LOSES
 
 
 def test_the_fallback_sentence_of_the_server_has_the_words_of_the_console() -> None:

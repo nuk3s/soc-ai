@@ -24,7 +24,8 @@ check nor ``_reserve`` releases it (cloud review 3, Q6). A claim whose create
 got no answer has no case link, because no attach went out. This check looks
 for its case by the title, or by the case number when only the attach got no
 answer. ``_reserve`` does the same, and a found case keeps the claim open
-(:func:`soc_ai.webui.no_answer.lost_cases`). One more case keeps the claim open
+(:func:`soc_ai.webui.no_answer.lost_cases`). The look runs at once, also
+inside the settling window. One more case keeps the claim open
 where ``_reserve`` would release it, because this check runs with no escalate
 of its own behind it. An alert that Security Onion marks escalated is on a case
 that the link read does not show.
@@ -47,7 +48,7 @@ from soc_ai.so_client.fields import get_dotted
 from soc_ai.store import escalations as esc_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.webui.case_links import case_ids_for_alerts
-from soc_ai.webui.no_answer import lost_cases
+from soc_ai.webui.no_answer import lost_cases, title_match_order
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -143,7 +144,7 @@ async def check_claim(
     case_id = links.get(alert_id)
     if case_id:
         async with db_sessionmaker() as db:
-            await esc_svc.record_case(db, alert_id, case_id)
+            await esc_svc.record_case(db, alert_id, case_id, found=True)
         return ClaimCheck(
             alert_id=alert_id,
             result=RESULT_CASE_FOUND,
@@ -153,51 +154,48 @@ async def check_claim(
         )
 
     current = (now or datetime.now(UTC)).replace(tzinfo=None)
-    claimed_at = claim.created_at.replace(tzinfo=None) if claim.created_at else current
-    if current - claimed_at < esc_svc.SETTLING:
-        minutes = int(esc_svc.SETTLING.total_seconds() // 60)
+    held = esc_svc.open_claim_of(claim, now=current)
+
+    def waiting(why: str) -> ClaimCheck:
         return ClaimCheck(
             alert_id=alert_id,
             result=RESULT_WAITING,
             settled=False,
-            message=f"The claim stays open. The escalation is less than {minutes} minutes old.",
-        )
-    known = await inv_svc.lookup_times(db_sessionmaker, [alert_id])
-    if await _alert_marked_escalated(elastic, settings, alert_id, at=known.get(alert_id)):
-        return ClaimCheck(
-            alert_id=alert_id,
-            result=RESULT_WAITING,
-            settled=False,
-            message=(
-                "The claim stays open. Security Onion marks the alert as escalated and shows "
-                "no case link."
-            ),
+            message=f"The claim stays open. {why}",
         )
 
-    held = esc_svc.OpenClaim(
-        row_id=claim.id,
-        in_flight=False,
-        no_answer_title=claim.no_answer_title,
-        no_answer_case_id=claim.no_answer_case_id,
-        claimed_at=claimed_at,
-    )
-    lost = await lost_cases(db_sessionmaker, elastic, settings, {alert_id: held})
-    if alert_id in lost:
-        found = lost[alert_id]
-        named = (
-            f"case {found} open"
-            if claim.no_answer_case_id
-            else f'case {found} with the title "{claim.no_answer_title}"'
-        )
-        return ClaimCheck(
-            alert_id=alert_id,
-            result=RESULT_WAITING,
-            settled=False,
-            message=(
-                f"The claim stays open. Security Onion has {named}, and the case does not hold "
-                "the alert. Attach the alert to the case, or close the case. Then check again."
-            ),
-        )
+    if held.no_answer:
+        # The Status page lists such a claim at once, so the look for its case
+        # does not wait for the settling window. Only the release waits. A
+        # press that still works on its create gets no look: its case can
+        # exist with no link for a moment.
+        try:
+            lost = await lost_cases(db_sessionmaker, elastic, settings, {alert_id: held})
+        except ValueError:
+            _LOGGER.warning("escalation check: a case is not readable", exc_info=True)
+            return waiting("soc-ai could not read each case in Security Onion.")
+        if alert_id in lost:
+            found = lost[alert_id].case_id
+            named = (
+                f"case {found} open"
+                if claim.no_answer_case_id
+                else f'case {found} with the title "{claim.no_answer_title}"'
+            )
+            order = (
+                title_match_order(found)
+                if lost[alert_id].by_title
+                else "Attach the alert to the case, or close the case. Then check again."
+            )
+            return waiting(
+                f"Security Onion has {named}, and the case does not hold the alert. {order}"
+            )
+
+    if held.claimed_at is None or current - held.claimed_at < esc_svc.SETTLING:
+        minutes = int(esc_svc.SETTLING.total_seconds() // 60)
+        return waiting(f"The escalation is less than {minutes} minutes old.")
+    known = await inv_svc.lookup_times(db_sessionmaker, [alert_id])
+    if await _alert_marked_escalated(elastic, settings, alert_id, at=known.get(alert_id)):
+        return waiting("Security Onion marks the alert as escalated and shows no case link.")
 
     # The claim was read before the grid reads. A press can take it over in
     # that time, so the delete names the row that was read and repeats the
@@ -205,14 +203,7 @@ async def check_claim(
     async with db_sessionmaker() as db:
         released = await esc_svc.release_settled(db, claim.id, now=current)
     if not released:
-        return ClaimCheck(
-            alert_id=alert_id,
-            result=RESULT_WAITING,
-            settled=False,
-            message=(
-                "The claim stays open. An escalate of the alert took the claim during the check."
-            ),
-        )
+        return waiting("An escalate of the alert took the claim during the check.")
     _LOGGER.info("escalation check released the claim on alert %s: no case link", alert_id)
     return ClaimCheck(
         alert_id=alert_id,

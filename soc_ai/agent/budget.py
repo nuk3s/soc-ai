@@ -273,6 +273,8 @@ def settle_report_actions(
 # gets when its summary has no sentence to lend.
 _ESCALATE_REASON = "The verdict is true positive. Open a case for this alert."
 _ESCALATE_TITLE = "soc-ai investigation"
+# The reasons of an action that soc-ai writes, and not the model.
+SOC_AI_REASONS = frozenset({_ACK_REASON, _ESCALATE_REASON})
 
 
 def oracle_true_positive_action(

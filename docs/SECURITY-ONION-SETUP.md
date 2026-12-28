@@ -200,7 +200,9 @@ audit record of this action, so it stopped the action." Nothing changes in Secur
 and the audit index gets no record of the action.
 
 Read-only triage still works. By design, an audit failure on a read does not stop the
-read. An investigation still completes. The audit entries of that investigation are lost.
+read. An investigation still completes. The audit records of that investigation wait in
+soc-ai, and soc-ai writes them when the grid takes an audit write. soc-ai keeps up to 20,000
+records, so fix the grant soon.
 
 ### Two fixes
 
@@ -208,6 +210,11 @@ read. An investigation still completes. The audit entries of that investigation 
 The script adds the `soc-ai-audit-*` index privileges to the `analyst` role. Those
 privileges are `auto_configure`, `create_index`, `index`, `read`, `view_index_metadata`
 and `write`. The script also creates the audit index of the current month.
+
+soc-ai also sends the index template `soc-ai-audit-template` at the first audit write after
+each start. This request needs the cluster privilege `manage_index_templates`. The script does
+not grant it, and soc-ai does not need it. Without it, soc-ai writes one warning to the log
+at each start and creates each monthly index with the same mapping.
 
 soc-ai creates each monthly audit index before the first record of the month. The
 index maps `payload` as `flattened` and `timestamp` as a date, and date detection is

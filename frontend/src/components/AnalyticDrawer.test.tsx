@@ -189,7 +189,7 @@ describe('AnalyticDrawer', () => {
     expect(within(screen.getByTestId('ledger-leads')).getByText('4')).toBeTruthy();
     expect(within(screen.getByTestId('ledger-hunted-promoted')).getByText('2 · 1')).toBeTruthy();
     expect(within(screen.getByTestId('ledger-dismissed')).getByText(/expected for role ×2/)).toBeTruthy();
-    expect(within(screen.getByTestId('ledger-coverage')).getByText('6 measured · 38 blind')).toBeTruthy();
+    expect(within(screen.getByTestId('ledger-coverage')).getByText('6 measured · 38 blind hosts')).toBeTruthy();
     // A lead it fed was hunted and promoted, so the answer is yes.
     expect(within(screen.getByTestId('ledger-fed-a-hunted-lead')).getByText('yes')).toBeTruthy();
   });
@@ -406,7 +406,7 @@ describe('AnalyticDrawer run state and counts', () => {
     expect(screen.queryByText('live, not running')).toBeNull();
   });
 
-  it('reads the cost of a profile analytic as profile runs', async () => {
+  it('reads the cost of a profile analytic as profile sweeps', async () => {
     vi.mocked(getAnalytic).mockResolvedValue({
       ...DETAIL,
       evaluator: 'profile',
@@ -415,16 +415,17 @@ describe('AnalyticDrawer run state and counts', () => {
     mount();
     const cell = await screen.findByTestId('ledger-cost');
     expect(within(cell).getByText('24')).toBeTruthy();
-    expect(within(cell).getByText('profile runs')).toBeTruthy();
+    expect(within(cell).getByText('profile sweeps')).toBeTruthy();
     expect(cell.textContent).not.toContain('documents');
-    expect(cell.textContent).not.toContain('sweeps');
+    // The one count is the count of the profile sweeps.
+    expect(cell.textContent).toBe('Cost24profile sweeps');
     expect(cell.textContent).not.toContain('detector');
     expect(cell.getAttribute('title')).toContain('stored baselines');
   });
 
   // A learned detector reads the grid and builds its own baseline. The cell
   // read "4 profile runs" with a tooltip about stored baselines.
-  it('reads the cost of a model analytic as detector runs', async () => {
+  it('reads the cost of a model analytic as detector sweeps', async () => {
     vi.mocked(getAnalytic).mockResolvedValue({
       ...DETAIL,
       evaluator: 'model',
@@ -433,14 +434,14 @@ describe('AnalyticDrawer run state and counts', () => {
     mount();
     const cell = await screen.findByTestId('ledger-cost');
     expect(within(cell).getByText('6')).toBeTruthy();
-    expect(within(cell).getByText('detector runs')).toBeTruthy();
-    expect(cell.textContent).not.toContain('profile run');
+    expect(within(cell).getByText('detector sweeps')).toBeTruthy();
+    expect(cell.textContent).not.toContain('profile sweep');
     expect(cell.textContent).not.toContain('documents');
     expect(cell.getAttribute('title')).toContain('builds its own baseline');
     expect(cell.getAttribute('title')).not.toContain('stored baselines');
   });
 
-  it('says one detector run in the singular', async () => {
+  it('says one detector sweep in the singular', async () => {
     vi.mocked(getAnalytic).mockResolvedValue({
       ...DETAIL,
       evaluator: 'model',
@@ -448,7 +449,7 @@ describe('AnalyticDrawer run state and counts', () => {
     });
     mount();
     const cell = await screen.findByTestId('ledger-cost');
-    expect(within(cell).getByText('detector run')).toBeTruthy();
+    expect(within(cell).getByText('detector sweep')).toBeTruthy();
   });
 
   it('counts a match analytic in the right number', async () => {
@@ -500,7 +501,7 @@ describe('AnalyticDrawer wording', () => {
     mount();
     const cell = await screen.findByTestId('ledger-coverage');
     const title = cell.getAttribute('title') ?? '';
-    expect(title).toContain('The newest profile run, in entity evaluations.');
+    expect(title).toContain('The last profile sweep, in entity evaluations.');
     expect(title).toContain('no telemetry on the grid that can answer.');
     expect(title).not.toContain('prior run');
     expect(title).not.toContain('plane');
@@ -703,7 +704,7 @@ describe('AnalyticDrawer, a failed newest run', () => {
     last_sweep_at: iso(13 * 60_000),
   });
 
-  it('says the last run failed, and why, in place of "observed nothing"', async () => {
+  it('says the last sweep failed, and why, in place of "observed nothing"', async () => {
     vi.mocked(getAnalytic).mockResolvedValue({
       ...DETAIL,
       recent: [],
@@ -719,13 +720,13 @@ describe('AnalyticDrawer, a failed newest run', () => {
     mount();
     await waitFor(() =>
       expect(screen.getByTestId('analytic-nothing-observed').textContent).toBe(
-        'The last run of this analytic failed 13m ago. soc-ai could not connect to the grid. ' +
+        'The last sweep of this analytic failed 13m ago. soc-ai could not connect to the grid. ' +
           'The analytic observed nothing in the last 30 days.',
       ),
     );
     const line = screen.getByTestId('analytic-nothing-observed').textContent ?? '';
     expect(line).not.toContain('ConnectionError');
-    expect(screen.getByText('live, last run failed')).toBeTruthy();
+    expect(screen.getByText('live, last sweep failed')).toBeTruthy();
   });
 
   it('says a blind run saw no telemetry', async () => {
@@ -742,7 +743,7 @@ describe('AnalyticDrawer, a failed newest run', () => {
         'matched nothing that this analytic reads',
       ),
     );
-    expect(screen.getByText('live, blind on the last run')).toBeTruthy();
+    expect(screen.getByText('live, blind on the last sweep')).toBeTruthy();
   });
 
   it('keeps the quiet sentence for a healthy run', async () => {
@@ -764,8 +765,8 @@ describe('AnalyticDrawer, a failed newest run', () => {
   });
 
   // V1-H6: the decoy analytic read "observed nothing" with a green dot after
-  // 22 of 25 runs of the day failed. Its newest run completed.
-  it('states the failed runs of the day after a newest run that completed', async () => {
+  // 22 of 25 sweeps of the day failed. Its newest run completed.
+  it('states the failed sweeps of the day after a last sweep that completed', async () => {
     vi.mocked(getAnalytic).mockResolvedValue({
       ...DETAIL,
       recent: [],
@@ -777,20 +778,20 @@ describe('AnalyticDrawer, a failed newest run', () => {
     await waitFor(() =>
       expect(screen.getByTestId('analytic-nothing-observed').textContent).toBe(
         'This analytic ran 3m ago and observed nothing in the last 30 days. ' +
-          '22 of 25 runs failed in 24 h. A failed run reads no document.',
+          '22 of 25 sweeps failed in 24 h. A failed sweep reads no document.',
       ),
     );
     const dot = screen.getByTestId('status-dot');
     expect(dot.dataset.run).toBe('failed_runs');
-    expect(dot.textContent).toBe('live, 22 of 25 runs failed');
+    expect(dot.textContent).toBe('live, 22 of 25 sweeps failed');
     expect(dot.getAttribute('title')).toBe(
-      'The newest run of this analytic completed. 22 of 25 runs failed in 24 h. ' +
-        'A failed run reads no document. A zero here does not show a clean grid.',
+      'The last sweep of this analytic completed. 22 of 25 sweeps failed in 24 h. ' +
+        'A failed sweep reads no document. A zero here does not show a clean grid.',
     );
   });
 });
 
-// Dogfood 2026-10-19 R3 STE 16. The Versions list printed "system:self-heal"
+// Dogfood 2026-10-19 R3 STE 16. The list of the status changes printed "system:self-heal"
 // and "system:catalog".
 describe('AnalyticDrawer, the actor of a version', () => {
   it('names soc-ai and never a raw system actor', async () => {

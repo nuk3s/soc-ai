@@ -95,6 +95,8 @@ def call_oracle(
     assert_ambient_egress_allowed("oracle")
     import httpx  # noqa: PLC0415 - lazy import keeps soc-ai's hot path light
 
+    from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT  # noqa: PLC0415
+
     url = str(base_url).rstrip("/") + "/v1/chat/completions"
     # Default ephemeral TTL is 5 minutes — too short for
     # eval batches where alerts can take 5+ min each, evicting the cached
@@ -130,6 +132,7 @@ def call_oracle(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "User-Agent": GATEWAY_USER_AGENT,
         # Opt into the 1h cache TTL beta. LiteLLM forwards the beta
         # header unchanged when the upstream supports prompt caching.
         # The gateway returns HTTP 200 with cache_read_input_tokens

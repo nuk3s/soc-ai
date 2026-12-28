@@ -67,7 +67,8 @@ beforeEach(() => {
 describe('a needs_more_info verdict (P2)', () => {
   it('offers Request more info and Resolve in chat with no open questions', () => {
     mount({ verdict: 'needs_more_info', openQuestions: [] });
-    expect(screen.getByRole('button', { name: /investigate again with these questions/i })).toBeTruthy();
+    const block = within(screen.getByTestId('open-questions'));
+    expect(block.getByRole('button', { name: 'Investigate again' })).toBeTruthy();
     expect(screen.getByRole('button', { name: /resolve in chat/i })).toBeTruthy();
     expect(screen.queryByText('No automatic action')).toBeNull();
     expect(screen.queryByRole('button', { name: /^acknowledge$/i })).toBeNull();
@@ -104,10 +105,10 @@ describe('cited documents (P3)', () => {
   });
 });
 
-describe('Re-run during a run (P4)', () => {
+describe('Investigate again during a run (P4)', () => {
   it('is disabled with a reason while the run is in flight', () => {
     mount({ status: 'investigating', verdict: 'untriaged', conf: 0 }, 'drawer');
-    const btn = screen.getByRole('button', { name: /re-run investigation/i });
+    const btn = screen.getByRole('button', { name: /^Investigate again$/ });
     expect(btn).toBeDisabled();
     expect(btn).toHaveAttribute('title', RERUN_BUSY_REASON);
     fireEvent.click(btn);
@@ -116,14 +117,14 @@ describe('Re-run during a run (P4)', () => {
 
   it('is enabled on a finished run', () => {
     mount({ status: 'complete' });
-    const btn = screen.getByRole('button', { name: /re-run investigation/i });
+    const btn = screen.getByRole('button', { name: /^Investigate again$/ });
     expect(btn).not.toBeDisabled();
   });
 });
 
 describe('one tool-call count (P10)', () => {
   const timeline = [
-    { id: 'e1', group: 'Prefetch & pivots', title: 'Host dossier: asset context for 2 hosts', time: '', detail: '' },
+    { id: 'e1', group: 'Prefetch & pivots', title: 'Host record: asset context for 2 hosts', time: '', detail: '' },
     { id: 'e2', group: 'Tool calls', title: 'Event search: 4 matches', time: '', detail: '' },
     { id: 'e3', group: 'Tool calls', title: 'Cases: no results', time: '', detail: '' },
     { id: 'e4', group: 'Decision', title: 'Auto-acknowledge skipped: high stakes', time: '', detail: '' },
@@ -178,9 +179,9 @@ describe('a failed run (RL11, RD13, D1)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Show the technical detail' }));
     expect(screen.getByTestId('failure-cause')).toHaveTextContent('alert not found: ev-1');
     expect(container.textContent).not.toContain('may have stalled');
-    expect(container.textContent).not.toContain('Re-run it to try again');
+    expect(container.textContent).not.toContain('Investigate again to get a verdict');
     // Only the toolbar keeps its button. The panel offers none.
-    expect(screen.getAllByRole('button', { name: /re-run investigation/i })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Investigate again$/ })).toHaveLength(1);
   });
 
   it('keeps the re-run advice for a cause a re-run can change', () => {
@@ -189,8 +190,8 @@ describe('a failed run (RL11, RD13, D1)', () => {
       verdict: 'untriaged',
       failure: { cause: 'synth timed out', permanent: false },
     });
-    expect(container.textContent).toContain('Re-run it to try again.');
-    expect(screen.getAllByRole('button', { name: /re-run investigation/i })).toHaveLength(2);
+    expect(container.textContent).toContain('Investigate again to get a verdict.');
+    expect(screen.getAllByRole('button', { name: /^Investigate again$/ })).toHaveLength(2);
   });
 
   it('links the later run that replaced this one', () => {
@@ -213,7 +214,7 @@ describe('small truths (P16)', () => {
   it('shows no placeholder verdict card while a run is in flight', () => {
     const { container } = mount({ status: 'investigating', verdict: 'untriaged', conf: 0 });
     expect(container.textContent).not.toMatch(/0\.00\s*confidence/i);
-    expect(screen.getByText('Investigating')).toBeTruthy();
+    expect(screen.getByText('Investigation in progress')).toBeTruthy();
   });
 
   it('picks starter questions that fit the verdict', () => {

@@ -27,6 +27,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.bar_seed import ACK_RUN
+from tests.browser.held_reads import no_read_limit
 from tests.browser.test_bulk_needs_you import OLD_RULE, _login
 from tests.browser.test_selection_bar import _shots
 
@@ -252,6 +253,25 @@ _BUTTON_EDGES = """(line) => [...line.querySelectorAll('button')].map((b) => {
 })"""
 
 
+def _settled_edges(page: Page, line: Locator) -> list[list[Any]]:
+    """The edges of the buttons after the page above the line stopped to move.
+
+    The scope read is held, but the other reads of the page are not. A block
+    above the list landed after the first measure and moved the whole line by
+    32 px, so the test blamed the count for it (final integration 2026-12-26).
+    """
+    edges = line.evaluate(_BUTTON_EDGES)
+    same = 0
+    for _ in range(_WAIT_MS // 100):
+        page.wait_for_timeout(100)
+        now = line.evaluate(_BUTTON_EDGES)
+        same = same + 1 if now == edges else 0
+        edges = now
+        if same == 10:
+            return edges
+    raise AssertionError(f"the line did not stop to move: {edges}")
+
+
 @pytest.mark.parametrize("width", [1280, 900, 390])
 @pytest.mark.parametrize("answer", ["count", "failed"])
 @pytest.mark.parametrize("place", list(_PLACES))
@@ -267,6 +287,9 @@ def test_no_button_of_the_line_moves_when_the_count_lands(
     def hold(route: Route) -> None:
         held.append(route)
 
+    # Needs you reads the same scope after the login. End that page first.
+    page.goto("about:blank")
+    no_read_limit(page)
     page.route(_SCOPE, hold)
     path, box_id, rule_id = _PLACES[place]
     page.set_viewport_size({"width": width, "height": 900})
@@ -280,7 +303,7 @@ def test_no_button_of_the_line_moves_when_the_count_lands(
         if held:
             break
         page.wait_for_timeout(100)
-    before = line.evaluate(_BUTTON_EDGES)
+    before = _settled_edges(page, line)
     for route in held:
         if answer == "count":
             body = json.dumps(_SCOPE_ANSWER)

@@ -31,6 +31,7 @@ export const TOOL_LABELS: Record<string, string> = {
   enrich_ip: 'Address look-up',
   enrich_domain: 'Domain look-up',
   enrich_hash: 'File-hash look-up',
+  search_tools: 'Tool search',
   suggest_rule_tuning: 'Rule tuning check',
   query_cases: 'Case search',
   get_playbooks: 'Playbooks',
@@ -65,6 +66,33 @@ export function toolNoun(name: string): string {
 /** True when the map holds the tool. */
 export function isKnownTool(name: string): boolean {
   return name.replace(/^t_/, '').toLowerCase() in TOOL_LABELS;
+}
+
+/** The known result pairs of a tool answer, in words. The keys are the values
+ *  of `rarity` (_classify_rarity in soc_ai/tools/prevalence.py) and an empty
+ *  `blocklist_hits`. The evidence printed "rarity=first-seen" (visual dogfood,
+ *  NY-11).
+ *
+ *  The tool gives `first-seen` for a pair with one day of events and for a pair
+ *  with no event, so the words state what the two share. An empty
+ *  `blocklist_hits` is no clean result: the look-up gives it also when no feed
+ *  was checked (reputation_status in soc_ai/tools/enrichment.py). The look-ups
+ *  of an address, a domain and a file hash all give it. */
+const RESULT_PAIR_WORDS: Record<string, string> = {
+  'rarity=first-seen': 'No baseline in the window',
+  'rarity=rare': 'Rare',
+  'rarity=concentrated': 'Many events on few days',
+  'rarity=common': 'Common',
+  'blocklist_hits=[]': 'No blocklist hit in the result',
+};
+
+/** A result of a tool, or a list of results, with each known pair in words. An
+ *  unknown pair stays, because it can hold a fact. */
+export function resultPairWords(text: string): string {
+  return text
+    .split(/([,;]\s*)/)
+    .map((part) => RESULT_PAIR_WORDS[part.trim().replace(/^result\./, '')] ?? part)
+    .join('');
 }
 
 const CALL_FORM = /^t_([a-z][a-z0-9_]*)\s*\((.*)\)\s*$/i;
@@ -108,7 +136,7 @@ function toolCitationWords(citation: string): string | null {
   if (call) {
     const args = call[2]
       .split(',')
-      .map((a) => a.replace(/^\s*[a-z_]+\s*=\s*/i, '').replace(/^["']|["']$/g, '').trim())
+      .map((a) => resultPairWords(a).replace(/^\s*[a-z_]+\s*=\s*/i, '').replace(/^["']|["']$/g, '').trim())
       .filter(Boolean);
     const noun = toolLabel(call[1]);
     // One form for a tool with its argument on every surface: the noun, a
@@ -117,16 +145,16 @@ function toolCitationWords(citation: string): string | null {
     return args.length ? `${noun}: ${args.join(', ')}` : noun;
   }
   const trailing = text.match(TRAILING_TOOL_FORM);
-  if (trailing) return `${toolLabel(trailing[2])}: ${trailing[1].trim()}`;
+  if (trailing) return `${toolLabel(trailing[2])}: ${resultPairWords(trailing[1].trim())}`;
   const colonSpaced = text.match(COLON_SPACE_FORM);
-  if (colonSpaced) return `${toolLabel(colonSpaced[1])}: ${colonSpaced[2].trim()}`;
+  if (colonSpaced) return `${toolLabel(colonSpaced[1])}: ${resultPairWords(colonSpaced[2].trim())}`;
   const spaced = text.match(SPACE_FORM);
-  if (spaced) return `${toolLabel(spaced[1])}: ${spaced[2].trim()}`;
+  if (spaced) return `${toolLabel(spaced[1])}: ${resultPairWords(spaced[2].trim())}`;
   const bare = text.match(BARE_FORM);
   if (bare && isKnownTool(bare[1])) return toolLabel(bare[1]);
   // A document id can hold a colon, so the colon form reads in words only
   // for a tool that the map holds.
   const colon = text.match(COLON_FORM);
-  if (colon && isKnownTool(colon[1])) return `${toolLabel(colon[1])}: ${colon[2].trim()}`;
+  if (colon && isKnownTool(colon[1])) return `${toolLabel(colon[1])}: ${resultPairWords(colon[2].trim())}`;
   return null;
 }

@@ -214,7 +214,7 @@ def test_the_bar_of_a_group_of_rules_is_whole_at_390_px(page: Page, logged_in: s
     standing decision and its sentence."""
     _path, bar_id, _stack = PAGES["needs-you"]
     _open(page, logged_in, "/needs-you?type=rule", 390)
-    group = page.locator('main [aria-label="Select every row of the group"]').first
+    group = page.locator('main [aria-label^="Select every row of the group: "]').first
     group.scroll_into_view_if_needed()
     group.click()
     expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)

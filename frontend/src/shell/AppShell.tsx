@@ -2,7 +2,7 @@ import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { ShellFlowDrawer } from '../components/HowThisFlows';
+import { ShellFlowDrawer } from '../components/ShellFlowDrawer';
 import {
   SelectionBarProvider,
   SelectionBarReserve,
@@ -15,7 +15,7 @@ import { DemoBanner, DemoProvider, useDemoStatus } from '../lib/demo';
 import { NeedsYouProvider } from '../lib/needsYou';
 import { SystemStateProvider } from '../lib/systemState';
 import { ToastProvider, ToastReserve } from '../lib/toast';
-import { isMachineKey } from '../lib/hostDossier';
+import { isMachineKey } from '../lib/machineKey';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useUpdateCheck } from '../lib/useUpdateCheck';
 import { TourProvider } from '../tours/TourProvider';
@@ -144,8 +144,9 @@ function ShellTabTitle() {
  * 2026-12-05, system-17 and shell-r1). That is a viewport of 1652 px with the
  * sidebar open and 1440 px with the sidebar collapsed. Below that the column
  * would fall under the narrowest width that a page supports, so the panel
- * lies over the page with a dim (AskPanel, ASK_DOCK_MIN_PX and
- * ASK_DOCK_MIN_COLLAPSED_PX). The margin moves with the slide of the panel.
+ * lies over the page (AskPanel, ASK_DOCK_MIN_PX and
+ * ASK_DOCK_MIN_COLLAPSED_PX). A page with the class `beside-ask` takes a margin
+ * of its own below that (index.css). The margin moves with the slide of the panel.
  */
 export function ShellColumn({ children }: { children: ReactNode }) {
   const docked = useChat()?.open ?? false;

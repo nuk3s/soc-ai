@@ -84,11 +84,11 @@ describe('the four results', () => {
     expect(leadHuntResult(hunted({ hunt_outcome: 'no_threat_confirmed' })).key).toBe('no_threat');
   });
 
-  it('reads "hunt failed" for a hunt that stopped', () => {
+  it('says that the hunt stopped, for each type of stop', () => {
     for (const status of ['error', 'cancelled', 'interrupted'] as const) {
       expect(leadHuntResult(hunted({ hunt_status: status, hunt_outcome: 'failed' }))).toEqual({
         key: 'failed',
-        words: 'hunt failed',
+        words: 'The hunt stopped before it finished',
       });
     }
   });
@@ -149,7 +149,7 @@ describe('the lead row', () => {
     expect((await resultOf(1)).textContent).toMatch(/^(soc-ai saw|This lead formed from) /);
     expect((await resultOf(2)).textContent).toBe('Hunt result: found no threat.');
     expect((await resultOf(3)).textContent).toBe('Hunt result: found a threat.');
-    expect((await resultOf(4)).textContent).toBe('Hunt result: hunt failed.');
+    expect((await resultOf(4)).textContent).toBe('The hunt stopped before it finished.');
     expect((await resultOf(5)).textContent).toMatch(/^(soc-ai saw|This lead formed from) /);
     expect((await resultOf(6)).textContent).toMatch(/^(soc-ai saw|This lead formed from) /);
     expect((await resultOf(1)).getAttribute('data-hunt-result')).toBe('not_hunted');

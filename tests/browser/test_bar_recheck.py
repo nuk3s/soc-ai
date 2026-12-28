@@ -21,7 +21,6 @@ from playwright.sync_api import Page, expect
 
 from tests.browser.test_bulk_needs_you import _login
 from tests.browser.test_selection_bar import (
-    _BAR_CONTROLS,
     PAGES,
     _base,
     _open,
@@ -59,7 +58,7 @@ def _tick_the_rules(page: Page, base: str, width: int, height: int) -> str:
     _path, bar_id, _stack = PAGES["needs-you"]
     _open(page, base, "/needs-you?type=rule", width)
     page.set_viewport_size({"width": width, "height": height})
-    group = page.locator('main [aria-label="Select every row of the group"]').first
+    group = page.locator('main [aria-label^="Select every row of the group: "]').first
     group.scroll_into_view_if_needed()
     group.click()
     expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
@@ -249,6 +248,26 @@ def test_the_count_of_each_bar_has_one_form_and_one_line_at_390_px(
     assert got["firstTop"] is None or got["firstTop"] >= got["countBottom"] - 1, f"{name}: {got}"
 
 
+# Each control of the bar after a scroll of the bar to it. The bar takes at most
+# 40 percent of the window, so at 720 px beside the panel it scrolls. The
+# script scrolls the bar down only, so a control under the panel stays there.
+_CONTROLS_AFTER_SCROLL = """(id) => {
+  const bar = document.querySelector(`[data-testid="${id}"]`);
+  return [...bar.querySelectorAll('button, select, input, a[href]')]
+    .filter((el) => el.offsetParent !== null)
+    .map((el) => {
+      const from = el.getBoundingClientRect(), box = bar.getBoundingClientRect();
+      bar.scrollTop += from.top + from.height / 2 - (box.top + box.height / 2);
+      const r = el.getBoundingClientRect();
+      const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return {
+        name: (el.innerText || el.getAttribute('aria-label') || el.tagName).trim().slice(0, 60),
+        hit: !!top && (top === el || el.contains(top)),
+      };
+    });
+}"""
+
+
 @pytest.mark.parametrize("width", [720, 800])
 @pytest.mark.parametrize("name", ["investigations", "campaigns"])
 def test_no_control_of_the_bar_lies_under_the_ask_panel_at_720_to_800_px(
@@ -268,5 +287,7 @@ def test_no_control_of_the_bar_lies_under_the_ask_panel_at_720_to_800_px(
     assert box is not None
     if box["width"] >= width - 1:
         return
-    hidden = [c for c in page.evaluate(_BAR_CONTROLS, bar_id) if not c["hit"]]
+    controls = page.evaluate(_CONTROLS_AFTER_SCROLL, bar_id)
+    assert controls, f"{name} at {width} px: the bar holds no control"
+    hidden = [c for c in controls if not c["hit"]]
     assert not hidden, f"{name} at {width} px: controls under the panel {hidden} panel {box}"

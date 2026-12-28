@@ -205,11 +205,11 @@ describe('the port counts in the Why drawer state the sweep window', () => {
 });
 
 describe('the hero lines state their scope', () => {
-  it('labels the lead lines all open leads and counts past the rows', () => {
+  it('labels the lead lines "at any age" and counts past the rows', () => {
     const lines = leadLines([lead(11), lead(12)], 6);
     expect(lines.map((l) => [l.text, l.scope])).toEqual([
-      ['Lead 12 is new. It waits on a hunt or a decision.', 'all open leads'],
-      ['5 more open leads name this host.', 'all open leads'],
+      ['Lead 12 is new. It waits on a hunt or a decision.', 'at any age'],
+      ['5 more open leads name this host.', 'at any age'],
     ]);
   });
 
@@ -231,14 +231,14 @@ describe('the hero lines state their scope', () => {
         dossier={dossier()}
         adminBlocked={false}
         situation={[
-          { text: 'Lead 11 waits on a decision.', tone: 'info', scope: 'all open leads' },
-          { text: '2 true-positive alerts, today.', tone: 'alarm', scope: 'last 7 days' },
+          { text: 'Lead 11 waits on a decision.', tone: 'info', scope: 'at any age' },
+          { text: '2 true positive alerts, in the last 24 hours.', tone: 'alarm', scope: 'last 7 days' },
         ]}
       />,
       { wrapper: MemoryRouter },
     );
     const scopes = within(screen.getByTestId('host-situation')).getAllByTestId('situation-scope');
-    expect(scopes.map((s) => s.textContent)).toEqual(['all open leads', 'last 7 days']);
+    expect(scopes.map((s) => s.textContent)).toEqual(['at any age', 'last 7 days']);
   });
 });
 
@@ -321,13 +321,16 @@ describe('the hanging indent of the Work lines', () => {
     );
     const list = screen.getByTestId('host-situation');
     expect(list.getAttribute('data-columns')).toBe('2');
-    expect(list.className).toContain('grid-cols-[max-content_minmax(0,1fr)]');
+    expect(list.className).toContain('min-[480px]:grid-cols-[max-content_minmax(0,1fr)]');
+    // WK-24: under 480 px the list has one column, and the chip stands above
+    // its text. tests/browser/test_p162_host_page.py measures both.
+    expect(list.className.split(' ')).toContain('grid-cols-1');
     const items = within(list).getAllByRole('listitem');
-    for (const item of items) expect(item.className).toContain('grid-cols-subgrid');
+    for (const item of items) expect(item.className).toContain('min-[480px]:grid-cols-subgrid');
     // The text of each line, with a chip or with none, starts in column 2.
     const texts = within(list).getAllByTestId('situation-text');
     expect(texts).toHaveLength(2);
-    for (const t of texts) expect(t.className).toContain('col-start-2');
+    for (const t of texts) expect(t.className).toContain('min-[480px]:col-start-2');
     expect(within(items[0]).getByTestId('situation-threat').nextElementSibling).toBe(texts[0]);
   });
 

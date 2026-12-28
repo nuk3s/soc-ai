@@ -1,7 +1,7 @@
 // M1 (prod review 2026-11-12, ui-core 11 and 12). At a 1100 px window the
 // Alerts and Investigations rows were 998 px wide inside an 866 px card. The
 // row actions sat off the right edge and a rule name wrapped to six lines.
-// Under 1280 px a row now folds its low-value columns (Owner, Tags) into the
+// Under 1280 px a row now folds its low-value columns (the tags) into the
 // detection cell, keeps the actions in its last column, and shows the whole
 // name, wrapped. A cut text shows whole and wraps (owner, 2026-10-07).
 // happy-dom draws no layout, so these tests read the grid the rows declare:
@@ -108,7 +108,7 @@ afterEach(() => {
 });
 
 describe('the Alerts row at 1100 px', () => {
-  it('fits the card, folds Owner and Tags, and keeps the actions in the row', async () => {
+  it('fits the card, folds the Tags, and keeps the actions in the row', async () => {
     media = windowIs(false);
     mountAlerts([group()]);
     const row = await screen.findByTestId('alert-row-g1');
@@ -124,13 +124,14 @@ describe('the Alerts row at 1100 px', () => {
     const rowCells = cells(row);
     expect(rowCells).toHaveLength(columns.length);
     const actions = rowCells[rowCells.length - 1];
-    expect(within(actions).getByRole('button', { name: 'Open investigation' })).toBeTruthy();
-    expect(within(actions).getByRole('button', { name: 'Mark done' })).toBeTruthy();
+    expect(within(actions).getByRole('button', { name: /^Open investigation: / })).toBeTruthy();
+    expect(within(actions).getByRole('button', { name: /^Done: / })).toBeTruthy();
 
-    // Owner and Tags fold into the detection cell.
+    // The tags fold into the detection cell. The owner is there at each width.
     const title = within(row).getByTestId('alert-title-cell');
     const folded = within(title).getByTestId('alert-folded');
-    expect(within(folded).getByRole('button', { name: `Release ${LONG}` })).toBeTruthy();
+    expect(within(title).getByTestId('alert-owner')).toHaveTextContent('Owner: me');
+    expect(within(row).queryByRole('button', { name: `Release ${LONG}` })).toBeNull();
     expect(within(folded).getByTestId('alert-tags-g1')).toBeTruthy();
     // The count stays beside the name, out of the folded span (triage-x8).
     expect(folded.textContent).not.toContain('×306');
@@ -143,6 +144,29 @@ describe('the Alerts row at 1100 px', () => {
     expect(within(name).getByTestId('alert-name').textContent).toBe(LONG);
     expect(name.className).toContain('break-words');
     expect(name.className).not.toMatch(/max-h-|overflow-hidden|\btruncate\b|line-clamp/);
+  });
+
+  // Panel 1.6.2, L6: a name of 600 characters made its row four times as tall.
+  // It prints whole, one text size smaller, as the drawer title does.
+  it('prints a name over 140 characters whole, one text size smaller', async () => {
+    media = windowIs(false);
+    const name = 'ET POLICY long name '.repeat(30).trim();
+    expect(name.length).toBeGreaterThan(590);
+    mountAlerts([group({ name })]);
+    const box = within(await screen.findByTestId('alert-row-g1')).getByTestId('alert-name-box');
+    expect(within(box).getByTestId('alert-name').textContent).toBe(name);
+    expect(box.className).toContain('text-meta');
+    expect(box.className).not.toContain('text-body');
+    expect(box.className).not.toMatch(/max-h-|overflow-hidden|\btruncate\b|line-clamp/);
+  });
+
+  it('NEGATIVE CONTROL: a name of 140 characters keeps the text size of the row', async () => {
+    media = windowIs(false);
+    const name = 'n'.repeat(140);
+    mountAlerts([group({ name })]);
+    const box = within(await screen.findByTestId('alert-row-g1')).getByTestId('alert-name-box');
+    expect(box.className).toContain('text-body');
+    expect(box.className).not.toContain('text-meta');
   });
 
   // Review 2026-12-05, triage-f9: the narrow row stacks the severity over the
@@ -158,7 +182,7 @@ describe('the Alerts row at 1100 px', () => {
     expect(sev.parentElement).toBe(cells(row)[2]);
     expect(sev.className).toContain('w-full');
     expect(screen.getByTestId('alerts-head-sev-verdict').textContent).toContain('Severity');
-    expect(screen.getByTestId('alerts-head-sev-verdict').textContent).toContain('soc-ai verdict');
+    expect(screen.getByTestId('alerts-head-sev-verdict').textContent).toContain('Verdict');
   });
 
   // Review round 3, T7: at 1100 by 800 px one full row showed under the
@@ -210,9 +234,9 @@ describe('the Alerts row at 1100 px', () => {
     media = windowIs(true);
     mountAlerts([group(), group({ id: 'g2', name: 'ET SCAN Other', invId: undefined, owner: undefined, state: undefined })]);
     const row = await screen.findByTestId('alert-row-g1');
-    expect(within(row).getByRole('button', { name: 'Open investigation' }).getAttribute('data-variant')).toBe('quiet');
+    expect(within(row).getByRole('button', { name: /^Open investigation: / }).getAttribute('data-variant')).toBe('quiet');
     const other = await screen.findByTestId('alert-row-g2');
-    expect(within(other).getByRole('button', { name: 'Investigate' }).getAttribute('data-variant')).toBe('secondary');
+    expect(within(other).getByRole('button', { name: /^Investigate: / }).getAttribute('data-variant')).toBe('secondary');
   });
 
   it('keeps every column at a wide window', async () => {
@@ -223,8 +247,11 @@ describe('the Alerts row at 1100 px', () => {
     expect(cells(row)).toHaveLength(floors(row.style.gridTemplateColumns).length);
     expect(Number.parseInt(row.style.minWidth, 10)).toBeGreaterThanOrEqual(needs(row, 8, 28));
     expect(screen.getByTestId('tags-header')).toBeTruthy();
-    expect(screen.getByText('Owner')).toBeTruthy();
     expect(within(row).queryByTestId('alert-folded')).toBeNull();
+    // The list has no Owner column. The name stands on the flow line, so two
+    // analysts read apart (panel 1.6.2, U1).
+    expect(screen.queryByText('Owner')).toBeNull();
+    expect(within(within(row).getByTestId('alert-title-cell')).getByTestId('alert-owner')).toHaveTextContent('Owner: me');
     // The confidence keeps its own column at a wide window.
     expect(screen.getByText('Conf')).toBeTruthy();
     expect(within(row).queryByTestId('alert-conf-g1')).toBeNull();
@@ -364,7 +391,7 @@ describe('the Alerts verdict cell', () => {
       }),
     ]);
     const line = await screen.findByTestId('verdict-mix-line');
-    expect(line.textContent).toBe('1 true positive, 1 false positive');
+    expect(line.textContent).toBe('Investigated alerts: 1 true positive, 1 false positive');
     expect(line.className).toContain('break-words');
     expect(line.className).not.toContain('break-all');
   });

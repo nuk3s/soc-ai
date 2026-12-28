@@ -1,8 +1,10 @@
-// The time filter of the Status page (bulk plan, decision 45). The default is
-// 30 days. The filter scopes the failed investigations of Auto-Investigate and
-// the escalations that wait on an answer, and each of the two states its
-// window on screen. A custom window stays in the address.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+// The time filter of the Status page. The default is 30 days. The filter stands
+// in the head of "Escalations awaiting an answer", the one panel that reads it
+// (decision D-34 of the dogfood of 1.6.2, SS-06). It stood in the page header,
+// under a caveat that most panels ignore it. The failed investigations of
+// Auto-Investigate keep a fixed window of 30 days, and state it. The range and a
+// custom window stay in the address.
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InvestigationList, InvestigationRow } from '../lib/types';
@@ -81,9 +83,39 @@ const ledgerSinceDays = (): number => {
   return since ? (Date.now() - new Date(since).getTime()) / DAY : Number.NaN;
 };
 
+/** The panel that holds the time filter. */
+const filterPanel = () =>
+  screen.getByTestId('time-segments').closest<HTMLElement>('.rounded-panel');
+
 beforeEach(() => {
   vi.mocked(getStrandedEscalations).mockReset().mockResolvedValue({ claims: [], total: 0, settling_minutes: 15 });
   listInvestigations.mockReset().mockResolvedValue(envelope([failed('a'), failed('b')]));
+});
+
+describe('Status: the place of the time filter', () => {
+  it('stands in the head of the escalations, and the page opens with no caveat', async () => {
+    mount();
+    await screen.findByText('Nothing is waiting.');
+    const panel = filterPanel();
+    expect(panel).not.toBeNull();
+    expect(within(panel!).getByRole('heading').textContent).toBe('Escalations awaiting an answer');
+    expect(screen.getAllByTestId('time-segments')).toHaveLength(1);
+    expect(within(screen.getByTestId('status-header')).queryByTestId('time-segments')).toBeNull();
+    expect(screen.queryByText(/The time filter sets the window/)).toBeNull();
+    expect(screen.getByText('The state of the grid, the model gateway and the automatic work.')).toBeTruthy();
+  });
+
+  it('leaves the read of the failed investigations alone', async () => {
+    mount();
+    await screen.findByTestId('kpi-failed-investigations-window');
+    const reads = listInvestigations.mock.calls.length;
+    const ledger = vi.mocked(getStrandedEscalations).mock.calls.length;
+    fireEvent.click(screen.getByRole('button', { name: '7d' }));
+    await waitFor(() => expect(vi.mocked(getStrandedEscalations).mock.calls.length).toBeGreaterThan(ledger));
+    expect(ledgerSinceDays()).toBeLessThan(7.1);
+    expect(listInvestigations.mock.calls).toHaveLength(reads);
+    expect(screen.getByTestId('kpi-failed-investigations-window').textContent).toBe(' · last 30 days');
+  });
 });
 
 describe('Status: the page window', () => {
@@ -92,7 +124,6 @@ describe('Status: the page window', () => {
     await waitFor(() => expect(getStrandedEscalations).toHaveBeenCalled());
     expect(ledgerSinceDays()).toBeGreaterThan(29.9);
     expect(ledgerSinceDays()).toBeLessThan(30.1);
-    expect(screen.getByTestId('status-window-scope').textContent).toMatch(/the last 30 days/);
     expect(await screen.findByText(/All escalations of the last 30 days have an answer/)).toBeTruthy();
     const window = await screen.findByTestId('kpi-failed-investigations-window');
     expect(window.textContent).toBe(' · last 30 days');
@@ -100,16 +131,16 @@ describe('Status: the page window', () => {
     expect((Date.now() - new Date(call.since).getTime()) / DAY).toBeGreaterThan(29.9);
   });
 
-  it('reads 7 days from the address, and the link of the count keeps the window', async () => {
+  it('reads 7 days from the address, and the failed investigations keep 30 days', async () => {
     mount('/operate?range=7d');
     await waitFor(() => expect(getStrandedEscalations).toHaveBeenCalled());
     expect(ledgerSinceDays()).toBeGreaterThan(6.9);
     expect(ledgerSinceDays()).toBeLessThan(7.1);
     const link = await screen.findByRole('link', { name: '2 failed investigations' });
     expect(link.getAttribute('href')).toBe(
-      '/investigations?verdict=pipeline_error&errors=live&clock=investigated&range=7d',
+      '/investigations?verdict=pipeline_error&errors=live&clock=investigated&range=30d',
     );
-    expect(screen.getByTestId('kpi-failed-investigations-window').textContent).toBe(' · last 7 days');
+    expect(screen.getByTestId('kpi-failed-investigations-window').textContent).toBe(' · last 30 days');
   });
 
   it('sends both bounds of a custom window', async () => {
@@ -119,10 +150,7 @@ describe('Status: the page window', () => {
     await waitFor(() => expect(getStrandedEscalations).toHaveBeenCalled());
     const calls = vi.mocked(getStrandedEscalations).mock.calls;
     expect(calls[calls.length - 1]?.[0]).toEqual({ since: from, until: to });
-    const call = listInvestigations.mock.calls.find((c) => c[0]?.verdict?.length)?.[0];
-    expect(call.since).toBe(from);
-    expect(call.until).toBe(to);
-    expect(screen.getByTestId('status-window-scope').textContent).toMatch(/window 2026-11-01 00:00 to/);
+    expect(await screen.findByText(/All escalations of the window 2026-11-01 00:00 to/)).toBeTruthy();
   });
 
   it('states the window in the count of the unsettled escalations', async () => {
@@ -137,24 +165,21 @@ describe('Status: the page window', () => {
 });
 
 describe('Status: all time', () => {
-  it('offers all time, and the reads then send no bound', async () => {
+  it('offers all time, and the read then sends no bound', async () => {
     mount('/operate?range=all');
     await waitFor(() => expect(getStrandedEscalations).toHaveBeenCalled());
     const calls = vi.mocked(getStrandedEscalations).mock.calls;
     expect(calls[calls.length - 1]?.[0]).toEqual({});
-    const call = listInvestigations.mock.calls.find((c) => c[0]?.verdict?.length)?.[0];
-    expect(call.since).toBeUndefined();
-    expect(screen.getByTestId('status-window-scope').textContent).toMatch(/the escalations: all time\./);
     // An empty ledger at every age states no window.
     expect(await screen.findByText('All escalations have an answer.')).toBeTruthy();
   });
 });
 
 // Review of lane H 2026-12-15: the read keeps the last answer while the next
-// read is in work. Each panel took its words from the page window and its
-// number from the last answer.
+// read is in work. The panel took its words from the page window and its number
+// from the last answer.
 describe('Status: each count keeps the window of its answer', () => {
-  it('states the old window beside the old counts until the new reads answer', async () => {
+  it('states the old window beside the old count until the new read answers', async () => {
     vi.mocked(getStrandedEscalations).mockResolvedValue({
       claims: [{ alert_id: 'ev-1', escalated_by: 'analyst', claimed_at: new Date(Date.now() - DAY).toISOString() }],
       total: 1,
@@ -162,20 +187,13 @@ describe('Status: each count keeps the window of its answer', () => {
     });
     mount();
     expect(await screen.findByText(/1 unsettled · last 30 days/)).toBeTruthy();
-    expect((await screen.findByTestId('kpi-failed-investigations-window')).textContent).toBe(' · last 30 days');
     vi.mocked(getStrandedEscalations).mockImplementation(() => new Promise(() => {}));
-    listInvestigations.mockImplementation(() => new Promise(() => {}));
     const ledgerCalls = vi.mocked(getStrandedEscalations).mock.calls.length;
     fireEvent.click(screen.getByRole('button', { name: '7d' }));
     await waitFor(() => expect(vi.mocked(getStrandedEscalations).mock.calls.length).toBeGreaterThan(ledgerCalls));
-    expect(screen.getByTestId('status-window-scope').textContent).toMatch(/the last 7 days/);
+    expect(screen.getByRole('button', { name: '7d' }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.queryByText(/unsettled · last 7 days/)).toBeNull();
     expect(screen.getByText(/1 unsettled · last 30 days/)).toBeTruthy();
-    expect(screen.getByTestId('kpi-failed-investigations-window').textContent).toBe(' · last 30 days');
-    // The link opens the list of the window that the count read.
-    expect(screen.getByRole('link', { name: '2 failed investigations' }).getAttribute('href')).toBe(
-      '/investigations?verdict=pipeline_error&errors=live&clock=investigated&range=30d',
-    );
   });
 
   it('names the window of the answer in the empty ledger', async () => {

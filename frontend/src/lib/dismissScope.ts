@@ -5,7 +5,7 @@ import { getDismissScope, onNeedsYouChanged, type DismissTarget } from './api';
 // What a Dismiss does to Needs you, read at the moment of the press (lab
 // round 2026-11-22, EX3a, X3 and X7).
 //
-// The confirm of a Dismiss states "The investigation then leaves Needs you."
+// The confirm of a Dismiss states "The investigation leaves Needs you."
 // when that is the case. The loaded page carried the answer as a flag of each
 // action. One Dismiss, one Undo or one write on that page changed the answer
 // for the other actions, and no new read of the page arrived: the confirm of
@@ -20,7 +20,7 @@ import { getDismissScope, onNeedsYouChanged, type DismissTarget } from './api';
 
 /** The sentence of the confirm when the press takes the investigation out of
  *  Needs you (range walk 2026-11-22, w4). */
-export const DISMISS_LEAVES_TEXT = 'The investigation then leaves Needs you.';
+export const DISMISS_LEAVES_TEXT = 'The investigation leaves Needs you.';
 /** The sentence of the confirm while the read is on its way. */
 export const DISMISS_SCOPE_READING = 'soc-ai checks what the dismissal does to Needs you.';
 /** The sentence of the confirm when the read failed. */

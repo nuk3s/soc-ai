@@ -35,10 +35,12 @@ const busy = (...texts: string[]): ChatThread => ({ ...idle(...texts), pending: 
 /** A promise the test settles by hand, to hold a request in flight. */
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 let fetchThread: ReturnType<typeof vi.fn>;
@@ -385,5 +387,188 @@ describe('a refusal of the demo', () => {
     await flush();
     await tick(POLL_MS * 3);
     expect(texts(result.current)).toEqual([HINT]);
+  });
+});
+
+// The mount read of a slow server lands late. It held an older thread, took the
+// question of the analyst off the screen, and stopped the poll for its answer.
+describe('a read that lands after a question of the analyst', () => {
+  const STORED = idle('An older answer.');
+  const question = { role: 'user' as const, text: 'q' };
+  const withQuestion: ChatThread = { messages: [...STORED.messages, question], pending: true };
+  const answered: ChatThread = {
+    messages: [...STORED.messages, question, { role: 'assistant', text: 'The answer.' }],
+    pending: false,
+  };
+  const hold = () => {
+    const read = deferred<ChatThread>();
+    const post = deferred<ChatThread>();
+    fetchThread.mockReturnValueOnce(read.promise);
+    sendMessage.mockReturnValueOnce(post.promise);
+    return { read, post, ...mount() };
+  };
+
+  it('keeps the question and its answer when the read lands after the send', async () => {
+    const { read, post, result } = hold();
+    act(() => result.current.send('q'));
+    post.resolve(withQuestion);
+    await flush();
+    read.resolve(STORED);
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'q']);
+    expect(result.current.pending).toBe(true);
+    fetchThread.mockResolvedValue(answered);
+    await tick(POLL_MS);
+    expect(texts(result.current)).toEqual(['An older answer.', 'q', 'The answer.']);
+  });
+
+  it.each([
+    ['from before the question', STORED],
+    ['with the question', withQuestion],
+  ])('shows the question one time when a thread %s lands during the send', async (_name, thread) => {
+    const { read, post, result } = hold();
+    act(() => result.current.send('q'));
+    read.resolve(thread);
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'q']);
+    expect(result.current.pending).toBe(true);
+    post.resolve(answered);
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'q', 'The answer.']);
+    expect(result.current.pending).toBe(false);
+  });
+
+  it('keeps a question that did not reach the server, until a later read', async () => {
+    const { read, result } = hold();
+    sendMessage.mockReset().mockRejectedValueOnce(new Error('down'));
+    act(() => result.current.send('q'));
+    await flush();
+    read.resolve(STORED);
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'q', NET_ERR]);
+    // NEGATIVE CONTROL: Clear conversation reads again, and that read is whole.
+    fetchThread.mockResolvedValue(idle());
+    await act(async () => { await result.current.refresh(); });
+    expect(texts(result.current)).toEqual([]);
+    // The question never reached the server, so it is in the box again.
+    expect(result.current.draft).toBe('q');
+  });
+
+  it('puts no question in the box when the later read holds it', async () => {
+    const { read, result } = hold();
+    sendMessage.mockReset().mockRejectedValueOnce(new Error('down'));
+    act(() => result.current.send('q'));
+    await flush();
+    read.resolve(STORED);
+    await flush();
+    fetchThread.mockResolvedValue(answered); // the answer to the send was lost, not the send
+    await act(async () => { await result.current.refresh(); });
+    expect(texts(result.current)).toEqual(['An older answer.', 'q', 'The answer.']);
+    expect(result.current.draft).toBe('');
+  });
+
+  it.each([
+    ['a refusal that is not chat_busy', async () => new (await import('./api')).ApiError('Too long.', 422, 'too_long')],
+    ['a network error', async () => new Error('down')],
+  ])('polls a turn in flight that a read showed during a send, after %s', async (_name, error) => {
+    const { read, post, result } = hold();
+    act(() => result.current.send('q'));
+    read.resolve(busy('An older answer.')); // a turn of another tab works
+    await flush();
+    post.reject(await error());
+    await flush();
+    expect(result.current.pending).toBe(true);
+    fetchThread.mockResolvedValue(idle('An older answer.', 'The answer of the other turn.'));
+    await tick(POLL_MS);
+    expect(texts(result.current)).toEqual(['An older answer.', 'The answer of the other turn.']);
+    expect(result.current.pending).toBe(false);
+    expect(result.current.draft).toBe('q');
+  });
+
+  it('drops an older read that lands after a later read during a send', async () => {
+    const { read, post, result } = hold();
+    act(() => result.current.send('q'));
+    fetchThread.mockResolvedValueOnce(idle('An older answer.', 'A card result.'));
+    await act(async () => { await result.current.refresh(); });
+    read.resolve(STORED);
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'A card result.', 'q']);
+    // The answer to the send still applies.
+    post.resolve(answered);
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'q', 'The answer.']);
+    expect(result.current.pending).toBe(false);
+  });
+
+  it('keeps the question and the error under a later read that landed during the send', async () => {
+    const { post, result } = hold();
+    act(() => result.current.send('q'));
+    fetchThread.mockResolvedValueOnce(idle('An older answer.', 'A card result.'));
+    await act(async () => { await result.current.refresh(); });
+    post.reject(new Error('down'));
+    await flush();
+    expect(texts(result.current)).toEqual(['An older answer.', 'A card result.', 'q', NET_ERR]);
+    expect(result.current.pending).toBe(false);
+  });
+
+  it('gives a refused question back and shows the stored thread', async () => {
+    const { ApiError } = await import('./api');
+    const { read, result } = hold();
+    sendMessage.mockReset().mockRejectedValueOnce(new ApiError('Too long.', 400, 'too_long'));
+    act(() => result.current.send('q'));
+    await flush();
+    read.resolve(STORED);
+    await flush();
+    expect(result.current.draft).toBe('q');
+    expect(texts(result.current)).toEqual(['An older answer.']);
+  });
+
+  it('drops a poll that lands after a later read', async () => {
+    fetchThread.mockResolvedValueOnce(busy('An older answer.'));
+    const { result } = mount();
+    await flush();
+    const poll = deferred<ChatThread>();
+    fetchThread.mockReturnValueOnce(poll.promise);
+    await tick(POLL_MS);
+    fetchThread.mockResolvedValue(idle());
+    await act(async () => { await result.current.refresh(); }); // the thread is cleared
+    poll.resolve(STORED);
+    await flush();
+    expect(texts(result.current)).toEqual([]);
+  });
+});
+
+describe('the text in the box', () => {
+  it('stays when a suggested question is sent', async () => {
+    const { result } = mount();
+    await flush();
+    act(() => result.current.setDraft('half a question'));
+    await act(async () => { result.current.send('A suggested question'); });
+    expect(sendMessage).toHaveBeenCalledWith('INV-A', 'A suggested question');
+    expect(result.current.draft).toBe('half a question');
+    expect(loadChatDraft('INV-A')).toBe('half a question');
+  });
+
+  it('stays when a refused question comes back', async () => {
+    const { ApiError } = await import('./api');
+    const { result } = mount();
+    await flush();
+    const post = Promise.reject(new ApiError('Wait.', 409, 'other'));
+    post.catch(() => undefined);
+    sendMessage.mockReturnValueOnce(post);
+    act(() => result.current.send('First'));
+    act(() => result.current.setDraft('Second'));
+    await flush();
+    expect(result.current.draft).toBe('Second\nFirst');
+    expect(loadChatDraft('INV-A')).toBe('Second\nFirst');
+  });
+
+  it('stays when a question waits in the box, and a question goes in one time', async () => {
+    const { result } = mount();
+    await flush();
+    act(() => result.current.addToDraft('First'));
+    act(() => result.current.addToDraft('Second'));
+    act(() => result.current.addToDraft('Second'));
+    expect(result.current.draft).toBe('First\nSecond');
   });
 });

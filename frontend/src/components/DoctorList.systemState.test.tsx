@@ -1,8 +1,8 @@
-// Refresh on Diagnostics and the shared system state (design review, V1).
+// Re-check on Diagnostics and the shared system state (design review, V1).
 //
 // The Operator mark of the sidebar and the situation strip read one shared
 // summary of the setup checks, on a cadence of 5 minutes. Re-check on Status
-// told that read to read again. Refresh of the doctor list on Config did not:
+// told that read to read again. The button of the doctor list on Config did not:
 // the rows passed, and the mark kept "1 setup check warns." for 5 minutes.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -63,7 +63,7 @@ beforeEach(() => {
   vi.mocked(refreshPreflight).mockReset();
 });
 
-describe('Refresh of the doctor list', () => {
+describe('Re-check of the doctor list', () => {
   it('moves the shared count when the refresh finds the check fixed', async () => {
     vi.mocked(refreshPreflight).mockImplementation(async () => {
       cached = CLEAN;
@@ -72,7 +72,7 @@ describe('Refresh of the doctor list', () => {
     mount();
     await waitFor(() => expect(sentence()).toHaveTextContent('1 setup check warns.'));
     await screen.findByTestId('doctor-row-alerts feed filter');
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check' }));
     await waitFor(() =>
       expect(screen.getByTestId('doctor-row-alerts feed filter').textContent).toContain('34 of 34'),
     );
@@ -89,7 +89,7 @@ describe('Refresh of the doctor list', () => {
     await waitFor(() => expect(sentence()).toHaveTextContent('1 setup check warns.'));
     await screen.findByTestId('doctor-row-alerts feed filter');
     expect(getPreflight).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check' }));
     await waitFor(() => expect(refreshPreflight).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(getPreflight).toHaveBeenCalledTimes(2));
     expect(sentence()).toHaveTextContent('1 setup check warns.');

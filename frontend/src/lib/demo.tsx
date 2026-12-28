@@ -167,7 +167,7 @@ export function DemoListNote({ show, className = 'mb-2' }: { show: boolean; clas
  *  action off, so a visitor never saw it work (outside review 2, G2). The
  *  press shows this result and sends no write. */
 export const DEMO_ESCALATE_RESULT =
-  'Recorded result. A live deployment opens one Security Onion case for this alert. The demo changes no record.';
+  'Recorded result. A live deployment opens one Security Onion case and attaches the alerts of this rule on the same machines. The demo changes no record.';
 
 /** The note after a Dismiss in the demo. The general note stood in red in the
  *  card of the Escalate and named no action, so it read as a block of the

@@ -108,7 +108,7 @@ Plain code checks each true positive and false positive verdict. A verdict with 
 
     ---
 
-    soc-ai comments on a campaign case that you opened, when that campaign grows. If you turn on auto-acknowledge, it also acknowledges a confident false positive, and the similar alerts that share its verdict.
+    soc-ai comments on a campaign case that you opened, when that campaign grows. If you turn on automatic acknowledge, it also acknowledges a confident false positive, and the similar alerts that share its verdict.
 
 </div>
 

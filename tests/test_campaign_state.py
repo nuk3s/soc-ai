@@ -48,9 +48,12 @@ def test_the_decision_in_force_is_the_rule_of_needs_you() -> None:
     # on nothing.
     from datetime import datetime
 
-    first = datetime(2026, 11, 1, 8, 0)
-    assert decisions.waits_since("closed", first, None) is None
-    assert decisions.waits_since(None, first, None) == first
+    formed = datetime(2026, 11, 1, 8, 0)
+    reopened = datetime(2026, 11, 3, 8, 0)
+    assert decisions.waits_since("closed", formed, None) is None
+    # The wait starts at the formation (M10), or at the last reopen.
+    assert decisions.waits_since(None, formed_at=formed, reopened_at=None) == formed
+    assert decisions.waits_since(None, formed_at=formed, reopened_at=reopened) == reopened
 
 
 def _states(client: TestClient, campaign_id: int) -> dict[str, set[str]]:  # noqa: F811

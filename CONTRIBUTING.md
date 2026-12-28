@@ -56,10 +56,20 @@ request, run the same commands locally:
 uv run ruff check soc_ai/ tests/ scripts/
 uv run ruff format --check soc_ai/ tests/ scripts/
 uv run mypy soc_ai/                  # strict mode (configured in pyproject.toml)
-uv run pytest                        # coverage gate: 80% (browser E2E excluded)
+uv run pytest -n auto --dist loadfile  # coverage gate: 80% (browser E2E excluded)
 
 # Frontend
-cd frontend && npm run typecheck && npm test && npm run build
+cd frontend && npm run typecheck && npm test && npm run test:loaded && npm run build && cd ..
+```
+
+`npm run test:loaded` runs the same frontend tests in the order of a busy machine. A test
+that reads the page before the page is ready fails there.
+
+Run the test files of your change first. Add `--no-cov` when you run one test file. The
+coverage gate applies to the full suite.
+
+```bash
+uv run pytest tests/test_prose_style.py --no-cov
 ```
 
 Frontend unit tests use vitest and Testing Library. The tests live in
@@ -71,6 +81,32 @@ Frontend unit tests use vitest and Testing Library. The tests live in
 import. Raise the limit only with a reason in the commit message.
 
 `pre-commit` hooks are available: `uv run pre-commit install`.
+
+### Other CI jobs
+
+CI also runs these commands. Run the ones that your change touches.
+
+```bash
+# Store tests on PostgreSQL
+uv run pytest -m postgres -n auto --dist loadfile --no-cov
+
+# Scale harness: 2,000 hosts
+uv run pytest --override-ini "addopts=" --no-header -v -s -m scale tests/scale/
+
+# Docs site
+uv run --group docs mkdocs build --strict
+
+# Dependency audit: these commands need the internet
+uv export --frozen --quiet --format requirements-txt --no-hashes --no-emit-project \
+  --no-dev --extra postgres --extra ml -o /tmp/requirements.txt
+uvx pip-audit==2.10.1 -r /tmp/requirements.txt --no-deps --strict
+cd frontend && npm audit --omit=dev --audit-level=high
+```
+
+The store tests need an empty PostgreSQL server and a role that can create a database. Set
+`SOC_AI_TEST_DATABASE_URL` to `postgresql+asyncpg://USER:PASSWORD@127.0.0.1:5432/DATABASE`.
+Without that variable, most of these tests use SQLite, and the tests that need PostgreSQL
+skip.
 
 ### Browser smoke test
 
@@ -86,11 +122,26 @@ uv run playwright install chromium                 # one-time (CI adds --with-de
 uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
 ```
 
+CI runs these tests as several jobs, called shards. The list `shard` in
+`.github/workflows/ci.yml` sets the count of shards. Each test file is in exactly one
+shard. To run one shard, set its number and the count of shards. This example runs the
+first of two shards:
+
+```bash
+CI_NODE_INDEX=1 CI_NODE_TOTAL=2 \
+  uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
+```
+
+Each run prints the count of tests in its shard and in the other shards. Without the two
+variables, the whole suite runs. Do not run two shards at the same time on one machine.
+The test servers of both shards use the same ports.
+
 ## Pull requests
 
 1. Branch off `main`. Keep each PR focused.
-2. Behavior changes need tests. The suite is fast and offline. The suite reaches no
-   live grid and no live model. Mock the upstreams with `AsyncMock` and `respx`.
+2. Behavior changes need tests. The suite is offline. The suite reaches no
+   live grid and no live model. Mock the upstreams with `AsyncMock` and
+   `respx`. The full suite can take most of an hour on four cores.
 3. Behavior changes need a changelog entry under `[Unreleased]` in
    [CHANGELOG.md](CHANGELOG.md). That file follows
    [Keep a Changelog](https://keepachangelog.com/). It keeps the last 3 releases. At each

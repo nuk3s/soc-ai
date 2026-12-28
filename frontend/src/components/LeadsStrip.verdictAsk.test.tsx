@@ -83,16 +83,16 @@ describe('the verdict question on a lead row', () => {
     expect(within(row).getByTestId('lead-verdict-ask-16').textContent).toBe(
       "An investigation holds this lead's evidence. Verdict: true positive 0.75. Close the lead on this investigation?",
     );
-    expect(within(row).getByRole('button', { name: 'Close the lead' })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: 'Dismiss' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: /^Close the lead: / })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: /^Dismiss: / })).toBeTruthy();
     expect(within(row).getByRole('link', { name: /View investigation/ }).getAttribute('href')).toBe(
       '/investigation/inv-f2',
     );
     // The row names the way to the hunt, and Hunt again left the row: the
     // h key and the lead page keep it (review 2026-12-06, hunt-x6).
-    expect(within(row).getByRole('link', { name: 'Read hunt' }).getAttribute('href')).toBe('/hunts/H16');
-    expect(within(row).queryByRole('button', { name: 'Hunt again' })).toBeNull();
-    fireEvent.click(within(row).getByRole('button', { name: 'Keep open' }));
+    expect(within(row).getByRole('link', { name: /^Read hunt: / }).getAttribute('href')).toBe('/hunts/H16');
+    expect(within(row).queryByRole('button', { name: /^Hunt again\b/ })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: /^Keep open: / }));
     await waitFor(() => expect(keepLeadOpen).toHaveBeenCalledWith(16, 'inv-f2'));
   });
 
@@ -100,8 +100,8 @@ describe('the verdict question on a lead row', () => {
     mount([hunted({ verdict_to_decide: null })]);
     const row = await screen.findByTestId('lead-16');
     expect(within(row).queryByTestId('lead-verdict-ask-16')).toBeNull();
-    expect(within(row).queryByRole('button', { name: 'Close the lead' })).toBeNull();
-    expect(within(row).getByRole('link', { name: 'Read hunt' })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: /^Close the lead\b/ })).toBeNull();
+    expect(within(row).getByRole('link', { name: /^Read hunt: / })).toBeTruthy();
   });
 
   // Review hunt-r7: a campaign that holds the lead owns the decision. The
@@ -110,7 +110,7 @@ describe('the verdict question on a lead row', () => {
     mount([hunted({ campaign: LINK, verdict_to_decide: ASK })]);
     const row = await screen.findByTestId('lead-16');
     expect(within(row).queryByTestId('lead-verdict-ask-16')).toBeNull();
-    expect(within(row).queryByRole('button', { name: 'Close the lead' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: /^Close the lead\b/ })).toBeNull();
   });
 
   it('NEGATIVE CONTROL: a closed lead asks nothing, even when the field is set', async () => {

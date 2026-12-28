@@ -589,6 +589,7 @@ async def _for_lead(db: Any, lead_id: int, now: datetime) -> EarlierConclusions 
                 Investigation.confidence,
                 Investigation.status,
                 Investigation.is_fallback,
+                *inv_svc.LOWERED_COLUMNS,
             ).where(Investigation.id.in_(wanted))
         )
         runs = {str(r.id): r for r in found.all()}
@@ -627,9 +628,15 @@ def _investigation_line(run: Any) -> str:
     words = _verdict_words(run.status, run.verdict, run.confidence, run.is_fallback)
     line = f'  - Investigation "{title}": {words}.'
     if _settled(run.status, run.verdict, run.is_fallback):
-        sentence = _clean(first_sentence(run.summary or ""), SENTENCE_CHARS_MAX)
+        # A gate can lower the verdict of the model. The stored summary is then a
+        # sentence of soc-ai, so the line quotes the model and states the change.
+        lowered = inv_svc.lowered_of(run)
+        said = run.summary if lowered is None else lowered.summary or lowered.reason
+        sentence = _clean(first_sentence(said or ""), SENTENCE_CHARS_MAX)
         if sentence:
-            line += f' It wrote: "{sentence}"'
+            line += f' {"It" if lowered is None else "The model"} wrote: "{sentence}"'
+        if lowered is not None:
+            line += f" {_clean(lowered.change, SENTENCE_CHARS_MAX)}"
     return line
 
 

@@ -135,7 +135,7 @@ describe('one press, one line on each surface', () => {
   it('states the line of a press of another verb with the same words', async () => {
     const press = ackPress({
       verb: 'archive',
-      failed: [{ type: 'investigation', id: 'INV-1', reason: 'audit', hint: 'The audit trail did not take the record.' }],
+      failed: [{ type: 'investigation', id: 'INV-1', reason: 'audit', hint: 'soc-ai cannot write the audit trail.' }],
       cause: 'audit',
       alerts_failed: null,
       alerts_unconfirmed: null,

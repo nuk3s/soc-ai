@@ -160,7 +160,7 @@ describe('the brief of the lead page', () => {
     mount();
     const brief = await screen.findByTestId('lead-brief');
     expect(within(brief).getByTestId('lead-found-sentence').textContent).toBe(
-      'An investigation of a hunt finding confirmed a threat.',
+      'A hunt finding has a true positive verdict.',
     );
     expect(within(brief).getByTestId('lead-found-answer').textContent).toBe(
       'Hunt answer: No malicious indication: one failed SSH login attempt.',
@@ -198,7 +198,9 @@ describe('the brief of the lead page', () => {
     expect(answer.className).toContain('text-lead');
   });
 
-  it('NEGATIVE CONTROL: verdicts that found no threat under a "Malicious" answer leave the tone to the answer', async () => {
+  // Decision D-39 of 2026-12-25 reversed the rule that left the tone to the
+  // answer of the hunt.
+  it('keeps the tone of verdicts that found no threat under a "Malicious" answer', async () => {
     vi.mocked(getLead).mockResolvedValue({
       ...HUNTED,
       status: 'dismissed',
@@ -217,7 +219,7 @@ describe('the brief of the lead page', () => {
     } as never);
     mount();
     await screen.findByTestId('lead-brief');
-    expect(screen.getByTestId('lead-hunt-outcome-H-22')).toHaveAttribute('data-tone', 'neutral');
+    expect(screen.getByTestId('lead-hunt-outcome-H-22')).toHaveAttribute('data-tone', 'ok');
   });
 });
 

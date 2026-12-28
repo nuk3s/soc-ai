@@ -27,10 +27,10 @@ export function statisticSentence(
   switch (statistic) {
     case 'documents':
       return b === null
-        ? `${plural(Math.round(value), 'document')} matched.`
-        : `${plural(Math.round(value), 'document')} in the recent window. The set it is new to holds ${plural(Math.round(baseline as number), 'member')}.`;
+        ? `${plural(Math.round(value), 'event')} matched.`
+        : `${plural(Math.round(value), 'event')} in the recent window. The set it is new to holds ${plural(Math.round(baseline as number), 'value')}.`;
     case 'hour_documents':
-      return `${plural(Math.round(value), 'document')} in an hour with no activity in the baseline.`;
+      return `${plural(Math.round(value), 'event')} in an hour with no activity in the baseline.`;
     case 'robust_z':
       return `A robust z of ${v} against a median of ${b ?? 'none'} per hour.`;
     case 'residual_z':
@@ -39,20 +39,20 @@ export function statisticSentence(
       const held = Math.round(value);
       return `${held} of ${plural(Math.round(baseline ?? 0), 'profiled host')} ${
         held === 1 ? 'holds' : 'hold'
-      } this member.`;
+      } this value.`;
     }
     case 'peer_share': {
       const held = Math.round(value);
       return `${held} of ${plural(Math.round(baseline ?? 0), 'peer')} in the role ${
         held === 1 ? 'holds' : 'hold'
-      } this member.`;
+      } this value.`;
     }
     case 'hosts_departing':
-      return `${plural(Math.round(value), 'host')} gained this member in one sweep.${
+      return `${plural(Math.round(value), 'host')} gained this value in one sweep.${
         b === null ? '' : ` ${plural(Math.round(baseline as number), 'host')} held it before.`
       }`;
     case 'plane_documents':
-      return `${plural(Math.round(value), 'document')} from the log source in the hours it stopped.${
+      return `${plural(Math.round(value), 'event')} from the log source in the hours it stopped.${
         b === null ? '' : ` The baseline expects ${b} in those hours.`
       }`;
     case 'chain_minutes':
@@ -66,6 +66,62 @@ export function statisticSentence(
   }
 }
 
+/** True when a number in a summary is the stored one at the precision of the
+ *  summary. A rate has one decimal, "9.5" for 9.46. The two counts of a silent
+ *  log source are whole, "412" for 412.3. */
+function sameNumber(text: string | undefined, stored: number, whole: boolean): boolean {
+  if (text === undefined) return false;
+  return Math.abs(Number(text.replace(/,/g, '')) - stored) <= (whole ? 0.501 : 0.051);
+}
+
+const NUM = '(\\d[\\d,]*(?:\\.\\d+)?)';
+/** The part of a summary that states a statistic: the value, then the
+ *  baseline. The sentences are the ones of soc_ai/hunting/wording.py. "None
+ *  of the 107 profiled hosts holds it" states the value 0. */
+const STATED: Partial<Record<string, RegExp>> = {
+  // A new value on a host with no count of the other hosts.
+  documents: new RegExp(`\\b${NUM} (?:event|document)s? in the last \\d+ h\\b.*? The baseline holds ${NUM} values?\\b`),
+  // The baseline of this statistic is 0 in each row, and "not normally active
+  // then" states it.
+  hour_documents: new RegExp(`\\bnot normally active then\\. The sweep counted ${NUM} events?\\b`),
+  estate_hosts: new RegExp(`\\b(None|\\d+) of (?:the )?(\\d+) profiled hosts? holds? it\\b`),
+  peer_share: new RegExp(`\\b(None|\\d+) of the (\\d+) (?:[\\w -]+ )?peers holds? it\\b`),
+  hosts_departing: new RegExp(`\\b(\\d+) hosts? gained the .+? in one sweep(?:\\. (\\d+) hosts? held it before)?`),
+  plane_documents: new RegExp(`\\bfell to ${NUM} (?:event|document)s? in .+? The baseline expects ${NUM} in those hours\\b`),
+  residual_z: new RegExp(`\\bis ${NUM} per hour\\. The baseline expects ${NUM} per hour\\b.*? That is ${NUM} (?:times|of) the expected rate\\b`),
+  robust_z: new RegExp(`\\bis ${NUM} per hour\\. The median is ${NUM} per hour\\. That is ${NUM} times the median\\b`),
+};
+
+/** The count of a catalog row: "<title>: <scope> (3 events)", then the end or
+ *  the quoted fields. Such a row has no baseline (soc_ai/hunting/sources.py). */
+const CATALOG_COUNT = new RegExp(`\\(${NUM} (?:event|document)s?\\)(?=\\.?$|\\. )`);
+
+/** True when the summary of an observation states its statistic already.
+ *
+ *  The lead page printed "0 of 107 profiled hosts hold this member." two
+ *  lines under "None of the 107 profiled hosts holds it." (HHC-15). The page
+ *  then leaves the second line out. The numbers must be equal: a summary with
+ *  other numbers, or with none, states another fact, and the line stays.
+ *  `observed` is the count in the hour of a rate departure, because the value
+ *  of that statistic is the z score. */
+export function summaryStatesStatistic(
+  summary: string | null | undefined,
+  statistic: string | null | undefined,
+  value: number | null | undefined,
+  baseline: number | null | undefined,
+  observed: number | null = null,
+): boolean {
+  const noBaseline = baseline === null || baseline === undefined;
+  const pattern = statistic === 'documents' && noBaseline ? CATALOG_COUNT : STATED[statistic ?? ''];
+  const whole = statistic === 'plane_documents';
+  const stated = isZScore(statistic) ? observed : value;
+  if (!summary || !pattern || stated === null || stated === undefined) return false;
+  const m = summary.match(pattern);
+  if (!m || !sameNumber(m[1] === 'None' ? '0' : m[1], stated, whole)) return false;
+  if (noBaseline || (statistic === 'hour_documents' && baseline === 0)) return m[2] === undefined;
+  return sameNumber(m[2], baseline, whole);
+}
+
 /** What one profiled dimension counts, in one sentence, or ''.
  *
  *  Lead 7 said the baseline expects 0.5 per hour, and the host serves DNS at
@@ -76,23 +132,23 @@ export function statisticSentence(
 export function dimensionMeasure(dimension: string | null | undefined): string {
   switch (dimension) {
     case 'connection_rate':
-      return 'It counts the network connections that this host starts in one hour.';
+      return 'The baseline counts the network connections that this host starts in one hour.';
     case 'active_hours':
-      return 'It counts the hours of the day in which this host starts network connections.';
+      return 'The baseline counts the hours of the day in which this host starts network connections.';
     case 'peers_out':
-      return 'It tracks the addresses that this host connects to.';
+      return 'The baseline tracks the addresses that this host connects to.';
     case 'consumed_ports':
-      return 'It tracks the ports that this host connects to.';
+      return 'The baseline tracks the ports that this host connects to.';
     case 'served_ports':
-      return 'It tracks the ports on which this host answers connections.';
+      return 'The baseline tracks the ports on which this host answers connections.';
     case 'dns_names':
-      return 'It tracks the DNS names that this host asks for.';
+      return 'The baseline tracks the DNS names that this host asks for.';
     case 'process_names':
-      return 'It tracks the processes that run on this host.';
+      return 'The baseline tracks the processes that run on this host.';
     case 'process_parents':
-      return 'It tracks the parent and child process pairs on this host.';
+      return 'The baseline tracks the parent and child process pairs on this host.';
     case 'logon_users':
-      return 'It tracks the users that log on to this host.';
+      return 'The baseline tracks the users that log on to this host.';
     default:
       return '';
   }

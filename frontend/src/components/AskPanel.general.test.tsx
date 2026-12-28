@@ -196,6 +196,9 @@ describe('the general scope: starting over', () => {
 
     vi.mocked(getGeneralChat).mockResolvedValue(thread([]));
     fireEvent.click(screen.getByRole('button', { name: /clear/i }));
+    // The first press asks, and the second one deletes (HHC-47).
+    expect(clearGeneralChat).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
 
     expect(clearGeneralChat).toHaveBeenCalled();
     expect(await screen.findByText(/soc-ai answers here/i)).toBeTruthy(); // back to the empty hint
@@ -295,10 +298,12 @@ describe('the thread of the demo', () => {
     await act(async () => {});
     showsAll();
     fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
     await waitFor(() => expect(screen.queryByText('First answer.')).toBeNull());
     // A cleared answer does not come back with the next one.
     await exchange('Third question', 'Third answer.');
     expect(screen.queryByText('Second answer.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
     await waitFor(() => expect(screen.queryByText('Third answer.')).toBeNull());
   });

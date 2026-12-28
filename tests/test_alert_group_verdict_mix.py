@@ -228,6 +228,9 @@ def test_each_event_carries_the_verdict_that_applies_to_it(client: TestClient) -
     by_id = {e["id"]: e for e in res.json()}
     assert by_id["es-tp"]["verdict"] == "true_positive"
     assert by_id["es-tp"]["conf"] == pytest.approx(0.62)
+    # Another machine: the verdict of the rule is not its verdict (panel 1.6.2, F9).
+    assert by_id["es-none"]["verdict"] is None
+    assert by_id["es-none"]["invId"] is None
     assert by_id["es-tp"]["investigated"] is True
 
 

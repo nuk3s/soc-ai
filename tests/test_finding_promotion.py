@@ -1428,7 +1428,7 @@ _BULK_SKIP_REASON = {"hunt": "hunt_kind", "lead": "lead_kind"}
 
 # The hint of the 409 hunt_kind_no_rerun, per promoted kind.
 _NO_RERUN_HINT = {
-    "hunt": "Use Re-run on the investigation of the finding.",
+    "hunt": 'Use "Investigate again" on the investigation of the finding.',
     "lead": (
         '"Investigate again with these questions" does not apply to a promoted lead. '
         "Use Resolve in chat to settle the verdict."
@@ -1792,7 +1792,8 @@ def test_start_hunt_refuses_when_latest_investigation_for_alert_is_hunt_kind(
     body = resp.json()["detail"]
     assert body["reason"] == "hunt_kind_no_rerun"
     assert body["hint"] == (
-        "This event is a promoted finding's anchor. Use Re-run on the investigation of the finding."
+        "This event is a promoted finding's anchor. "
+        'Use "Investigate again" on the investigation of the finding.'
     )
     # The blocked row is already settled (complete) — no running deep-link to carry.
     assert "running_inv_id" not in body

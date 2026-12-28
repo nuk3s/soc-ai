@@ -3,9 +3,9 @@
 // alone, and the hover named the total only. Untriaged is now a hatch, each
 // part names its verdict and count, and the legend rows show the same fill.
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AlertGroup } from '../lib/types';
-import { AlertOutcomes, verdictFill } from './AlertOutcomes';
+import { AlertOutcomes, OUTCOMES_OPEN_KEY, verdictFill } from './AlertOutcomes';
 
 const FROM = Date.parse('2026-11-21T12:00:00Z');
 const TO = Date.parse('2026-11-22T12:00:00Z');
@@ -47,6 +47,11 @@ function mount() {
 }
 
 describe('the false positive and untriaged greys on the Alerts charts', () => {
+  // The panel starts folded (panel of 1.6.2, O1), so the open charts of these
+  // cases need the kept open state.
+  beforeEach(() => localStorage.setItem(OUTCOMES_OPEN_KEY, 'true'));
+  afterEach(() => localStorage.removeItem(OUTCOMES_OPEN_KEY));
+
   it('draws untriaged as a hatch and a false positive as a solid fill', () => {
     expect(verdictFill('untriaged')).toContain('repeating-linear-gradient');
     expect(verdictFill('false_positive')).not.toContain('gradient');
@@ -74,5 +79,14 @@ describe('the false positive and untriaged greys on the Alerts charts', () => {
     expect(screen.getByTestId('outcome-swatch-untriaged').style.background).not.toBe(
       screen.getByTestId('outcome-swatch-false_positive').style.background,
     );
+  });
+
+  it('draws the closed bar with the same fills', () => {
+    localStorage.setItem(OUTCOMES_OPEN_KEY, 'false');
+    mount();
+    const parts = [...screen.getByTestId('alert-outcomes-bar').children] as HTMLElement[];
+    const part = (label: string) => parts.find((p) => p.title.startsWith(label))!;
+    expect(part('Untriaged').style.background).toContain('repeating-linear-gradient');
+    expect(part('False positive').style.background).not.toContain('gradient');
   });
 });

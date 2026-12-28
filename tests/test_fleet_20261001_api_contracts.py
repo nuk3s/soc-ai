@@ -163,7 +163,7 @@ def test_unknown_setting_carries_a_hint(client: TestClient) -> None:
 def _empty_page() -> Any:
     from types import SimpleNamespace
 
-    return SimpleNamespace(groups=[], truncated=False, other_docs=0)
+    return SimpleNamespace(groups=[], truncated=False, incomplete=None, other_docs=0)
 
 
 @pytest.mark.parametrize(

@@ -118,4 +118,14 @@ describe('the Alerts grid gap strip', () => {
     expect((await screen.findByTestId('grid-gap')).textContent).toBe(GAP_TEXT);
     expect(screen.getByText('This window overlaps a grid gap of 93 h.')).toBeTruthy();
   });
+
+  // The hint of the server opens with "No alert in this window matches an
+  // alert label.", which an incomplete read cannot say (panel 1.6.2, F4).
+  it('leaves the hint out after an incomplete read, and the strip still names the gap', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([], { incomplete: 'sensor-b skipped' }));
+    mount();
+    await waitFor(() => expect(document.querySelector('[data-empty-reason="gap"]')).not.toBeNull());
+    expect((await screen.findByTestId('grid-gap')).textContent).toBe(GAP_TEXT);
+    expect(screen.queryByText('This window overlaps a grid gap of 93 h.')).toBeNull();
+  });
 });

@@ -22,7 +22,7 @@ describe('the links inside a sentence on the investigation page', () => {
   it('have one look with no fixed underline', () => {
     expect(INLINE_LINK).toBe('font-medium text-accent hover:underline');
     expect(fixedUnderlines(source)).toEqual([]);
-    expect(source).toContain('data-testid="sigma-settings-link"\n        className={INLINE_LINK}');
+    expect(source).toMatch(/data-testid="sigma-settings-link"\s+className=\{INLINE_LINK\}/);
   });
 
   it('NEGATIVE CONTROL: the scan finds a fixed underline and leaves a dotted one', () => {

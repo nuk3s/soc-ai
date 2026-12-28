@@ -157,9 +157,9 @@ def test_the_citation_step_names_a_tool_in_words() -> None:
         ),
         1,
     ).detail
-    assert "valid: Zeek logs: the events soc-ai already loaded" in detail
-    assert "valid: Indicator prevalence: rarity" in detail
-    assert "not resolved: IP reputation" in detail
+    assert "in the evidence: Zeek logs: the events soc-ai already loaded" in detail
+    assert "in the evidence: Prevalence check: rarity" in detail
+    assert "not found: Address look-up" in detail
     assert "t_query_zeek_logs" not in detail
     assert "prefetch" not in detail
 
@@ -176,9 +176,9 @@ def test_a_field_or_id_citation_keeps_its_text() -> None:
         ),
         1,
     ).detail
-    assert "valid: alert.rule_metadata.signature_severity" in detail
-    assert "not resolved: UY9kWqABvPAn45WM7_Xj" in detail
-    assert "valid: 42" in detail
+    assert "in the evidence: alert.rule_metadata.signature_severity" in detail
+    assert "not found: UY9kWqABvPAn45WM7_Xj" in detail
+    assert "in the evidence: 42" in detail
 
 
 def _ack(payload: Any) -> Any:
@@ -424,7 +424,7 @@ def test_the_rule_content_note_reads_in_ste() -> None:
             "note": "2 detections matched; returning the best-ranked one",
         },
     )
-    assert step.title == "Rule content: 2 detections match. soc-ai read the best-ranked one."
+    assert step.title == "Rule text: 2 detections match. soc-ai read the best-ranked one."
     assert "returning" not in step.detail
     assert ";" not in step.title
 
@@ -439,7 +439,7 @@ def test_a_rule_content_miss_reads_in_ste() -> None:
             "alert's rule.uuid, or free-text search with t_query_detections",
         },
     )
-    assert step.title == "Rule content: no detection matches this rule id or title."
+    assert step.title == "Rule text: no detection matches this rule id or title."
     for dash in _DASHES:
         assert dash not in step.detail
 
@@ -456,7 +456,7 @@ def test_a_rule_content_miss_reads_in_ste() -> None:
 )
 def test_an_odd_rule_content_result_never_raises(result: Any) -> None:
     step = _tool("t_get_rule_content", result, args="rule_id=2054989")
-    assert step.title.startswith("Rule content:")
+    assert step.title.startswith("Rule text:")
 
 
 # ── V1-A5: stored failure hint, read-time mapping ───────────────────────────

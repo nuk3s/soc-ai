@@ -268,7 +268,7 @@ def test_a_failed_read_in_the_source_records_each_alert_with_the_cause(
     assert (record["reason"], record["cause"]) == ("ioc_unread", "source_flow_unread")
     held = inv_svc.HeldInheritedAlert("ev-1", "ioc_unread", cause="source_flow_unread")
     assert rules.held_alert_note(held) == (
-        "The investigation that gave the verdict could not read the records of its flow. "
+        "The investigation that gave the verdict could not read the records of its connection. "
         "soc-ai leaves this alert open. Investigate the alert."
     )
 
@@ -373,6 +373,30 @@ def test_needs_you_shows_the_rule_of_a_held_alert_with_no_open_false_positive(
     items = client.get("/api/v1/needs-you/items").json()
     assert count["rules_waiting"] == 1
     assert count["decisions"] == items["total"]
+
+
+def test_the_wait_of_a_rule_of_held_alerts_starts_at_the_alert(
+    client: TestClient,  # noqa: F811
+    groups: None,  # noqa: F811
+) -> None:
+    """M10: the source is 3 days old, and its alert is new. The rule waits since the alert."""
+    source = run(client, _seed_source)
+
+    async def older(maker: Any) -> None:
+        async with maker() as db:
+            at_ = utcnow() - timedelta(days=3)
+            await db.execute(
+                update(Investigation)
+                .where(Investigation.id == source)
+                .values(created_at=at_, finished_at=at_)
+            )
+            await db.commit()
+
+    run(client, older)
+    _sweep(client, source, {"ev-1": BAD}, _blocklist(BAD))
+    item = _rule_item(client)
+    assert item is not None and item["heldAlerts"] == 1
+    assert item["since"] == item["eventAt"] == item["oldestEventAt"]
 
 
 def test_the_reason_filter_and_the_window_apply_to_a_held_alert(

@@ -36,6 +36,8 @@ from tests.test_campaign_case import (  # noqa: F401 - ``client`` is the shared 
 from tests.test_campaign_facts import ACTOR_2, OUTSIDE, TARGET, TARGET_2, seed_hosts, seed_run
 
 _ORIGIN = {"Origin": "http://testserver"}
+# The receipt keeps the text that the write sent (CI-31).
+RECEIPT = "Comment added to case case-77. Text of the comment: The upload used port 8080."
 _NO_CAMPAIGN_CASE = (
     "The campaign of this investigation has no Security Onion case. Open the case on the campaign."
 )
@@ -215,13 +217,13 @@ def test_the_comment_goes_to_the_case_of_the_campaign_that_holds_the_investigati
     res = _execute(client, runs["a"], {"caseId": "case-77"})
     assert res.status_code == 200, res.text
     body = res.json()
-    assert (body["status"], body["detail"]) == ("executed", "Comment added to case case-77.")
+    assert (body["status"], body["detail"]) == ("executed", RECEIPT)
     # The model wrote CASE-EVIL. The server bound the case of the campaign.
     assert _so(client).comments == [
         {"caseId": "case-77", "description": "The upload used port 8080."}
     ]
     done = _comment_card(client, runs["a"])
-    assert (done["applied"], done["appliedDetail"]) == (True, "Comment added to case case-77.")
+    assert (done["applied"], done["appliedDetail"]) == (True, RECEIPT)
     assert done["case"] == card["case"]
     # A second press writes no second comment.
     again = _execute(client, runs["a"], {"caseId": "case-77"})

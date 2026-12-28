@@ -17,12 +17,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from sqlalchemy import and_, func, not_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns.facts import chunked
+from soc_ai.so_client.fields import ATTACK_NOTE_PREFIX, NOTICE_DATASET
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import Investigation, RuleAlertState, RuleDecision
 
@@ -388,9 +389,35 @@ async def finish(
     await db.commit()
 
 
+def of_rules_sql(rule_names: Sequence[str]) -> Any:
+    """The SQL for an investigation that counts for one of the rules.
+
+    An investigation counts for the rule of its name. An investigation of an
+    ATTACK notice also counts for the rule ``zeek.notice``: it had that name
+    in the earlier releases, and an open false positive can still have it.
+    """
+    own = Investigation.rule_name.in_(rule_names)
+    if NOTICE_DATASET not in rule_names:
+        return own
+    return or_(
+        own,
+        and_(
+            Investigation.kind == "notice", Investigation.rule_name.startswith(ATTACK_NOTE_PREFIX)
+        ),
+    )
+
+
+def rules_of(inv: Investigation) -> tuple[str, ...]:
+    """The rules that an investigation counts for: :func:`of_rules_sql` for one row."""
+    name = inv.rule_name or ""
+    if inv.kind == "notice" and name.startswith(ATTACK_NOTE_PREFIX):
+        return (name, NOTICE_DATASET)
+    return (name,)
+
+
 def standing_true_positive_conds(rule_name: str) -> list[Any]:
     """The SQL of a true positive of the rule that stands (``standing_true_positives``)."""
-    return [*inv_svc._standing_conds(), Investigation.rule_name == rule_name]
+    return [*inv_svc._standing_conds(), of_rules_sql([rule_name])]
 
 
 async def standing_true_positives(
@@ -409,6 +436,53 @@ async def standing_true_positives(
     )
     answered = await inv_svc.answered_ids(db, rows)
     return [inv for inv in rows if inv.id not in answered]
+
+
+class MachineEnds(NamedTuple):
+    """What one investigation says about its machines."""
+
+    id: str
+    src_ip: str | None
+    dest_ip: str | None
+    host_name: str | None
+
+
+async def other_rule_true_positive_ends(
+    db: AsyncSession, rule_name: str, *, since: datetime
+) -> list[MachineEnds]:
+    """The machines of each true positive of every other rule that stands.
+
+    The question of the page is the machine, and :func:`standing_true_positives`
+    reads one rule: a false positive on a machine with a confirmed infection
+    gave no warning (pilot item 3). The caller compares the machines, because
+    an address, a short name and a full name can name one machine, and SQL
+    does not know that. An event before ``since`` is left out.
+    """
+    rows = await db.execute(
+        select(
+            Investigation.id, Investigation.src_ip, Investigation.dest_ip, Investigation.host_name
+        ).where(
+            *inv_svc._standing_conds(),
+            Investigation.rule_name.is_not(None),
+            Investigation.rule_name != rule_name,
+            Investigation.event_at >= since,
+        )
+    )
+    return [MachineEnds(str(i), src, dest, host) for i, src, dest, host in rows.all()]
+
+
+async def unanswered(db: AsyncSession, run_ids: Iterable[str]) -> list[Investigation]:
+    """The investigations of ``run_ids`` that no follow-up answered, the newest event first."""
+    found: list[Investigation] = []
+    for part in chunked(sorted(set(run_ids))):
+        rows = await db.scalars(select(Investigation).where(Investigation.id.in_(part)))
+        found.extend(rows.all())
+    answered = await inv_svc.answered_ids(db, found)
+    return sorted(
+        (inv for inv in found if inv.id not in answered),
+        key=lambda inv: (inv.event_at, inv.id),
+        reverse=True,
+    )
 
 
 def _in_force_conds(now: datetime) -> list[Any]:
@@ -431,7 +505,7 @@ def _true_positive_since_sql(rule_name: str, since: datetime) -> Any:
     return (
         select(Investigation.id)
         .where(
-            Investigation.rule_name == rule_name,
+            of_rules_sql([rule_name]),
             Investigation.status == "complete",
             Investigation.verdict == "true_positive",
             Investigation.is_fallback.isnot(True),
@@ -714,7 +788,9 @@ __all__ = [
     "left_open_rows",
     "mute_record",
     "new_decision",
+    "of_rules_sql",
     "record_states",
+    "rules_of",
     "running",
     "settle",
     "standing_rows",

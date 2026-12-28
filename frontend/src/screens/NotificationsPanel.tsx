@@ -140,9 +140,15 @@ export function NotificationsPanel({
             <HelpText text="This webhook is one of the outbound egress paths in soc-ai. Settings > Egress policy lists this path and its state." />{' '}
             soc-ai stores the URL encrypted, applies it live and never shows it again. soc-ai
             sends nothing until you set this URL <strong>and</strong>{' '}
-            <HelpText text={'turn on "Notifications enabled" in Settings > Notifications.'} /> Use{' '}
-            <strong>Send test</strong> to check the destination first. The test sends a synthetic
-            message with no internal data. The test does not need "Notifications enabled".
+            <HelpText text={'turn on "Notifications enabled" in Settings > Notifications.'} />
+            {/* The button shows only with a URL, so its text does too. */}
+            {isSet && (
+              <>
+                {' '}Use <strong>Send test</strong> to check the destination first. The test sends a
+                synthetic message with no internal data. The test does not need "Notifications
+                enabled".
+              </>
+            )}
           </div>
           <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
             <div className="border-b border-border-faint px-4 py-3 last:border-0">
@@ -178,7 +184,7 @@ export function NotificationsPanel({
                     disabled={!canStore}
                     title={storeHint ?? undefined}
                   >
-                    {isSet ? 'Replace' : 'Set'}
+                    {isSet ? 'Replace' : 'Set the URL'}
                   </Button>
                 )}
                 {!editing && isSet && pendingClear && (

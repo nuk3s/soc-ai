@@ -18,7 +18,12 @@ from types import SimpleNamespace
 from typing import Any
 
 from fastapi.testclient import TestClient
-from soc_ai.api.webui._timeline import _ack_pending_note, _build_actions
+from soc_ai.api.webui._timeline import (
+    _ack_pending_note,
+    _action_identity,
+    _build_actions,
+    _earlier_receipts,
+)
 from soc_ai.store import investigations as inv_svc
 
 from tests.test_rule_decision_api import client, grid, seed  # noqa: F401
@@ -124,3 +129,87 @@ def test_the_page_drops_the_hold_sentence_after_an_override(client: TestClient) 
 
     _override(client, run_id, "true_positive")
     assert _ack_note(client, run_id) is None
+
+
+# ── F6: the person and the case after an override (panel 1.6.2) ────────────
+
+
+def _receipt(tool: str, at: str, **over: Any) -> tuple[str, dict[str, Any]]:
+    payload = {
+        "tool_name": tool,
+        "success": True,
+        "by": "analyst2",
+        "at": at,
+        "action_key": f"key-of-{tool}",
+        **over,
+    }
+    return "action_executed", payload
+
+
+def _earlier(client: TestClient, run_id: str) -> list[tuple[Any, ...]]:  # noqa: F811
+    rows = client.get(f"/api/v1/investigations/{run_id}").json()["earlierReceipts"]
+    return [(r["action"], r["by"], r["caseId"], r["already"]) for r in rows]
+
+
+def test_an_override_keeps_who_opened_the_case_and_who_acknowledged(client: TestClient) -> None:  # noqa: F811
+    """An override replaces the actions, so no card named the person any more."""
+    grid(client).add("ev-1")
+    day = "2026-01-01T0{}:00:00+00:00".format
+    run_id = seed(
+        client,
+        "ev-1",
+        reason=None,
+        events=[
+            _receipt("escalate_to_case", day(1), case_id="case-7", alert="written"),
+            # An acknowledge that left alerts of the rule open.
+            _receipt("ack_alert", day(2), rest=True, group=True, alert="written"),
+            # A press on the card "No automatic action".
+            ("analyst_settled", {"action": "ack", "by": "analyst3", "at": day(3)}),
+            # NEGATIVE CONTROL: a write that failed changed nothing.
+            _receipt("add_case_comment", day(4), success=False),
+        ],
+    )
+    # NEGATIVE CONTROL: with no override the cards state each press.
+    assert _earlier(client, run_id) == []
+
+    _override(client, run_id, "false_positive")
+
+    assert _earlier(client, run_id) == [
+        ("escalated", "analyst2", "case-7", False),
+        ("acknowledged", "analyst2", None, False),
+        ("acknowledged", "analyst3", None, None),
+    ]
+
+
+def test_a_verdict_set_in_chat_keeps_the_earlier_presses_too() -> None:
+    """An apply in chat replaces the actions as an override does."""
+    kind, payload = _receipt("escalate_to_case", "2026-01-01T00:00:00+00:00", case_id="case-7")
+    event = SimpleNamespace(kind=kind, payload=payload, sequence=1, investigation_id="r")
+    report = {
+        "recommended_actions": [ack_action("ev-1")],
+        "resolution": {"resolved_via": "chat", "resolved_at": "2026-01-02T00:00:00"},
+    }
+    (act,) = _earlier_receipts([event], report)
+    assert (act.action, act.by) == ("escalated", "analyst2")
+
+
+def test_a_press_that_a_present_action_states_is_no_earlier_receipt() -> None:
+    """NEGATIVE CONTROLS: the card of the action states it, and so does a later press."""
+    action = ack_action("ev-1")
+    key = _action_identity(action)
+    report = {
+        "recommended_actions": [action],
+        "resolution": {"resolved_via": "manual", "resolved_at": "2026-01-02T00:00:00"},
+    }
+
+    def event(at: str, **over: Any) -> Any:
+        kind, payload = _receipt("ack_alert", at, **over)
+        return SimpleNamespace(kind=kind, payload=payload, sequence=1, investigation_id="r")
+
+    before, after = "2026-01-01T00:00:00+00:00", "2026-01-03T00:00:00+00:00"
+    assert _earlier_receipts([event(before, action_key=key)], report) == []
+    assert _earlier_receipts([event(after)], report) == []
+    assert len(_earlier_receipts([event(before)], report)) == 1
+    # A pipeline that resolved the run is no override of a person.
+    backfill = {**report, "resolution": {**report["resolution"], "resolved_via": "oracle"}}
+    assert _earlier_receipts([event(before)], backfill) == []

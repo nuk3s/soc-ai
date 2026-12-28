@@ -77,6 +77,8 @@ describe('Alerts — tune-rule deep-link into detection tuning', () => {
   it('offers a tune-rule link on an alert group that opens the decision page of that rule', async () => {
     mount();
     await screen.findByText(GROUP_A.name);
+    fireEvent.click(screen.getByText(GROUP_A.name));
+    fireEvent.click(screen.getByText(GROUP_B.name));
     // A link in the console is a NavArrow: the label and a right arrow
     // (design system, 2026-12-05).
     const [link, second] = screen.getAllByRole('link', { name: /tune rule/i });
@@ -99,28 +101,38 @@ describe('Alerts — tune-rule deep-link into detection tuning', () => {
     expect(tuneRule(GROUP_A.name, 'notice').href).toBe(`/needs-you/rule/${ruleKeyOf(GROUP_A.name)}`);
   });
 
-  it('does not also toggle the group row open when the link is clicked', async () => {
+  it('does not also toggle the group row when the link is clicked', async () => {
     mount();
     await screen.findByText(GROUP_A.name);
-    const [link] = screen.getAllByRole('link', { name: /tune rule/i });
-    fireEvent.click(link);
-    // Events are lazy-fetched only on expand (toggleExpand) — its absence is
-    // the visible proof the row's own onClick never ran behind the link's.
-    expect(screen.queryByText('Loading events')).toBeNull();
+    fireEvent.click(screen.getByText(GROUP_A.name));
+    fireEvent.click(screen.getByRole('link', { name: /tune rule/i }));
+    // The row stays open: its own onClick never ran behind the link's.
+    expect(screen.getByRole('link', { name: /tune rule/i })).toBeInTheDocument();
   });
 
-  it('renders exactly one tune-rule link per group row, not per event', async () => {
+  // Panel 1.6.2, O7: the link stood on every row of the list.
+  it('shows no rule link on a closed row, and one after the row opens, not one per event', async () => {
     mount();
     await screen.findByText(GROUP_A.name);
     await screen.findByText(GROUP_B.name);
-    // Two collapsed groups → exactly two links, one per row.
-    expect(screen.getAllByRole('link', { name: /tune rule/i })).toHaveLength(2);
-
-    // Expand GROUP_A to load its (mocked) events — if the link were placed
-    // inside the per-event map instead of the per-group row, this count
-    // would grow past two once the events render.
+    expect(screen.queryAllByRole('link', { name: /tune rule/i })).toHaveLength(0);
     fireEvent.click(screen.getByText(GROUP_A.name));
     await waitFor(() => expect(screen.queryByText('Loading events')).toBeNull());
-    expect(screen.getAllByRole('link', { name: /tune rule/i })).toHaveLength(2);
+    expect(screen.getAllByRole('link', { name: /tune rule/i })).toHaveLength(1);
+  });
+
+  // The row opened with a pointer only, so the link needs a button that the
+  // keyboard reaches.
+  it('opens and closes the row from a button that names the rule', async () => {
+    mount();
+    await screen.findByText(GROUP_A.name);
+    const open = screen.getByRole('button', { name: `Show the events of ${GROUP_A.name}` });
+    expect(open).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(open);
+    expect(open).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByRole('link', { name: /tune rule/i })).toBeInTheDocument();
+    fireEvent.click(open);
+    expect(open).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('link', { name: /tune rule/i })).toBeNull();
   });
 });

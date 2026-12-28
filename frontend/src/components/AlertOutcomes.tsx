@@ -12,14 +12,15 @@ import { UtcTime } from './UtcTime';
 import { useConsoleTimeZone } from '../lib/clock';
 
 // ---------------------------------------------------------------------------
-// The picture that leads the Alerts page: the volume of the window on a time
-// axis, and the alert groups by verdict and by severity.
+// The picture of the window on the Alerts page: the volume on a time axis, and
+// the alert groups by verdict and by severity.
 //
 // The outcome chart was a panel of the Dashboard. The design refresh of
-// 2026-11-22 removed the Dashboard, and the owner rule puts a graph and a
-// timeline first on a page. The chart counts the alert groups that the page
-// read for its window, so the time filter of the page scopes each number
-// here. A press on a verdict or on a severity sets that filter on the page.
+// 2026-11-22 removed the Dashboard. Alerts is a work list, so the panel
+// starts folded to its title and a share bar (panel of 1.6.2, O1). The chart
+// counts the alert groups that the page read for its window, so the time
+// filter of the page scopes each number here. A press on a verdict or on a
+// severity sets that filter on the page.
 //
 // The grid can stop at its group limit. The page then holds a part of the
 // window, and each count here is a floor with the mark "+", as in the header
@@ -68,6 +69,9 @@ export function volumeBuckets(
 /** A count, with the mark of a floor when the grid stopped at its group limit. */
 const countWord = (n: number, floor: boolean) => `${n.toLocaleString()}${floor ? '+' : ''}`;
 
+/** The hover of one part of a share bar: "Untriaged: 40+". */
+const verdictCount = (v: Verdict, n: number, floor: boolean) => `${VERDICT[v].label}: ${countWord(n, floor)}`;
+
 const groupsWord = (n: number, floor = false) =>
   `${countWord(n, floor)} alert ${n === 1 && !floor ? 'group' : 'groups'}`;
 
@@ -89,13 +93,21 @@ function VolumeChart({
 }) {
   const timeZone = useConsoleTimeZone();
   const bars = useMemo(() => volumeBuckets(groups, from, to), [groups, from, to]);
-  const peak = Math.max(1, ...bars.map((b) => b.total));
+  const highest = Math.max(0, ...bars.map((b) => b.total));
+  const peak = Math.max(1, highest);
   return (
     // The chart takes the height that the verdict and severity columns leave
     // it, so the panel stays at about 180 px (review round 3, T7). The
     // sentence "Alert groups by the time of the newest alert" sat above the
     // chart. It is now the hover of the panel heading, and the axis states UTC.
     <div data-testid="alert-volume" className="flex min-h-0 flex-col px-4 py-1.5">
+      {/* The chart has no count axis, so its highest bar states its count
+          (AL-21). A chart with no bar states none. */}
+      {highest > 0 && (
+        <div data-testid="alert-volume-peak" className="mb-1 flex h-4 flex-none items-center text-micro text-faint">
+          Highest bar: {groupsWord(highest, floor)}
+        </div>
+      )}
       <div
         role="img"
         aria-label={`Volume chart. ${groupsWord(bars.reduce((s, b) => s + b.total, 0), floor)} in the window.`}
@@ -118,7 +130,7 @@ function VolumeChart({
                   key={v}
                   data-testid="alert-volume-part"
                   data-verdict={v}
-                  title={`${VERDICT[v].label}: ${groupsWord(b.verdict[v])}`}
+                  title={`${VERDICT[v].label}: ${groupsWord(b.verdict[v], floor)}`}
                   style={{ flexGrow: b.verdict[v], background: verdictFill(v) }}
                 />
               ) : null,
@@ -155,9 +167,17 @@ function VolumeChart({
  *  of its grey. A false positive is a solid grey, and the two greys differ by
  *  1.2 to 1 only, so the bars told them apart by colour alone (review 2, G4).
  *  The legend rows show the same fill, so each mark of the chart is in the
- *  legend. */
+ *  legend.
+ *
+ *  Inconclusive is a pattern of upright grey bars (decision D-02). Its gold
+ *  was almost equal to the amber of needs_more_info. Amber states a wait on
+ *  the analyst, and Inconclusive asks the analyst for nothing. Its chip is
+ *  grey for the same reason. */
 export function verdictFill(v: Verdict): string {
   const color = VERDICT[v].color;
+  if (v === 'inconclusive') {
+    return `repeating-linear-gradient(90deg, ${VERDICT.false_positive.color} 0 1px, transparent 1px 3px)`;
+  }
   return v === 'untriaged' ? `repeating-linear-gradient(135deg, ${color} 0 2px, transparent 2px 4px)` : color;
 }
 
@@ -183,7 +203,7 @@ function VerdictBreakdown({
             verdict[v] ? (
               <div
                 key={v}
-                title={`${VERDICT[v].label}: ${verdict[v]}`}
+                title={verdictCount(v, verdict[v], floor)}
                 data-testid="outcome-share-part"
                 data-verdict={v}
                 style={{ width: `${(verdict[v] / total) * 100}%`, background: verdictFill(v) }}
@@ -276,24 +296,33 @@ function SeverityBreakdown({
 /** Where the fold of the panel keeps its state. */
 export const OUTCOMES_OPEN_KEY = 'soc-ai.alertOutcomes.open';
 
+/** The panel starts folded, and a press of the fold keeps its state. The open
+ *  charts left five rows of the list on a 1440 by 900 window (panel of 1.6.2,
+ *  O1). */
 function readOpen(): boolean {
   try {
-    return localStorage.getItem(OUTCOMES_OPEN_KEY) !== 'false';
+    return localStorage.getItem(OUTCOMES_OPEN_KEY) === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
 /** The share bar of the verdicts: one line, for the closed fold. */
-function ShareBar({ verdict, total }: { verdict: Record<Verdict, number>; total: number }) {
+function ShareBar({ verdict, total, floor }: { verdict: Record<Verdict, number>; total: number; floor: boolean }) {
+  const counts = VERDICT_ORDER.filter((v) => verdict[v]).map((v) => ` ${verdictCount(v, verdict[v], floor)}.`);
   return (
-    <div data-testid="alert-outcomes-bar" className="flex h-1.5 w-full overflow-hidden rounded-chip bg-surface-3">
+    <div
+      role="img"
+      aria-label={`Alert groups by verdict.${counts.join('')}`}
+      data-testid="alert-outcomes-bar"
+      className="flex h-1.5 w-full overflow-hidden rounded-chip bg-surface-3"
+    >
       {VERDICT_ORDER.map((v) =>
         verdict[v] && total ? (
           <div
             key={v}
-            title={`${VERDICT[v].label}: ${verdict[v]}`}
-            style={{ width: `${(verdict[v] / total) * 100}%`, background: VERDICT[v].color }}
+            title={verdictCount(v, verdict[v], floor)}
+            style={{ width: `${(verdict[v] / total) * 100}%`, background: verdictFill(v) }}
           />
         ) : null,
       )}
@@ -337,7 +366,7 @@ export function AlertOutcomes({
   // second time (review 2026-12-06, shell-y6, triage-y8). While the page
   // reads another window, the panel keeps its old picture (triage-w4).
   const empty = m.groups === 0;
-  // The fold of the panel, open by default, kept in the browser. Closed, the
+  // The fold of the panel, closed by default, kept in the browser. Closed, the
   // panel is the title and the share bar on one line. At 1100 by 800 the
   // panel and the bands above the list took 430 px, and the first screen
   // held two rows (review 2026-12-06, triage-x8).
@@ -362,6 +391,7 @@ export function AlertOutcomes({
         className={pending ? 'opacity-50 transition-opacity duration-150' : 'transition-opacity duration-150'}
       >
         <PanelHeader
+          divider={open && !empty}
           title={
             <span className="flex min-w-0 items-center gap-1">
               {!empty && (
@@ -385,7 +415,7 @@ export function AlertOutcomes({
             <span className="flex items-center gap-3">
               {!open && !empty && (
                 <span className="w-40">
-                  <ShareBar verdict={m.verdict} total={m.groups} />
+                  <ShareBar verdict={m.verdict} total={m.groups} floor={truncated} />
                 </span>
               )}
               {showCount && (

@@ -18,6 +18,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { AuthorizedActivityCards } from './AuthorizedActivityCards';
 import { forbiddenWords } from '../test/analystWords';
+import { anyRow, onRow } from '../test/rowNames';
 
 const record = (over: Partial<AuthorizedActivity> = {}): AuthorizedActivity => ({
   id: 3,
@@ -81,7 +82,7 @@ describe('the authorized activity cards', () => {
     const link = screen.getByTestId('authorized-runs-link');
     expect(link.textContent).toBe('4 matching investigations since the decision, and 2 earlier investigations');
     expect(link.getAttribute('href')).toBe('/investigations?authorization=3&range=all');
-    expect(within(row).getByRole('button', { name: 'Revoke' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow('Revoke') })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Authorized activity' })).toBeTruthy();
     // The card is full width: no two-column grid.
     expect(card.parentElement?.className).not.toMatch(/grid-cols-2/);
@@ -94,7 +95,7 @@ describe('the authorized activity cards', () => {
     // NEGATIVE CONTROL: closed, the card names no rule.
     expect(screen.queryByTestId('authorized-rules')).toBeNull();
     expect(screen.getByTestId('authorized-card-3').textContent).not.toContain('Nested Empty File');
-    const toggle = screen.getByRole('button', { name: 'Show the 2 rules' });
+    const toggle = screen.getByRole('button', { name: onRow('Show the 2 rules') });
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
     const rules = screen.getByTestId('authorized-rules');
@@ -105,7 +106,7 @@ describe('the authorized activity cards', () => {
     );
     expect(rules.textContent).toContain('casey recorded it on 2026-11-13 10:00 UTC.');
     expect(rules.textContent).toContain('Note: The red team owns this test.');
-    fireEvent.click(screen.getByRole('button', { name: 'Hide the rules' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Hide the rules') }));
     expect(screen.queryByTestId('authorized-rules')).toBeNull();
   });
 
@@ -114,8 +115,8 @@ describe('the authorized activity cards', () => {
     listMock.mockResolvedValue({ rows: [record({ note: 'The red team owns this test.' })], active: 1 });
     const { container } = mount();
     await screen.findByTestId('authorized-card-3');
-    fireEvent.click(screen.getByRole('button', { name: 'Show the 2 rules' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Revoke' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Show the 2 rules') }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Revoke') }));
     expect(forbiddenWords(container)).toEqual([]);
   });
 
@@ -139,10 +140,10 @@ describe('the authorized activity cards', () => {
     listMock.mockResolvedValue({ rows: [record()], active: 1 });
     revokeMock.mockResolvedValue(record({ state: 'revoked', runs_returned: 6 }));
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    fireEvent.click(await screen.findByRole('button', { name: onRow('Revoke') }));
     // The first press writes nothing.
     expect(revokeMock).not.toHaveBeenCalled();
-    const confirm = screen.getByRole('button', { name: 'Confirm revoke' });
+    const confirm = screen.getByRole('button', { name: onRow('Confirm revoke') });
     expect(confirm).toBeDisabled();
     expect(screen.getByTestId('authorized-revoke-form').textContent).toContain(
       'Its investigations get normal handling again',
@@ -156,13 +157,28 @@ describe('the authorized activity cards', () => {
     await waitFor(() => expect(listMock).toHaveBeenCalledTimes(2));
   });
 
+  it('puts the focus in the reason, back on Revoke, and on the card after the write (M6)', async () => {
+    listMock.mockResolvedValue({ rows: [record()], active: 1 });
+    revokeMock.mockResolvedValue(record({ state: 'revoked', runs_returned: 6 }));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: onRow('Revoke') }));
+    const reason = screen.getByLabelText('Reason for the revoke');
+    expect(reason).toHaveFocus();
+    fireEvent.keyDown(reason, { key: 'Escape' });
+    expect(screen.getByRole('button', { name: onRow('Revoke') })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: onRow('Revoke') }));
+    fireEvent.change(screen.getByLabelText('Reason for the revoke'), { target: { value: 'x' } });
+    fireEvent.click(screen.getByRole('button', { name: onRow('Confirm revoke') }));
+    await waitFor(() => expect(screen.getByTestId('authorized-card-3')).toHaveFocus());
+  });
+
   it('keeps the form and shows the reason of a failed revoke', async () => {
     listMock.mockResolvedValue({ rows: [record()], active: 1 });
     revokeMock.mockRejectedValue(new Error('An analyst revoked this authorized activity before.'));
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Revoke' }));
+    fireEvent.click(await screen.findByRole('button', { name: onRow('Revoke') }));
     fireEvent.change(screen.getByLabelText('Reason for the revoke'), { target: { value: 'x' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm revoke' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Confirm revoke') }));
     expect((await screen.findByRole('alert')).textContent).toBe(
       'An analyst revoked this authorized activity before.',
     );
@@ -191,19 +207,19 @@ describe('the authorized activity cards', () => {
     expect(within(revoked).getByTestId('authorized-expiry').getAttribute('title')).toContain(
       'dana revoked it on 2026-11-15 08:00 UTC. Reason: The test ended.',
     );
-    expect(within(revoked).queryByRole('button', { name: 'Revoke' })).toBeNull();
+    expect(within(revoked).queryByRole('button', { name: anyRow('Revoke') })).toBeNull();
     const expired = screen.getByTestId('authorized-card-5');
     expect(within(expired).getByTestId('authorized-expiry').textContent).toBe('Expired on 2026-11-12 10:00 UTC');
     expect(within(expired).getByTestId('authorized-expiry').getAttribute('title')).toContain(
       'New investigations get normal handling.',
     );
     // The mark holds after the expiry: the control states what the revoke ends.
-    const control = within(expired).getByRole('button', { name: 'Revoke the mark of 6 investigations' });
-    expect(within(expired).queryByRole('button', { name: 'Revoke' })).toBeNull();
+    const control = within(expired).getByRole('button', { name: onRow('Revoke the mark of 6 investigations') });
+    expect(within(expired).queryByRole('button', { name: anyRow('Revoke') })).toBeNull();
     fireEvent.click(control);
     expect(within(expired).getByTestId('authorized-revoke-note').textContent).toBe(
       'The record expired on 2026-11-12 10:00 UTC, so it covers no new investigation. ' +
-        'A revoke ends the mark of 6 investigations. Each one gets normal handling again, and each case request waits for you.',
+        'A revoke ends the mark of 6 investigations. Each one gets normal handling again, and each case request waits on you.',
     );
     expect(forbiddenWords(expired)).toEqual([]);
   });
@@ -242,11 +258,11 @@ describe('the authorized activity cards', () => {
     expect(within(card).getByTestId('authorized-campaign-link').getAttribute('href')).toBe('/campaigns/2');
     // The card states no count of rules for a record that lists none.
     expect(within(card).queryByRole('button', { name: /Show the \d+ rules?/ })).toBeNull();
-    fireEvent.click(within(card).getByRole('button', { name: 'Show the details' }));
+    fireEvent.click(within(card).getByRole('button', { name: onRow('Show the details') }));
     expect(within(card).getByTestId('authorized-rules').textContent).toContain(
       'This record lists the machines of a campaign and no rule.',
     );
-    fireEvent.click(within(card).getByRole('button', { name: 'Revoke' }));
+    fireEvent.click(within(card).getByRole('button', { name: onRow('Revoke') }));
     expect(within(card).getByTestId('authorized-revoke-note').textContent).toBe(
       'A revoke ends the record now and clears the mark of each investigation inside. The campaign then waits on your decision as one item.',
     );
@@ -255,7 +271,7 @@ describe('the authorized activity cards', () => {
     const rules = screen.getByTestId('authorized-card-3');
     expect(within(rules).getByTestId('authorized-scope').textContent).toBe('agent-a, 10.50.0.52 to 10.40.0.164');
     expect(within(rules).queryByTestId('authorized-campaign-link')).toBeNull();
-    expect(within(rules).getByRole('button', { name: 'Show the 2 rules' })).toBeTruthy();
+    expect(within(rules).getByRole('button', { name: onRow('Show the 2 rules') })).toBeTruthy();
   });
 
   it('prints no scope line for a campaign record of an earlier server', async () => {

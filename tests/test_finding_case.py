@@ -28,6 +28,7 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import action_rules
 from soc_ai.api.webui.action_rules import ActionFacts, action_block
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 from soc_ai.errors import SoApiError
 from soc_ai.tools.escalate_to_case import open_finding_case
 from soc_ai.tools.write_exec import FINDING_CASE_TOOL, WRITE_TOOLS, execute_write_tool
@@ -265,7 +266,7 @@ def _detail(client: TestClient, run_id: str) -> dict[str, Any]:  # noqa: F811
 def _needs_you_actions(client: TestClient) -> int:  # noqa: F811
     with patch(
         "soc_ai.api.webui.routes_meta._cached_untriaged_groups",
-        AsyncMock(return_value=(0, False)),
+        AsyncMock(return_value=UntriagedGroups(0)),
     ):
         res = client.get("/api/v1/needs-you")
     assert res.status_code == 200, res.text
@@ -303,7 +304,7 @@ def test_escalate_on_a_finding_opens_a_case_from_the_finding(client: TestClient)
     assert grid.attached == [_CITED_ALERT]
     assert grid.marked == [_CITED_ALERT]
     assert body["detail"] == (
-        "soc-ai created case case-91 from the finding. "
+        "soc-ai opened the case case-91 from the finding. "
         "1 alert that the finding cites is attached to it."
     )
     assert body["count"] == 1
@@ -340,7 +341,7 @@ def test_the_executed_escalate_leaves_the_count(client: TestClient) -> None:  # 
     assert _needs_you_actions(client) == 0
     action = _detail(client, "INV-FINDING")["actions"][0]
     assert action["applied"] is True
-    assert action["appliedDetail"].startswith("soc-ai created case case-91 from the finding.")
+    assert action["appliedDetail"].startswith("soc-ai opened the case case-91 from the finding.")
 
 
 def test_a_finding_that_cites_no_alert_opens_a_case_with_no_alert(client: TestClient) -> None:  # noqa: F811
@@ -354,7 +355,7 @@ def test_a_finding_that_cites_no_alert_opens_a_case_with_no_alert(client: TestCl
     assert len(grid.created) == 1
     assert grid.attached == [] and grid.marked == []
     assert body["detail"] == (
-        "soc-ai created case case-91 from the finding. "
+        "soc-ai opened the case case-91 from the finding. "
         "The finding cites no Security Onion alert, so the case holds no alert."
     )
     # A case with no alert is a write. The row reads a count of 0 as no write.
@@ -467,7 +468,7 @@ def test_an_alert_that_is_already_on_a_case_is_not_attached_again(client: TestCl
     assert len(grid.created) == 1
     assert grid.attached == []
     assert body["detail"] == (
-        "soc-ai created case case-91 from the finding. soc-ai attached no alert. "
+        "soc-ai opened the case case-91 from the finding. soc-ai attached no alert. "
         "soc-ai skipped 1 alert that the finding cites."
     )
     assert _ledger(client, _CITED_ALERT) == (True, "case-earlier")
@@ -553,7 +554,7 @@ def test_an_alert_the_attach_does_not_find_is_named(client: TestClient) -> None:
     assert body["status"] == "executed", body
     assert grid.marked == []
     assert body["detail"] == (
-        "soc-ai created case case-91 from the finding. soc-ai attached no alert. "
+        "soc-ai opened the case case-91 from the finding. soc-ai attached no alert. "
         "Security Onion did not attach 1 alert that the finding cites."
     )
     # The claim stays open, so the next escalate of that alert asks the grid.
@@ -850,7 +851,7 @@ def test_the_case_attaches_at_most_25_alerts_and_says_so_first(client: TestClien
     assert grid.attached == cited[:25]
     assert grid.marked == cited[:25]
     assert res.json()["detail"] == (
-        "soc-ai created case case-91 from the finding. 25 alerts that the finding cites are "
+        "soc-ai opened the case case-91 from the finding. 25 alerts that the finding cites are "
         "attached to it. soc-ai skipped 95 alerts that the finding cites."
     )
 
@@ -882,7 +883,7 @@ def test_an_alert_with_a_decision_or_on_another_host_is_skipped(client: TestClie
     res, grid = _execute(client, "INV-FINDING")
     assert grid.attached == ["alertByHostName0001"]
     assert res.json()["detail"] == (
-        "soc-ai created case case-91 from the finding. 1 alert that the finding cites is "
+        "soc-ai opened the case case-91 from the finding. 1 alert that the finding cites is "
         "attached to it. soc-ai skipped 5 alerts that the finding cites."
     )
 
@@ -1154,4 +1155,4 @@ def test_an_attach_with_no_answer_keeps_the_claim_in_flight(client: TestClient) 
     maker = client.app.state.db_sessionmaker  # type: ignore[attr-defined]
     note, held = asyncio.run(note_for_alert(maker, _CITED_ALERT))
     assert held is True
-    assert note is not None and "created case case-91," in note
+    assert note is not None and "opened the case case-91," in note

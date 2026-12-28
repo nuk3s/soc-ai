@@ -1,6 +1,6 @@
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import type { CampaignChange } from '../../lib/api';
+import type { CampaignChange, CampaignMemberAction } from '../../lib/api';
 import { forbiddenWords } from '../../test/analystWords';
 import { CAMPAIGN_AUTHORIZED, CASE_CHANGES, CLOSED_CHANGES } from '../../test/campaign';
 import { EXCLUSION_LIFTED } from '../../lib/campaignWords';
@@ -197,5 +197,96 @@ describe('CampaignChanges: an exclusion that no longer holds', () => {
     // NEGATIVE CONTROL: a server of an earlier release sends no excluded list.
     render(<CampaignChanges changes={[ex(1, 'run-a', 8)]} />);
     expect(screen.queryByTestId('campaign-change-lifted')).toBeNull();
+  });
+});
+
+// Panel of 1.6.2, F6: the fold held no act of a person on an investigation of
+// the campaign, and no name for an acknowledge of the campaign.
+describe('the people in the changes', () => {
+  const act = (over: Partial<CampaignMemberAction>): CampaignMemberAction => ({
+    runId: 'run-1',
+    label: 'ET EXPLOIT SMB probe',
+    action: 'verdict',
+    at: '2026-11-14T20:30:00Z',
+    by: 'analyst-2',
+    ...over,
+  });
+  const words = () => screen.getAllByTestId('campaign-change-words').map((w) => w.textContent);
+
+  it('names the person who set the verdict, in the order of the times', () => {
+    const changes: CampaignChange[] = [
+      { id: 2, type: 'decided', at: '2026-11-14T21:00:00Z', detail: { decision: 'case', by: 'admin' } },
+      { id: 1, type: 'formed', at: '2026-11-14T20:00:00Z', detail: {} },
+    ];
+    render(
+      <CampaignChanges
+        changes={changes}
+        actions={[act({ at: '2026-11-14T22:00:00Z', by: 'analyst-1' }), act({ verdict: 'false_positive' })]}
+      />,
+    );
+    expect(words()).toEqual([
+      'analyst-1 set the verdict of the investigation "ET EXPLOIT SMB probe".',
+      'admin opened a Security Onion case for the campaign.',
+      'analyst-2 set the verdict of the investigation "ET EXPLOIT SMB probe" to false positive.',
+      'soc-ai formed the campaign.',
+    ]);
+    expect(screen.getAllByTestId('campaign-change').map((r) => r.getAttribute('data-type'))).toEqual([
+      'member-verdict',
+      'decided',
+      'member-verdict',
+      'formed',
+    ]);
+    expect(forbiddenWords(screen.getByTestId('campaign-changes'))).toEqual([]);
+  });
+
+  it('states each action, and a press that found its work done', () => {
+    render(
+      <CampaignChanges
+        changes={[]}
+        actions={[
+          act({ action: 'acknowledged' }),
+          act({ action: 'acknowledged', already: true }),
+          act({ action: 'escalated', caseId: 'case-1' }),
+          act({ action: 'escalated', caseId: 'case-1', already: true }),
+          act({ action: 'escalated', by: null }),
+          act({ action: 'commented', caseId: 'case-1' }),
+          act({ action: 'acknowledged', already: null }),
+          act({ action: 'escalated', already: null }),
+          act({ action: 'escalated', caseId: 'case-1', already: null }),
+        ]}
+      />,
+    );
+    const inv = 'the investigation "ET EXPLOIT SMB probe"';
+    expect(words()).toEqual([
+      `analyst-2 acknowledged the alert of ${inv} in Security Onion.`,
+      `analyst-2 pressed Acknowledge for ${inv}. The alert was acknowledged in Security Onion before the press.`,
+      `analyst-2 escalated ${inv} to the case case-1 in Security Onion.`,
+      `analyst-2 pressed Escalate to case for ${inv}. Security Onion held the case case-1 for it before the press.`,
+      `An analyst escalated ${inv} to a case in Security Onion.`,
+      `analyst-2 added a comment to the case case-1 from ${inv}.`,
+      `analyst-2 pressed Acknowledge for ${inv}. The record does not state whether the press acknowledged the alert.`,
+      `analyst-2 pressed Escalate to case for ${inv}. The record does not state whether the press put the alert on a case.`,
+      `analyst-2 pressed Escalate to case for ${inv}. The record does not state whether the press put the alert on the case case-1.`,
+    ]);
+  });
+
+  it('names the person of an acknowledge of the campaign, and soc-ai on an older change', () => {
+    const ack = (id: number, detail: CampaignChange['detail']): CampaignChange => ({
+      id,
+      type: 'acknowledged',
+      at: '2026-11-14T21:00:00Z',
+      detail,
+    });
+    render(
+      <CampaignChanges
+        changes={[ack(3, { alerts: 2, failed: 1, by: 'admin' }), ack(2, { alerts: 0, failed: 0, unread: true, by: 'admin' }), ack(1, { alerts: 2, failed: 0 }), ack(0, { alerts: 0, failed: 0, unread: true })]}
+      />,
+    );
+    expect(words()).toEqual([
+      'admin acknowledged 2 alerts in Security Onion. soc-ai could not acknowledge 1 alert.',
+      'admin asked for the acknowledge. soc-ai could not read the alerts of the campaign from the grid. It acknowledged no alert in Security Onion.',
+      'soc-ai acknowledged 2 alerts in Security Onion.',
+      'soc-ai could not read the alerts of the campaign from the grid. It acknowledged no alert in Security Onion.',
+    ]);
   });
 });

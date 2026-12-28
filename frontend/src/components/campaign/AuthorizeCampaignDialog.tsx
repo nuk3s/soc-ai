@@ -151,7 +151,9 @@ export function AuthorizeCampaignDialog({
   // stop, focus moves in and comes back, Tab stays inside, Escape closes it
   // (review 2026-12-06, shell-r2).
   const dialogRef = useRef<HTMLDivElement>(null);
-  useModalSurface({ open, onClose, containerRef: dialogRef });
+  // The first focus is on the dialog itself: the X would take Enter, and the
+  // form is not there before the draft.
+  useModalSurface({ open, onClose, containerRef: dialogRef, initialFocusRef: dialogRef });
 
   if (!open) return null;
 
@@ -219,7 +221,8 @@ export function AuthorizeCampaignDialog({
         aria-labelledby={titleId}
         data-testid="authorize-campaign-dialog"
         ref={dialogRef}
-        className="relative max-h-[calc(100vh-48px)] w-[760px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6"
+        tabIndex={-1}
+        className="relative max-h-[calc(100vh-48px)] w-[760px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6 outline-none"
         style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
         <Button variant="quiet" onClick={onClose} className="absolute right-3 top-3 w-7 px-0" aria-label="Close">

@@ -8,7 +8,9 @@ text. The values are harmless test values.
 from __future__ import annotations
 
 import json
-from typing import Any
+import re
+from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -942,3 +944,557 @@ def test_a_name_of_an_earlier_turn_is_replaced_in_the_next_turn(
     final = second.messages(-1)
     assert "logged on to the share" in final, final
     assert _leaks(final, _TOOL_NAME) == [], final
+
+
+# ---------------------------------------------------------------------------
+# F7 of the panel of release 1.6.2: the shapes that got through the redaction
+# ---------------------------------------------------------------------------
+
+# The text, the names that must not leave, and a part of the text that must stay.
+_PANEL_TEXTS: tuple[tuple[str, str, tuple[str, ...], str], ...] = (
+    ("home", "home /home/kvhome.whiskey/docs", ("kvhome", "whiskey"), "/docs"),
+    ("home dot", "home /home/kvhome.whiskey. Next", ("kvhome", "whiskey"), ". Next"),
+    ("macos", "mac /Users/kvmac.echo/Library", ("kvmac", "echo"), "/Library"),
+    ("workstation", "box DESKTOP-KVQ21G. Next", ("kvq21g",), ". Next"),
+    ("suffix workstation", "box KVFIN-PC. Next", ("kvfin",), ". Next"),
+    (
+        "logon",
+        "logon KVCORP\\kvlast.whiskey. Also KVCORP\\kvhome ran it",
+        ("kvcorp", "kvlast", "whiskey", "kvhome"),
+        " ran it",
+    ),
+    ("plain logon", "logon KVCORP\\kvplainone. Also", ("kvcorp", "kvplainone"), ". Also"),
+    ("profile", "win C:\\Users\\kvwin.tango\\Desktop", ("kvwin", "tango"), "C:\\Users\\"),
+    (
+        "doubled profile",
+        "win C:\\\\Users\\\\kvwin.tango\\\\Desktop",
+        ("kvwin", "tango"),
+        "C:\\\\Users\\\\",
+    ),
+    ("ipv6", "peer fd12:3456::7. Next", ("fd12",), ". Next"),
+)
+_PANEL_IDS = [row[0] for row in _PANEL_TEXTS]
+
+
+@pytest.mark.parametrize(("_id", "raw", "names", "kept"), _PANEL_TEXTS, ids=_PANEL_IDS)
+def test_a_panel_shape_is_replaced(_id: str, raw: str, names: tuple[str, ...], kept: str) -> None:
+    guard = _guard(suffixes=(".corp.example",))
+    # ``user.name`` teaches a part of the dotted user of the home path.
+    out = guard.sanitize_obj({"message": raw, "user": {"name": "kvhome"}})["message"]
+    assert [n for n in names if n in out.lower()] == [], out
+    assert kept in out, out
+    assert guard.residue(out) == []
+    assert guard.desanitize_obj(out) == raw
+
+
+@pytest.mark.parametrize(("_id", "raw", "names", "kept"), _PANEL_TEXTS, ids=_PANEL_IDS)
+def test_the_residue_check_finds_a_panel_shape(
+    _id: str, raw: str, names: tuple[str, ...], kept: str
+) -> None:
+    from soc_ai.oracle.sanitize import unsafe_residue
+
+    assert _guard().residue(raw) != []
+    assert unsafe_residue(json.dumps({"message": raw}), wire_escaped=True) != []
+
+
+def test_the_residue_check_finds_a_half_replaced_home_path() -> None:
+    assert _guard().residue("home /home/USER_01.whiskey/docs") != []
+
+
+_SHORT = "beacon text KVBAREHOSTB again on its own"
+
+
+@pytest.mark.parametrize(
+    "teacher",
+    [
+        {"message": "query for kvbarehostb.corp.example sent"},
+        {"dns": {"query": {"name": "kvbarehostb.corp.example"}}},
+        {"typed_zeek": {"dns_queries": ["kvbarehostb.corp.example"]}},
+        {"payload": "GET / HTTP/1.1\r\nHost: kvbarehostb.corp.example\r\n\r\n"},
+        {"host": {"name": "kvbarehostb.corp.example"}},
+    ],
+    ids=["text", "dns", "dns list", "host header", "host field"],
+)
+def test_the_first_label_of_an_internal_name_is_replaced(teacher: dict[str, Any]) -> None:
+    guard = _guard(suffixes=(".corp.example",))
+    out = guard.sanitize_obj({"payload_printable": _SHORT, **teacher})
+    assert _leaks(out, "kvbarehostb") == [], out
+    # A later payload of the same guard, and the check of the raw text.
+    assert _leaks(guard.sanitize_text(_SHORT), "kvbarehostb") == []
+    assert any("KVBAREHOSTB".lower() in r for r in guard.residue(_SHORT))
+
+
+def test_a_first_label_never_rewrites_a_public_name() -> None:
+    """The name that a DNS search suffix makes: ``github.com.corp.example``."""
+    guard = _guard(suffixes=(".corp.example",))
+    public = "beacon to github.com now, then intranet-cdn.evil.com and cdn.intranet.evil.com"
+    guard.sanitize_obj(
+        {
+            "destination": {"domain": "github.com.corp.example"},
+            "dns": {"query": {"name": "github.com.corp.example"}},
+            "message": "github.com.corp.example and intranet.corp.example",
+        }
+    )
+    assert guard.sanitize_text(public) == public
+    assert guard.residue(public) == []
+
+
+def test_the_strict_border_of_a_first_label_survives_a_chat_turn() -> None:
+    first = _guard(suffixes=(".corp.example",))
+    first.learn({"message": "open intranet.corp.example"})
+    second = _guard(suffixes=(".corp.example",))
+    second.seed_labels(first.export_labels())
+    public = "seen intranet-cdn.evil.com"
+    assert second.sanitize_text(public) == public
+    assert "intranet" not in second.sanitize_text("the intranet page")
+
+
+def test_a_generic_first_label_is_not_learned() -> None:
+    guard = _guard(suffixes=(".corp.example",))
+    for word in ("mail", "login", "files", "2024", "_ldap"):
+        guard.learn({"message": f"query for {word}.corp.example"})
+    text = "the login of the mail server in 2024 wrote files"
+    assert guard.sanitize_text(text) == text
+    assert guard.residue(text) == []
+
+
+def test_a_learned_realm_before_a_full_stop_is_replaced() -> None:
+    guard = _guard()
+    out = guard.sanitize_obj(
+        {"TargetDomainName": "KVCORP", "message": "joined domain KVCORP. Next"}
+    )
+    assert out["message"] == "joined domain HOST_01. Next"
+    public = "domain kvcorp.example.com"
+    assert guard.sanitize_text(public) == public
+
+
+def test_an_allowed_name_in_a_path_stays() -> None:
+    guard = EgressGuard(extra_hosts=(), extra_suffixes=(), allowlist=("kvmac.echo", "kvwin.tango"))
+    raw = "/Users/kvmac.echo/x and C:\\Users\\kvwin.tango\\y"
+    assert guard.sanitize_text(raw) == raw
+    assert guard.residue(raw) == []
+
+
+# ---------------------------------------------------------------------------
+# F7, review 1: the sender of the traffic chooses the name in a DNS query
+# ---------------------------------------------------------------------------
+
+_EVIDENCE_WORDS = (
+    *("powershell", "mimikatz", "cobaltstrike", "rundll32", "psexec", "lsass"),
+    *("severity", "verdict", "evidence", "rationale", "malware", "critical", "beacon"),
+    *("suricata", "zeek", "doc_count", "payloads", "downloading", "ET-MALWARE"),
+)
+
+
+def _teach_queries(words: tuple[str, ...]) -> dict[str, Any]:
+    """Each way that traffic teaches a first label, for each word."""
+    names = [f"{w}.corp.example" for w in words]
+    return {
+        "dns": {"query": {"name": names}},
+        "typed_zeek": {"dns_queries": names},
+        "message": "queries for " + " and ".join(names),
+        "tls": {"client": {"server_name": names[0]}},
+        "http": {"virtual_host": names[-1]},
+        "destination": {"domain": names[1]},
+        "payload": "".join(f"GET / HTTP/1.1\r\nHost: {n}\r\n\r\n" for n in names),
+    }
+
+
+def test_a_query_never_rewrites_an_evidence_word_or_a_key() -> None:
+    guard = _guard(suffixes=(".corp.example",))
+    evidence = {
+        "process": {"command_line": "powershell -enc SQBFAFgA; mimikatz sekurlsa"},
+        "rule": {"name": "ET-MALWARE CobaltStrike beacon via PowerShell"},
+        "counts": {"severity": 3, "verdict": "malware", "doc_count": 7},
+        "note": "critical evidence in zeek and suricata: payloads, downloading, rundll32 lsass",
+    }
+    out = guard.sanitize_obj({**_teach_queries(_EVIDENCE_WORDS), **evidence})
+    assert {k: out[k] for k in evidence} == evidence
+    text = json.dumps(evidence)
+    assert guard.sanitize_text(text) == text
+    assert guard.residue(text) == []
+    assert "corp.example" not in json.dumps(out)
+
+
+def test_the_word_rule_keeps_a_machine_name() -> None:
+    """A name that is no evidence word is learned beside the words."""
+    guard = _guard(suffixes=(".corp.example",))
+    guard.learn(_teach_queries((*_EVIDENCE_WORDS, "kvbarehostb", "backup-server")))
+    out = guard.sanitize_text("on KVBAREHOSTB and backup-server with powershell")
+    assert _leaks(out, "kvbarehostb", "backup-server") == [], out
+    assert out.endswith("with powershell")
+
+
+def test_a_machine_field_still_teaches_an_evidence_word() -> None:
+    """``host.name`` names a machine of the network, so its name leaves as a label."""
+    guard = _guard(suffixes=(".corp.example",))
+    out = guard.sanitize_obj({"host": {"name": "sigma.corp.example"}, "message": "on SIGMA now"})
+    assert out["message"] == "on HOST_01 now"
+
+
+@pytest.mark.parametrize("redaction", [False, True], ids=["ledger only", "redaction on"])
+def test_a_query_never_cuts_a_web_search(settings_kratos: Any, redaction: bool) -> None:
+    from soc_ai.agent.egress_guard import egress_ledger
+    from soc_ai.tools.egress_scrub import InternalTokens, scrub_query
+
+    settings = settings_kratos.model_copy(update={"web_search_enabled": True})
+    ctx = SimpleNamespace(
+        settings=settings,
+        egress_guard=_guard(suffixes=(".corp.example",)) if redaction else None,
+        egress_ledger=None,
+        effective_internal_hosts=(),
+        effective_internal_suffixes=(".corp.example",),
+    )
+    ledger = egress_ledger(ctx)
+    assert ledger is not None
+    ledger.learn(_teach_queries((*_EVIDENCE_WORDS, "kvtoolone", "mail")))
+    ledger.learn({"dns": {"query": {"name": "kvbarehostb.corp.example"}}})
+    rules = InternalTokens(settings, suffixes=(".corp.example",), known=ledger.known_names())
+    for query in (
+        "mimikatz lsass dump technique",
+        "CobaltStrike beacon JA3 " + "a" * 32,
+        "kvtoolone tunnel detection",
+    ):
+        assert scrub_query(query, rules) == (query, 0)
+    # A name that only traffic names stays out of the search rules (review 2):
+    # the sender of a query must not stop a search. A machine field still counts.
+    assert scrub_query("kvbarehostb", rules) == ("kvbarehostb", 0)
+    ledger.learn({"host": {"name": "kvbarehostb.corp.example"}})
+    rules = InternalTokens(settings, suffixes=(".corp.example",), known=ledger.known_names())
+    assert scrub_query("kvbarehostb", rules) == (None, 1)
+
+
+# Review 2: words that the list of evidence words does not hold. The fields of
+# the evidence protect them, so a new tool needs no entry in the list.
+_UNLISTED = ("kvtoolone", "kvtooltwo", "kvtoolthree", "kvtoolfour")
+_UNLISTED_EVIDENCE: dict[str, Any] = {
+    "process": {
+        "name": "kvtoolone.exe",
+        "command_line": "powershell -c kvtoolone ifm; kvtooltwo cl Security",
+        "parent": {"args": ["cmd", "/c", "kvtoolfour"]},
+    },
+    "rule": {"name": "ET MALWARE kvtoolthree tunnel"},
+    "message": "Sysmon: powershell -c kvtoolone ifm; kvtooltwo cl Security",
+}
+
+
+@pytest.mark.parametrize("order", ["one payload", "query first", "evidence first"])
+def test_an_evidence_field_protects_a_word_that_no_list_holds(order: str) -> None:
+    from soc_ai.oracle.sanitize import identifying_first_label
+
+    assert all(identifying_first_label(w) for w in _UNLISTED)
+    guard = _guard(suffixes=(".corp.example",))
+    queries = {"typed_zeek": {"dns_queries": [f"{w}.corp.example" for w in _UNLISTED]}}
+    if order == "one payload":
+        out = guard.sanitize_obj({**queries, **_UNLISTED_EVIDENCE})
+        assert "corp.example" not in json.dumps(out)
+        out.pop("typed_zeek")
+    elif order == "query first":
+        guard.learn(queries)
+        out = guard.sanitize_obj(_UNLISTED_EVIDENCE)
+    else:
+        guard.learn(_UNLISTED_EVIDENCE)
+        guard.learn(queries)
+        out = guard.sanitize_obj(_UNLISTED_EVIDENCE)
+    assert out == _UNLISTED_EVIDENCE
+    prompt = "Alert: ET MALWARE kvtoolthree tunnel, then kvtoolone ifm"
+    assert guard.sanitize_text(prompt) == prompt
+    assert guard.residue(json.dumps(_UNLISTED_EVIDENCE)) == []
+    # The next turn of the chat keeps the protection.
+    second = _guard(suffixes=(".corp.example",))
+    second.seed_labels(guard.export_labels())
+    second.learn(queries)
+    assert second.sanitize_text(prompt) == prompt
+
+
+def test_the_word_list_holds_common_tools() -> None:
+    """The second layer: a text that no evidence field stands beside."""
+    from soc_ai.oracle.sanitize import identifying_first_label
+
+    tools = (
+        "ntdsutil wevtutil dnscat dnscat2 iodine adfind regedit taskmgr mstsc cmdkey klist icacls "
+        "takeown findstr cmstp msdt dcdiag systemd crontab sudo passwd openssl telnet nginx "
+        "apache busybox docker kubectl linpeas winpeas proxychains qilin rhysida"
+    )
+    assert [w for w in tools.split() if identifying_first_label(w)] == []
+
+
+def test_a_command_line_does_not_protect_the_host_it_names() -> None:
+    """A word in the place of a host is no evidence word."""
+    guard = _guard(suffixes=(".corp.example",))
+    guard.learn({"dns": {"query": {"name": "kvbarehostb.corp.example"}}})
+    for command in (
+        "net use \\\\kvbarehostb\\share",
+        "ssh kvbarehostb",
+        "wmic /node:kvbarehostb process list",
+        "mstsc /v:kvbarehostb",
+        "Get-Process -ComputerName kvbarehostb",
+        "curl http://kvbarehostb/x",
+        "scp a.txt root@kvbarehostb:/tmp",
+        "ping kvbarehostb.corp.example",
+    ):
+        out = guard.sanitize_obj({"process": {"command_line": command}, "message": _SHORT})
+        assert _leaks(out, "kvbarehostb") == [], (command, out)
+
+
+# Review 3: the other places that hold a tool name. Each row is a tool envelope
+# or a field as a tool returns it, with the tool name that calls the guard.
+_ENVELOPES: dict[str, tuple[str | None, Any]] = {
+    "rule content": (
+        "t_get_rule_content",
+        {
+            "found": True,
+            "public_id": "9000001",
+            "title": "ET MALWARE kvtool Tunnel Activity",
+            "engine": "suricata",
+            "description": "Detects kvtool",
+            "content": 'alert dns (msg:"ET MALWARE kvtool Tunnel"; content:"kvtool"; sid:9000001;)',
+        },
+    ),
+    "detection rows": (
+        "t_query_detections",
+        [{"id": "d1", "title": "kvtool Execution", "publicId": "9000002", "is_enabled": True}],
+    ),
+    "detection document": (None, {"so_detection": {"title": "kvtool Execution"}}),
+    "rule body of an alert": (
+        None,
+        {"message": json.dumps({"alert": {"rule": 'alert dns (msg:"kvtool Tunnel"; sid:9;)'}})},
+    ),
+    "file path": ("t_query_events_oql", {"events": [{"file": {"path": "/tmp/kvtool"}}]}),
+    "windows file path": (None, {"file": {"path": "C:\\tools\\kvtool\\x"}}),
+    "working directory": (
+        "t_query_events_oql",
+        {"events": [{"process": {"working_directory": "/opt/kvtool"}}]},
+    ),
+    "user agent": (
+        "t_query_events_oql",
+        {"events": [{"user_agent": {"original": "kvtool/1.0"}}]},
+    ),
+    "zeek user agent": ("t_query_zeek", {"rows": [{"zeek_http_user_agent": "kvtool/1.0"}]}),
+    "field values": (
+        "t_field_values",
+        {"field": "file.path", "values": [{"value": "/tmp/kvtool", "count": 2}]},
+    ),
+    "doubled backslashes": (
+        "t_query_events_oql",
+        {"events": [{"process": {"command_line": "C:\\\\tools\\\\kvtool -x"}}]},
+    ),
+    "doubled backslashes after a space": (
+        None,
+        {"process": {"command_line": '"C:\\\\Program Files (x86)\\\\kvtool" -x'}},
+    ),
+    "doubled slashes": (None, {"process": {"command_line": "/opt//kvtool -x"}}),
+}
+
+
+@pytest.mark.parametrize("order", ["query first", "evidence first"])
+@pytest.mark.parametrize("envelope", list(_ENVELOPES))
+def test_a_query_never_rewrites_a_tool_envelope(envelope: str, order: str) -> None:
+    tool, raw = _ENVELOPES[envelope]
+    guard = _guard(suffixes=(".corp.example",))
+    query = {"dns": {"query": {"name": "kvtool.corp.example"}}}
+    if order == "query first":
+        guard.learn(query)
+        assert guard.sanitize_text("kvtool") == "HOST_01"
+    else:
+        guard.learn(raw, tool_name=tool)
+        guard.learn(query)
+    assert guard.sanitize_obj(raw, tool_name=tool) == raw
+    assert guard.residue(json.dumps(raw)) == []
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        *("dir \\\\kvbarehostb\\c$", "\\\\kvbarehostb\\c$", 'type "\\\\kvbarehostb\\x"'),
+        *("copy a /d:\\\\kvbarehostb\\x", "net use z: \\\\\\\\kvbarehostb\\\\x"),
+        "robocopy c:\\x,\\\\kvbarehostb\\x",
+        *("curl https://kvbarehostb/x", "mount //kvbarehostb/x"),
+        "type \\\\?\\UNC\\kvbarehostb\\x",
+    ],
+)
+def test_a_share_at_the_start_of_a_token_is_no_evidence(command: str) -> None:
+    guard = _guard(suffixes=(".corp.example",))
+    guard.learn({"dns": {"query": {"name": "kvbarehostb.corp.example"}}})
+    out = guard.sanitize_obj({"process": {"command_line": command}, "message": _SHORT})
+    assert _leaks(out, "kvbarehostb") == [], out
+
+
+# ---------------------------------------------------------------------------
+# F7, review 2: a name that release 1.6.3 replaced is still replaced
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["kvfin.corp.example", "kvfin.site.corp.example"])
+@pytest.mark.parametrize(
+    "path",
+    [
+        *("hostname", "source.domain", "source.address", "client.domain", "client.address"),
+        *("server.domain", "destination.domain", "related.hosts", "x509.san.dns"),
+        *("dns.answers.name", "url.domain", "url.full", "tls.client.server_name"),
+        *("ssl.server_name", "http.virtual_host", "http.hostname", "zeek_http_host"),
+    ],
+)
+def test_the_short_name_of_a_host_field_is_replaced(path: str, name: str) -> None:
+    value: Any = f"https://{name}/x" if path == "url.full" else name
+    if path == "related.hosts":
+        value = [value]
+    for key in reversed(path.split(".")):
+        value = {key: value}
+    guard = _guard(suffixes=(".corp.example",))
+    out = guard.sanitize_obj({**value, "message": "logon on KVFIN by x"})
+    assert out["message"] == "logon on HOST_01 by x"
+    assert guard.residue("logon on KVFIN by x") != []
+
+
+def test_a_hostname_field_teaches_an_evidence_word() -> None:
+    """``hostname`` names a machine. ``http.hostname`` names the far end."""
+    guard = _guard(suffixes=(".corp.example",))
+    out = guard.sanitize_obj({"hostname": "fleet.corp.example", "message": "on FLEET now"})
+    assert out["message"] == "on HOST_01 now"
+    guard = _guard(suffixes=(".corp.example",))
+    out = guard.sanitize_obj(
+        {"http": {"hostname": "mimikatz.corp.example"}, "message": "mimikatz sekurlsa"}
+    )
+    assert out["message"] == "mimikatz sekurlsa"
+
+
+# ---------------------------------------------------------------------------
+# F7, review 2: a web request chooses the path
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("root", ["/Users/", "/home/"])
+def test_a_path_user_that_is_an_evidence_word_is_replaced_in_place_only(root: str) -> None:
+    guard = _guard()
+    raw = {
+        "url": {"path": f"{root}ntdsutil/x {root}powershell/y"},
+        "process": {"command_line": "powershell -c ntdsutil ifm"},
+    }
+    out = guard.sanitize_obj(raw)
+    assert out["url"]["path"] == f"{root}USER_01/x {root}USER_02/y"
+    assert out["process"] == raw["process"]
+    text = "PowerShell and ntdsutil"
+    assert guard.sanitize_text(text) == text
+    assert guard.residue(text) == []
+    assert guard.desanitize_obj(out) == raw
+
+
+@pytest.mark.parametrize(
+    "request_",
+    [
+        {"url": {"path": "/Users/kvtoolone/x"}},
+        {"zeek_http_uri": "/Users/kvtoolone/x"},
+        {"payload_printable": "GET /Users/kvtoolone/x HTTP/1.1"},
+    ],
+    ids=["url field", "uri field", "request line"],
+)
+def test_a_web_request_teaches_no_macos_user(request_: dict[str, Any]) -> None:
+    guard = _guard()
+    out = guard.sanitize_obj({**request_, "note": "kvtoolone ifm"})
+    assert out["note"] == "kvtoolone ifm"
+    assert _leaks({k: v for k, v in out.items() if k != "note"}, "kvtoolone") == []
+    # A path of a machine still teaches its user.
+    guard.learn({"file": {"path": "/Users/kvtoolone/Library"}})
+    assert guard.sanitize_text("kvtoolone logged on") == "USER_01 logged on"
+
+
+# A name of a person that is also a common word, a tool or a malware family.
+_NAMES_OF_PEOPLE = (
+    *("wilson", "grant", "mark", "will", "bill", "rose", "hope", "ruby", "rita", "akira"),
+    *("darwin", "conti", "yara", "vidar", "young", "king", "page", "mespinoza", "amadey", "gozi"),
+)
+
+
+@pytest.mark.parametrize(
+    ("root", "user"),
+    [
+        *(("/home/", u) for u in (*_NAMES_OF_PEOPLE, "powershell", "kvhome")),
+        *(("/Users/", u) for u in (*_NAMES_OF_PEOPLE, "kvhome")),
+    ],
+)
+def test_the_user_of_a_host_path_is_replaced_in_each_text(root: str, user: str) -> None:
+    """The host writes this path. The sender of the traffic does not."""
+    guard = _guard()
+    raw = {
+        "process": {"command_line": f"cat {root}{user}/.ssh/id_rsa"},
+        "note": f"session opened for {user} by root",
+    }
+    out = guard.sanitize_obj(raw)
+    assert out["note"] == "session opened for USER_01 by root"
+    assert out["process"]["command_line"] == f"cat {root}USER_01/.ssh/id_rsa"
+    assert guard.residue(raw["note"]) != []
+    assert guard.desanitize_obj(out) == raw
+
+
+@pytest.mark.parametrize("user", _NAMES_OF_PEOPLE)
+def test_a_name_of_a_person_in_a_web_home_path_is_replaced(user: str) -> None:
+    guard = _guard()
+    out = guard.sanitize_obj({"url": {"path": f"/home/{user}/x"}, "note": f"logon of {user}"})
+    assert out == {"url": {"path": "/home/USER_01/x"}, "note": "logon of USER_01"}
+
+
+def test_the_first_part_of_a_dotted_home_user_is_replaced_too() -> None:
+    """The base read ``kvhome`` of ``/home/kvhome.whiskey`` as the user."""
+    guard = _guard()
+    out = guard.sanitize_obj(
+        {"process": {"command_line": "ls /home/kvhome.whiskey/x"}, "note": "logon of kvhome"}
+    )
+    assert out["process"]["command_line"] == "ls /home/USER_01/x"
+    assert out["note"] == "logon of USER_01"
+    second = _guard()
+    second.seed_labels(guard.export_labels())
+    assert second.sanitize_text("logon of kvhome") == "logon of USER_01"
+
+
+def test_the_evidence_words_cover_the_keys_and_the_prompts() -> None:
+    """The model reads these words, so no name of the traffic may replace them.
+
+    A new field key or tool belongs in ``soc_ai/oracle/_evidence_words.py``. The
+    prose of the prompts may hold a few words that the list does not have.
+    """
+    from pydantic_ai import Agent
+    from soc_ai.agent import chat_agent, hunt, prompts
+    from soc_ai.agent.toolset import register_read_tools
+    from soc_ai.oracle import client
+    from soc_ai.oracle.redact import _structural_keys
+    from soc_ai.oracle.sanitize import identifying_first_label
+    from soc_ai.triage_models import TriageReport
+
+    keys = {*_structural_keys(), *TriageReport.model_fields, *hunt.HuntReport.model_fields}
+    keys |= set(client.OracleVerdict.model_fields)
+    texts = [
+        value
+        for module in (prompts, hunt, chat_agent, client)
+        for name, value in vars(module).items()
+        if isinstance(value, str) and not name.startswith("__")
+    ]
+    ctx = InvestigationContext(
+        settings=Settings.model_construct(web_search_enabled=True, crawl4ai_enabled=True),
+        auth=cast("Any", object()),
+        elastic=cast("Any", type("Grid", (), {})()),
+    )
+    for role in ("investigator", "chat", "hunt", "oracle"):
+        agent: Agent[None, str] = Agent()
+        register_read_tools(agent, ctx, role=cast("Any", role))
+        for name, tool in agent._function_toolset.tools.items():
+            schema = tool.tool_def.parameters_json_schema
+            keys |= {name, *schema.get("properties", {})}
+            texts.append(f"{name} {tool.tool_def.description} {json.dumps(schema)}")
+    assert sorted(k for k in keys if identifying_first_label(k)) == []
+    words = {w for text in texts for w in re.findall(r"(?<![\w-])[a-z]{4,}(?![\w-])", text.lower())}
+    missing = sorted(w for w in words if identifying_first_label(w))
+    assert len(words) > 1500
+    assert len(missing) < len(words) * 0.03, missing
+
+
+def test_two_names_of_one_host_as_keys_keep_both_values() -> None:
+    guard = _guard(suffixes=(".corp.example",))
+    raw = {"buckets": {"kvbare.corp.example": 5, "kvbare": 7}}
+    for case in (raw, {"buckets": dict(reversed(raw["buckets"].items()))}):
+        out = guard.sanitize_obj(case)["buckets"]
+        assert sorted(out.values()) == [5, 7], out
+        assert next(iter(out)) == "HOST_01"
+        assert _leaks(out, "kvbare") == [], out
+        # A second pass changes nothing.
+        assert guard.sanitize_obj({"buckets": out})["buckets"] == out

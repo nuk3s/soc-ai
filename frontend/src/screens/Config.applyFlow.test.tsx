@@ -274,3 +274,78 @@ describe('the battery match line (RC5, C12)', () => {
     expect(line.className).not.toContain('text-success');
   });
 });
+
+// L8 of the 1.6.2 panel: the bar of the unsaved changes lay over the row that
+// the operator had just changed.
+describe('The bar of the unsaved changes keeps clear of the staged row (L8)', () => {
+  it('reserves its height in the scroll container, and gives it back', async () => {
+    const scrolled: { key: string | undefined; options: unknown; padding: string }[] = [];
+    const before = Element.prototype.scrollIntoView;
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(60);
+    render(
+      <div data-testid="pane" style={{ overflowY: 'auto', scrollPaddingBottom: '7px' }}>
+        <MemoryRouter initialEntries={['/config#sweep']}>
+          <Config />
+        </MemoryRouter>
+      </div>,
+    );
+    const pane = screen.getByTestId('pane');
+    Element.prototype.scrollIntoView = function (this: HTMLElement, options?: unknown) {
+      scrolled.push({
+        key: this.dataset.settingKey,
+        options,
+        padding: pane.style.scrollPaddingBottom,
+      });
+    } as typeof before;
+    try {
+      await waitFor(() => expect(input('case_prefix')).toBeTruthy());
+      expect(pane.style.scrollPaddingBottom).toBe('7px');
+
+      fireEvent.change(input('case_prefix'), { target: { value: 'new-prefix' } });
+      fireEvent.blur(input('case_prefix'));
+      await screen.findByRole('button', { name: /Apply changes/ });
+      expect(pane.style.scrollPaddingBottom).toBe('92px');
+      expect(scrolled).toEqual([
+        { key: 'case_prefix', options: { block: 'nearest' }, padding: '92px' },
+      ]);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
+      await waitFor(() => expect(pane.style.scrollPaddingBottom).toBe('7px'));
+      expect(scrolled).toHaveLength(1);
+    } finally {
+      Element.prototype.scrollIntoView = before;
+      height.mockRestore();
+    }
+  });
+
+  it('scrolls to a text field at the first keystroke only, and not at Apply', async () => {
+    const scrolled: (string | undefined)[] = [];
+    const before = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.dataset.settingKey);
+    } as typeof before;
+    render(
+      <div style={{ overflowY: 'auto' }}>
+        <MemoryRouter initialEntries={['/config#sweep']}>
+          <Config />
+        </MemoryRouter>
+      </div>,
+    );
+    try {
+      await waitFor(() => expect(input('case_prefix')).toBeTruthy());
+      fireEvent.change(input('case_prefix'), { target: { value: 'n' } });
+      fireEvent.change(input('case_prefix'), { target: { value: 'ne' } });
+      expect(scrolled).toEqual(['case_prefix']);
+
+      vi.mocked(setSetting).mockImplementation(async (key: string, value: string) => {
+        if (key === 'case_prefix') SERVER.case_prefix = value;
+        return { key, value, restart_required: false } as never;
+      });
+      fireEvent.click(await screen.findByRole('button', { name: /Apply changes/ }));
+      await screen.findByText(/Applied 1 change\./);
+      expect(scrolled).toEqual(['case_prefix']);
+    } finally {
+      Element.prototype.scrollIntoView = before;
+    }
+  });
+});

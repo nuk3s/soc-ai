@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ONE_ALERT_MARK } from '../lib/escalateScope';
 import { DEMO_ACTION_NOTE, DEMO_ESCALATE_RESULT, DEMO_LIST_NOTE, DemoListNote, DemoProvider } from '../lib/demo';
 import { ToastProvider } from '../lib/toast';
 import type { InvestigationRow, WaitingAction } from '../lib/types';
@@ -56,6 +57,7 @@ import {
   dismissedByWords,
 } from './WaitingActions';
 import { rationaleWithoutAnyOverride } from './ActionCard';
+import { onRow } from '../test/rowNames';
 
 const RULE = 'ET MALWARE Known C2 Beacon';
 
@@ -131,7 +133,7 @@ beforeEach(() => {
   getDismissScope.mockResolvedValue({ leaves: [] });
 });
 
-const confirmDismiss = () => screen.getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement;
+const confirmDismiss = () => screen.getByRole('button', { name: onRow('Confirm dismiss') }) as HTMLButtonElement;
 
 describe('the row controls', () => {
   it('names the write on the button, the same word as the card, and the target', () => {
@@ -143,16 +145,16 @@ describe('the row controls', () => {
     // named nothing.
     expect(ACTION_VERB).toEqual({ ack: 'Acknowledge', escalate: 'Escalate to case', comment: 'Add comment' });
     expect(
-      screen.getByRole('button', { name: 'Escalate to case', description: `The alert of ${RULE}` }),
+      screen.getByRole('button', { name: /^Escalate to case: /, description: `The alert of ${RULE}` }),
     ).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: 'Acknowledge this alert', description: `The alerts of ${RULE}` }),
+      screen.getByRole('button', { name: /^Acknowledge this alert: /, description: `The alerts of ${RULE}` }),
     ).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: 'Add comment', description: 'Security Onion case case-7' }),
+      screen.getByRole('button', { name: /^Add comment: Security Onion case case-7, /, description: 'Security Onion case case-7' }),
     ).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: 'Dismiss', description: `The alert of ${RULE}` }),
+      screen.getByRole('button', { name: /^Dismiss: /, description: `The alert of ${RULE}` }),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Execute/ })).toBeNull();
   });
@@ -170,13 +172,13 @@ describe('the row controls', () => {
     const reason =
       'ana set the verdict of this alert to false positive. This investigation reached true positive. Override the verdict of this investigation to act.';
     mount(row({ waitingActions: [{ ...escalate, executable: false, reason }] }));
-    const write = screen.getByRole('button', { name: 'Escalate to case' });
+    const write = screen.getByRole('button', { name: /^Escalate to case: / });
     expect(write).toBeDisabled();
     fireEvent.click(write);
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
     expect(screen.getByTestId('waiting-action-reason').textContent).toBe(reason);
     // Dismiss writes nothing to Security Onion. The row keeps it.
-    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Dismiss: / })).toBeEnabled();
   });
 
   it('NEGATIVE CONTROL: a replay row offers no write, whatever the flag says', () => {
@@ -239,7 +241,7 @@ describe('the confirm', () => {
   // were both primary. The line has one primary: the confirm.
   it('has one primary while the write confirm is open', () => {
     mount(row());
-    const opener = screen.getByRole('button', { name: 'Escalate to case' });
+    const opener = screen.getByRole('button', { name: /^Escalate to case: / });
     // NEGATIVE CONTROL: before the confirm opens, the opener is the primary.
     expect(opener.getAttribute('data-variant')).toBe('primary');
     fireEvent.click(opener);
@@ -258,13 +260,13 @@ describe('the confirm', () => {
       count: 1,
     });
     const { onDone } = mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     // The first click writes nothing.
     expect(executeAction).not.toHaveBeenCalled();
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(
       `Open a Security Onion case for the alert of ${RULE}.`,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Open the case') }));
     await waitFor(() => expect(onDone).toHaveBeenCalledWith('INV-1:0'));
     expect(executeAction).toHaveBeenCalledWith('INV-1', 0, undefined);
     expect(
@@ -299,8 +301,8 @@ describe('the confirm', () => {
         </DemoProvider>
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Open the case') }));
     await screen.findByText('soc-ai created case 42. The alert is attached to it and marked escalated.');
     fireEvent.click(screen.getByRole('button', { name: RESULT_OPEN_INVESTIGATION }));
     expect(await screen.findByText('investigation page')).toBeTruthy();
@@ -316,7 +318,7 @@ describe('the confirm', () => {
       count: 1,
     });
     mount(row({ waitingActions: [ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge this alert: / }));
     await screen.findByText('Alert acknowledged in Security Onion.');
     expect(screen.queryByRole('button', { name: RESULT_OPEN_INVESTIGATION })).toBeNull();
   });
@@ -340,17 +342,17 @@ describe('the confirm', () => {
     });
     mount(row({ waitingActions: [ack] }));
     // The count is on the rule button before any press.
-    await screen.findByRole('button', { name: 'Acknowledge rule · 9 alerts' });
+    await screen.findByRole('button', { name: /^Acknowledge rule · 9 alerts: / });
     expect(getActionScope).toHaveBeenCalledWith('INV-1', 1);
-    fireEvent.click(screen.getByRole('button', { name: 'Acknowledge this alert' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge this alert: / }));
     await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-1', 1, 'alert'));
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
   });
 
   it('Cancel writes nothing', () => {
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Cancel') }));
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
     expect(executeAction).not.toHaveBeenCalled();
   });
@@ -358,7 +360,7 @@ describe('the confirm', () => {
   it('closes on Escape and returns the focus to the write button', async () => {
     const user = userEvent.setup();
     mount(row());
-    const write = screen.getByRole('button', { name: 'Escalate to case' });
+    const write = screen.getByRole('button', { name: /^Escalate to case: / });
     await user.click(write);
     const confirm = screen.getByTestId('waiting-action-confirm');
     // The focus moves into the confirm, onto the button that writes nothing.
@@ -379,8 +381,8 @@ describe('the confirm', () => {
       count: null,
     });
     const { onDone } = mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Open the case') }));
     expect((await screen.findByRole('alert')).textContent).toBe('Security Onion refused the case.');
     expect(onDone).not.toHaveBeenCalled();
   });
@@ -406,7 +408,7 @@ describe('the confirm', () => {
       failed_cause: 'audit',
     });
     const { onDone } = mount(row({ waitingActions: [ack] }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge rule · 5 alerts' }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Acknowledge rule · 5 alerts: / }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('The acknowledge of 5 alerts failed.');
     expect(alert.textContent).toContain('soc-ai cannot write the audit trail.');
@@ -416,8 +418,8 @@ describe('the confirm', () => {
 
   it('NEGATIVE CONTROL: the demo blocks the write before the request', () => {
     mount(row(), { demo: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Open the case') }));
     expect(executeAction).not.toHaveBeenCalled();
     expect(screen.getByTestId('demo-refusal').textContent).toBe(
       'The read-only demo blocks this action. A live deployment runs it.',
@@ -435,11 +437,11 @@ describe('the Escalate of the demo', () => {
 
   it('offers the press and shows a recorded result with no write', () => {
     mount(row({ waitingActions: [demoEscalate] }), { demo: true });
-    const button = screen.getByRole('button', { name: 'Escalate to case' }) as HTMLButtonElement;
+    const button = screen.getByRole('button', { name: /^Escalate to case: / }) as HTMLButtonElement;
     expect(button.disabled).toBe(false);
     expect(screen.queryByTestId('waiting-action-reason')).toBeNull();
     fireEvent.click(button);
-    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Open the case') }));
     expect(executeAction).not.toHaveBeenCalled();
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByTestId('waiting-action-demo-result').textContent).toBe(DEMO_ESCALATE_RESULT);
@@ -447,13 +449,13 @@ describe('the Escalate of the demo', () => {
 
   it('keeps the button off outside the demo and for another block', () => {
     mount(row({ waitingActions: [demoEscalate] }));
-    expect((screen.getByRole('button', { name: 'Escalate to case' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /^Escalate to case: / }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('keeps the button off in the demo when another rule blocks the write', () => {
     const verdict: WaitingAction = { ...escalate, executable: false, reason: 'An analyst set the verdict.' };
     mount(row({ waitingActions: [verdict] }), { demo: true });
-    expect((screen.getByRole('button', { name: 'Escalate to case' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: /^Escalate to case: / }) as HTMLButtonElement).disabled).toBe(true);
   });
 });
 
@@ -676,6 +678,57 @@ describe('the two Acknowledge buttons', () => {
     );
   });
 
+  it('names the case of another alert of the pair in the confirm of an escalate', async () => {
+    // Panel 1.6.2, M8: a second case for one activity was easy to open.
+    getActionScope.mockResolvedValue({
+      tool: 'escalate_to_case',
+      scope: 'alert',
+      count: 1,
+      hosts: null,
+      held: 0,
+      rangeLabel: '',
+      sentence: 'Open one Security Onion case for this alert.',
+      cases: [],
+      casesComplete: true,
+      pairCases: [
+        { id: 'case-a', url: null },
+        { id: 'case-b', url: null },
+      ],
+    });
+    mount(row());
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    const confirm = screen.getByTestId('waiting-action-confirm');
+    expect(await within(confirm).findByTestId('pair-cases')).toHaveTextContent(
+      'Other alerts of this rule on the same machines are on cases case-a, case-b.',
+    );
+    expect(within(confirm).getAllByRole('button')[0]).toBeEnabled();
+  });
+
+  it('states the other alerts of the pair, and the press attaches them', async () => {
+    const sentence =
+      'Open one Security Onion case and attach 4 alerts of this rule on the same machines from the last 7 days.';
+    getActionScope.mockResolvedValue({
+      tool: 'escalate_to_case',
+      scope: 'alert',
+      count: 1,
+      hosts: null,
+      held: 0,
+      rangeLabel: '',
+      sentence,
+      pairAlerts: 3,
+      pairNote: 'An earlier escalate on the same machines has no result yet.',
+    });
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Escalate to case', detail: 'd', count: 1 });
+    mount(row());
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    const press = await screen.findByRole('button', { name: onRow('Open the case and attach 4 alerts') });
+    expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(sentence);
+    expect(screen.getByTestId('pair-note').textContent).toContain('no result yet');
+    fireEvent.click(press);
+    await waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
+    expect(executeAction.mock.calls[0]?.slice(2)).toEqual([undefined, false, null, null, 3]);
+  });
+
   it('NEGATIVE CONTROL: an escalate holds no press, and the confirm of an alert on a case states no undo', async () => {
     getActionScope.mockResolvedValue({
       tool: 'escalate_to_case',
@@ -689,7 +742,7 @@ describe('the two Acknowledge buttons', () => {
       casesComplete: true,
     });
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     const press = within(screen.getByTestId('waiting-action-confirm')).getAllByRole('button')[0];
     expect(press).toBeEnabled();
     await screen.findByTestId('action-cases');
@@ -711,7 +764,7 @@ describe('the count of a finding case', () => {
     getActionScope.mockReturnValue(new Promise((resolve) => (answer = resolve)));
     executeAction.mockResolvedValue({ status: 'executed', title: 'Escalate to case', detail: 'Case 42.', error: null, count: 3 });
     mount(row({ waitingActions: [finding] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     const confirm = await screen.findByTestId('waiting-action-confirm');
     await waitFor(() => expect(confirm.textContent).toContain(FINDING_CASE_COUNTING));
     expect(confirmPress()).toBeDisabled();
@@ -739,7 +792,7 @@ describe('the count of a finding case', () => {
   it('states that soc-ai could not count the alerts of a finding case when the read fails', async () => {
     getActionScope.mockRejectedValue(new Error('grid down'));
     mount(row({ waitingActions: [finding] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     const confirm = await screen.findByTestId('waiting-action-confirm');
     await waitFor(() => expect(confirm.textContent).toContain(FINDING_CASE_COUNT_FAILED));
     expect(confirmPress()).toBeEnabled();
@@ -748,7 +801,7 @@ describe('the count of a finding case', () => {
   it('NEGATIVE CONTROL: the escalate of an alert keeps its press while the case read is on its way', async () => {
     getActionScope.mockReturnValue(new Promise(() => {}));
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     await waitFor(() => expect(getActionScope).toHaveBeenCalled());
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(
       `Open a Security Onion case for the alert of ${RULE}.`,
@@ -791,7 +844,7 @@ describe('the line of a row that keeps a receipt', () => {
   it('writes a Dismiss on one press, with no confirm and no scope read', async () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     const { onDone, onDismissed } = mountLine();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('INV-1', 0));
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
     expect(getDismissScope).not.toHaveBeenCalled();
@@ -806,7 +859,7 @@ describe('the line of a row that keeps a receipt', () => {
     const { onExecuted, onDone } = mountLine();
     fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
     expect(executeAction).not.toHaveBeenCalled();
-    fireEvent.click(await screen.findByRole('button', { name: 'Open the case' }));
+    fireEvent.click(await screen.findByRole('button', { name: onRow('Open the case') }));
     await waitFor(() => expect(onExecuted).toHaveBeenCalledWith(expect.objectContaining({ detail: 'Opened Security Onion case 42.' })));
     expect(onDone).toHaveBeenCalledWith('INV-1:0');
     expect(screen.queryByRole('region', { name: 'Notifications' })).toBeNull();
@@ -818,11 +871,13 @@ describe('the line of a row that keeps a receipt', () => {
     mountLine();
     const line = screen.getByTestId('waiting-action-INV-1-0');
     const button = within(line).getByRole('button', { name: /Escalate to case/ });
-    // The row names the rule on line 2: the line reads "for the alert", and
+    // The row names the rule on line 2: the line reads "of this rule", and
     // the rule name stays for a screen reader (walk 3 2026-12-06, decide-x6).
     const text = within(line).getByTestId('waiting-action-consequence');
-    expect(text.querySelector('[aria-hidden]')).toHaveTextContent(/^Opens a Security Onion case for the alert\.$/);
-    const full = `Opens a Security Onion case for the alert of ${RULE}.`;
+    expect(text.querySelector('[aria-hidden]')).toHaveTextContent(
+      /^Opens one Security Onion case for the alerts of this rule on these machines\.$/,
+    );
+    const full = `Opens one Security Onion case for the alerts of ${RULE} on these machines.`;
     expect(text.querySelector('.sr-only')).toHaveTextContent(full);
     expect(button.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(button).toHaveAttribute('data-variant', 'primary');
@@ -965,10 +1020,10 @@ describe('Dismiss', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     restoreAction.mockResolvedValue({ dismissed: false, by: 'ana', at: '2026-10-20T10:01:00Z' });
     const { onDone, onRestored } = mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
     expect(dismissAction).not.toHaveBeenCalled();
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(
-      'Dismiss this recommended action. soc-ai records your name and the time. You can undo it.',
+      'The press dismisses this recommended action. soc-ai records your name and the time. You can undo it.',
     );
     await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
     // NEGATIVE CONTROL: the server states no queue effect, and the confirm adds none.
@@ -985,7 +1040,7 @@ describe('Dismiss', () => {
   });
 
   // Lab round 2026-11-22, X13: the row confirm asked the text of the card
-  // and never stated that the investigation then leaves Needs you.
+  // and never stated that the investigation leaves Needs you.
   it('reads the scope when the confirm opens, holds the press, then states the leave', async () => {
     let answer: (scope: { leaves: string[] }) => void = () => {};
     getDismissScope.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
@@ -993,7 +1048,7 @@ describe('Dismiss', () => {
     mount(row({ waitingActions: [ack] }));
     // The list asks nothing for a row before the press on Dismiss.
     expect(getDismissScope).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
     expect(getDismissScope).toHaveBeenCalledWith([{ id: 'INV-1', index: 1 }]);
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(DISMISS_SCOPE_READING);
     expect(confirmDismiss().disabled).toBe(true);
@@ -1010,7 +1065,7 @@ describe('Dismiss', () => {
   it('states a failed read of the scope and holds the press no longer', async () => {
     getDismissScope.mockRejectedValueOnce(new Error('The request did not return in 20 s.'));
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
     await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
     const text = screen.getByTestId('waiting-action-confirm').textContent;
     expect(text).toContain(DISMISS_SCOPE_FAILED);
@@ -1020,7 +1075,7 @@ describe('Dismiss', () => {
   it('reads the scope again when Needs you changes while the confirm is open', async () => {
     mount(row({ waitingActions: [escalate, ack] }));
     const line = screen.getByTestId('waiting-action-INV-1-0');
-    fireEvent.click(within(line).getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(within(line).getByRole('button', { name: /^Dismiss: / }));
     await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
     expect(screen.getByTestId('waiting-action-confirm').textContent).not.toContain(DISMISS_LEAVES_TEXT);
     // The other action of the row leaves: this Dismiss is now the last one.
@@ -1035,7 +1090,7 @@ describe('Dismiss', () => {
   it('NEGATIVE CONTROL: the write confirm reads no Dismiss scope', async () => {
     getActionScope.mockResolvedValue(null);
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     await waitFor(() => expect(getActionScope).toHaveBeenCalled());
     expect(getDismissScope).not.toHaveBeenCalled();
     expect(screen.getByTestId('waiting-action-confirm').textContent).not.toContain('Needs you');
@@ -1072,7 +1127,7 @@ describe('the target', () => {
 describe('Escape on the row', () => {
   it('closes the confirm when the focus left it for the page', async () => {
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     expect(screen.getByTestId('waiting-action-confirm')).toBeTruthy();
     (document.activeElement as HTMLElement | null)?.blur();
     expect(document.activeElement).toBe(document.body);
@@ -1083,8 +1138,8 @@ describe('Escape on the row', () => {
 
   it('closes the confirm when the focus is on another control of the row', () => {
     mount(row({ waitingActions: [escalate, ack] }));
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
-    const other = screen.getByRole('button', { name: 'Acknowledge this alert' });
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
+    const other = screen.getByRole('button', { name: /^Acknowledge this alert: / });
     other.focus();
     fireEvent.keyDown(other, { key: 'Escape' });
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
@@ -1097,7 +1152,7 @@ describe('Escape on the row', () => {
       </div>,
     );
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     const outside = screen.getByRole('button', { name: 'Outside' });
     outside.focus();
     fireEvent.keyDown(outside, { key: 'Escape' });
@@ -1125,7 +1180,7 @@ describe('the escalate confirm on an alert already on a case', () => {
       casesComplete: true,
     });
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     const confirm = await screen.findByTestId('action-cases');
     expect(getActionScope).toHaveBeenCalledWith('INV-1', 0);
     expect(confirm.textContent).toBe('The alert is already on cases case-a, case-b.');
@@ -1136,7 +1191,7 @@ describe('the escalate confirm on an alert already on a case', () => {
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(
       'soc-ai opens no second case. The press records this action as done.',
     );
-    expect(screen.getByRole('button', { name: 'Record as done' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: onRow('Record as done') })).toBeTruthy();
   });
 
   it('NEGATIVE CONTROL: no case keeps the sentence that opens one', async () => {
@@ -1152,17 +1207,17 @@ describe('the escalate confirm on an alert already on a case', () => {
       casesComplete: true,
     });
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: 'Escalate to case' }));
+    fireEvent.click(screen.getByRole('button', { name: /^Escalate to case: / }));
     await waitFor(() => expect(getActionScope).toHaveBeenCalled());
     expect(screen.queryByTestId('action-cases')).toBeNull();
-    expect(screen.getByRole('button', { name: 'Open the case' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: onRow('Open the case') })).toBeTruthy();
   });
 });
 
 describe('actionConfirmText', () => {
   it('states each write in one sentence', () => {
     expect(actionConfirmText(escalate, RULE, null, 'idle')).toBe(
-      `Open a Security Onion case for the alert of ${RULE}.`,
+      `Open a Security Onion case for the alert of ${RULE}. ${ONE_ALERT_MARK}`,
     );
     // Review 2026-11-13, D2: the escalate of a finding opens a case for the
     // finding. A finding has no alert.
@@ -1186,7 +1241,7 @@ describe('actionConfirmText', () => {
     expect(actionConfirmText(finding, RULE, null, 'error')).toBe(FINDING_CASE_COUNT_FAILED);
     // NEGATIVE CONTROL: the escalate of an alert counts nothing.
     expect(actionConfirmText(escalate, RULE, null, 'loading')).toBe(
-      `Open a Security Onion case for the alert of ${RULE}.`,
+      `Open a Security Onion case for the alert of ${RULE}. ${ONE_ALERT_MARK}`,
     );
     const group = {
       tool: 'ack_alert',
@@ -1238,7 +1293,7 @@ describe('the escalate of a blocked finding case', () => {
     expect(link.getAttribute('href')).toBe('/investigation/INV-F');
     expect(screen.queryByRole('button', { name: ACTION_VERB.escalate })).toBeNull();
     // Dismiss stays: it writes nothing to Security Onion.
-    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Dismiss: / })).toBeTruthy();
     expect(line.textContent).not.toContain('Escalate to case');
     expect(getActionScope).not.toHaveBeenCalled();
     expect(executeAction).not.toHaveBeenCalled();
@@ -1246,7 +1301,7 @@ describe('the escalate of a blocked finding case', () => {
 
   it('NEGATIVE CONTROL: a finding escalate with no retry keeps Escalate and no link', () => {
     mount(row({ id: 'INV-F', waitingActions: [{ ...finding, retry: false }] }));
-    expect(screen.getByRole('button', { name: ACTION_VERB.escalate })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Escalate to case: / })).toBeTruthy();
     expect(screen.queryByTestId('waiting-action-blocked')).toBeNull();
     expect(screen.queryByTestId('waiting-action-open-investigation')).toBeNull();
   });
@@ -1296,5 +1351,54 @@ describe('the Dismiss of the demo', () => {
     const note = screen.getByTestId('waiting-action-demo-result');
     expect(note.textContent).toBe('The demo records no Dismiss. A live deployment records it, with an undo.');
     expect(note.className).toContain('text-dim');
+  });
+});
+
+// Panel 1.6.2, M4: a press removed or disabled its own button, and the focus
+// fell to the body.
+describe('the focus after a write of the row', () => {
+  const wrapper = () => screen.getByTestId('waiting-actions-INV-1');
+  const press = (el: HTMLElement) => {
+    el.focus();
+    fireEvent.click(el);
+  };
+
+  it.each(['executed', 'error'] as const)('an escalate that ends %s keeps the focus on the row', async (status) => {
+    getActionScope.mockResolvedValue({ scope: 'alert', count: 1, sentence: 'S.' });
+    executeAction.mockResolvedValue({ status, title: 't', detail: 'd', error: status === 'error' ? 'It failed.' : null });
+    const { onDone } = mount(row());
+    press(screen.getByRole('button', { name: /^Escalate to case: / }));
+    await act(async () => {});
+    press(screen.getByRole('button', { name: onRow('Open the case') }));
+    expect(wrapper()).toHaveFocus();
+    await waitFor(() =>
+      status === 'executed' ? expect(onDone).toHaveBeenCalled() : expect(screen.getByText('It failed.')).toBeTruthy(),
+    );
+    expect(wrapper()).toHaveFocus();
+  });
+
+  it('a Dismiss keeps the focus on the row', async () => {
+    dismissAction.mockResolvedValue({ dismissed: true, by: 'a', at: '2026-12-20T00:00:00Z' });
+    getDismissScope.mockResolvedValue({ leaves: [] });
+    const { onDone } = mount(row());
+    press(screen.getByRole('button', { name: /^Dismiss: / }));
+    const confirm = screen.getByRole('button', { name: onRow('Confirm dismiss') });
+    await waitFor(() => expect(confirm).toBeEnabled());
+    press(confirm);
+    await waitFor(() => expect(onDone).toHaveBeenCalled());
+    expect(wrapper()).toHaveFocus();
+  });
+
+  it('CONTROL: a press takes no focus from a control outside the row', async () => {
+    getActionScope.mockResolvedValue({ scope: 'group', count: 2, sentence: 'S.' });
+    executeAction.mockResolvedValue({ status: 'executed', title: 't', detail: 'd' });
+    mount(row({ waitingActions: [ack] }));
+    await act(async () => {});
+    const outside = document.body.appendChild(document.createElement('button'));
+    outside.focus();
+    fireEvent.click(screen.getByRole('button', { name: /^Acknowledge this alert: / }));
+    await act(async () => {});
+    expect(outside).toHaveFocus();
+    outside.remove();
   });
 });

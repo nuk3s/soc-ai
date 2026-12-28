@@ -21,20 +21,25 @@ import type { LeadDetail } from '../../lib/api';
 import { HUNT_IN_CAMPAIGN } from '../../lib/campaignWords';
 import type { FlowFinding, FlowStep } from '../../lib/flowSteps';
 import {
-  type AnswerSplit,
+  HUNT_CONFIDENCE_LABEL,
   HUNT_CONFIDENCE_TITLE,
   TESTED,
   answerSplit,
+  clearedLine,
   findingCardId,
   huntMetaParts,
   narrativeOpening,
   newerHuntLine,
   nextLines,
+  notConfirmedVerdict,
   objectiveHasMore,
   outcomeChipLabel,
+  personDecided,
+  personVerdictLines,
   runningLine,
   showObservationsLabel,
   splitSupportLine,
+  splitWindowLine,
   supportLine,
   whyContent,
   type NextLine,
@@ -69,7 +74,7 @@ export function leadStateLine(lead: LeadDetail, demo = false): string {
     demo,
     verdictToDecide: Boolean(verdictToDecide(lead)),
     closedBySocAi: closedByHunt(lead) || closedOnVerdicts(lead),
-    campaignTitle: heldByCampaign(lead) ? lead.campaign?.title : null,
+    campaign: heldByCampaign(lead) ? lead.campaign : null,
     dismissedReason: lead.dismissed_reason,
     campaignReopened: Boolean(lead.campaign_context?.closed_with_campaign && lead.campaign_context.reopened_at),
   });
@@ -98,35 +103,30 @@ export function huntBriefTone(outcome: HuntOutcomeKey | null, waits: boolean): B
   return 'neutral';
 }
 
-/** The hover text of the chip of a hunt whose answer and verdicts differ. */
-export const SPLIT_CHIP_TITLE =
-  'The answer that the hunt states. The verdicts of the investigations of its threat findings are under the answer.';
-
-function DispositionBadge({ label, outcome, split }: { label: string; outcome: HuntOutcomeKey; split: AnswerSplit | null }) {
-  // A hunt whose answer and verdicts differ, and whose verdicts found no
-  // threat, states its answer in a grey chip and the verdicts in the
-  // support line (review 2026-12-05, finding hunt-1). A confirmed threat
-  // keeps the chip of the verdicts in the threat tone (round 3, H8).
-  const answer = split?.answerLeads ? split : null;
+/** The outcome chip. The verdicts of the investigations keep the chip when the
+ *  hunt states the opposite (H8, and decision D-39 for a false positive). */
+function DispositionBadge({ label, outcome, split }: { label: string; outcome: HuntOutcomeKey; split: boolean }) {
   return (
     <StateChip
       testId="hunt-disposition"
-      data-split={split ? (answer ? 'true' : 'verdicts') : undefined}
-      tone={answer ? 'neutral' : stateTone(outcomeMeta(outcome).tone)}
-      title={answer ? SPLIT_CHIP_TITLE : DISPOSITION_TITLE[outcome]}
+      data-split={split ? 'verdicts' : undefined}
+      tone={stateTone(outcomeMeta(outcome).tone)}
+      title={DISPOSITION_TITLE[outcome]}
     >
-      {answer ? answer.chip : label}
+      {label}
     </StateChip>
   );
 }
 
-/** The label before the narrative of a hunt whose verdicts confirmed a
- *  threat that its answer denies. The chip states the verdicts, so the
- *  narrative names its source. */
+/** The label before the narrative of a hunt whose verdicts read above it. The
+ *  chip states the verdicts, so the narrative names its source. */
 export const HUNT_ANSWER_LABEL = 'Hunt answer:';
 
-/** The link after the confirmed verdict: the words of the Leads tab. */
+/** The link after the verdict sentence: the words of the Leads tab. */
 const VIEW_INVESTIGATION = 'View investigation';
+
+/** The link to the newest hunt of the lead, in the answer and in the aside. */
+const READ_NEWER_HUNT = 'Read the newer hunt';
 
 const linkClass = 'font-medium text-accent hover:underline';
 const quoteClass = 'mt-1 border-l-2 border-border-2 pl-3 text-body text-text';
@@ -340,16 +340,32 @@ function Found({
     );
   }
   const opening = failed ? '' : narrativeOpening(data.narrative);
+  const windowLine = splitWindowLine(data.narrative).window;
   const label = outcome ? outcomeChipLabel(outcome, data.outcome_label, data, data.findingsConfirmed) : null;
   const split = complete ? answerSplit(data, outcome) : null;
-  const ring = complete && data.confidence !== null && outcome && TESTED.has(outcome);
+  // The verdicts replaced the threat that the hunt stated.
+  const cleared = complete ? clearedLine(data, outcome) : null;
+  // The verdicts as the large sentence of the block.
+  const verdict =
+    split?.confirmed ??
+    (complete && outcome === 'not_confirmed' ? notConfirmedVerdict(data.findings as FlowFinding[]) : null);
+  const people = personVerdictLines(data.findings);
+  // The confidence belongs to the conclusion of the hunt. It does not show
+  // beside a result that a false positive or a person decided.
+  const ring =
+    complete &&
+    data.confidence !== null &&
+    outcome &&
+    TESTED.has(outcome) &&
+    !cleared &&
+    !personDecided(data.findings);
   const newer = newerHuntLine(data.id, lead);
-  const confirmed = split?.confirmed ?? null;
-  const supportText = split ? splitSupportLine(data, split) : supportLine(data);
+  const headline = cleared ?? outcomeHeadline;
+  const supportText = verdict || cleared ? splitSupportLine(data, { confirmed: verdict }) : supportLine(data);
   return (
     <BriefSection label="What the hunt found" testId="hunt-found">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        {label && outcome && <DispositionBadge label={label} outcome={outcome} split={split} />}
+        {label && outcome && <DispositionBadge label={label} outcome={outcome} split={split !== null} />}
         {/* The confidence shows only once the hunt concludes, and only when
             something scored it. A null confidence is a report that carries
             none: the catalog path, one query from a written analytic. A
@@ -357,8 +373,8 @@ function Found({
             test its objective shows no ring. */}
         {ring && data.confidence !== null && (
           <span className="inline-flex items-center gap-1.5" title={HUNT_CONFIDENCE_TITLE}>
-            <ConfidenceRing conf={data.confidence} color={split?.answerLeads ? 'rgb(var(--dim))' : statusColor} size={28} />
-            <span className="text-meta text-dim">confidence</span>
+            <ConfidenceRing conf={data.confidence} color={statusColor} size={28} />
+            <span className="text-meta text-dim">{HUNT_CONFIDENCE_LABEL}</span>
             <span className="font-mono text-meta font-medium tabular-nums text-text">{data.confidence.toFixed(2)}</span>
           </span>
         )}
@@ -371,16 +387,18 @@ function Found({
           </span>
         )}
       </div>
+      {people.map((line) => (
+        <p key={line} data-testid="hunt-verdict-person" className="mt-2.5 max-w-[80ch] text-body text-text">
+          {line}
+        </p>
+      ))}
       {/* The sentence that names why the hunt could not run or could not
           answer goes under the chip it explains. */}
-      {/* With an answer split the chip states the answer and the support
-          line the verdicts. The sentence of the server says that the
-          verdicts decide the chip, which is then not true. */}
-      {outcomeHeadline && !split?.answerLeads && (
+      {headline && (
         // Dim words: amber marks a wait, never a paragraph (review
         // 2026-12-06, N10). The chip and the rail state the tone.
         <p data-testid={failed ? 'hunt-failure-reason' : 'hunt-outcome-headline'} className="mt-2.5 max-w-[80ch] text-body text-dim">
-          {outcomeHeadline}
+          {headline}
         </p>
       )}
       {data.degraded && (
@@ -388,19 +406,29 @@ function Found({
           {data.degradedNote || DEGRADED_FALLBACK_NOTE}
         </p>
       )}
+      {/* The reads of the grid that failed or left out a cluster. The amber
+          is that of the same line on an investigation (panel 1.6.2, F4). */}
+      {data.gridNote && (
+        <p data-testid="hunt-grid-note" className="mt-2 max-w-[80ch] text-body text-warn">
+          {data.gridNote}
+        </p>
+      )}
       <div data-testid="hunt-bottom-line" className="mt-3">
-        {confirmed && (
-          // A verdict confirmed a threat that the hunt answer denies. The
-          // verdict is the answer of the brief, so it reads first and in the
-          // answer size. A stranger read the red chip over "No malicious
-          // indication" (seam X2).
-          <p data-testid="hunt-confirmed-verdict" className="max-w-[80ch] text-lead text-text">
-            {confirmed.sentence}
-            {confirmed.investigationId && (
+        {verdict && (
+          // The verdicts are the answer of the brief, so they read first and
+          // in the answer size. A stranger read the red chip over "No
+          // malicious indication" (seam X2), and the amber chip "Did not
+          // confirm a threat" over "Malicious: ..." (HHC-03).
+          <p
+            data-testid={split?.confirmed ? 'hunt-confirmed-verdict' : 'hunt-verdict-lead'}
+            className="max-w-[80ch] text-lead text-text"
+          >
+            {verdict.sentence}
+            {verdict.investigationId && (
               <>
                 {' '}
                 <NavArrow
-                  to={`/investigation/${encodeURIComponent(confirmed.investigationId)}`}
+                  to={`/investigation/${encodeURIComponent(verdict.investigationId)}`}
                   size="body"
                   className="inline-flex"
                 >
@@ -413,9 +441,9 @@ function Found({
         {opening && (
           <p
             data-testid="hunt-bottom-line-narrative"
-            className={confirmed ? 'mt-1.5 max-w-[80ch] text-body text-text' : 'text-lead text-text'}
+            className={verdict || cleared ? 'mt-1.5 max-w-[80ch] text-body text-text' : 'text-lead text-text'}
           >
-            {split && !split.answerLeads && (
+            {(verdict || cleared) && (
               <span data-testid="hunt-answer-label" className="text-dim">{`${HUNT_ANSWER_LABEL} `}</span>
             )}
             {/* A tool id that the model named reads in words, and the hover
@@ -429,13 +457,20 @@ function Found({
             {supportText}
           </p>
         )}
+        {windowLine && (
+          // The true positives of the window that the hunt does not name.
+          // They are no part of the answer, so the line reads small under it.
+          <p data-testid="hunt-window-line" className="mt-1.5 max-w-[80ch] break-words text-meta text-dim">
+            {windowLine}
+          </p>
+        )}
       </div>
       {newer && (
         // hunt-f4: this hunt is not the newest hunt of its lead.
         <p data-testid="hunt-newer-hunt" className="mt-2 max-w-[80ch] text-body text-text">
           {newer.text}{' '}
           <NavArrow to={`/hunts/${newer.id}`} className="inline-flex">
-            Read the newer hunt
+            {READ_NEWER_HUNT}
           </NavArrow>
         </p>
       )}
@@ -529,6 +564,15 @@ function NextItem({
           {huntAgain && <div className="mt-2">{huntAgain}</div>}
         </>
       );
+    case 'newer-hunt':
+      return (
+        <>
+          <p className={nextText}>{line.text}</p>
+          <NavArrow to={`/hunts/${line.huntId}`} className="mt-1">
+            {READ_NEWER_HUNT}
+          </NavArrow>
+        </>
+      );
     case 'lead-state':
       return (
         <p data-testid="hunt-lead-state" className={nextText}>
@@ -587,6 +631,7 @@ function briefLines({
 }) {
   const running = data.status === 'running';
   const terminal = !running && data.status !== 'investigating';
+  const newer = newerHuntLine(data.id, lead);
   return nextLines({
     status: data.status,
     findings: data.findings as FlowFinding[],
@@ -595,6 +640,7 @@ function briefLines({
     leadState: terminal && lead && !hasLeadDecision ? leadStateLine(lead, demo) : null,
     outcome,
     leadClosed: terminal && !hasLeadDecision && leadIsClosed(lead),
+    newerHunt: newer && lead ? { id: newer.id, leadId: lead.id } : null,
   });
 }
 
@@ -624,15 +670,12 @@ export function HuntBrief({
   const meta = huntMetaParts({ ...data, leadId: leadId ?? data.leadId });
   const lines = briefLines({ data, flow, lead, outcome, hasLeadDecision: leadDecision != null, demo });
   const waits = lines.some(lineWaits);
-  // The rail follows the chip: a hunt whose answer sets the chip has no red
-  // rail (finding hunt-1). A confirmed threat keeps the red rail (H8).
-  const split = data.status === 'complete' ? answerSplit(data, outcome) : null;
   return (
     <Brief
       testId="hunt-brief"
       tour="hunt-hero"
       ariaLabel="Hunt brief"
-      tone={huntBriefTone(split?.answerLeads ? null : outcome, waits)}
+      tone={huntBriefTone(outcome, waits)}
       busy={running}
       title={title}
       titleTestId="hunt-title"

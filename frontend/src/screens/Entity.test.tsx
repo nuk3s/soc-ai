@@ -182,7 +182,7 @@ describe('Entity: what waits on you', () => {
     vi.mocked(getEntity).mockResolvedValue(known(1) as never);
     mount('185.220.101.45');
     const line = await screen.findByTestId('entity-wait-line');
-    expect(line).toHaveTextContent('1 true positive investigation that names this address waits on you.');
+    expect(line).toHaveTextContent('1 investigation that names this address waits on you.');
     expect(within(line).getByRole('link', { name: 'Open the investigation' }).getAttribute('href')).toContain(
       'view=needs_you',
     );
@@ -194,7 +194,7 @@ describe('Entity: what waits on you', () => {
     // NEGATIVE CONTROL: no wait, no amber rail.
     vi.mocked(getEntity).mockResolvedValue(known(0) as never);
     mount('185.220.101.45');
-    expect(await screen.findByTestId('entity-wait-line')).toHaveTextContent('Nothing waits on you for this address.');
+    expect(await screen.findByTestId('entity-wait-line')).toHaveTextContent('No investigation that names this address waits on you, at any age.');
     expect(screen.getByTestId('entity-header').getAttribute('data-tone')).toBe('neutral');
   });
 
@@ -257,7 +257,7 @@ describe('Entity identity and worry lines', () => {
     const worry = screen.getByTestId('entity-worry').textContent ?? '';
     expect(worry).toContain('1 open lead of the last 24 hours names it.');
     expect(worry).toContain(
-      '2 investigations of the last 24 hours whose alert names it as source, destination or host reached a true-positive verdict.',
+      '2 investigations of the last 24 hours whose alert names it as source, destination or host reached a true positive verdict.',
     );
     expect(screen.getByTestId('entity-type').textContent).toBe('external address');
     const seen = screen.getByTestId('entity-seen').textContent ?? '';
@@ -266,8 +266,8 @@ describe('Entity identity and worry lines', () => {
     // time soc-ai wrote the record, and the chart names the time of the event.
     // Every time is in UTC, and the age is in the hover (walk 2026-12-06,
     // objects-w9).
-    expect(seen).toContain(`first soc-ai record of the window written ${utcStamp(iso(48 * HOUR))}`);
-    expect(seen).toContain(`last soc-ai record of the window written ${utcStamp(iso(2 * HOUR))}`);
+    expect(seen).toContain(`first record written ${utcStamp(iso(48 * HOUR))}`);
+    expect(seen).toContain(`last record written ${utcStamp(iso(2 * HOUR))}`);
     expect(screen.getByTestId('entity-first-record').querySelector('time')?.getAttribute('title')).toMatch(/^2d ago\./);
     expect(seen).not.toContain('last seen');
     // The worry line states the two true positives. The facts line does not
@@ -310,8 +310,8 @@ describe('Entity identity and worry lines', () => {
       'The chart puts each investigation at the time of its event.',
     );
     const seen = screen.getByTestId('entity-seen').textContent ?? '';
-    expect(seen).toContain('first soc-ai record of the window written 2026-09-19 10:00 UTC');
-    expect(seen).toContain('last soc-ai record of the window written 2026-10-19 10:00 UTC');
+    expect(seen).toContain('first record written 2026-09-19 10:00 UTC');
+    expect(seen).toContain('last record written 2026-10-19 10:00 UTC');
   });
 
   // Review 2026-12-06, round 3, O7: the record rows wore a bordered caps
@@ -362,7 +362,7 @@ describe('Entity identity and worry lines', () => {
       'No investigation, hunt finding, lead or observation of the last 24 hours names ghost. A wider window on the time filter shows older records.',
     );
     expect(screen.queryByTestId('entity-worry')).toBeNull();
-    expect(screen.getByTestId('entity-seen').textContent).toContain('no soc-ai record in the window');
+    expect(screen.getByTestId('entity-seen').textContent).toBe('No record in the last 24 hours.');
   });
 
   it('does not say nothing is known when a lead names the value', async () => {
@@ -373,11 +373,13 @@ describe('Entity identity and worry lines', () => {
       summary: { investigationCount: 0, huntFindingCount: 0, leadCount: 1, openLeadCount: 0, observationCount: 0 },
     } as never);
     mount();
-    expect((await screen.findByTestId('entity-identity')).textContent).toBe('svc_sql is a user account.');
-    expect(screen.queryByTestId('entity-nothing-known')).toBeNull();
-    expect(screen.getByTestId('entity-worry').textContent).toBe(
-      'No open lead of the last 24 hours names it. No investigation of the last 24 hours whose alert names it as source, destination or host reached a true-positive verdict.',
+    expect((await screen.findByTestId('entity-worry')).textContent).toBe(
+      'No open lead of the last 24 hours names it. No investigation of the last 24 hours whose alert names it as source, destination or host reached a true positive verdict.',
     );
+    expect(screen.queryByTestId('entity-nothing-known')).toBeNull();
+    // The chip says the type, so the answer leads the page of a user too
+    // (dogfood 2026-12-25, HHC-20).
+    expect(screen.queryByTestId('entity-identity')).toBeNull();
   });
 
   it('counts the addresses joined to a domain', async () => {
@@ -426,7 +428,7 @@ describe('Entity worry line: the scope of the true-positive count', () => {
     mount('203.0.113.50');
     const worry = (await screen.findByTestId('entity-worry')).textContent ?? '';
     expect(worry).toBe(
-      'No open lead of the last 24 hours names it. No investigation of the last 24 hours whose alert names it as source, destination or host reached a true-positive verdict.',
+      'No open lead of the last 24 hours names it. No investigation of the last 24 hours whose alert names it as source, destination or host reached a true positive verdict.',
     );
     expect(worry).not.toContain('No investigation reached');
   });
@@ -448,7 +450,8 @@ describe('Entity worry line: the scope of the true-positive count', () => {
 // days, stated only in a hover. Owner rule: a count that does not obey the
 // time filter of the page states its own window in words beside the count.
 // The windows are those of soc_ai/api/webui/routes_entity.py. Under the page
-// window every count reads the window and names it (decision 45, lane D2).
+// window every count reads the window (decision 45, lane D2), and the line
+// names it one time (decision D-18).
 describe('Entity facts line: the window of each count', () => {
   const counts = () =>
     Array.from(screen.getByTestId('entity-seen').querySelectorAll('[data-count]')).map((el) => [
@@ -456,7 +459,9 @@ describe('Entity facts line: the window of each count', () => {
       el.textContent,
     ]);
 
-  it('states the window of each of the four counts beside the count', async () => {
+  // Decision D-18 (dogfood 2026-12-25, HHC-44) reverses the form of walk P8
+  // and lane D2, where each count named the window and a zero showed.
+  it('states the window one time at the start of the line, and no count of 0', async () => {
     vi.mocked(getEntity).mockResolvedValue({
       ...ENTITY,
       value: '203.0.113.50',
@@ -476,18 +481,16 @@ describe('Entity facts line: the window of each count', () => {
     } as never);
     mount('203.0.113.50');
     await screen.findByTestId('entity-seen');
-    expect(counts()).toEqual([
-      ['investigations', '4 investigations of the last 24 hours'],
-      ['hunt-findings', '0 hunt findings of the last 24 hours in the newest 100 complete hunts'],
-      ['leads', '0 leads of the last 24 hours'],
-      ['observations', '0 observations of the last 24 hours'],
-    ]);
+    expect(counts()).toEqual([['investigations', '4 investigations']]);
     // No count claims a window that is not the window of the page.
-    expect(screen.getByTestId('entity-seen').textContent).not.toMatch(/all time|30 days|7 days/);
+    const seen = screen.getByTestId('entity-seen').textContent ?? '';
+    expect(seen).not.toMatch(/all time|30 days|7 days/);
+    expect(seen.startsWith('In the last 24 hours:')).toBe(true);
+    expect(seen.match(/last 24 hours/g)).toHaveLength(1);
   });
 
-  // NEGATIVE CONTROL: one of each reads the singular noun with its window.
-  it('reads the singular noun for a count of one', async () => {
+  // NEGATIVE CONTROL: one of each reads the singular noun.
+  it('reads the singular noun for a count of one, with the bound of the hunts', async () => {
     vi.mocked(getEntity).mockResolvedValue({
       ...ENTITY,
       type: 'user',
@@ -496,10 +499,10 @@ describe('Entity facts line: the window of each count', () => {
     mount();
     await screen.findByTestId('entity-seen');
     expect(counts().map(([, text]) => text)).toEqual([
-      '1 investigation of the last 24 hours',
-      '1 hunt finding of the last 24 hours in the newest 100 complete hunts',
-      '1 lead of the last 24 hours',
-      '1 observation of the last 24 hours',
+      '1 investigation',
+      '1 hunt finding in the newest 100 complete hunts',
+      '1 lead',
+      '1 observation',
     ]);
   });
 });

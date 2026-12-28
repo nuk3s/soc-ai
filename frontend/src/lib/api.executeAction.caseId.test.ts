@@ -42,6 +42,11 @@ describe('the case of a comment on the wire', () => {
     expect(sent().body).toEqual({ scope: 'group', retry: true, caseId: 'case-77' });
   });
 
+  it('posts the count of the other alerts that the confirm of an escalate stated', async () => {
+    await executeAction('INV-1', 1, undefined, false, null, null, 3);
+    expect(sent().body).toEqual({ pairAlerts: 3 });
+  });
+
   it('NEGATIVE CONTROL: a press with no case sends no caseId', async () => {
     await executeAction('INV-1', 0, 'alert');
     expect(sent().body).toEqual({ scope: 'alert' });

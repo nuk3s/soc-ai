@@ -62,7 +62,6 @@ from soc_ai.campaigns.facts import chunked
 from soc_ai.campaigns.refresh import request_refresh
 from soc_ai.campaigns.since_decision import SinceDecision
 from soc_ai.campaigns.types import (
-    LINK_INCLUDED,
     ROLE_ACTOR,
     ROLE_TARGET,
     STAGES,
@@ -114,6 +113,8 @@ MAX_RELATED_RUNS = 50
 STATUS_ACTIVE = "active"
 STATUS_MERGED = "merged"
 STATUS_WITHDRAWN = "withdrawn"
+# The key of :func:`left_runs` in ``Campaign.detail``. It is no part of the hash.
+_LEFT = "left"
 
 # The two types of an override of an analyst (``campaign_run_overrides``).
 OVERRIDE_EXCLUDED = "excluded"
@@ -474,6 +475,29 @@ def _hash_of(row: Campaign) -> str | None:
     return held if isinstance(held, str) else None
 
 
+def left_runs(row: Campaign) -> frozenset[str]:
+    """The investigations that a rebuild took out of the campaign.
+
+    An override to false positive removes the investigation, and the member
+    rows are written new on each rebuild. The page names the person who set
+    that verdict, so the campaign keeps the ids (panel of 1.6.2, F6). A
+    campaign that lost its investigations on an earlier release holds none.
+    """
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    held = detail.get(_LEFT)
+    return frozenset(str(r) for r in held) if isinstance(held, list) else frozenset()
+
+
+def _keep_left(row: Campaign, before: frozenset[str], members: set[str]) -> None:
+    """Store the investigations that the campaign held ``before`` and holds no more."""
+    left = sorted(before - members)
+    detail = row.detail if isinstance(row.detail, dict) else {}
+    row.detail = {
+        **{k: v for k, v in detail.items() if k != _LEFT},
+        **({_LEFT: left} if left else {}),
+    }
+
+
 def _fill(
     row: Campaign, draft: CampaignDraft, now: datetime, *, earlier: int | None, digest: str
 ) -> None:
@@ -556,7 +580,8 @@ async def _write(
     held: list[Campaign] = []
     for draft, campaign_id in zip(drafts, plan.taken, strict=True):
         if campaign_id is None:
-            row = Campaign()
+            # The wait on the analyst starts here, at the time of the ``formed`` change.
+            row = Campaign(created_at=now)
             _fill(row, draft, now, earlier=None, digest="")
             db.add(row)
         else:
@@ -603,6 +628,15 @@ async def _write(
         | set(plan.merged)
         | set(plan.withdrawn)
     )
+    were = {cid: left_runs(rows[cid]) for cid in gone if cid in rows}
+    for run_id, cid in (await _owners(db, gone)).items():
+        were[cid] = were.get(cid, frozenset()) | {run_id}
+    # A merged campaign lists no act of a person, so the campaign that takes
+    # it takes the investigations that left it too. A campaign that this
+    # rebuild does not rewrite is not in ``were`` yet.
+    for old, index in plan.merged.items():
+        own = were.get(ids[index], left_runs(held[index]))
+        were[ids[index]] = own | were.get(old, frozenset())
     for chunk in chunked(gone):
         await db.execute(
             delete(CampaignMember)
@@ -619,12 +653,16 @@ async def _write(
         db.add_all(_rows_of(ids[i], drafts[i]))
         if held[i].archived_at is not None:
             _return_on_new_member(held[i], drafts[i], archived_members.get(ids[i], set()))
+    for i in sorted({*rewrite, *plan.merged.values()}):
+        members = {m.run.run_id for m in drafts[i].members}
+        _keep_left(held[i], were.get(ids[i], frozenset()), members)
     for old, index in plan.merged.items():
         rows[old].status = STATUS_MERGED
         rows[old].merged_into_id = ids[index]
         rows[old].built_at = now
     for old in plan.withdrawn:
         rows[old].status = STATUS_WITHDRAWN
+        _keep_left(rows[old], were.get(old, frozenset()), set())
         rows[old].merged_into_id = None
         rows[old].built_at = now
     db.add_all(_changes(drafts, plan, held, ids, rewrite, before, old_parties, now))
@@ -793,6 +831,29 @@ async def excluded_runs(db: AsyncSession, run_ids: Iterable[str]) -> frozenset[s
         )
         out.update(str(run_id) for run_id in rows.all())
     return frozenset(out)
+
+
+async def _stored_includes(
+    db: AsyncSession, run_ids: Sequence[str]
+) -> dict[str, tuple[str, datetime]]:
+    """The investigations among ``run_ids`` that an analyst included, with the person and the time.
+
+    The stored override states it. The link does not: the engine reads a link
+    that it can prove before the link ``included``. The changes of a campaign
+    do not either: after a merge, the change stays with the earlier campaign.
+    """
+    out: dict[str, tuple[str, datetime]] = {}
+    for ids in chunked(sorted(set(run_ids))):
+        rows = await db.execute(
+            select(
+                CampaignRunOverride.run_id, CampaignRunOverride.by, CampaignRunOverride.created_at
+            ).where(
+                CampaignRunOverride.run_id.in_(ids),
+                CampaignRunOverride.type == OVERRIDE_INCLUDED,
+            )
+        )
+        out.update((str(run_id), (str(by), at)) for run_id, by, at in rows.all())
+    return out
 
 
 async def _included_runs(db: AsyncSession, run_ids: Sequence[str]) -> list[Investigation]:
@@ -1357,9 +1418,12 @@ class MemberView:
     source_key: str | None
     target_key: str | None
     # True when the authorization mark of the investigation holds, and when an
-    # analyst joined it to the campaign.
+    # analyst joined it to the campaign, with any link.
     authorized: bool = False
     included: bool = False
+    # Who included the investigation, and when. None for one that nobody included.
+    included_by: str | None = None
+    included_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -1609,7 +1673,7 @@ def _waits(row: Campaign, reopened: Mapping[int, datetime]) -> datetime | None:
     """Since when an active campaign with no decision waits, else None."""
     if row.status != STATUS_ACTIVE:
         return None
-    return decisions.waits_since(row.decision, row.first_event, reopened.get(row.id))
+    return decisions.waits_since(row.decision, row.created_at, reopened.get(row.id))
 
 
 def held(link: CampaignLink | None) -> bool:
@@ -2583,7 +2647,6 @@ def _member_view(
         hunt_id=inv.hunt_id if inv is not None else (run.hunt_id if run else None),
         source_key=member.actor_key,
         target_key=member.target_key,
-        included=member.link == LINK_INCLUDED,
     )
 
 
@@ -2605,13 +2668,15 @@ async def get_campaign(
         if other is not None:
             earlier = CampaignRef(other.id, other.title)
     decision = decisions.decision_of(row)
+    # A row of an older release holds an older last sentence.
+    stored_line = words.with_present_words(row.bottom_line)
     view = CampaignView(
         id=row.id,
         title=row.title,
         status=api_status(row, at),
         merged_into=row.merged_into_id,
         earlier=earlier,
-        bottom_line=words.with_close(row.bottom_line, decisions.false_positive_at(decision)),
+        bottom_line=words.with_close(stored_line, decisions.false_positive_at(decision)),
         stage=row.stage,
         first_event=row.first_event,
         last_event=row.last_event,
@@ -2644,11 +2709,15 @@ async def get_campaign(
         and (mark := marks.get(int(inv.authorization_id))) is not None
         and mark.holds
     }
+    included = await _stored_includes(db, run_ids)
     member_views = sorted(
         (
             dataclasses.replace(
                 _member_view(m, runs.get(m.run_id), invs.get(m.run_id), parties),
                 authorized=m.run_id in marked,
+                included=m.run_id in included,
+                included_by=included.get(m.run_id, (None, None))[0],
+                included_at=included.get(m.run_id, (None, None))[1],
             )
             for m in members
         ),
@@ -2681,7 +2750,7 @@ async def get_campaign(
         # as a false positive before the story.
         bottom_line=words.with_close(
             words.with_last_activity(
-                row.bottom_line, row.first_event, row.last_event, row.last_alert_at
+                stored_line, row.first_event, row.last_event, row.last_alert_at
             ),
             decisions.false_positive_at(decision),
         ),

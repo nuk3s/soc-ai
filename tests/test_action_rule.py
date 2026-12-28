@@ -31,6 +31,7 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import action_rules
 from soc_ai.api.webui.action_rules import ActionFacts, action_block, block_reason
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 
 from tests.anchor_grid import install
 from tests.test_needs_you_count import client  # noqa: F401 - the shared fixture
@@ -70,7 +71,7 @@ def _detail(client: TestClient, run_id: str) -> dict[str, Any]:  # noqa: F811
 def _needs_you_actions(client: TestClient) -> int:  # noqa: F811
     with patch(
         "soc_ai.api.webui.routes_meta._cached_untriaged_groups",
-        AsyncMock(return_value=(0, False)),
+        AsyncMock(return_value=UntriagedGroups(0)),
     ):
         res = client.get("/api/v1/needs-you")
     assert res.status_code == 200, res.text

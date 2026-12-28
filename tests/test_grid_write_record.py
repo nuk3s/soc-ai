@@ -31,20 +31,25 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui.routes_meta import HealthComponentOut, _so_leg
 from soc_ai.config import Settings
-from soc_ai.errors import SoApiError
+from soc_ai.errors import SoApiError, SoAuthError
 from soc_ai.main import create_app
 from soc_ai.tools.write_exec import (
+    ATTACH_TOOL,
     GRID_RECORD_ATTR,
+    GROUP_CASE_TOOL,
     SYSTEMIC_AUDIT,
     SYSTEMIC_GRID,
     GridWriteRecord,
     WriteError,
+    execute_write_tool,
     grid_write_record,
 )
+from soc_ai.webui import bulk_writes
 from soc_ai.webui.alerts_query import AlertEvent
 from soc_ai.webui.autotriage_health import WRITE_CAUSE_GRID, WritePause
 
@@ -153,6 +158,70 @@ def test_unconfirmed_writes_alone_state_that_security_onion_did_not_confirm_them
     )
 
 
+def _lost(text: str = "tool invocation failed: ReadTimeout: x", *, sent: bool = True) -> WriteError:
+    return WriteError(text, SYSTEMIC_GRID, refused=True, answered=False, sent=sent)
+
+
+def test_lost_writes_state_that_security_onion_did_not_confirm_them() -> None:
+    """Panel of 1.6.2, F10: an acknowledge and an escalate that both landed and lost
+    their answer read "Security Onion did not accept 2 writes"."""
+    record = GridWriteRecord()
+    record.note("ack_alert", _lost(), at=_T0)
+    record.note("escalate_to_case", _lost(), at=_T0 + timedelta(minutes=1))
+    assert record.sentence() == (
+        "Security Onion did not confirm 2 writes since 2026-12-13 01:01 UTC. "
+        "The last one was an escalation at 2026-12-13 01:02 UTC."
+    )
+    assert record.refused == 0
+
+
+@pytest.mark.parametrize("tool", ["ack_alert", "escalate_to_case", "add_case_comment"])
+def test_negative_control_a_write_that_never_left_was_not_accepted(tool: str) -> None:
+    """A failed login or a connection that did not open changed nothing."""
+    record = GridWriteRecord()
+    record.note(tool, _lost("login failed", sent=False), at=_T0)
+    assert record.sentence().startswith("Security Onion did not accept ")
+    assert record.refused == 1
+
+
+def test_a_settled_write_leaves_the_record_and_the_others_stay() -> None:
+    """The reread of one acknowledge says nothing of a lost escalate."""
+    record = GridWriteRecord()
+    record.note("escalate_to_case", _lost(), at=_T0, target="a-1")
+    record.note("ack_alert", _lost(), at=_T0 + timedelta(minutes=1), target="a-1")
+    record.note("ack_alert", _lost(), at=_T0 + timedelta(minutes=2), target="a-2")
+    record.settle("ack_alert", "a-2")
+    record.settle("ack_alert", "a-1")
+    assert record.sentence() == (
+        "Security Onion did not confirm an escalation at 2026-12-13 01:01 UTC."
+    )
+    record.settle("escalate_to_case", "a-1")
+    assert not record.open
+
+
+def test_a_settled_alert_leaves_a_group_attach_open_for_the_other_alerts() -> None:
+    """The case was open before the attach, so it says nothing of the other alerts."""
+    record = GridWriteRecord()
+    record.note_unconfirmed(ATTACH_TOOL, at=_T0, target=["a-1", "a-2"])
+    record.settle("escalate_to_case", "a-1")
+    assert record.unconfirmed == 1
+    record.settle("escalate_to_case", "a-2")
+    assert not record.open
+    # NEGATIVE CONTROL: one alert proves the case that the write opened.
+    record.note_unconfirmed(GROUP_CASE_TOOL, at=_T0, target=["a-1", "a-2"])
+    record.settle("escalate_to_case", "a-1")
+    assert not record.open
+
+
+def test_negative_control_settle_leaves_a_refused_write_and_a_write_with_no_target() -> None:
+    record = GridWriteRecord()
+    record.note("ack_alert", _refused(), at=_T0, target="a-1")
+    record.note("ack_alert", _lost(), at=_T0)
+    record.settle("ack_alert", "a-1")
+    record.settle("ack_alert", "")
+    assert record.count == 2
+
+
 def test_a_write_that_security_onion_takes_closes_the_record() -> None:
     record = GridWriteRecord()
     record.note("ack_alert", _refused(), at=_T0)
@@ -198,7 +267,9 @@ def _state(*, record: GridWriteRecord | None = None, pause_cause: str | None = N
     pause = WritePause()
     if pause_cause is not None:
         pause.record_failure(pause_cause, at=_T0)
-    state = SimpleNamespace(settings=SimpleNamespace(auto_triage_schedule_enabled=True))
+    state = SimpleNamespace(
+        settings=SimpleNamespace(auto_triage_schedule_enabled=True, auto_ack_fp_enabled=True)
+    )
     setattr(state, _STATE_ATTR, SimpleNamespace(write_pause=pause))
     if record is not None:
         setattr(state, GRID_RECORD_ATTR, record)
@@ -219,6 +290,17 @@ def test_an_open_record_makes_the_leg_degraded_with_the_write_in_the_past_tense(
         "The API answers the health check."
     )
     assert leg["elapsed_ms"] == 3
+
+
+def test_unconfirmed_writes_alone_give_the_leg_a_kind_of_its_own() -> None:
+    record = GridWriteRecord()
+    record.note("escalate_to_case", _lost(), at=_T0)
+    leg = _leg(_state(record=record))
+    assert (leg["state"], leg["kind"]) == ("degraded", "writes_unconfirmed")
+    assert "did not confirm an escalation at " in leg["detail"]
+    # The control: one refused write beside it is a failed write.
+    record.note("ack_alert", _refused(), at=_T0)
+    assert _leg(_state(record=record))["kind"] == "writes_refused"
 
 
 def test_more_refused_writes_give_the_count_and_the_last_write() -> None:
@@ -253,7 +335,7 @@ def test_a_pause_with_the_scheduler_off_leaves_the_leg() -> None:
     """The recheck of round 3: the pause stayed open after the operator turned
     the scheduler off, because only a sweep closes it."""
     state = _state(pause_cause=WRITE_CAUSE_GRID)
-    assert _leg(state)["kind"] == "writes_refused"
+    assert _leg(state)["kind"] == "writes_paused"
     state.settings.auto_triage_schedule_enabled = False
     assert _so_leg(state, dict(_UP)) == _UP
 
@@ -328,7 +410,9 @@ def client(settings_kratos: Settings) -> Iterator[TestClient]:
 def _ack_tool(error: Exception | None) -> Any:
     from soc_ai.tools._registry import ToolSpec
 
-    async def fn(alert_id: str, *, auth: Any, settings: Any = None) -> dict[str, Any]:
+    async def fn(
+        alert_id: str = "", alert_ids: Any = (), *, auth: Any, settings: Any = None
+    ) -> dict[str, Any]:
         if error is not None:
             raise error
         return {"ok": True, "alert_linked": True, "case_id": "case-1"}
@@ -364,7 +448,7 @@ def test_a_refused_acknowledge_of_the_alerts_page_turns_the_row_degraded(
     client: TestClient,
 ) -> None:
     assert _so_health(client)["ok"] is True
-    body = _ack_events(client, SoApiError("SOC answered 502", status_code=502))
+    body = _ack_events(client, SoApiError("SOC answered 503", status_code=503))
     assert (body["acked"], body["failed"], body["failed_cause"]) == (0, 1, "grid")
     so = _so_health(client)
     assert (so["ok"], so["state"], so["kind"]) == (False, "degraded", "writes_refused")
@@ -454,6 +538,154 @@ def test_a_refused_escalate_of_the_alerts_page_turns_the_row_degraded(client: Te
         )
     assert resp.status_code == 200, resp.text
     assert resp.json()["failed_cause"] == "grid"
-    assert _so_health(client)["detail"].startswith(
-        "Security Onion did not accept an escalation at "
+    # A 5xx does not prove that no case exists, so the row claims no refusal
+    # (panel of 1.6.2, F10). It read "did not accept an escalation".
+    so = _so_health(client)
+    assert so["kind"] == "writes_unconfirmed"
+    assert so["detail"].startswith("Security Onion did not confirm an escalation at ")
+
+
+# ── a lost answer, then a read that settles it ──────────────────────────────
+
+
+@pytest.fixture
+def no_pause() -> Iterator[None]:
+    with patch.object(bulk_writes, "REREAD_PAUSE_S", 0.0):
+        yield
+
+
+@pytest.mark.parametrize("status", [502, 504])
+def test_an_acknowledge_that_a_proxy_answered_got_no_answer(
+    client: TestClient, no_pause: None, status: int
+) -> None:
+    """A 502 or a 504 of the proxy can follow a write that landed."""
+    body = _ack_events(client, SoApiError(f"SOC answered {status}", status_code=status))
+    assert (body["acked"], body["failed_cause"]) == (0, "grid")
+    so = _so_health(client)
+    assert so["kind"] == "writes_unconfirmed"
+    assert so["detail"].startswith("Security Onion did not confirm an acknowledge at ")
+
+
+@pytest.mark.parametrize("path", ["fan-out", "investigation"])
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_negative_control_a_login_that_a_proxy_answered_sent_no_acknowledge(
+    client: TestClient, no_pause: None, status: int, path: str
+) -> None:
+    """The login failed, so no acknowledge left soc-ai and nothing can have landed."""
+    lost = SoAuthError(f"login flow init failed: HTTP {status}", status_code=status)
+    reread = AsyncMock(return_value=None)
+    inv_id = asyncio.run(_seed(client))
+    with (
+        patch("soc_ai.webui.bulk_writes.reread_acknowledged", reread),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_ack_tool(lost)),
+    ):
+        if path == "fan-out":
+            report = asyncio.run(
+                bulk_writes.ack_bounded(
+                    client.app.state,  # type: ignore[attr-defined]
+                    ["a-1"],
+                    session_id="t",
+                    user="tester",
+                )
+            )
+            assert (report.failed, report.unconfirmed, report.no_answer) == (["a-1"], [], False)
+        else:
+            resp = client.post(
+                f"/api/v1/investigations/{inv_id}/actions/0/execute", json={"scope": "alert"}
+            )
+            assert resp.json()["status"] == "error", resp.text
+            assert "Security Onion did not accept the acknowledge." in resp.text
+    reread.assert_not_awaited()
+    so = _so_health(client)
+    assert so["kind"] == "writes_refused"
+    assert so["detail"].startswith("Security Onion did not accept an acknowledge at ")
+
+
+@pytest.mark.parametrize("path", ["fan-out", "investigation"])
+def test_a_reread_that_finds_the_alert_acknowledged_settles_its_write_only(
+    client: TestClient, no_pause: None, path: str
+) -> None:
+    record = grid_write_record(client.app.state)  # type: ignore[attr-defined]
+    record.note("escalate_to_case", _lost(), at=_T0, target="own")
+    inv_id = asyncio.run(_seed(client))
+    lost = httpx.ReadTimeout("read timed out")
+    with (
+        patch("soc_ai.webui.bulk_writes.reread_acknowledged", AsyncMock(return_value=True)),
+        patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
+        patch("soc_ai.tools.write_exec.get_tool", return_value=_ack_tool(lost)),
+    ):
+        if path == "fan-out":
+            assert _ack_events(client, lost)["acked"] == 1
+        else:
+            resp = client.post(
+                f"/api/v1/investigations/{inv_id}/actions/0/execute", json={"scope": "alert"}
+            )
+            assert resp.json()["status"] == "executed", resp.text
+    assert record.sentence() == (
+        "Security Onion did not confirm an escalation at 2026-12-13 01:01 UTC."
     )
+
+
+def test_a_later_press_that_finds_the_alert_acknowledged_settles_the_lost_write(
+    client: TestClient, no_pause: None
+) -> None:
+    """The reread came too early, and the next press reads the alert first."""
+    inv_id = asyncio.run(_seed(client))
+    record = grid_write_record(client.app.state)  # type: ignore[attr-defined]
+    record.note("ack_alert", _lost(), at=_T0, target="own")
+    with patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=True)):
+        resp = client.post(
+            f"/api/v1/investigations/{inv_id}/actions/0/execute", json={"scope": "alert"}
+        )
+    assert resp.json()["status"] == "executed", resp.text
+    assert not record.open
+
+    record.note("ack_alert", _lost(), at=_T0, target="a-9")
+    asyncio.run(
+        bulk_writes.ack_bounded(
+            client.app.state,  # type: ignore[attr-defined]
+            ["a-9"],
+            session_id="t",
+            user="tester",
+            known_acked=["a-9"],
+        )
+    )
+    assert not record.open
+
+
+@pytest.mark.parametrize(
+    ("tool", "facts"),
+    [
+        ("escalate_to_case", {"case_id": "case-1", "attach_unknown": True}),
+        ("escalate_to_case", {"case_id": None, "create_unknown": True}),
+        ("open_campaign_case", {"case_id": "case-1", "alerts_attach_unknown": ["a-1"]}),
+    ],
+)
+async def test_a_result_with_a_lost_part_is_no_landed_write(
+    settings_kratos: Settings, tool: str, facts: dict[str, Any]
+) -> None:
+    """The lost attach came back with no error, and it closed the record."""
+    from soc_ai.tools._registry import ToolSpec
+
+    async def write(facts: dict[str, Any]) -> None:
+        async def fn(alert_id: str = "", *, auth: Any) -> dict[str, Any]:
+            return facts
+
+        spec = ToolSpec(name=tool, read_only=False, description="", func=fn)
+        with patch("soc_ai.tools.write_exec.get_tool", return_value=spec):
+            await execute_write_tool(
+                tool,
+                {"alert_id": "a-1"},
+                auth=AsyncMock(),
+                settings=settings_kratos,
+                grid_record=record,
+            )
+
+    record = GridWriteRecord()
+    record.note("ack_alert", _refused(), at=_T0)
+    await write(facts)
+    assert (record.count, record.unconfirmed) == (2, 1)
+    # The control: a complete write closes the record.
+    await write({"case_id": "case-1", "alert_linked": True, "alerts_attach_unknown": []})
+    assert not record.open

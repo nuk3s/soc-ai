@@ -387,6 +387,21 @@ def test_the_line_under_the_answer_does_not_invite_the_press_of_such_a_card() ->
     assert plain.endswith(CARD_LINE_ONE)
 
 
+def test_the_line_of_an_exclusion_names_the_button_and_stands_one_time() -> None:
+    """The operator presses a button of the card, and not the card (HHC-48)."""
+    from soc_ai.webui.chat_actions.catalog_bulk import EXCLUSION_CARD_LINE
+    from soc_ai.webui.chat_fixed import CARD_LINE_EXCLUSION, CardFacts, align_with_cards
+
+    sentence = "Read the card before you press its button."
+    assert CARD_LINE_EXCLUSION.endswith(sentence)
+    card = CardFacts(action="bulk.archive", lines=(EXCLUSION_CARD_LINE,))
+    # A model that repeats the sentence, and one that still writes the old one.
+    for repeat in (sentence, "Read the card before you press it.\nNothing changed yet."):
+        out = align_with_cards(f"The card archives 40 investigations. {repeat}", [card])
+        assert out.count(sentence) == 1, out
+        assert out.startswith("The card archives 40 investigations.")
+
+
 @pytest.mark.parametrize(
     ("zone_text", "title", "hit"),
     [

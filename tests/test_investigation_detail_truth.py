@@ -197,7 +197,7 @@ def test_auto_ack_skip_and_dossier_rows_carry_no_raw_json() -> None:
     by_title = {s.title: s for s in timeline}
     skip = by_title["Auto-acknowledge skipped: high stakes"]
     assert "{" not in skip.detail
-    dossier = next(s for s in timeline if s.title.startswith("Host dossier: asset context"))
+    dossier = next(s for s in timeline if s.title.startswith("Host record: asset context"))
     assert dossier.group == "Prefetch & pivots"
     assert "##" not in dossier.detail
     assert "{" not in dossier.detail
@@ -207,7 +207,7 @@ def test_auto_ack_skip_and_dossier_rows_carry_no_raw_json() -> None:
 def test_dossier_tool_title_names_the_facts_and_not_zero_events() -> None:
     timeline, *_ = _timeline._build_timeline(_prod_shaped_run())
     titles = [s.title for s in timeline]
-    expected = "Host dossier: 192.0.2.10, role server, 3 known facts, 2 declared by an operator"
+    expected = "Host record: 192.0.2.10, role server, 3 known facts, 2 declared by an operator"
     assert expected in titles
     assert not any("0 events" in t for t in titles)
 
@@ -217,8 +217,8 @@ def test_citation_step_lists_the_ids_and_prints_a_percent() -> None:
     step = next(s for s in timeline if s.group == "Validators")
     assert "Coverage is 83%." in step.detail
     assert "0.83333" not in step.detail
-    assert "valid: UbhH2KABxYz0123456_q" in step.detail
-    assert "not resolved: made-up-id-000000" in step.detail
+    assert "in the evidence: UbhH2KABxYz0123456_q" in step.detail
+    assert "not found: made-up-id-000000" in step.detail
     assert "—" not in step.title
 
 

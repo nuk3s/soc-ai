@@ -42,6 +42,7 @@ import {
   rateMultipleSentence,
   rerunHref,
   statisticSentence,
+  summaryStatesStatistic,
 } from '../lib/statistics';
 import { ago } from '../lib/timeRange';
 import {
@@ -369,10 +370,14 @@ function ObservationRow({
   scoring: boolean;
 }) {
   const raw = statisticSentence(o.statistic, o.statistic_value, o.baseline_value);
-  const multiple = rateMultipleSentence(o.statistic, observedCount(o.evidence), o.baseline_value);
+  const observed = observedCount(o.evidence);
+  const multiple = rateMultipleSentence(o.statistic, observed, o.baseline_value);
   // A z score reads as a multiple of the expected rate. The z itself is a
   // number of the scoring, and it shows with the weights.
-  const plain = multiple || (isZScore(o.statistic) ? '' : raw);
+  // The line hides when the summary above states the same numbers (HHC-15).
+  const plain = summaryStatesStatistic(o.summary, o.statistic, o.statistic_value, o.baseline_value, observed)
+    ? ''
+    : multiple || (isZScore(o.statistic) ? '' : raw);
   const age = useAge();
   // The type of a row shows once. An alert row read "alert alert", then
   // "alert · evidence" (review 2026-12-05, hunt-f14). The source label and
@@ -384,6 +389,23 @@ function ObservationRow({
   const specRepeatsType =
     o.analytic_exists === false &&
     [o.kind.toLowerCase(), typeWord, sourceWord, (o.source ?? '').toLowerCase()].includes((o.spec_id ?? '').toLowerCase());
+  const summary = o.summary ?? kindLabel(o.kind, o.kind_label);
+  // The title of the analytic opens it, and the hover keeps the id: the id is
+  // a name of the catalog (HHC-15). An older server sends no title, and the
+  // row then names the id.
+  const analyticLink = o.spec_id && o.analytic_exists !== false && (
+    <Link
+      to={`/hunts?tab=analytics&open=${encodeURIComponent(o.spec_id)}`}
+      className={`text-accent hover:underline ${o.analytic_title ? '' : 'font-mono'}`}
+      title={`Open the analytic that wrote this observation: ${o.spec_id}`}
+    >
+      {o.analytic_title || o.spec_id}
+    </Link>
+  );
+  // A catalog hit starts its summary with the title: "<title>: <scope> (4
+  // events)". The link is then in the summary, or the row states the title
+  // two times.
+  const titled = !!analyticLink && !!o.analytic_title && summary.startsWith(`${o.analytic_title}: `);
   return (
     <li className="px-4 py-2.5 text-body" data-testid={`observation-${o.id}`}>
       <div className="flex flex-wrap items-center gap-2">
@@ -439,7 +461,16 @@ function ObservationRow({
           </span>
         )}
       </div>
-      <div className="mt-0.5 max-w-[80ch]">{o.summary ?? kindLabel(o.kind, o.kind_label)}</div>
+      <div className="mt-0.5 max-w-[80ch]">
+        {titled ? (
+          <>
+            {analyticLink}
+            {summary.slice(o.analytic_title!.length)}
+          </>
+        ) : (
+          summary
+        )}
+      </div>
       {/* C3: the row is dated by the events it describes, in UTC. A row
           with one event time states it at the head, so the line shows only
           a window or a row with no document time (round 3, H2). */}
@@ -455,42 +486,37 @@ function ObservationRow({
           {benignLine(o)}
         </div>
       )}
-      <div className="mt-0.5 flex flex-wrap items-center gap-1 text-meta text-dim">
-        {/* The id opens the analytic. It was plain text, so a lead named its
-            analytic and gave no way to read it.
+      {/* The analytic of the row. The id was plain text once, so a lead named
+          its analytic and gave no way to read it.
 
-            An alert verdict writes an observation, and an alert has no
-            analytic. The row linked every id, so `?open=alert` opened a
-            drawer titled "alert / alert" that read "Could not read the
-            analytic". A link goes to a page, so an id with nothing to open is
-            text. */}
-        {o.spec_id && !specRepeatsType ? (
-          o.analytic_exists === false ? (
+          An alert verdict writes an observation, and an alert has no analytic.
+          The row linked every id, so `?open=alert` opened a drawer titled
+          "alert / alert" that read "Could not read the analytic". A link goes
+          to a page, so an id with nothing to open is text. */}
+      {o.spec_id && !specRepeatsType && !titled && (
+        <div className="mt-0.5 text-meta text-dim">
+          {o.analytic_exists === false ? (
             <span className="font-mono" title={OBSERVATION_NO_ANALYTIC}>
               {o.spec_id}
             </span>
           ) : (
-            <Link
-              to={`/hunts?tab=analytics&open=${encodeURIComponent(o.spec_id)}`}
-              className="font-mono hover:underline"
-              title="Open the analytic that wrote this observation."
-            >
-              {o.spec_id}
-            </Link>
-          )
-        ) : null}
-        {observationIds(o).length > 0 && (
-          <>
-            <span>{o.spec_id && !specRepeatsType ? '· evidence' : 'evidence'}</span>
-            {/* The id opens the document. A dashed chip that did nothing was
-                the first state here, and a link into the investigations
-                search was the second. */}
-            {observationIds(o).map((eid) => (
-              <DocumentChip key={eid} id={eid} at={o.observed_at ?? o.born_at} observationId={o.id} />
-            ))}
-          </>
-        )}
-      </div>
+            analyticLink
+          )}
+        </div>
+      )}
+      {/* The evidence has its own line. After a title that filled the line at
+          width 390, its separator started the next one. */}
+      {observationIds(o).length > 0 && (
+        <div className="mt-0.5 flex flex-wrap items-center gap-1 text-meta text-dim">
+          <span>evidence</span>
+          {/* The id opens the document. A dashed chip that did nothing was
+              the first state here, and a link into the investigations
+              search was the second. */}
+          {observationIds(o).map((eid) => (
+            <DocumentChip key={eid} id={eid} at={o.observed_at ?? o.born_at} observationId={o.id} />
+          ))}
+        </div>
+      )}
       {/* The statistic and the query the observation carries. The numbers
           lived in the summary sentence, and the hunt searched the grid for the
           departure again. */}
@@ -587,8 +613,9 @@ function headerCount(lead: LeadDetail & LeadDecisionFields): string {
   const decisions = live ?? (lead.dismissed_at ? 1 : 0);
   const undone = history ? history.length - (live ?? 0) : 0;
   // A finding that shares the investigation of another finding is an
-  // investigated finding too. The stepper counts it (R3-D4).
-  const findings = (lead.promoted_findings ?? []).reduce((n, p) => n + findingsCovered(p), 0);
+  // investigated finding too. The stepper counts it (R3-D4). A finding with a
+  // second investigation is one finding still, and the timeline keeps both rows.
+  const findings = findingsCovered(lead.promoted_findings ?? []);
   const parts = [plural(lead.observations.length, 'observation')];
   if (decisions > 0) parts.push(plural(decisions, 'decision'));
   if (undone > 0) parts.push(plural(undone, 'undone entry', 'undone entries'));

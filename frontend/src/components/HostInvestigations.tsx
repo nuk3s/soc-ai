@@ -91,23 +91,23 @@ export function rowTimeTitle(inv: Pick<InvestigationRow, 'eventAt' | 'ts'>): str
     : `Event ${utcStamp(inv.eventAt)}. ${localTitle(inv.eventAt)}.`;
 }
 
-/** "7 investigations name this host. 6 reached a true-positive verdict." */
+/** "7 investigations name this host. 6 reached a true positive verdict." */
 export function investigationsCountLine(total: number, truePositives: number): string {
   if (total === 0) return 'No investigation names this host.';
   const head = `${plural(total, 'investigation')} ${total === 1 ? 'names' : 'name'} this host.`;
-  if (truePositives === 0) return `${head} None reached a true-positive verdict.`;
-  return `${head} ${truePositives.toLocaleString()} reached a true-positive verdict.`;
+  if (truePositives === 0) return `${head} None reached a true positive verdict.`;
+  return `${head} ${truePositives.toLocaleString()} reached a true positive verdict.`;
 }
 
 /** The true positives of the host, split (DC5, round "decide once"): "139
- *  investigations name this host. 51 reached a true-positive verdict. 3 wait.
+ *  investigations name this host. 51 reached a true positive verdict. 3 wait.
  *  46 are in a decided campaign: <campaign>. 2 are superseded." The count that
  *  waits wears the danger color. The count in a decided campaign reads neutral
  *  and links to the campaign. On production the whole line read red for 51
  *  true positives, and each of them was in a closed campaign. */
 export function TruePositiveSplit({ total, parts }: { total: number; parts: TruePositiveParts }) {
   const head = `${plural(total, 'investigation')} ${total === 1 ? 'names' : 'name'} this host.`;
-  const reached = `${parts.total.toLocaleString()} reached a true-positive verdict.`;
+  const reached = `${parts.total.toLocaleString()} reached a true positive verdict.`;
   return (
     <span data-testid="host-tp-split">
       {head} {reached}
@@ -209,9 +209,9 @@ export function HostRowVerdict({ inv }: { inv: InvestigationRow }) {
 }
 
 /** The window of the block in the form of the other host panels: "Last
- *  24h", "Last 7d", or "All time" (HostKpis windowNote, shell-w10). */
+ *  24h", "Last 7d", or "At any age" (HostKpis windowNote, shell-w10). */
 function windowNoteOf(win: HostWindow | null | undefined): string {
-  return win ? win.note : 'All time';
+  return win ? win.note : 'At any age';
 }
 
 export function HostInvestigations({
@@ -259,7 +259,7 @@ export function HostInvestigations({
         }
         count={data ? data.total : read.error ? undefined : null}
         // The window shows with the read: before it, the block knows no
-        // window and would state "All time".
+        // window and would state "At any age".
         note={read.data ? <span data-testid="host-investigations-window">{windowNoteOf(win)}</span> : undefined}
         right={
           data && data.total > 0 ? (

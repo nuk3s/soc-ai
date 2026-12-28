@@ -117,6 +117,46 @@ def test_the_stranded_claims_obey_the_window(client: TestClient) -> None:
     assert bad.json()["detail"]["reason"] == "bad_window"
 
 
+def test_a_lost_escalate_is_listed_at_once_and_names_its_case(client: TestClient) -> None:
+    """Panel of 1.6.2, F10: Status said "Nothing is waiting." 2 minutes after the escalate."""
+    now = utcnow()
+
+    async def seed(db: Any) -> None:
+        for alert_id, title, case_id in (
+            ("alert-create", "ET SCAN example", None),
+            ("alert-attach", "ET SCAN example", "case-9"),
+            ("alert-plain", None, None),
+        ):
+            db.add(
+                AlertEscalation(
+                    alert_id=alert_id,
+                    escalated_by="casey",
+                    created_at=now - timedelta(minutes=2 if title else 60),
+                    press_ended_at=now - timedelta(minutes=1),
+                    no_answer_title=title,
+                    no_answer_case_id=case_id,
+                )
+            )
+        await db.commit()
+
+    _do(client, seed)
+    for params in ({}, {"since": _iso(now - timedelta(hours=2))}):
+        body = client.get("/api/v1/escalations/stranded", params=params).json()
+        assert body["total"] == 3
+        notes = {c["alert_id"]: c["note"] for c in body["claims"]}
+        # The row opens with "Escalation sent 2 minutes ago.", so the note
+        # speaks of that one escalate and names no earlier one.
+        assert notes["alert-attach"].startswith(
+            "Security Onion opened the case case-9, and the attach of the alert got no answer. "
+        )
+        assert notes["alert-create"].startswith(
+            "Security Onion did not answer it. A case can exist. "
+        )
+        assert 'for the title "ET SCAN example"' in notes["alert-create"]
+        # The control: a claim with no lost answer has no note.
+        assert notes["alert-plain"] is None
+
+
 # ── Campaigns ────────────────────────────────────────────────────────────────
 
 

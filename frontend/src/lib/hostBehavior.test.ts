@@ -1,7 +1,7 @@
 // The behavior line of the host page (design refresh 2026-11-22). The page
 // had no line on usual behavior (usability study 2026-11-22, C13).
 import { describe, expect, it } from 'vitest';
-import { behaviorOf, departuresOf, windowEventsOf } from './hostSituation';
+import { behaviorOf, departuresOf, windowEventsOf, workIsClear, type WorkHeld } from './hostSituation';
 
 const obs = (o: Record<string, unknown>) =>
   ({
@@ -34,6 +34,21 @@ describe('departuresOf', () => {
       [1, 'older', null],
     ]);
   });
+
+  // HHC-43: the mark stood at the time of the sweep, hours after the events.
+  it('takes the start of the events, then the time of the sweep', () => {
+    const rows = [
+      obs({ id: 1, event_start: '2026-11-22T03:00:00Z', event_end: '2026-11-22T06:00:00Z' }),
+      // NEGATIVE CONTROL: an older server sends no window.
+      obs({ id: 2 }),
+      obs({ id: 3, event_start: null, event_end: null, born_at: '2026-11-22T09:00:00Z' }),
+    ];
+    expect(departuresOf(rows).map((d) => [d.id, d.at, d.end ?? null])).toEqual([
+      [2, '2026-11-22T10:30:00Z', null],
+      [3, '2026-11-22T09:00:00Z', null],
+      [1, '2026-11-22T03:00:00Z', '2026-11-22T06:00:00Z'],
+    ]);
+  });
 });
 
 describe('behaviorOf', () => {
@@ -46,12 +61,23 @@ describe('behaviorOf', () => {
     );
   });
 
-  it('says that the machine behaves as usual only with a baseline and no departure', () => {
-    const line = behaviorOf([obs({ source: 'alert' })], MEASURED, 'last 24 hours', true);
+  it('says that the machine behaves as usual only with a baseline, no departure and no work', () => {
+    const line = behaviorOf([obs({ source: 'alert' })], MEASURED, 'last 24 hours', true, false, 'events', true);
     expect(line.state).toBe('usual');
     expect(line.text).toBe(
       'The machine behaves as usual. soc-ai measured no departure from the baseline in the last 24 hours.',
     );
+  });
+
+  // WK-07, decision D-25: the sentence stood above a true positive of today.
+  it('states only the measured sentence when the Work box holds work, or is not known', () => {
+    for (const line of [
+      behaviorOf([], MEASURED, 'last 24 hours', true, false, 'events', false),
+      behaviorOf([], MEASURED, 'last 24 hours', true, false, 'events'),
+    ]) {
+      expect(line.state).toBe('usual');
+      expect(line.text).toBe('soc-ai measured no departure from the baseline in the last 24 hours.');
+    }
   });
 
   // NEGATIVE CONTROL. No baseline is no "as usual": soc-ai cannot tell.
@@ -108,6 +134,39 @@ describe('behaviorOf', () => {
     expect(behaviorOf([obs({})], MEASURED, 'last 7 days', true, false, 'silent').state).toBe('departed');
     expect(behaviorOf([], [], 'last 7 days', true, false, 'silent').state).toBe('unknown');
     expect(behaviorOf([], MEASURED, 'last 7 days', false, false, 'silent').state).toBe('loading');
+  });
+});
+
+describe('workIsClear (decision D-25)', () => {
+  const held = (o: Partial<WorkHeld> = {}): WorkHeld => ({
+    leads: 'read',
+    investigations: 'read',
+    openLeads: 0,
+    truePositives: 0,
+    campaigns: 0,
+    observations: [],
+    ...o,
+  });
+
+  it('is clear with no true positive, no lead and no campaign', () => {
+    expect(workIsClear(held())).toBe(true);
+    // An alert that needs more information is none of the three.
+    expect(workIsClear(held({ observations: [obs({ source: 'alert', verdict: 'needs_more_info' })] }))).toBe(true);
+  });
+
+  it('is not clear with one of the three', () => {
+    expect(workIsClear(held({ openLeads: 1 }))).toBe(false);
+    expect(workIsClear(held({ truePositives: 1 }))).toBe(false);
+    expect(workIsClear(held({ campaigns: 1 }))).toBe(false);
+    expect(workIsClear(held({ observations: [obs({ source: 'alert', verdict: 'true_positive' })] }))).toBe(false);
+  });
+
+  // The all clear never shows before the reads answer, or after one failed.
+  it('is not clear while a read is in work or after it failed', () => {
+    for (const state of ['loading', 'failed'] as const) {
+      expect(workIsClear(held({ leads: state }))).toBe(false);
+      expect(workIsClear(held({ investigations: state }))).toBe(false);
+    }
   });
 });
 

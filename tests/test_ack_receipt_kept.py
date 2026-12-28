@@ -12,10 +12,13 @@ The data is synthetic: placeholder ids and rule names.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
+from soc_ai.api.webui import _timeline
 
 from tests.test_dogfood_20261006_investigation import (
     _ACK,
@@ -76,3 +79,25 @@ def test_control_a_first_press_on_an_acknowledged_alert_stores_its_receipt(
     assert calls == []
     (receipt,) = _receipts(client, inv_id)
     assert receipt["note"] == "already_acknowledged"
+
+
+@pytest.mark.parametrize(
+    ("acked", "alert", "note"),
+    [(0, "already", "Already acknowledged"), (0, None, None), (3, "already", None)],
+)
+def test_a_group_press_that_wrote_nothing_reads_as_already_acknowledged(
+    acked: int, alert: str | None, note: str | None
+) -> None:
+    """Another press wrote each alert first, so the card names no person (NY-06)."""
+    receipt = {
+        "index": 0,
+        "tool_name": "ack_alert",
+        "success": True,
+        "by": "analyst-1",
+        "group": True,
+        "acked": acked,
+        "alert": alert,
+    }
+    event = SimpleNamespace(kind="action_executed", payload=receipt, sequence=1)
+    (action,) = _timeline._build_actions([event], {"recommended_actions": [_ACK]})
+    assert (action.applied, action.appliedNote) == (True, note)

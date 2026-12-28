@@ -308,10 +308,11 @@ def test_dismiss_all_in_the_window_counts_the_rows_of_the_bell_in_the_window(
     assert dismissed(sessions, "admin") == in_window
     # The rows older than the window stay.
     assert not set(older) & dismissed(sessions, "admin")
-    # A second press of the window finds each row dismissed.
-    again = dismiss(casey, preview(casey, {"filter": {"newer_than_minutes": 24 * 60}}))
-    assert again["done"] == 0
-    assert {s["reason"] for s in again["skipped"]} == {"dismissed"}
+    # A second preview of the window holds no row: the list leaves out the rows that
+    # the operator dismissed before (visual dogfood, SS-04). It named them all again.
+    again = preview(casey, {"filter": {"newer_than_minutes": 24 * 60}})
+    assert again["count"] == 0
+    assert not [p for p in again["plans"] if p["applies"]]
 
 
 def test_a_plan_counts_no_earlier_dismissal_when_the_engine_names_the_operator(

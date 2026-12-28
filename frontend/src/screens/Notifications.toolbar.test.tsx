@@ -152,12 +152,10 @@ function renderNotifications() {
   );
 }
 
-/** Dismiss all asks once: press it, then confirm. The trigger waits for the
- *  count, which says how many shadow hits it reads. */
+/** Press Dismiss all. */
 async function dismissAllRows() {
-  await screen.findByText('Nothing needs you.');
   // The label states N after the preview of the window answers: wait for it.
-  fireEvent.click(await screen.findByRole('button', { name: /^Dismiss (all \d+|1) in this window$/ }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Dismiss (all \d+|1) of the last 24 hours$/ }));
   await waitFor(() => expect(executeBulk).toHaveBeenCalled());
 }
 
@@ -216,7 +214,7 @@ describe('Notifications — the shared list toolbar', () => {
     renderNotifications();
     await screen.findByText(/ET SCAN Suspicious inbound/);
 
-    fireEvent.click(screen.getByRole('button', { name: /^Hunting/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Hunts/ }));
     await waitFor(() => expect(visibleTitles()).toHaveLength(1));
     expect(visibleTitles()[0]).toContain('Hunt finished');
 
@@ -233,9 +231,9 @@ describe('Notifications — the shared list toolbar', () => {
     await screen.findByText(/ET SCAN Suspicious inbound/);
     expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'true');
 
-    fireEvent.click(screen.getByRole('button', { name: /^Hunting/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Hunts/ }));
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /^Hunting/ })).toHaveAttribute('aria-pressed', 'true'),
+      expect(screen.getByRole('button', { name: /^Hunts/ })).toHaveAttribute('aria-pressed', 'true'),
     );
     expect(screen.getByRole('button', { name: /^All/ })).toHaveAttribute('aria-pressed', 'false');
   });
@@ -280,7 +278,7 @@ describe('Notifications — the shared list toolbar', () => {
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /Investigations/ }).textContent).toContain('1'),
     );
-    expect(screen.getByRole('button', { name: /^Hunting/ }).textContent).toContain('0');
+    expect(screen.getByRole('button', { name: /^Hunts/ }).textContent).toContain('0');
     expect(screen.getByRole('button', { name: /^All/ }).textContent).toContain('2');
 
     fireEvent.click(screen.getByRole('button', { name: /Investigations/ }));
@@ -291,7 +289,7 @@ describe('Notifications — the shared list toolbar', () => {
     renderNotifications();
     await screen.findByText(/ET SCAN Suspicious inbound/);
 
-    fireEvent.click(screen.getByRole('button', { name: /^Hunting/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Hunts/ }));
     fireEvent.click(screen.getByRole('button', { name: /Urgency/ }));
     fireEvent.click(screen.getByText('Urgent'));
 
@@ -307,7 +305,7 @@ describe('Notifications — the shared list toolbar', () => {
     renderNotifications();
     await screen.findByText(/ET SCAN Suspicious inbound/);
     const headings = screen.getAllByTestId('notification-group').map((h) => h.textContent);
-    expect(headings).toEqual(['System', 'Hosts', 'Investigations', 'Hunting']);
+    expect(headings).toEqual(['System', 'Hosts', 'Investigations', 'Hunts']);
 
     // One kind on screen needs no headers — they would only repeat the chip.
     fireEvent.click(screen.getByRole('button', { name: /Investigations/ }));
@@ -377,11 +375,11 @@ describe('Notifications — behaviour the toolbar must not have changed', () => 
     // would leave rows behind that this screen claims it just dismissed.
     renderNotifications();
     await screen.findByText(/ET SCAN Suspicious inbound/);
-    fireEvent.click(screen.getByRole('button', { name: /^Hunting/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Hunts/ }));
     await waitFor(() => expect(visibleTitles()).toHaveLength(1));
 
     await dismissAllRows();
-    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Read at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
+    expect(await screen.findByTestId('notifications-empty-read')).toHaveTextContent(/^Checked at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/);
     // The press takes the window, and every row of the list hides.
     expect(getDismissed().size).toBe(ROWS.length);
   });
@@ -417,7 +415,7 @@ describe('Notifications — what the header says the list holds', () => {
     renderNotifications();
     await screen.findByText(/moved a quiet spec to shadow/);
     const headers = screen.getAllByTestId('notification-group').map((h) => h.textContent);
-    expect(headers).toContain('Hunting');
+    expect(headers).toContain('Hunts');
     expect(headers).toContain('Investigations');
   });
 });
@@ -479,7 +477,7 @@ describe('Notifications: a finding that must not be silenceable', () => {
 
     // Two rows, one dismiss control: the ordinary one.
     expect(visibleTitles()).toHaveLength(2);
-    expect(screen.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(1);
+    expect(screen.getAllByRole('button', { name: /^Dismiss: / })).toHaveLength(1);
 
     await dismissAllRows();
     await waitFor(() => expect(visibleTitles()).toHaveLength(1));
@@ -497,7 +495,7 @@ describe('Notifications: chips and headings agree', () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it('files a hunting row under Hunting and a failed triage under Investigations', async () => {
+  it('files a hunting row under Hunts and a failed triage under Investigations', async () => {
     const api = await import('../lib/api');
     vi.mocked(api.getNotifications).mockResolvedValue([
       ROWS[0],
@@ -507,11 +505,11 @@ describe('Notifications: chips and headings agree', () => {
     renderNotifications();
     await screen.findByText(/moved Beaconing to shadow/);
     const headings = screen.getAllByTestId('notification-group').map((h) => h.textContent);
-    expect(headings).toEqual(['System', 'Investigations', 'Hunting']);
+    expect(headings).toEqual(['System', 'Investigations', 'Hunts']);
     expect(screen.getByRole('button', { name: /^System/ }).textContent).toContain('1');
     expect(screen.getByRole('button', { name: /^Investigations/ }).textContent).toContain('1');
 
-    fireEvent.click(screen.getByRole('button', { name: /^Hunting/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Hunts/ }));
     await waitFor(() => expect(visibleTitles()).toEqual([expect.stringContaining('moved Beaconing to shadow')]));
     fireEvent.click(screen.getByRole('button', { name: /^Investigations/ }));
     await waitFor(() => expect(visibleTitles()).toEqual([expect.stringContaining('Triage failed')]));

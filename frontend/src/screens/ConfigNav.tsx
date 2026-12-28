@@ -7,6 +7,8 @@
 // copyable deep-link.
 // ---------------------------------------------------------------------------
 
+import { useLayoutEffect, useRef } from 'react';
+
 import { parentTitle } from '../lib/configLayout';
 
 interface ConfigNavChild {
@@ -35,9 +37,31 @@ function goToSection(id: string, onNavigate?: (id: string) => void) {
 
 export function ConfigNav({ groups, activeId, onNavigate }: ConfigNavProps) {
   const go = (id: string) => goToSection(id, onNavigate);
+  const listRef = useRef<HTMLElement>(null);
+  const activeRef = useRef<HTMLAnchorElement>(null);
+  // The ids, not the array: a new read of the settings makes a new array of
+  // the same sections, and it must not move a list that the reader scrolled.
+  const sectionIds = groups.flatMap((g) => g.children.map((c) => c.id)).join(' ');
+
+  // Keep the active entry in view. A link to a section of the System group
+  // opened a list that showed no active entry (SS-12 of the 1.6.2 dogfood).
+  // scrollTop moves this list only. scrollIntoView can also move the page.
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const entry = activeRef.current;
+    if (!list || !entry) return;
+    const top = entry.offsetTop;
+    const bottom = top + entry.offsetHeight;
+    // Room for two entries above it: an address of a card then scrolls the page,
+    // and the first line of the list goes under the top bar.
+    if (top < list.scrollTop) list.scrollTop = Math.max(0, top - 2 * entry.offsetHeight);
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [activeId, sectionIds]);
 
   return (
-    <nav data-tour="settings-sections" className="sticky top-5 flex max-h-[calc(100vh-40px)] flex-col gap-0.5 overflow-y-auto pr-1">
+    // The list starts 116 px below the top of the window, and its height
+    // leaves 20 px under it, so the last entry is inside the window.
+    <nav ref={listRef} data-tour="settings-sections" className="sticky top-5 flex max-h-[calc(100vh-136px)] flex-col gap-0.5 overflow-y-auto pr-1">
       <div className="px-2 pb-1.5 text-meta font-semibold text-faint">
         Sections
       </div>
@@ -66,6 +90,8 @@ export function ConfigNav({ groups, activeId, onNavigate }: ConfigNavProps) {
               return (
                 <a
                   key={s.id}
+                  ref={active ? activeRef : undefined}
+                  aria-current={active ? 'page' : undefined}
                   href={`#${s.id}`}
                   onClick={(e) => {
                     e.preventDefault();

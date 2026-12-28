@@ -166,6 +166,27 @@ describe('AppShell column beside the Ask panel', () => {
     expect(ASK_DOCK_MIN_COLLAPSED_PX - 64 - 440).toBeGreaterThanOrEqual(930);
   });
 
+  // Panel of 1.6.2, U5: a page with the class `beside-ask` takes the margin
+  // earlier. A row of Needs you needs 340 px for its fixed columns, so the
+  // limits leave its text 300 px and more. The upper limits end where the whole
+  // column docks, so no page takes the margin twice.
+  it('holds the earlier margin of a page that can stand beside the panel', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { resolve } = await import('node:path');
+    const { ASK_DOCK_MIN_COLLAPSED_PX, ASK_DOCK_MIN_PX } = await import('../components/AskPanel');
+    const css = readFileSync(resolve(process.cwd(), 'src/index.css'), 'utf8');
+    const rule = (column: string) =>
+      css.match(
+        new RegExp(
+          `@media \\(min-width: (\\d+)px\\) and \\(max-width: ([\\d.]+)px\\) \\{\\s*${column.replace(/[[\]().]/g, '\\$&')} > main:has\\(> \\.beside-ask\\) \\{\\s*margin-right: (\\d+)px;`,
+        ),
+      );
+    const open = rule('.shell-column[data-ask-docked]:not([data-nav-collapsed])');
+    const collapsed = rule('.shell-column[data-ask-docked][data-nav-collapsed]');
+    expect(open?.slice(1)).toEqual(['1380', String(ASK_DOCK_MIN_PX - 0.02), '440']);
+    expect(collapsed?.slice(1)).toEqual(['1232', String(ASK_DOCK_MIN_COLLAPSED_PX - 0.02), '440']);
+  });
+
   it('marks the column when the sidebar is collapsed', async () => {
     const { fireEvent } = await import('@testing-library/react');
     const { ShellColumn } = await import('./AppShell');

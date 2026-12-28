@@ -12,6 +12,7 @@ persisted ``state`` is always one of the three above.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TypedDict
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,12 +24,21 @@ from soc_ai.store.models import AlertAssignment
 ASSIGNMENT_STATES: frozenset[str] = frozenset({"owned", "in_review", "done"})
 
 
+class AssignmentRecord(TypedDict):
+    """The owner and the state of one rule, and the person who set the state."""
+
+    owner: str
+    state: str
+    state_by: str | None
+
+
 async def set_assignment(db: AsyncSession, rule_name: str, owner: str) -> None:
     """Upsert: set *owner* for *rule_name*, creating the row if absent.
 
     Assigning (re)sets the triage state to ``owned`` — a fresh owner starts at
     the beginning of the triage flow, and re-assigning an in-review/done rule to
-    a new owner resets it too (the new owner hasn't reviewed it yet).
+    a new owner resets it too (the new owner hasn't reviewed it yet). The name of
+    the person who set the earlier state goes with that state.
     """
     row = await db.scalar(select(AlertAssignment).where(AlertAssignment.rule_name == rule_name))
     if row is None:
@@ -36,12 +46,16 @@ async def set_assignment(db: AsyncSession, rule_name: str, owner: str) -> None:
     else:
         row.owner = owner
         row.state = "owned"
+        row.state_by = None
         row.assigned_at = datetime.now(UTC).replace(tzinfo=None)
     await db.commit()
 
 
-async def set_state(db: AsyncSession, rule_name: str, state: str) -> bool:
+async def set_state(db: AsyncSession, rule_name: str, state: str, by: str) -> bool:
     """Set the triage *state* on an existing assignment for *rule_name*.
+
+    *by* is the caller. A colleague can set the state on a rule of another
+    owner, so the row keeps the name (dogfood of the 1.6.2 panel, AL-16).
 
     Returns ``True`` when the state was applied, ``False`` when there is no
     assignment to update (state requires an owner — ``unassigned`` is the
@@ -54,6 +68,7 @@ async def set_state(db: AsyncSession, rule_name: str, state: str) -> bool:
     if row is None:
         return False
     row.state = state
+    row.state_by = by
     row.assigned_at = datetime.now(UTC).replace(tzinfo=None)
     await db.commit()
     return True
@@ -73,8 +88,8 @@ async def clear_assignment(db: AsyncSession, rule_name: str) -> None:
 
 async def assignments_for_rules(
     db: AsyncSession, rule_names: list[str]
-) -> dict[str, dict[str, str]]:
-    """Return ``rule_name → {"owner": ..., "state": ...}`` for assigned rules.
+) -> dict[str, AssignmentRecord]:
+    """Return ``rule_name → AssignmentRecord`` for assigned rules.
 
     Only rules with an assignment row appear in the mapping; an absent rule is
     ``unassigned`` (the caller treats a missing key as no owner / no state).
@@ -84,7 +99,10 @@ async def assignments_for_rules(
     rows = (
         await db.scalars(select(AlertAssignment).where(AlertAssignment.rule_name.in_(rule_names)))
     ).all()
-    return {row.rule_name: {"owner": row.owner, "state": row.state} for row in rows}
+    return {
+        row.rule_name: {"owner": row.owner, "state": row.state, "state_by": row.state_by}
+        for row in rows
+    }
 
 
 async def owners_for_rules(db: AsyncSession, rule_names: list[str]) -> dict[str, str]:

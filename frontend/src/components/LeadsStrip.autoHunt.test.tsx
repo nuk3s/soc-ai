@@ -41,6 +41,7 @@ import {
   PILL_NEW,
 } from '../lib/tooltips';
 import { LEAD_ACTION, LeadsStrip } from './LeadsStrip';
+import { anyRow, onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -118,16 +119,16 @@ describe('a queued hunt on a new lead', () => {
   it('offers Dismiss, with Hunt now as the secondary act', async () => {
     mount();
     const row = await screen.findByTestId('lead-7');
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.dismiss })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.huntNow })).toBeTruthy();
-    expect(within(row).queryByRole('button', { name: LEAD_ACTION.hunt })).toBeNull();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.huntNow) })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: anyRow(LEAD_ACTION.hunt) })).toBeNull();
     expect(within(row).queryByRole('button', { name: /Open an investigation|Promote/ })).toBeNull();
   });
 
   it('starts the hunt from Hunt now rather than waiting for the loop', async () => {
     mount();
     const row = await screen.findByTestId('lead-7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.huntNow }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.huntNow) }));
     await waitFor(() => expect(huntLead).toHaveBeenCalledWith(7));
   });
 
@@ -206,7 +207,7 @@ describe('a lead row offers no investigation of its own', () => {
     vi.mocked(getLeads).mockResolvedValue([LEAD]);
     mount();
     const row = await screen.findByTestId('lead-7');
-    const hunt = within(row).getByRole('button', { name: 'Hunt this lead' });
+    const hunt = within(row).getByRole('button', { name: /^Hunt this lead: / });
     expect(hunt.getAttribute('title')).toBe(ACTION_HUNT);
     expect(within(row).queryByRole('button', { name: /Open an investigation|Promote/ })).toBeNull();
   });
@@ -215,8 +216,8 @@ describe('a lead row offers no investigation of its own', () => {
     vi.mocked(getLeads).mockResolvedValue([HUNTED]);
     mount();
     const row = await screen.findByTestId('lead-7');
-    expect(within(row).getByRole('link', { name: LEAD_ACTION.readHunt })).toBeTruthy();
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.dismiss })).toBeTruthy();
+    expect(within(row).getByRole('link', { name: onRow(LEAD_ACTION.readHunt) })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) })).toBeTruthy();
     expect(within(row).queryByRole('button', { name: /Open an investigation|Promote/ })).toBeNull();
     expect(promoteLead).not.toHaveBeenCalled();
   });

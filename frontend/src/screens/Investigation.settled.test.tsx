@@ -13,9 +13,10 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getMe: vi.fn().mockResolvedValue({ username: 'analyst' }),
   ackGroup: vi.fn(),
   escalateGroup: vi.fn(),
+  getAckGroupScope: vi.fn(),
 }));
 
-import { ackGroup, escalateGroup } from '../lib/api';
+import { ApiError, ackGroup, escalateGroup, getAckGroupScope, type ActionScope } from '../lib/api';
 import { Investigation } from './Investigation';
 
 const baseInv = (over: Partial<Inv>): Inv =>
@@ -81,10 +82,31 @@ const mountDrawer = () =>
     </MemoryRouter>,
   );
 
+/** The answer of the count read for `count` alerts to write. */
+const scopeOf = (count: number, over: Partial<ActionScope> = {}): ActionScope => ({
+  tool: 'ack_alert',
+  scope: 'group',
+  count,
+  hosts: null,
+  held: 0,
+  rangeLabel: 'the last 24 hours',
+  sentence: `Acknowledge ${count} alerts of this rule from the last 24 hours.`,
+  already: 0,
+  recorded: false,
+  ...over,
+});
+
 beforeEach(() => {
   vi.mocked(ackGroup).mockReset();
   vi.mocked(escalateGroup).mockReset();
+  vi.mocked(getAckGroupScope).mockReset().mockResolvedValue(scopeOf(2));
 });
+
+/** Press the Acknowledge of the bar after its count landed. */
+const pressAck = async () => {
+  await waitFor(() => expect(screen.getByTestId('settled-ack')).toBeEnabled());
+  fireEvent.click(screen.getByTestId('settled-ack'));
+};
 
 describe('what the settled-action bar reports', () => {
   it('names an empty case rather than calling it an escalate', async () => {
@@ -103,7 +125,7 @@ describe('what the settled-action bar reports', () => {
     fireEvent.click(screen.getByRole('button', { name: /escalate to case/i }));
     fireEvent.click(screen.getByRole('button', { name: /confirm escalate/i }));
     const msg = await screen.findByText(/no alert on it/i);
-    expect(msg).toHaveTextContent('Security Onion created case case-9f3 with no alert on it.');
+    expect(msg).toHaveTextContent('Security Onion opened the case case-9f3 with no alert on it.');
     expect(msg).toHaveTextContent(/^soc-ai opened no case for GPL ICMP Large ICMP Packet\. The escalation of 1 alert failed\./);
   });
 
@@ -142,7 +164,7 @@ describe('what the settled-action bar reports', () => {
       already_acked: 17,
     });
     mountDrawer();
-    fireEvent.click(screen.getByTestId('settled-ack'));
+    await pressAck();
     const msg = await screen.findByText(/already acknowledged in Security Onion/i);
     expect(msg).toHaveTextContent(/so they stay listed/i);
   });
@@ -177,7 +199,7 @@ describe('a settled-bar press that wrote nothing', () => {
       already_acked: 2,
     });
     mountDrawer();
-    fireEvent.click(screen.getByTestId('settled-ack'));
+    await pressAck();
     const msg = await screen.findByTestId('settled-msg');
     expect(msg.dataset.tone).toBe('info');
     expect(screen.getByTestId('flow-step-action').dataset.state).not.toBe('done');
@@ -186,7 +208,7 @@ describe('a settled-bar press that wrote nothing', () => {
   it('control: a press that wrote reads in the ok tone', async () => {
     vi.mocked(ackGroup).mockResolvedValue({ acked: 2, failed: 0, total: 2, capped: false });
     mountDrawer();
-    fireEvent.click(screen.getByTestId('settled-ack'));
+    await pressAck();
     const msg = await screen.findByTestId('settled-msg');
     expect(msg.dataset.tone).toBe('ok');
   });
@@ -208,13 +230,32 @@ describe('a settled-bar press where the writes failed', () => {
         />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByTestId('settled-ack'));
+    await pressAck();
     const msg = await screen.findByTestId('settled-msg');
     expect(msg.dataset.tone).toBe('err');
     expect(msg).toHaveTextContent('soc-ai acknowledged no alert of GPL ICMP Large ICMP Packet.');
     expect(msg).toHaveTextContent('soc-ai cannot write the audit trail.');
     expect(onAcked).not.toHaveBeenCalled();
     expect(screen.getByTestId('flow-step-action').dataset.state).not.toBe('done');
+  });
+
+  // The row behind the drawer showed no case until the drawer closed (final
+  // review, pages 2).
+  it('reads the record again after an escalate that names a case', async () => {
+    vi.mocked(escalateGroup).mockResolvedValue({ escalated: 1, failed: 0, total: 1, capped: false, cases: [{ id: 'case-1', url: null }] });
+    const onVerdictApplied = vi.fn();
+    render(
+      <MemoryRouter>
+        <Investigation
+          inv={baseInv({ fallback: null, verdict: 'false_positive' })}
+          layout="drawer"
+          onVerdictApplied={onVerdictApplied}
+        />
+      </MemoryRouter>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /escalate to case/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm escalate/i }));
+    await waitFor(() => expect(onVerdictApplied).toHaveBeenCalledTimes(1));
   });
 
   it('an escalate where every write failed reads as a fault', async () => {
@@ -237,7 +278,9 @@ describe('the settled bar confirm step', () => {
     fireEvent.click(screen.getByRole('button', { name: /escalate to case/i }));
     expect(escalateGroup).not.toHaveBeenCalled();
     expect(screen.getByTestId('settled-confirm').textContent).toContain(
-      'Open one Security Onion case for each alert of this rule.',
+      'Open one Security Onion case for each pair of machines and attach the alerts of this rule from the last 24 hours. ' +
+        'One press takes at most 25 alerts. soc-ai looks for an earlier case of each pair on the newest 500 alerts of the rule. ' +
+        'It also looks at its cases of the last 30 days. When the case is open, the alerts go on it.',
     );
     // RU3f: no route removes the write, and the form says so.
     expect(screen.getByTestId('settled-confirm').textContent).toContain(
@@ -253,18 +296,135 @@ describe('the settled bar confirm step', () => {
 // "Confirm acknowledge" before its group write (round 2 integration). The
 // button states the write in the words of the row buttons, and one press
 // writes.
+//
+// Panel 1.6.2, M20: the label was a constant, "Acknowledge rule · alert count
+// not known", also when the grid answered. The bar now reads the count.
 describe('the Acknowledge of the settled bar', () => {
-  it('writes the group on one press with no confirm, and states the write on the button', async () => {
-    vi.mocked(ackGroup).mockClear().mockResolvedValue({ acked: 2, failed: 0, total: 2, capped: false });
+  const ack = () => screen.getByTestId('settled-ack');
+
+  it('states the count, and one press writes that count with no confirm', async () => {
+    vi.mocked(ackGroup).mockResolvedValue({ acked: 2, failed: 0, total: 2, capped: false });
     mountDrawer();
-    const button = screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' });
+    expect(ack()).toHaveTextContent('Acknowledge rule · counting alerts');
+    expect(ack()).toBeDisabled();
+    const button = await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' });
+    expect(getAckGroupScope).toHaveBeenCalledWith({ name: 'GPL ICMP Large ICMP Packet', kind: 'suricata' }, 'INV-1');
     expect(button.getAttribute('title')).toBe(
-      'This writes to Security Onion. Acknowledge every unacknowledged alert of this rule. ' +
+      'Acknowledge 2 alerts of this rule from the last 24 hours. ' +
         'soc-ai has no undo for this write. Change it in Security Onion.',
     );
     fireEvent.click(button);
     expect(screen.queryByTestId('settled-confirm')).toBeNull();
     await waitFor(() => expect(ackGroup).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(ackGroup).mock.calls[0][3]).toBe(2);
+  });
+
+  it('reads the count again after the press', async () => {
+    vi.mocked(ackGroup).mockResolvedValue({ acked: 2, failed: 0, total: 2, capped: false, recorded: true });
+    mountDrawer();
+    await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' });
+    vi.mocked(getAckGroupScope).mockResolvedValue(scopeOf(0, { already: 2, recorded: true }));
+    await pressAck();
+    expect(await screen.findByRole('button', { name: 'Acknowledge rule · 0 alerts' })).toBeDisabled();
+    expect(screen.getByTestId('settled-bar')).not.toHaveTextContent('Acknowledge this alert group to close it.');
+  });
+
+  it('is off with no alert at all, and asks for no acknowledge', async () => {
+    vi.mocked(getAckGroupScope).mockResolvedValue(scopeOf(0));
+    mountDrawer();
+    expect(await screen.findByRole('button', { name: 'Acknowledge rule · 0 alerts' })).toBeDisabled();
+    expect(screen.getByTestId('settled-bar')).not.toHaveTextContent('Acknowledge this alert group to close it.');
+  });
+
+  it('records the decision when Security Onion already holds the alerts', async () => {
+    vi.mocked(getAckGroupScope).mockResolvedValue(
+      scopeOf(0, { already: 1, sentence: 'The press records your decision. It writes nothing to Security Onion.' }),
+    );
+    vi.mocked(ackGroup).mockResolvedValue({
+      acked: 0, failed: 0, total: 0, capped: false, already_acked: 1, recorded: true,
+    });
+    mountDrawer();
+    const button = await screen.findByRole('button', { name: 'Record as done' });
+    expect(button).toBeEnabled();
+    expect(button.title).toBe('The press records your decision. It writes nothing to Security Onion.');
+    expect(screen.getByTestId('settled-bar')).toHaveTextContent(
+      'Security Onion already holds the alerts of this rule as acknowledged or on a case. ' +
+        'Press Record as done to record your decision.',
+    );
+    fireEvent.click(button);
+    const msg = await screen.findByTestId('settled-msg');
+    expect(vi.mocked(ackGroup).mock.calls[0][3]).toBe(0);
+    expect(msg.textContent).toBe('soc-ai recorded your decision. It wrote nothing to Security Onion.');
+    expect(msg.dataset.tone).toBe('ok');
+  });
+
+  it('keeps the label with no count after a failed read, and the press still writes', async () => {
+    vi.mocked(getAckGroupScope).mockRejectedValue(new Error('down'));
+    vi.mocked(ackGroup).mockResolvedValue({ acked: 2, failed: 0, total: 2, capped: false });
+    mountDrawer();
+    const button = await screen.findByRole('button', { name: 'Acknowledge rule · alert count not known' });
+    expect(button.title).toBe(
+      'soc-ai could not count the alerts. One press acknowledges at most 199 alerts of this rule from the last 24 hours. ' +
+        'soc-ai has no undo for this write. Change it in Security Onion.',
+    );
+    fireEvent.click(button);
+    await waitFor(() => expect(ackGroup).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(ackGroup).mock.calls[0][3]).toBeUndefined();
+  });
+
+  it('states the refusal of a changed count and reads the new count', async () => {
+    vi.mocked(ackGroup).mockRejectedValue(new ApiError('The alerts of this rule changed.', 409, 'ack_count_changed'));
+    mountDrawer();
+    await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' });
+    vi.mocked(getAckGroupScope).mockResolvedValue(scopeOf(3));
+    await pressAck();
+    expect(await screen.findByTestId('settled-msg')).toHaveTextContent('The alerts of this rule changed.');
+    expect(await screen.findByRole('button', { name: 'Acknowledge rule · 3 alerts' })).toBeEnabled();
+  });
+
+  // The confirm of the escalate takes the Acknowledge away, and it comes back
+  // with a read of its own while the escalate is still on its way. That read
+  // holds the state before the write.
+  it.each([
+    ['open alerts', scopeOf(2), 'Acknowledge rule · 2 alerts'],
+    ['acknowledged alerts', scopeOf(0, { already: 2 }), 'Record as done'],
+  ])('reads the count again after an escalate of %s', async (_name, before, label) => {
+    let answer: (r: Awaited<ReturnType<typeof escalateGroup>>) => void = () => {};
+    vi.mocked(escalateGroup).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    vi.mocked(getAckGroupScope).mockResolvedValue(before);
+    mountDrawer();
+    await screen.findByRole('button', { name: label });
+    fireEvent.click(screen.getByRole('button', { name: /escalate to case/i }));
+    fireEvent.click(screen.getByRole('button', { name: /confirm escalate/i }));
+    await waitFor(() => expect(getAckGroupScope).toHaveBeenCalledTimes(2));
+    vi.mocked(getAckGroupScope).mockResolvedValue(scopeOf(0, { already: 2, recorded: true }));
+    answer({ escalated: 2, failed: 0, total: 2, capped: false });
+    expect(await screen.findByTestId('settled-msg')).toHaveTextContent('soc-ai opened 2 cases');
+    expect(await screen.findByRole('button', { name: 'Acknowledge rule · 0 alerts' })).toBeDisabled();
+    const bar = screen.getByTestId('settled-bar');
+    expect(bar).not.toHaveTextContent('Acknowledge this alert group to close it.');
+    expect(bar).not.toHaveTextContent('to record your decision');
+  });
+
+  it('does not say that the button acknowledges the whole group again', () => {
+    render(
+      <MemoryRouter>
+        <Investigation inv={baseInv({ fallback: null, verdict: 'false_positive', alertAcked: true })} layout="page" />
+      </MemoryRouter>,
+    );
+    const bar = screen.getByTestId('settled-bar');
+    expect(bar).toHaveTextContent('Security Onion records this alert as acknowledged.');
+    expect(bar).not.toHaveTextContent('whole detection group');
+  });
+
+  it('reads no count on a record that a newer investigation replaced', () => {
+    render(
+      <MemoryRouter>
+        <Investigation inv={baseInv({ fallback: null, verdict: 'false_positive', supersededBy: 'INV-2' })} layout="page" />
+      </MemoryRouter>,
+    );
+    if (screen.queryByTestId('settled-ack')) expect(ack()).toBeDisabled();
+    expect(getAckGroupScope).not.toHaveBeenCalled();
   });
 });
 
@@ -331,10 +491,10 @@ describe('the case of an escalate from the settled bar', () => {
 
 describe('the settled bar while a guard holds the acknowledge', () => {
   const HOLD =
-    'Auto-ack is on. An indicator of this alert matched a blocklist or a MISP event. ' +
+    'The automatic acknowledge is on. An indicator of this alert matched a blocklist or a MISP event. ' +
     'Examine the hit before you acknowledge the alert.';
 
-  it('states the hold, asks for no acknowledge, and makes no button the primary one', () => {
+  it('states the hold, asks for no acknowledge, and makes no button the primary one', async () => {
     render(
       <MemoryRouter>
         <Investigation inv={baseInv({ fallback: null, verdict: 'false_positive', ackHold: HOLD })} layout="page" />
@@ -342,10 +502,10 @@ describe('the settled bar while a guard holds the acknowledge', () => {
     );
     const bar = screen.getByTestId('settled-bar');
     expect(within(bar).getByTestId('settled-hold')).toHaveTextContent(HOLD);
-    expect(bar).not.toHaveTextContent('Acknowledge this detection to close it.');
+    expect(bar).not.toHaveTextContent('Acknowledge this alert group to close it.');
     expect(within(bar).getByTestId('settled-ack').className).not.toContain('bg-accent');
     // The analyst can still acknowledge after the look at the hit.
-    expect(within(bar).getByTestId('settled-ack')).toBeEnabled();
+    await waitFor(() => expect(within(bar).getByTestId('settled-ack')).toBeEnabled());
   });
 
   it('keeps the primary Acknowledge with no hold', () => {
@@ -355,7 +515,7 @@ describe('the settled bar while a guard holds the acknowledge', () => {
       </MemoryRouter>,
     );
     const bar = screen.getByTestId('settled-bar');
-    expect(bar).toHaveTextContent('Acknowledge this detection to close it.');
+    expect(bar).toHaveTextContent('Acknowledge this alert group to close it.');
     expect(within(bar).queryByTestId('settled-hold')).toBeNull();
     expect(within(bar).getByTestId('settled-ack').className).toContain('bg-accent');
   });

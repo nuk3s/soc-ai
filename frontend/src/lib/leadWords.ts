@@ -6,9 +6,10 @@
 // thing in one way.
 // ---------------------------------------------------------------------------
 
-import { ACTION_CAMPAIGN_NOTE } from './campaignWords';
-import { OUTCOME_LABELS, huntOutcome, stoppedHuntWords } from './labels';
-import { CLOSE_RULE_CLAUSE, isSystemActor } from './leadDecisions';
+import { ACTION_CAMPAIGN_NOTE, campaignDecidedNoWait } from './campaignWords';
+import { OUTCOME_LABELS, huntOutcome, huntStopLabel, outcomeLabel, stoppedHuntWords } from './labels';
+import { CLOSE_RULE_CLAUSE, isSystemActor, liveDecisions, type LeadDecision } from './leadDecisions';
+import { actorWords } from './personWords';
 import { ago, utcStamp, utcWindow } from './timeRange';
 import { VERDICT } from './tokens';
 import type { HuntAssessment, Verdict } from './types';
@@ -43,11 +44,18 @@ function findingNumbers(ordinals: readonly number[]): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-/** The findings one promoted row covers: its own and those that share it. */
-export function findingsCovered(p: { finding_ordinal: number; shared_with?: number[] }): number {
-  return 1 + (p.shared_with ?? []).filter((o) => o !== p.finding_ordinal).length;
+/** How many findings the promoted rows cover: the finding of each row and
+ *  those that share its investigation. Two investigations of one finding are
+ *  two rows and one finding. */
+export function findingsCovered(
+  rows: readonly { hunt_id: string; finding_ordinal: number; shared_with?: number[] }[],
+): number {
+  const covered = new Set<string>();
+  for (const p of rows) {
+    for (const o of [p.finding_ordinal, ...(p.shared_with ?? [])]) covered.add(`${p.hunt_id}:${o}`);
+  }
+  return covered.size;
 }
-
 
 /** The state of the investigation of a promoted finding, after the colon. */
 function investigationState(p: PromotedFindingFacts): string {
@@ -62,7 +70,7 @@ function investigationState(p: PromotedFindingFacts): string {
 function investigationStateSentence(p: PromotedFindingFacts): string {
   const state = investigationState(p);
   if (p.verdict) return `Its verdict is ${state}.`;
-  return state === 'running' ? 'The investigation is running.' : 'The investigation has no verdict.';
+  return state === 'running' ? 'The investigation is in progress.' : 'The investigation has no verdict.';
 }
 
 /** One timeline row for an investigation of a hunt finding: "alice opened
@@ -149,7 +157,8 @@ export { utcStamp, utcWindow } from './timeRange';
 export interface DatedObservation {
   born_at: string | null;
   observed_at?: string | null;
-  evidence: Record<string, unknown> | null;
+  /** Absent on the list of an older server. */
+  evidence?: Record<string, unknown> | null;
   rerun_query?: string | null;
 }
 
@@ -257,12 +266,15 @@ export function moreEntityWords(entities: readonly (readonly string[])[]): strin
   return `${entities.length} more: ${entityCountWords(entities)}`;
 }
 
-/** The span of the observations, as "in 18 days" or "in 5 hours". */
+/** The span of the events of the observations, as "in 18 days" or "in 5
+ *  hours". `born_at` is the time soc-ai wrote the row. It counts only for an
+ *  observation with no event time: with it, one lead read "in 1 hour" in the
+ *  list and "in 2 days" on its page (panel 1.6.2, L4). */
 function spanWords(observations: readonly DatedObservation[]): string {
   const times: number[] = [];
   for (const o of observations) {
     const w = eventWindow(o);
-    for (const at of [w?.start, w?.end, o.observed_at, o.born_at]) {
+    for (const at of w ? [w.start, w.end] : [o.observed_at ?? o.born_at]) {
       const t = at ? Date.parse(at) : Number.NaN;
       if (Number.isFinite(t)) times.push(t);
     }
@@ -356,12 +368,39 @@ function stoppedHuntSentence(h: { status: string; steps?: number }): string {
   return 'The newest lead hunt could not run.';
 }
 
+/** The facts of a hunt that stopped. The list route and the lead page send
+ *  them (soc_ai/api/webui/routes_hunts.py LeadHuntOut). */
+interface StoppedHunt {
+  status?: string | null;
+  steps?: number;
+  cause?: string;
+}
+
+/** Why a hunt stopped, in one sentence, or nothing. The cause of a cancelled
+ *  or an interrupted hunt says what the words of the stop say, so it reads
+ *  only under "Could not run", which names no stop. */
+function stopCause(h: StoppedHunt): string {
+  const cause = (h.cause ?? '').trim();
+  const named = (h.steps ?? 0) > 0 && (h.status === 'cancelled' || h.status === 'interrupted');
+  if (named || cause === 'The hunt ended in an error.') return '';
+  return withStop(cause);
+}
+
+/** How and why a hunt stopped, for a lead row: "Stopped with an error after 5
+ *  steps. The hunt could not read the grid." The row read "Hunt result: hunt
+ *  failed.", which repeated the chip and gave no cause (dogfood 2026-12-25,
+ *  HHC-18, decision D-22). */
+function huntStopWords(h: StoppedHunt): string {
+  const how = withStop(huntStopLabel(h) ?? outcomeLabel('could_not_run'));
+  return [how, stopCause(h)].filter(Boolean).join(' ');
+}
+
 /** What the newest lead hunt on a lead concluded, in one sentence. A hunt that
  *  runs, and a hunt that could not run, claim no result. `hunts` is newest
  *  first. A server that sends no list leaves the hunt the lead record names. */
 export function leadHuntSentence(
   lead: {
-    hunts?: readonly { status: string; outcome: string; started_at: string | null; steps?: number }[];
+    hunts?: readonly { status: string; outcome: string; started_at: string | null; steps?: number; cause?: string }[];
     hunt_id?: string | null;
     hunt_status?: string | null;
     hunt_outcome?: string | null;
@@ -381,7 +420,9 @@ export function leadHuntSentence(
   if (key === 'investigating') return 'The newest lead hunt investigates its findings now.';
   const threat = key === 'threat_found' || key === 'threats_confirmed';
   const earlier = !threat && (lead.hunt_threat_count ?? 0) > 0 ? ' An earlier hunt found a threat.' : '';
-  if (key === 'could_not_run') return `${stoppedHuntSentence(newest)}${earlier}`;
+  if (key === 'could_not_run') {
+    return `${[stoppedHuntSentence(newest), stopCause(newest)].filter(Boolean).join(' ')}${earlier}`;
+  }
   const ran = newest.started_at ? `The newest lead hunt ran ${agoWords(newest.started_at, now)}` : null;
   if (key === 'no_threat_gap') {
     return ran
@@ -396,11 +437,23 @@ export function leadHuntSentence(
   return `${ran ? `${ran} and` : 'The newest lead hunt'} ${LEAD_OUTCOME_WORDS[key]}.${earlier}`;
 }
 
+/** The campaign of a lead: its title and its decision. */
+export interface LeadCampaign {
+  title: string;
+  decision?: string | null;
+  decidedAt?: string | null;
+}
+
 /** The line of a lead that a campaign holds: "Part of the campaign {title}.
  *  Decide on the campaign." The action card of an investigation of the
- *  campaign states the same sentence. */
-export function campaignLeadSentence(title: string): string {
-  return `${ACTION_CAMPAIGN_NOTE.before}${title.trim()}${ACTION_CAMPAIGN_NOTE.after}`;
+ *  campaign states the same sentence. With a decision in force the line states
+ *  the decision: a case closes no lead, and the line then asked for a decision
+ *  that the analyst had made (panel, L10). */
+export function campaignLeadSentence(campaign: LeadCampaign): string {
+  const title = campaign.title.trim();
+  const decided = campaignDecidedNoWait(campaign);
+  if (decided) return `${ACTION_CAMPAIGN_NOTE.before}${title}. ${decided}`;
+  return `${ACTION_CAMPAIGN_NOTE.before}${title}${ACTION_CAMPAIGN_NOTE.after}`;
 }
 
 /** The close of a lead by its campaign, after "soc-ai closed the lead: ". */
@@ -418,8 +471,14 @@ const CAMPAIGN_CLOSE_WORDS: Record<string, string> = {
  *  - `hunt`: a new lead that no hunt holds. Hunt it.
  *  - `hunt-again`: the newest hunt could not answer. Hunt again.
  *  - `read-hunt`: the newest hunt answered. Read it, then decide.
+ *  - `campaign`: the campaign of a hunted lead waits on a decision, and the
+ *    row says "Decide on the campaign." Open it. The primary was Read hunt
+ *    (decision D-21, dogfood 2026-12-25, HHC-37).
  *  - null: nothing waits on the analyst, or a campaign holds a new lead. */
-export type LeadPrimary = 'close' | 'hunt' | 'hunt-again' | 'read-hunt' | null;
+export type LeadPrimary = 'close' | 'hunt' | 'hunt-again' | 'read-hunt' | 'campaign' | null;
+
+/** The words of the `campaign` primary: "Open campaign 3". */
+export const openCampaignWords = (campaign: { id: number }): string => `Open campaign ${campaign.id}`;
 
 /** The outcomes of a hunt that answered nothing: the lead asks for a second
  *  hunt. */
@@ -432,6 +491,9 @@ export function leadPrimary(facts: {
   queued?: boolean;
   /** A campaign holds the lead. */
   held?: boolean;
+  /** The campaign that holds the lead waits on a decision
+   *  (lib/campaignDecision.ts stateWaits). */
+  campaignWaits?: boolean;
   /** An investigation of a hunt finding has a verdict the analyst answers. */
   verdictToDecide?: boolean;
   /** The outcome key of the newest hunt (lib/labels.ts huntOutcome). */
@@ -439,6 +501,7 @@ export function leadPrimary(facts: {
 }): LeadPrimary {
   if (facts.state === 'new') return facts.queued || facts.held ? null : 'hunt';
   if (facts.state !== 'hunted') return null;
+  if (facts.held && facts.campaignWaits) return 'campaign';
   if (facts.verdictToDecide && !facts.held) return 'close';
   return HUNT_AGAIN_OUTCOMES.has(facts.huntOutcome ?? '') && !facts.held ? 'hunt-again' : 'read-hunt';
 }
@@ -447,9 +510,9 @@ export function leadPrimary(facts: {
  *  (components/LeadsStrip.tsx, leadState). */
 export function leadWaitSentence(facts: {
   state: string;
-  /** The title of the campaign that holds an open lead. The lead then waits
-   *  on the decision on the campaign. */
-  campaignTitle?: string | null;
+  /** The campaign that holds an open lead. The lead then waits on the
+   *  decision on the campaign. */
+  campaign?: LeadCampaign | null;
   /** The reason a closed lead holds. A campaign writes its own reasons. */
   dismissedReason?: string | null;
   /** Auto-hunt holds the next move of a new lead. */
@@ -467,7 +530,7 @@ export function leadWaitSentence(facts: {
   primary?: LeadPrimary;
 }): string {
   const open = facts.state === 'new' || facts.state === 'in_progress' || facts.state === 'hunted';
-  if (open && facts.campaignTitle) return campaignLeadSentence(facts.campaignTitle);
+  if (open && facts.campaign) return campaignLeadSentence(facts.campaign);
   const byCampaign = CAMPAIGN_CLOSE_WORDS[facts.dismissedReason ?? ''];
   if (facts.state === 'dismissed' && byCampaign) {
     // W4: the words follow the state of the campaign at read time.
@@ -609,6 +672,46 @@ export function staleHuntSentence(
   return `The hunt ran ${agoWords(hunt.started_at, now)}. ${are} newer than the hunt. Hunt again to read ${them}.`;
 }
 
+/** The sources that the store writes with no event time. The list route sends
+ *  the time of the investigation in its place
+ *  (soc_ai/store/observation_event_times.py), and no objective reads it. */
+const NO_STORED_EVENT_TIME = new Set(['alert', 'hunt']);
+
+/** The summaries of the observations that the attached hunt of a lead could
+ *  read, in the order of its objective: the event time, else the record time,
+ *  newest first (soc_ai/store/leads.py, timeline).
+ *
+ *  An observation can join a lead after its hunt. The row then named that one
+ *  over an answer about other activity (review of HHC-19). The rule is the
+ *  one of staleHuntSentence: recorded after the start is newer than the hunt.
+ *  `whole` is false when the count of the hunt is not certain. The start of
+ *  the hunt is then not on record, a repeat moved a record time past the
+ *  start, or an observation has no summary. */
+export function huntedSummaries(lead: {
+  hunt_id?: string | null;
+  newest_hunt?: { id: string; started_at: string | null } | null;
+  observations: readonly {
+    summary: string | null;
+    born_at: string | null;
+    first_seen_at: string | null;
+    observed_at?: string | null;
+    source: string;
+  }[];
+}): { summaries: string[]; whole: boolean } {
+  const time = (at: string | null | undefined) => (at ? Date.parse(at) : NaN);
+  const hunt = lead.newest_hunt;
+  const start = hunt && hunt.id === lead.hunt_id ? time(hunt.started_at) : NaN;
+  const known = Number.isFinite(start);
+  const read = known ? lead.observations.filter((o) => !(time(o.born_at) > start)) : [...lead.observations];
+  const repeated = known && lead.observations.some((o) => time(o.born_at) > start && time(o.first_seen_at) <= start);
+  const eventTime = (o: (typeof read)[number]) =>
+    time(NO_STORED_EVENT_TIME.has(o.source) ? o.born_at : (o.observed_at ?? o.born_at)) || 0;
+  const summaries = read
+    .sort((a, b) => eventTime(b) - eventTime(a))
+    .flatMap((o) => (o.summary?.trim() ? [o.summary] : []));
+  return { summaries, whole: known && !repeated && summaries.length === read.length };
+}
+
 /** The record of every hunt on a lead, in two sentences, or null for fewer
  *  than two hunts. One screen stated three things about one lead: a green
  *  "No threat observed" pill, "Closed. The hunt found no threat." on the
@@ -681,7 +784,7 @@ const EARLIER_THREAT_WORDS = 'An earlier hunt found a threat';
  *  earlier lead hunt ran 49 days ago and found no threat". `which` names the
  *  hunt: "earlier" after a reopen, else "newest". No stop at the end. */
 export function huntOnRecordWords(
-  h: { status: string; outcome: string; started_at: string | null },
+  h: { status: string; outcome: string; started_at: string | null; steps?: number },
   which: 'earlier' | 'newest',
   now = Date.now(),
 ): string {
@@ -690,7 +793,11 @@ export function huntOnRecordWords(
   const ago = h.started_at ? agoWords(h.started_at, now) : null;
   if (key === 'running') return `${name} runs now`;
   if (key === 'investigating') return `${name} investigates its findings now`;
-  if (key === 'could_not_run') return ago ? `${name} of ${ago} could not run` : `${name} could not run`;
+  if (key === 'could_not_run') {
+    // "Could not run" is for a hunt with no step.
+    const stop = (h.steps ?? 0) > 0 ? 'stopped before it finished' : 'could not run';
+    return ago ? `${name} of ${ago} ${stop}` : `${name} ${stop}`;
+  }
   const words =
     key === 'no_threat_gap'
       ? 'found no threat, with a visibility gap'
@@ -701,10 +808,15 @@ export function huntOnRecordWords(
   return ago ? `${name} ran ${ago} and ${words}` : `${name} ${words}`;
 }
 
+/** The words of a stopped hunt with no steps and no cause on record. They
+ *  repeat the chip "Hunt stopped", so Needs you leaves them out (NY-25). */
+export const HUNT_STOPPED_ONLY = 'The hunt stopped before it finished';
+
 /** The hunt result of one lead, in the words the row prints after "Hunt
- *  result:". The four results are "found a threat", "found no threat", "hunt
- *  failed" and "not hunted". A hunt that still runs has no result, and a
- *  visibility gap is no clean answer, so each has its own words.
+ *  result:", such as "found a threat", "found no threat" and "not hunted". A
+ *  hunt that still runs has no result, and a visibility gap is no clean
+ *  answer, so each has its own words. A hunt that stopped states how and why
+ *  it stopped, and the row prints those words alone.
  *
  *  A lead that names no hunt states the newest hunt on record when it has
  *  one. A reopen by soc-ai clears the hunt of the lead, and the row read "not
@@ -717,7 +829,14 @@ export function leadHuntResult(
     hunt_outcome?: string | null;
     hunt_outcome_label?: string | null;
     hunt_threat_count?: number;
-    newest_hunt?: { status: string; outcome: string; started_at: string | null } | null;
+    newest_hunt?: {
+      id?: string;
+      status: string;
+      outcome: string;
+      started_at: string | null;
+      steps?: number;
+      cause?: string;
+    } | null;
     reopened?: boolean;
   },
   now = Date.now(),
@@ -751,8 +870,14 @@ export function leadHuntResult(
     case 'threat_found':
     case 'threats_confirmed':
       return { key: 'threat', words: LEAD_OUTCOME_WORDS[outcome] };
-    case 'could_not_run':
-      return worst('failed', 'hunt failed');
+    case 'could_not_run': {
+      // An older server sends no newest hunt, and the steps are then unknown.
+      const stopped = lead.newest_hunt?.id === lead.hunt_id ? lead.newest_hunt : null;
+      return worst(
+        'failed',
+        stopped ? huntStopWords(stopped).replace(/\.$/, '') : HUNT_STOPPED_ONLY,
+      );
+    }
     case 'not_confirmed': {
       // The server label carries the count: "did not confirm a threat · 1
       // finding needs more info". An older server sends the code alone.
@@ -845,7 +970,8 @@ export function leadHuntLabel(h: LeadHuntFacts): string {
 // hunt that answers "No malicious indication" then has the outcome
 // threats_confirmed when one of its findings is a true positive. The hunt
 // brief and the lead row state the answer of the hunt and the verdicts as two
-// facts, and no red chip claims a threat over that answer.
+// facts. The chip wears the words and the tone of the verdicts (decision
+// D-39).
 
 /** The words of each assessment, in sentence case. */
 export const ASSESSMENT_LABEL: Record<HuntAssessment, string> = {
@@ -895,15 +1021,16 @@ export function opposesVerdicts(outcome: string | null | undefined, stated: Hunt
 }
 
 /** True when the answer of the hunt, in place of its verdicts, sets the tone
- *  of a chip, a pill or a rail: the verdicts oppose the answer, and no
- *  verdict confirmed a threat. A threat that an investigation confirmed for
- *  a finding of the hunt never reads as no threat. The verdicts then set the
- *  threat tone, and the answer of the hunt follows as a named source. The
- *  Hunts row read a grey "No malicious indication" over a confirmed threat
- *  (review 2026-12-06, round 3, H8). The server lets the verdicts decide the
- *  outcome (soc_ai/hunting/outcome.py public_outcome). */
+ *  of a chip, a pill or a rail. Verdicts that confirmed a threat keep the
+ *  threat tone (review 2026-12-06, round 3, H8). Verdicts that found no
+ *  threat keep their tone too. The rule before decision D-39 left the chip to
+ *  the answer, so a hunt whose one finding was a false positive read
+ *  "Malicious" (dogfood 2026-12-25, HHC-01). The answer of the hunt follows
+ *  as a named source. The server lets the verdicts decide the outcome
+ *  (soc_ai/hunting/outcome.py public_outcome). */
 export function answerSetsTone(outcome: string | null | undefined, stated: HuntAssessment | null): boolean {
-  return outcome !== 'threats_confirmed' && opposesVerdicts(outcome, stated);
+  if (outcome === 'threats_confirmed' || outcome === 'no_threat_confirmed') return false;
+  return opposesVerdicts(outcome, stated);
 }
 
 /** True when the hunt answer of a lead sets the tone of its pill and rail:
@@ -929,10 +1056,12 @@ export function leadAnswerOpposes(lead: { hunt_outcome?: string | null; hunt_ans
   return answerOpposesOutcome(lead.hunt_outcome, assessmentOfText(lead.hunt_answer));
 }
 
-/** The verdicts of a lead hunt whose answer they oppose, in one sentence. */
+/** The verdicts of a lead hunt whose answer they oppose, in one sentence. A
+ *  person can set a verdict, and the lead record does not name the person, so
+ *  the sentence credits no investigation (dogfood 2026-12-25, HHC-01). */
 const SPLIT_VERDICTS: Readonly<Record<string, string>> = {
-  threats_confirmed: 'An investigation of a hunt finding confirmed a threat.',
-  no_threat_confirmed: 'The investigations of the hunt findings found no threat.',
+  threats_confirmed: 'A hunt finding has a true positive verdict.',
+  no_threat_confirmed: 'Each threat finding of the hunt is a false positive.',
 };
 
 /** The sentence of the verdicts on the lead page, when they oppose the
@@ -942,7 +1071,7 @@ export function leadSplitVerdicts(outcome: string | null | undefined): string {
 }
 
 /** True when the row of a lead states a hunt answer that the verdicts of its
- *  hunt oppose. The row then wears no colour of the verdicts. */
+ *  hunt oppose. The row then states the verdicts first. */
 export function leadAnswerSplit(lead: { hunt_outcome?: string | null; hunt_answer?: string | null }): boolean {
   return opposesVerdicts(lead.hunt_outcome, assessmentOfText(lead.hunt_answer));
 }
@@ -972,20 +1101,30 @@ const READS_CLEAN = /^(no|nothing|none)\b/i;
 /** The one sentence of a lead row. A hunted lead states the answer of its
  *  hunt: the sentence that the lead page holds. The state chip of the row
  *  states the result, so the row does not repeat it as a sentence (LEAD
- *  RULING hunt-x5, decide-x5). A lead with no hunt states what soc-ai saw.
+ *  RULING hunt-x5, decide-x5). The chip of a lead that soc-ai closed says
+ *  "Closed", so there the result comes first when the hunt stated a threat
+ *  that no verdict confirmed: the row started with "Malicious:" and ended with
+ *  "not confirmed" (dogfood 2026-12-25, HHC-04). A lead with no hunt states
+ *  what soc-ai saw.
  *  The row never cuts a sentence. The lead page holds the whole text. */
 export function leadRowSentence(
   lead: {
+    hunt_status?: string | null;
     hunt_outcome?: string | null;
     hunt_answer?: string | null;
     entities: readonly (readonly string[])[];
     /** The host name of each machine entity, keyed by the stored value. */
     machine_names?: Readonly<Record<string, string>>;
     kinds: readonly string[];
-    observations: readonly { kind: string; born_at: string | null; observed_at?: string | null }[];
+    observations: readonly (DatedObservation & { kind: string })[];
   },
   result: { key: string; words: string },
+  { closedBySocAi = false }: { closedBySocAi?: boolean } = {},
 ): string {
+  // The chip says "Hunt stopped". The sentence states how and why (D-22).
+  if (huntOutcome({ status: lead.hunt_status, outcome: lead.hunt_outcome }) === 'could_not_run') {
+    return withStop(result.words);
+  }
   const answer = (lead.hunt_answer ?? '').trim();
   // An earlier hunt found a threat and the newest did not. The red pill states
   // the worst outcome on record, and the sentence names it, so the pill and a
@@ -1014,6 +1153,17 @@ export function leadRowSentence(
     const verdicts = SPLIT_VERDICTS[lead.hunt_outcome ?? ''] ?? '';
     return `${verdicts} Hunt answer: ${ASSESSMENT_LABEL[assessed].toLowerCase()}.`.trim();
   }
+  const claim = assessmentOfText(answer);
+  if (closedBySocAi && (claim === 'malicious' || claim === 'suspicious')) {
+    const outcome = huntOutcome({ status: lead.hunt_status, outcome: lead.hunt_outcome });
+    const head =
+      outcome === 'not_confirmed'
+        ? withStop(`The hunt ${result.words.split(' · ').join('. ')}`)
+        : outcome === 'no_threat_confirmed'
+          ? `${SPLIT_VERDICTS.no_threat_confirmed}${earlier}`
+          : null;
+    if (head) return `${head} Hunt answer: ${ASSESSMENT_LABEL[claim].toLowerCase()}.`;
+  }
   // The newest hunt found or confirmed a threat. An answer that opposes the
   // threat, or that opens as a clean answer ("No evidence of compromise was
   // found"), reads as an all-clear under the red chip, so the result comes
@@ -1040,10 +1190,7 @@ export function leadRowSentence(
     return `Hunt result: ${withStop(result.words.split('.')[0])}`;
   }
   // The host name leads, with the address after it, as on the lead page.
-  return leadSeenSentence(
-    { ...lead, observations: lead.observations.map((o) => ({ ...o, evidence: null })) },
-    lead.machine_names?.[lead.entities[0]?.[1] ?? ''],
-  );
+  return leadSeenSentence(lead, lead.machine_names?.[lead.entities[0]?.[1] ?? '']);
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,6 +1221,11 @@ export const CAMPAIGN_REASON_LABEL: Record<string, string> = {
   campaign_authorized: 'An admin authorized the campaign',
 };
 
+/** The reason the server writes when the settle rule closes a lead after a
+ *  clean hunt. It has no label: the form never offers it, and each surface
+ *  states the close in a sentence. */
+export const HUNT_CLEAN_REASON = 'hunt_clean';
+
 /** The words of one dismissal reason. An unknown reason reads as itself. */
 export function dismissReasonLabel(reason: string): string {
   return REASON_LABEL[reason] ?? CAMPAIGN_REASON_LABEL[reason] ?? reason;
@@ -1087,13 +1239,17 @@ const leadWho = (who: string | null | undefined) => who || 'You';
 const atUtc = (at: string | null | undefined) => (at ? ` at ${utcStamp(at)}` : '');
 
 /** The receipt line of a dismissal: "casey dismissed lead 23 at 2026-12-06
- *  13:14 UTC. Reason: A benign repeat." A record with no reason states none. */
+ *  13:14 UTC. Reason: A benign repeat." A record with no reason states none.
+ *  A close by the hunt of the lead is no dismissal of a person, and its reason
+ *  is a stored code, so the line states the result of the hunt. */
 export function leadDismissedWords(
   id: number,
   reason: string | null | undefined,
   who: string | null | undefined,
   at: string | null | undefined,
 ): string {
+  if (reason === HUNT_CLEAN_REASON)
+    return `${leadWho(who)} closed lead ${id}${atUtc(at)}. Its hunt ${LEAD_OUTCOME_WORDS.no_threat}.`;
   const why = reason ? ` Reason: ${dismissReasonLabel(reason)}.` : '';
   return `${leadWho(who)} dismissed lead ${id}${atUtc(at)}.${why}`;
 }
@@ -1101,6 +1257,52 @@ export function leadDismissedWords(
 /** The receipt line of Close the lead. */
 export function leadClosedWords(id: number, who: string | null | undefined, at: string | null | undefined): string {
   return `${leadWho(who)} closed lead ${id} on the verdict of its investigation${atUtc(at)}.`;
+}
+
+/** The decision that a receipt states. */
+export interface LeadDecisionFacts {
+  /** The person. Undefined with no user name: the line then says "You". */
+  who: string | undefined;
+  at: string | null;
+  /** The reason of a dismissal, as the store keeps it. */
+  reason: string;
+  /** Another hand decided first, and this press wrote nothing. */
+  colleague: boolean;
+}
+
+/** The decision that stands after a press on a lead, from the record that the
+ *  server answers with. A press on a lead that a colleague decided first
+ *  answers as a success with the stored record, and the receipt named this
+ *  analyst for that decision (dogfood 2026-12-25, NY-06). An answer that
+ *  states no decision of this type leaves the press as the decision. */
+export function leadDecisionFacts(
+  write: 'dismiss' | 'close' | 'reopen',
+  answer: {
+    status?: string;
+    dismissed_by?: string | null;
+    dismissed_at?: string | null;
+    dismissed_reason?: string | null;
+    decisions?: readonly LeadDecision[];
+  },
+  user: string | null | undefined,
+  reason = '',
+): LeadDecisionFacts {
+  const me = user || undefined;
+  const newest = (action: string) => [...liveDecisions(answer.decisions)].reverse().find((d) => d.action === action);
+  let stored: { by?: string | null; at?: string | null; reason?: string | null } | undefined;
+  if (write === 'dismiss' && answer.status === 'dismissed') {
+    stored = { by: answer.dismissed_by, at: answer.dismissed_at, reason: answer.dismissed_reason };
+  } else if (write === 'close' && answer.status === 'promoted') {
+    stored = newest('promoted');
+  } else if (write === 'reopen' && answer.status !== 'dismissed' && answer.status !== 'promoted') {
+    stored = newest('reopened');
+  }
+  if (!stored) return { who: me, at: new Date().toISOString(), reason, colleague: false };
+  const { by } = stored;
+  const facts = { at: stored.at ?? null, reason: stored.reason ?? reason };
+  // The server stores "anonymous" for a press with no user.
+  if (by && by === (me ?? 'anonymous')) return { ...facts, who: me, colleague: false };
+  return { ...facts, who: by && by !== 'anonymous' ? actorWords(by) : 'An analyst', colleague: true };
 }
 
 /** The receipt line of a reopen of a closed lead. */

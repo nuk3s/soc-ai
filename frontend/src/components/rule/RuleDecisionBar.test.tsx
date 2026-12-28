@@ -87,7 +87,7 @@ describe('RuleDecisionBar', () => {
       'Writes: soc-ai acknowledges the alerts of 470 investigations now.',
     );
     expect(screen.getByTestId('rule-standing-writes')).toHaveTextContent(
-      'A later verdict with weak evidence still waits for you. A true positive verdict on the rule ends the decision.',
+      'A later verdict with weak evidence still waits on you. A true positive verdict on the rule ends the decision.',
     );
   });
 
@@ -183,6 +183,63 @@ describe('RuleDecisionBar', () => {
     expect(await within(done).findByTestId('rule-back-to-needs-you')).toHaveAttribute('href', '/needs-you');
   });
 
+  // Panel 1.6.2, F1: after the write, the focus stayed on the main button,
+  // which now offered the alerts with weak evidence. Enter then wrote them.
+  describe('the focus after a write', () => {
+    const weakLeft = ruleDetail({
+      confident: { ...ruleDetail().confident, count: 0, reasons: [] },
+      history: [{ ...RECORD, state: 'done', alerts: 1204, failed: 0 }],
+    });
+    const pressMain = async () => {
+      let end: (d: typeof weakLeft) => void = () => {};
+      vi.mocked(getRuleDecision)
+        .mockResolvedValueOnce(ruleDetail())
+        .mockResolvedValueOnce(ruleDetail({ history: [RECORD] }))
+        .mockImplementation(() => new Promise((r) => { end = r; }));
+      mount();
+      const main = await screen.findByTestId('rule-acknowledge');
+      main.focus();
+      fireEvent.click(main);
+      await waitFor(() => expect(getRuleDecision).toHaveBeenCalledTimes(3), { timeout: 8000 });
+      return { main, end: () => end(weakLeft) };
+    };
+    const weakOffered = () => screen.findByTestId('rule-weak-first');
+
+    it('goes to the result line, and the button of the weak group is a new one', async () => {
+      const { main, end } = await pressMain();
+      end();
+      await weakOffered();
+      expect(screen.getByTestId('rule-acknowledge')).not.toBe(main);
+      await waitFor(() => expect(screen.getByTestId('rule-decision-result')).toHaveFocus());
+    });
+
+    it('goes to the result line when the same button offers the rest of the checked alerts', async () => {
+      const { main, end } = await pressMain();
+      weakLeft.confident.count = 12;
+      try {
+        end();
+        await waitFor(() => expect(screen.getByTestId('rule-decision-result')).toHaveAttribute('data-state', 'done'));
+        expect(screen.getByTestId('rule-acknowledge')).toBe(main);
+        expect(screen.getByTestId('rule-decision-result')).toHaveFocus();
+      } finally {
+        weakLeft.confident.count = 0;
+      }
+    });
+
+    it('NEGATIVE CONTROL: stays in the control that the analyst went to', async () => {
+      const { end } = await pressMain();
+      const other = document.body.appendChild(document.createElement('button'));
+      try {
+        other.focus();
+        end();
+        await weakOffered();
+        expect(other).toHaveFocus();
+      } finally {
+        other.remove();
+      }
+    });
+  });
+
   // NEGATIVE CONTROL: a failed result states the failure and keeps the buttons.
   it('states a failed result and keeps the buttons', async () => {
     vi.mocked(postRuleDecision).mockResolvedValue({ ...RECORD, state: 'failed', alerts: 0, failed: 12 });
@@ -261,7 +318,7 @@ describe('RuleDecisionBar', () => {
       'A standing decision is in force until 2026-12-10 08:00 UTC. ana made it at 2026-11-10 08:00 UTC. soc-ai acknowledged 37 later false positives under it.',
     );
     expect(screen.getByTestId('rule-end-writes')).toHaveTextContent(
-      'Writes: soc-ai ends the standing decision. Each later false positive of this rule waits for you again.',
+      'Writes: soc-ai ends the standing decision. Each later false positive of this rule waits on you again.',
     );
     // A decision in force offers no second standing decision, and no refusal.
     expect(screen.queryByTestId('rule-standing-choice')).toBeNull();

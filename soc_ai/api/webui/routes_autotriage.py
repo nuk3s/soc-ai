@@ -44,6 +44,10 @@ class AutoTriageStatusOut(BaseModel):
     skipped: int
     failed: int
     finished_at: str | None = None
+    # The batch that the counts and ``finished_at`` belong to. A batch in
+    # planning keeps the id of the batch before it. None when no batch started
+    # since soc-ai started.
+    batch_id: str | None = None
     # The finish of the last finished batch, as ISO-8601 UTC. It stays during
     # a batch, when ``finished_at`` is None (SH3). None when no batch finished
     # since soc-ai started.
@@ -77,6 +81,16 @@ class AutoTriageStatusOut(BaseModel):
     ack_paused_since: str | None = None
     ack_paused_until: str | None = None
     ack_pause_cause: str | None = None
+    # The switch of automatic acknowledge and its lowest confidence, for the
+    # Status page: GET /config is for an admin, and an analyst must see which
+    # rule this deployment runs.
+    auto_ack_enabled: bool | None = None
+    auto_ack_threshold: float | None = None
+    # The switch of continuous Auto-Investigate and its interval, for the same
+    # page and the same reason (decision D-35 of the dogfood of 1.6.2). An
+    # analyst read "Unknown" beside the fresh result of the last sweep.
+    schedule_enabled: bool | None = None
+    schedule_interval_minutes: int | None = None
     # Per-reason breakdown of ``skipped`` (reason code -> count); sums to skipped.
     # ``retry_wait`` and ``retry_limit`` count the failed alerts that wait
     # before their next automatic run (soc_ai.webui.autotriage_health).
@@ -86,6 +100,9 @@ class AutoTriageStatusOut(BaseModel):
     # ``auto_triage_max_targets`` cut.
     events_not_read: int = 0
     pairs_over_cap: int = 0
+    # That cap, so the console can name it before the press. 0 is no cap. Only
+    # GET /auto-triage states it.
+    max_targets: int = 0
     # True when this run could not read part (or all) of the grid. Without it a
     # blind sweep is indistinguishable on the wire from a drained queue: both are
     # total=0, hunted=0, failed=0. ``grid_errors`` names the queries that failed
@@ -131,6 +148,48 @@ def _write_pause_fields(status: Any) -> dict[str, Any]:
     return dict(pause.status_fields())
 
 
+def _auto_ack_fields(settings: Any) -> dict[str, Any]:
+    """The switch of automatic acknowledge, from the live settings.
+
+    The demo writes no acknowledge (soc_ai.demo.guard), so its switch reads
+    off. With the switch off, a pause of an earlier write pauses nothing, and
+    the answer states no pause: Status, Alerts and the Auto-Investigate panel
+    each read these fields.
+    """
+    enabled = bool(getattr(settings, "auto_ack_fp_enabled", False)) and (
+        getattr(settings, "soc_ai_demo", False) is not True
+    )
+    fields: dict[str, Any] = {
+        "auto_ack_enabled": enabled,
+        "auto_ack_threshold": getattr(settings, "auto_ack_fp_threshold", None),
+    }
+    if not enabled:
+        fields |= {"ack_paused_since": None, "ack_paused_until": None, "ack_pause_cause": None}
+    return fields
+
+
+def _schedule_fields(settings: Any) -> dict[str, Any]:
+    """The switch and the interval of continuous Auto-Investigate, from the live settings."""
+    return {
+        "schedule_enabled": bool(getattr(settings, "auto_triage_schedule_enabled", False)),
+        "schedule_interval_minutes": getattr(
+            settings, "auto_triage_schedule_interval_minutes", None
+        ),
+    }
+
+
+def _at_answer(state: Any, note: str | None = None) -> AutoTriageStatusOut:
+    """The answer of each route: the status, and the switches of the automatic work.
+
+    The Alerts page builds a sentence from the answer of a start too, so each
+    answer leaves out a pause while the switch is off.
+    """
+    status = _at_status(at.get_status(state), note)
+    return status.model_copy(
+        update=_auto_ack_fields(state.settings) | _schedule_fields(state.settings)
+    )
+
+
 def _at_status(status: Any, note: str | None = None) -> AutoTriageStatusOut:
     return AutoTriageStatusOut(
         active=status.active,
@@ -139,6 +198,7 @@ def _at_status(status: Any, note: str | None = None) -> AutoTriageStatusOut:
         skipped=status.skipped,
         failed=status.failed,
         finished_at=status.finished_at,
+        batch_id=getattr(status, "batch_id", None),
         last_finished_at=status.finished_at or getattr(status, "previous_finished_at", None),
         severities=list(status.severities),
         note=note,
@@ -198,9 +258,10 @@ def _planning_budget_spent(status: Any, budget: int) -> HTTPException:
 
 
 def _finished_empty(
-    status: Any, *, selected: bool, skipped: int, severities: tuple[str, ...]
+    state: Any, *, selected: bool, skipped: int, severities: tuple[str, ...]
 ) -> AutoTriageStatusOut:
     """Land a run that planned successfully and found nothing to do."""
+    status = at.get_status(state)
     status.reset(active=False, total=0, skipped=skipped, severities=severities)
     status.finished_at = datetime.now(UTC).isoformat()
     # The console prefixes a sweep note with its window: "Last 24 hours: no
@@ -217,12 +278,17 @@ def _finished_empty(
             note = f"{held} failed alerts wait to retry"
         else:
             note = "no alert to investigate"
-    return _at_status(status, note=note)
+    return _at_answer(state, note=note)
 
 
 # The note of a sweep that a Stop ended before its first investigation. The
 # console prefixes the window: "Last 24 hours: stopped before ...".
 STOPPED_IN_PLANNING_NOTE = "stopped before the first investigation"
+
+
+# The note of a start that did not happen, because another batch is in progress.
+# The console compares it (ALREADY_RUNNING in frontend/src/screens/Alerts.tsx).
+ALREADY_RUNNING_NOTE = "already running"
 
 
 def _launched_note(*, selected: bool, launched: int, skipped: int) -> str | None:
@@ -235,6 +301,8 @@ def _launched_note(*, selected: bool, launched: int, skipped: int) -> str | None
     return f"{note} ({skipped} already triaged)" if skipped else note
 
 
+# The console checks the same number before the request and keeps the selection
+# (SELECTION_CAP in frontend/src/screens/Alerts.tsx). Change both together.
 _ALERT_IDS_CAP = 50
 # plan_targets_for_ids() intentionally applies no max-targets cap to an explicit
 # selection (the operator picked these on purpose) — so without an input-boundary
@@ -275,13 +343,15 @@ async def start_auto_triage(request: Request, body: AutoTriageIn) -> AutoTriageS
     started_by = f"auto-triage:{await identify_caller(request)}"
     status = at.get_status(state)
     if status.active:
-        return _at_status(status, note="already running")
+        return _at_answer(state, note=ALREADY_RUNNING_NOTE)
 
     selected = [a for a in body.alert_ids if a]
     # The config-default severity band: everything at or above the floor. Shared
     # with the scheduler's config sweep so the two paths cannot drift apart.
     _config_band: tuple[str, ...] = at.config_severity_band(state.settings)
-    chosen: tuple[str, ...] = _config_band
+    # A selection reads no severity, so its status names none. The band of Alerts
+    # tells a selection from a sweep by it (AL-11).
+    chosen: tuple[str, ...] = () if selected else _config_band
     status.claim()  # claim the slot before any await
     inherited_acks: list[at.InheritedAck] = []
     budget = state.settings.webui_grid_timeout_s
@@ -377,11 +447,11 @@ async def start_auto_triage(request: Request, body: AutoTriageIn) -> AutoTriageS
         raise HTTPException(status_code=500, detail={"reason": "planning_failed"}) from None
 
     if not targets and not inherited_acks:
-        return _finished_empty(status, selected=bool(selected), skipped=skipped, severities=chosen)
+        return _finished_empty(state, selected=bool(selected), skipped=skipped, severities=chosen)
 
     if status.stopped_in_planning(skipped=skipped, severities=chosen):
         # Stop was pressed while the sweep planned (review 3, Q16d).
-        return _at_status(status, note=STOPPED_IN_PLANNING_NOTE)
+        return _at_answer(state, note=STOPPED_IN_PLANNING_NOTE)
     # 0 targets + N inherited acks still runs the worker: the ack pass is how a
     # standing inherited-FP backlog drains (no LLM calls involved).
     status.reset(active=True, total=len(targets), skipped=skipped, severities=chosen)
@@ -397,15 +467,18 @@ async def start_auto_triage(request: Request, body: AutoTriageIn) -> AutoTriageS
             requested_class="standard" if selected else None,
         )
     )
-    return _at_status(
-        status,
+    return _at_answer(
+        state,
         note=_launched_note(selected=bool(selected), launched=len(targets), skipped=skipped),
     )
 
 
 @router.get("/auto-triage", response_model=AutoTriageStatusOut)
 async def auto_triage_status(request: Request) -> AutoTriageStatusOut:
-    return _at_status(at.get_status(request.app.state))
+    """The status of Auto-Investigate, its cap, and the switch of automatic acknowledge."""
+    state = request.app.state
+    cap = int(getattr(state.settings, "auto_triage_max_targets", 0) or 0)
+    return _at_answer(state).model_copy(update={"max_targets": max(cap, 0)})
 
 
 @router.post("/auto-triage/stop", response_model=AutoTriageStatusOut)
@@ -417,4 +490,4 @@ async def stop_auto_triage(request: Request) -> AutoTriageStatusOut:
     """
     state = request.app.state
     at.request_stop(state)
-    return _at_status(at.get_status(state))
+    return _at_answer(state)

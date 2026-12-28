@@ -15,6 +15,7 @@ import type {
   CampaignBeyondWhy,
   CampaignChange,
   CampaignLadderStep,
+  CampaignMemberAction,
   CampaignChangeDetail,
   CampaignCloseScope,
   CampaignCloseReason,
@@ -40,6 +41,7 @@ import type {
   InvestigationCampaign,
 } from './api';
 import { campaignState, stateWaits } from './campaignDecision';
+import { STAGE_LABEL, stageLabel } from './campaignStage';
 import { plural } from './plural';
 import { verdictLabel } from './labels';
 import { formatDuration, utcStamp, utcWindow } from './timeRange';
@@ -53,13 +55,8 @@ export const STAGE_ORDER: readonly CampaignStage[] = [
   'movement',
 ];
 
-export const STAGE_LABEL: Record<CampaignStage, string> = {
-  reconnaissance: 'Reconnaissance',
-  attempt: 'Attempt',
-  access: 'Access',
-  action: 'Action on the target',
-  movement: 'Movement beyond the target',
-};
+// The name of a stage is in lib/campaignStage.ts, because the bell reads it.
+export { STAGE_LABEL, stageLabel };
 
 /** The links in the order the engine tries them, the seed first. */
 export const LINK_ORDER: readonly CampaignLink[] = [
@@ -131,7 +128,6 @@ function label<K extends string>(map: Record<K, string>, value: K): string {
   return map[value] ?? String(value);
 }
 
-export const stageLabel = (s: CampaignStage) => label(STAGE_LABEL, s);
 export const linkLabel = (l: CampaignLink) => label(LINK_LABEL, l);
 export const roleLabel = (r: CampaignRole) => label(ROLE_LABEL, r);
 export const hostRoleLabel = (r: HostCampaignRole) => label(HOST_ROLE_LABEL, r);
@@ -319,17 +315,17 @@ export function authorizationSentence(
 }
 
 /** The words of one session line after the two machine names, which the page
- *  renders as links: " port 22: 14 documents, 2026-10-23 03:10 to 03:40 UTC." */
+ *  renders as links: " port 22: 14 events, 2026-10-23 03:10 to 03:40 UTC." */
 export function sessionTail(s: Pick<CampaignRelatedSession, 'port' | 'documents' | 'firstAt' | 'lastAt'>): string {
   const port = s.port != null ? ` port ${s.port}` : '';
-  return `${port}: ${plural(s.documents, 'document')}, ${utcWindow(s.firstAt, s.lastAt)}.`;
+  return `${port}: ${plural(s.documents, 'event')}, ${utcWindow(s.firstAt, s.lastAt)}.`;
 }
 
 /** One named host under "Related, not proven". */
 export function namedSentence(n: CampaignNamedHost): string {
   return (
-    `${n.value}: named in ${plural(n.documents, 'document')} of the campaign. ` +
-    'No stored document shows a target in a connection to it.'
+    `${n.value}: named in ${plural(n.documents, 'event')} of the campaign. ` +
+    'No stored event shows a target in a connection to it.'
   );
 }
 
@@ -359,11 +355,11 @@ export function recordsSentence(n: number): string {
   return `${plural(n, 'grid record')} between the two machines.`;
 }
 
-/** " at the grid read of 2026-11-18 12:40 UTC" for a stored count that can
+/** ", counted at 2026-11-18 12:40 UTC" for a stored count that can
  *  be behind its campaign, else empty (SD5). Each surface that shows the
  *  stored count states it the same way. */
 export function gridReadWords(c: { alertsBehind?: boolean; alertsReadAt?: string | null }): string {
-  return c.alertsBehind && c.alertsReadAt ? ` at the grid read of ${utcStamp(c.alertsReadAt)}` : '';
+  return c.alertsBehind && c.alertsReadAt ? `, counted at ${utcStamp(c.alertsReadAt)}` : '';
 }
 
 /** The two counts of the alert events between the machines of a campaign
@@ -444,7 +440,7 @@ export function eventsFactRows(events: CampaignEvents | null | undefined, partyK
     const rows: FactRow[] = [];
     const read =
       events.behind && events.readAt
-        ? [{ text: ' at the grid read of ' }, datum(utcStamp(events.readAt))]
+        ? [{ text: ', counted at ' }, datum(utcStamp(events.readAt))]
         : [];
     rows.push({
       key: 'confirmed',
@@ -489,7 +485,7 @@ function partyFactRows(
 ): FactRow[] {
   const between = { text: ' between the parties' };
   const read =
-    events.behind && events.readAt ? [{ text: ' at the grid read of ' }, datum(utcStamp(events.readAt))] : [];
+    events.behind && events.readAt ? [{ text: ', counted at ' }, datum(utcStamp(events.readAt))] : [];
   const alerts = Math.max(0, (events.alerts ?? 0) - outside.reduce((n, p) => n + p.alerts, 0));
   const rules = new Set(
     inside.flatMap((p) => (p.rules ?? []).filter((r) => r.verdict === 'true_positive').map((r) => r.name)),
@@ -529,8 +525,8 @@ export function factText(row: Pick<FactRow, 'parts'>): string {
 
 /** The sentence on the machines of the alert pairs that are no party, for
  *  the line under the bottom line. The engine stores the bottom line at the
- *  build, and "No activity beyond the target." counts the investigations
- *  beyond the target. The grid read of an earlier set of parties can still
+ *  build, and its last sentence counts the investigations beyond the
+ *  target. The grid read of an earlier set of parties can still
  *  send alerts to a machine that is no party, so the page states that fact
  *  next to the bottom line (review 2026-12-06, round 3, O1). Empty when each
  *  end of each pair is a party, and for a campaign with no events. */
@@ -552,7 +548,7 @@ export function machineKeyWords(key: string): string {
 }
 
 /** The hover text of a machine in the Alerts table that is no party. */
-export const NOT_A_PARTY_TITLE = 'This machine is not a party of this campaign. The grid read put alerts on it.';
+export const NOT_A_PARTY_TITLE = 'This machine is not a party of this campaign. soc-ai counted alerts on it.';
 
 /** A machine at one end of an alert pair that is no party of the campaign. */
 export interface OutsideMachine {
@@ -622,7 +618,7 @@ export function campaignAlertsWords(alerts: number, partyAlerts?: number | null)
 
 /** The hover text of the alert count of a campaign. */
 export function rowAlertsTitle(readAt: string | null | undefined): string {
-  const read = readAt ? ` The grid read is from ${utcStamp(readAt)}.` : '';
+  const read = readAt ? ` soc-ai counted the alerts at ${utcStamp(readAt)}.` : '';
   return `The alert events of the confirmed rules of the campaign.${read}`;
 }
 
@@ -656,7 +652,7 @@ export function outsideWords(outside: readonly OutsideMachine[], readAt?: string
     names.length === 1
       ? `${names[0]} is not a party of this campaign.`
       : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]} are not parties of this campaign.`;
-  const read = readAt ? ` The grid read is from ${utcStamp(readAt)}.` : '';
+  const read = readAt ? ` soc-ai counted the alerts at ${utcStamp(readAt)}.` : '';
   return `${lines.join(' ')} ${who}${read}`;
 }
 
@@ -682,9 +678,9 @@ export function graphOutsideCaption(outside: readonly OutsideMachine[]): string 
 /** The line above the timeline. Empty for a source with no timeline. */
 export function timelineNote(source: CampaignEventsSource | null | undefined): string {
   const tail = 'Times are in UTC. Drag across the chart to zoom in.';
-  if (source === 'grid') return `The marks count the alert events of the grid. ${tail}`;
+  if (source === 'grid') return `The marks count the alerts of the grid. ${tail}`;
   if (source === 'stored') {
-    return `soc-ai could not read the grid. The marks count the alert events that its investigations hold. ${tail}`;
+    return `soc-ai could not read the grid. The marks count the alerts that its investigations hold. ${tail}`;
   }
   return '';
 }
@@ -757,7 +753,7 @@ export function lateActivityRow(c: Parameters<typeof lateActivityAt>[0]): FactRo
   return {
     key: 'late',
     label: 'Last alert',
-    parts: [datum(utcStamp(at)), { text: '. The grid read of this page does not hold this alert.' }],
+    parts: [datum(utcStamp(at)), { text: '. The alert count of this page does not include this alert.' }],
   };
 }
 
@@ -778,9 +774,28 @@ export function provedWords(stage: CampaignStage): string {
   return `soc-ai proved: ${stageLabel(stage)}`;
 }
 
-export const RELATED_EMPTY = 'soc-ai found no related investigation, session or host.';
-export const VERDICT_STANDS = 'This investigation is on a session of the campaign. Its verdict stands.';
-export const NOT_SEEN = 'Not seen';
+export const RELATED_EMPTY = 'soc-ai found no related investigation, connection, or host.';
+export const VERDICT_STANDS = 'This investigation is on a connection of the campaign. Its verdict stands.';
+/** The one line over the fold "Verdicts that differ". The sentence stood on
+ *  each row and hid the rule names (dogfood 1.6.3, CI-23). An included row has
+ *  a note of its own. Null when each row is an included one. */
+export function verdictsStandWords(onConnection: number, included: number): string | null {
+  if (onConnection === 0) return null;
+  if (included > 0) return 'Each investigation with no note is on a connection of the campaign. Each verdict stands.';
+  if (onConnection === 1) return VERDICT_STANDS;
+  return 'These investigations are on a connection of the campaign. Each verdict stands.';
+}
+/** The note of an investigation that an analyst included: "analyst-1 included
+ *  this investigation on 2026-11-15 09:04 UTC. Its verdict stands." The stored
+ *  include states the person and the time, so a merge of campaigns keeps them
+ *  (dogfood 1.6.3, CI-08). */
+export function includedVerdictWords(m: Pick<CampaignMember, 'includedBy' | 'includedAt'>): string {
+  const when = m.includedAt ? ` on ${utcStamp(m.includedAt)}` : '';
+  return `${m.includedBy?.trim() || 'An analyst'} included this investigation${when}. Its verdict stands.`;
+}
+/** A stage that no investigation proves. It claims no search: soc-ai holds no
+ *  record of whether something looked for the stage. */
+export const NOT_PROVEN = 'Not proven';
 /** A stage with no proof of its own that a later stage needs. */
 export const NO_OWN_PROOF = 'No investigation proves this stage itself.';
 /** Why a stage holds an earlier time than its own first proof. */
@@ -819,7 +834,7 @@ export const FLAG_KEY = {
 /** The key of an alert mark of the timeline, and the rule of its color. Each
  *  alert mark of a machine wore Reconnaissance, even a mark before the first
  *  proof, and the graph drew the arrow of the same alerts grey (O9). */
-export const TIMELINE_ALERT_KEY = 'Alert events of a machine';
+export const TIMELINE_ALERT_KEY = 'Alerts of a machine';
 export const TIMELINE_COLOR_RULE =
   'The color of an alert mark is the highest stage that the alert investigations of its machine prove. ' +
   'A finding inside the mark can raise the stage.';
@@ -843,6 +858,14 @@ export const OPEN_IN_INVESTIGATIONS_TITLE =
 
 /** The verdict cell of a rule that no investigation judged. */
 export const NOT_JUDGED = 'Not judged';
+/** The line over the Alerts table for the rules whose investigation is in no
+ *  list of the page (dogfood 1.6.3, CI-22). The line gives no reason: the
+ *  engine joins only the connections of a true positive, near in time, and
+ *  the page does not know the connections of such an investigation. */
+export function unlistedRulesWords(n: number): string {
+  if (n === 0) return '';
+  return `${plural(n, 'rule')} ${n === 1 ? 'has' : 'have'} a verdict from an investigation that is in no list on this page. Open the rule to see its alerts.`;
+}
 export const CAMPAIGNS_EMPTY =
   'No campaign. A campaign forms from a true positive alert or finding with a known source machine and target machine.';
 
@@ -860,7 +883,7 @@ export function stageMeterWords(stage: CampaignStage | null | undefined): string
 export const CAMPAIGN_CHIP_WORD = 'Campaign';
 
 /** The hover text of a row whose verdict differs from its campaign. */
-export const CHIP_DIFFERS = 'Same session as this campaign. The verdict differs.';
+export const CHIP_DIFFERS = 'Listed in this campaign. The verdict differs.';
 
 /** The word of a campaign state chip, and of the campaign chip of a row,
  *  for a campaign that waits on a decision. */
@@ -922,12 +945,20 @@ export function stageReachedWords(stage: CampaignStage | null | undefined): stri
 /** The link from a page that names a campaign to the campaign page. */
 export const OPEN_CAMPAIGN = 'Open the campaign';
 
+/** The sentence in the place of the campaign strip when the investigation left
+ *  its campaign after a write, around the title. The second sentence is for a
+ *  write that changed the verdict (dogfood 1.6.3, CI-09). */
+export const STRIP_LEFT = { before: 'This investigation is not in the campaign ', after: ' now.' } as const;
+export const STRIP_LEFT_VERDICT = ' The verdict changed.';
+
 /** The two halves of the sentence of the campaign strip, around the title:
- *  "Part of the campaign {title}." or, for a verdict that differs, "Same
- *  session as the campaign {title}. The verdict differs." */
+ *  "Part of the campaign {title}." or, for a verdict that differs, "Listed
+ *  in the campaign {title}. The verdict differs." Such an investigation is on
+ *  a connection of the campaign or an analyst included it, and the payload
+ *  does not state which. */
 export function campaignStripWords(differs: boolean): { before: string; after: string } {
   return differs
-    ? { before: 'Same session as the campaign ', after: '. The verdict differs.' }
+    ? { before: 'Listed in the campaign ', after: '. The verdict differs.' }
     : { before: 'Part of the campaign ', after: '.' };
 }
 
@@ -1077,19 +1108,61 @@ export function caseAttachedWords(n: number): string {
   return `${plural(n, 'alert')} attached`;
 }
 
+/** The sentence under the case on the verdicts that a person set after the
+ *  case opened. The case said "2 alerts attached" and the graph "1 alert"
+ *  after an override, and no line connected the two (CI-20). The newest
+ *  verdict of each investigation counts, and a true positive changes no
+ *  count. A verdict counts only when it names this case: the case then holds
+ *  the alert of the investigation. A related investigation was never on the
+ *  case, so its verdict explains no difference. A verdict of an older server
+ *  names no case. Empty for none. */
+export function caseLaterVerdictsWords(
+  actions: readonly CampaignMemberAction[] | null | undefined,
+  theCase: { id?: string | null; openedAt: string },
+): string {
+  if (!theCase.id) return '';
+  const newest = new Map<string, CampaignMemberAction>();
+  for (const a of actions ?? []) {
+    if (a.action !== 'verdict' || !a.verdict) continue;
+    const held = newest.get(a.runId);
+    if (!held || Date.parse(a.at) > Date.parse(held.at)) newest.set(a.runId, a);
+  }
+  const later = [...newest.values()].filter(
+    (a) =>
+      a.caseId === theCase.id && a.verdict !== 'true_positive' && Date.parse(a.at) > Date.parse(theCase.openedAt),
+  );
+  if (later.length === 0) return '';
+  const counts = new Map<string, number>();
+  for (const a of later) {
+    const word = verdictLabel(a.verdict).toLowerCase();
+    counts.set(word, (counts.get(word) ?? 0) + 1);
+  }
+  const parts = [...counts]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([word, n]) => `${plural(n, 'investigation')} to ${word}`);
+  const names = new Set(later.map((a) => a.by?.trim() ?? ''));
+  const who = names.size === 1 ? [...names][0] : '';
+  const by = who || (later.length === 1 ? 'An analyst' : 'Analysts');
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} and ${parts[parts.length - 1]}` : parts[0];
+  return `${by} set ${list} after the case opened. The case keeps its alerts.`;
+}
+
 /** "2 comments by soc-ai". */
 export function caseCommentsWords(n: number): string {
   return `${plural(n, 'comment')} by soc-ai`;
 }
 
-// The dialog "Open one case". It shows the case as Security Onion holds it,
-// and what the press writes, before the press.
+// The dialog "Open one case". It shows the case that soc-ai sends, and what the
+// press writes, before the press.
 export const CASE_TITLE = 'Open one case';
-export const CASE_INTRO = 'The press writes one case to Security Onion. The box shows the case as Security Onion holds it.';
+export const CASE_INTRO = 'The press writes one case to Security Onion. The box shows the case that soc-ai sends.';
 /** The intro of the dialog when the campaign holds a case already. The press
  *  writes no case then, so the intro does not say that it writes one
  *  (review 2026-12-05, objects-16). */
 export const CASE_INTRO_EXISTING = 'The box shows the case that Security Onion holds for this campaign.';
+/** The heading of the box: a case that does not exist yet, and one that
+ *  Security Onion holds (CI-48). */
+export const CASE_NEW_HEADING = 'The case for Security Onion';
 export const CASE_HELD_HEADING = 'The case in Security Onion';
 export const CASE_READING = 'soc-ai counts the alerts for the case.';
 export const CASE_UNREAD = 'soc-ai cannot count the alerts for the case.';
@@ -1119,20 +1192,24 @@ export const KNOWN_CASE_LEAD = 'Security Onion holds the case';
 export const KNOWN_CASE_NO_DECISION = 'soc-ai holds no decision for this campaign.';
 
 /** The sentence of the engine for a campaign with no investigation beyond
- *  the target (soc_ai/campaigns/words.py). */
-export const NO_ACTIVITY_BEYOND_TARGET = 'No activity beyond the target.';
+ *  the target (soc_ai/campaigns/words.py). It states no absence, because no
+ *  search looked for more (WK-32, decision D-14). */
+export const NO_PROOF_BEYOND_TARGET = 'soc-ai has no proof of activity beyond the target.';
+/** The sentence of a server of an earlier release. */
+const OLD_NO_ACTIVITY_BEYOND_TARGET = 'No activity beyond the target.';
 
-/** The bottom line of the engine as the header shows it. The sentence "No
- *  activity beyond the target." counts the investigations beyond the
- *  target. When the grid read puts alerts on a machine that is no party,
- *  the next line states that machine, and the two sentences read as a
- *  contradiction in one frame (walk 3, objects-x6). The header then drops
- *  that last sentence. The match is exact, so a later change of the engine
- *  words leaves the bottom line whole. */
+/** The bottom line of the engine as the header shows it. The last sentence
+ *  counts the investigations beyond the target. When the grid read puts
+ *  alerts on a machine that is no party, the next line states that machine,
+ *  and the two sentences read as a contradiction in one frame (walk 3,
+ *  objects-x6). The header then drops that last sentence, in the words of
+ *  this release or of an earlier one. The match is exact, so a later change
+ *  of the engine words leaves the bottom line whole. */
 export function shownBottomLine(bottomLine: string, outside: string): string {
   const text = bottomLine.trim();
-  if (!outside || !text.endsWith(NO_ACTIVITY_BEYOND_TARGET)) return bottomLine;
-  return text.slice(0, text.length - NO_ACTIVITY_BEYOND_TARGET.length).trim();
+  const last = [NO_PROOF_BEYOND_TARGET, OLD_NO_ACTIVITY_BEYOND_TARGET].find((s) => text.endsWith(s));
+  if (!outside || !last) return bottomLine;
+  return text.slice(0, text.length - last.length).trim();
 }
 export const CASE_OPEN_FAILED = 'soc-ai did not open the case. Try again.';
 
@@ -1216,7 +1293,7 @@ export function knownCase(changes: readonly CampaignChange[] | null | undefined)
 
 /** What the press of "Open one case" writes. `alerts` is the count of the
  *  scope, or null when soc-ai cannot read it. A campaign with a case gets no
- *  second one. */
+ *  second one. The intro of the dialog names Security Onion. */
 export function caseWritesLines(alerts: number | null, existing: boolean): string[] {
   if (existing) {
     return [
@@ -1231,7 +1308,6 @@ export function caseWritesLines(alerts: number | null, existing: boolean): strin
           alerts === null ? 'the alerts that soc-ai can read' : alertsWords(alerts)
         } acknowledged and escalated, and one audit record.`;
   return [
-    'The press writes to Security Onion.',
     what,
     'A higher stage or a new machine adds one comment to the case.',
     'A case changes no verdict.',
@@ -1248,6 +1324,9 @@ export const REVOKE_ACTION = 'Revoke';
 export const REVOKE_CONFIRM =
   'Revoke clears the mark of each investigation inside. The campaign then waits on your decision as one item. soc-ai writes an audit record.';
 export const REASON_REQUIRED = 'A reason is required.';
+/** The mark beside the label of a reason that a write needs. The dialog of
+ *  the verdict override shows the same mark (CI-26). */
+export const REASON_MARK = 'required · recorded';
 
 /** True when the expiry is in the past at `now`, or the server states it. */
 export function authorizationExpired(
@@ -1401,7 +1480,7 @@ export const EXCLUDE_CONFIRM =
   'Exclude takes this investigation out of the campaign. It then gets normal handling: its actions wait on you, and it is a Needs you item of its own. soc-ai writes an audit record.';
 export const INCLUDE_ACTION = 'Include';
 export const INCLUDE_CONFIRM =
-  'Include joins this investigation to the campaign. The campaign then holds it. soc-ai writes an audit record.';
+  'Include adds this investigation to the campaign. It then shows under Verdicts that differ. The verdict and the stage stay the same. The investigation stays an item of its own in Needs you until a person decides on it. soc-ai writes an audit record.';
 export const UNDO_ACTION = 'Undo';
 // The control of an excluded investigation reads Include: it includes the
 // investigation again (range walk 2026-11-22, w18).
@@ -1453,12 +1532,17 @@ export const INCLUDED_CHIP = 'Included';
 export const INCLUDED_CHIP_TITLE = 'An analyst included this investigation in the campaign.';
 export const OVERRIDE_FAILED = 'soc-ai did not store the change. Try again.';
 
+/** " Reason: A backup job." after the sentence of an override. Empty for none. */
+function reasonTail(text: unknown): string {
+  const reason = typeof text === 'string' ? text.trim() : '';
+  return reason ? ` Reason: ${reason}${/[.!?]$/.test(reason) ? '' : '.'}` : '';
+}
+
 /** The line of one excluded investigation: "analyst-2 excluded it on
  *  2026-11-14 21:30 UTC. Reason: A backup job." */
 export function excludedSentence(e: { by: string | null; at: string; reason: string }): string {
   const who = e.by?.trim() || 'An analyst';
-  const reason = e.reason.trim();
-  return `${who} excluded it on ${utcStamp(e.at)}.${reason ? ` Reason: ${reason}` : ''}${reason && !/[.!?]$/.test(reason) ? '.' : ''}`;
+  return `${who} excluded it on ${utcStamp(e.at)}.${reasonTail(e.reason)}`;
 }
 
 // The dialog "Record authorized activity". It states what the press writes
@@ -1541,11 +1625,21 @@ export function decisionNote(note: string | null | undefined): string {
   return text ? `Note: ${text}` : '';
 }
 
-/** The result of the acknowledgement that followed a close. */
-export function acknowledgedSentence(d: Pick<CampaignChangeDetail, 'alerts' | 'failed'>): string {
-  const done = `soc-ai acknowledged ${plural(d.alerts ?? 0, 'alert')} in Security Onion.`;
+/** The result of the acknowledgement that followed a close. A scope that
+ *  soc-ai could not read is no count of 0. The sentence names the person of
+ *  the press (panel, F6). A change of an earlier release names none. */
+export function acknowledgedSentence(d: Pick<CampaignChangeDetail, 'alerts' | 'failed' | 'already' | 'unread' | 'by'>): string {
+  if (d.unread) {
+    const asked = d.by?.trim() ? `${d.by.trim()} asked for the acknowledge. ` : '';
+    return `${asked}soc-ai could not read the alerts of the campaign from the grid. It acknowledged no alert in Security Onion.`;
+  }
+  const already = d.already ?? 0;
   const failed = d.failed ?? 0;
-  return failed > 0 ? `${done} soc-ai could not acknowledge ${plural(failed, 'alert')}.` : done;
+  return [
+    `${d.by?.trim() || 'soc-ai'} acknowledged ${plural(Math.max(0, (d.alerts ?? 0) - already), 'alert')} in Security Onion.`,
+    ...(already > 0 ? [`Another press acknowledged ${plural(already, 'alert')}.`] : []),
+    ...(failed > 0 ? [`soc-ai could not acknowledge ${plural(failed, 'alert')}.`] : []),
+  ].join(' ');
 }
 
 // The close dialog. It states what the press writes before the press.
@@ -1615,6 +1709,16 @@ export function changeMarkLabel(c: Pick<CampaignChange, 'type' | 'detail'>): str
   }
 }
 
+/** The changes that the fold lists. One press of "Open one case" writes a
+ *  request and then the case, with one `intentId`. The case states both, so
+ *  the request leaves the list (dogfood 1.6.3, CI-21). A request with no case
+ *  stays: it has no answer, or it failed. */
+export function listedChanges(changes: readonly CampaignChange[]): CampaignChange[] {
+  const press = (c: CampaignChange) => (c.detail as { intentId?: string | null } | undefined)?.intentId || null;
+  const opened = new Set(changes.filter((c) => c.type === 'case').map(press));
+  return changes.filter((c) => c.type !== 'case_intent' || press(c) === null || !opened.has(press(c)));
+}
+
 /** One change of a campaign in one or two sentences. A type from a newer
  *  server reads as its own word. */
 export function changeSentence(
@@ -1670,9 +1774,9 @@ export function changeSentence(
       return d.why ? `${head} ${beyondWhyWords(d.why)}` : head;
     }
     case 'excluded':
-      return `${who} excluded ${named} from the campaign.`;
+      return `${who} excluded ${named} from the campaign.${reasonTail(d.reason)}`;
     case 'included':
-      return `${who} included ${named} in the campaign.`;
+      return `${who} included ${named} in the campaign.${reasonTail(d.reason)}`;
     case 'case_intent':
       return d.by?.trim() ? `${d.by.trim()} asked Security Onion for one case.` : 'soc-ai asked Security Onion for one case.';
     case 'case': {
@@ -1693,6 +1797,40 @@ export function changeSentence(
     }
     default:
       return String(c.type);
+  }
+}
+
+/** One act of a person on one investigation of the campaign (panel, F6). An
+ *  action from a newer server reads as its own word. The press can be on the
+ *  page of the rule, so it is a press for the investigation. The case of a
+ *  finding does not always hold the alert, so its sentence names no alert. */
+export function memberActionSentence(a: CampaignMemberAction): string {
+  const who = a.by?.trim() || 'An analyst';
+  const named = a.label.trim() ? `the investigation "${a.label.trim()}"` : 'an investigation';
+  const theCase = a.caseId?.trim() ? `the case ${a.caseId.trim()}` : 'a case';
+  switch (a.action) {
+    case 'verdict': {
+      const label = a.verdict ? verdictLabel(a.verdict).toLowerCase() : '';
+      return `${who} set the verdict of ${named}${label ? ` to ${label}` : ''}.`;
+    }
+    case 'acknowledged':
+      if (a.already === null) {
+        return `${who} pressed Acknowledge for ${named}. The record does not state whether the press acknowledged the alert.`;
+      }
+      return a.already
+        ? `${who} pressed Acknowledge for ${named}. The alert was acknowledged in Security Onion before the press.`
+        : `${who} acknowledged the alert of ${named} in Security Onion.`;
+    case 'escalated':
+      if (a.already === null) {
+        return `${who} pressed Escalate to case for ${named}. The record does not state whether the press put the alert on ${theCase}.`;
+      }
+      return a.already
+        ? `${who} pressed Escalate to case for ${named}. Security Onion held ${theCase} for it before the press.`
+        : `${who} escalated ${named} to ${theCase} in Security Onion.`;
+    case 'commented':
+      return `${who} added a comment to ${theCase} from ${named}.`;
+    default:
+      return `${who}: ${a.action}. This is ${named}.`;
   }
 }
 
@@ -1717,15 +1855,15 @@ export const stateLabel = (s: CampaignState) => label(STATE_LABEL, s);
 
 /** The activity rule of an open and of an ended campaign, with no stop. */
 const OPEN_RULE =
-  'This campaign has an investigation event or an alert of a confirmed rule in the last 207 hours';
+  'This campaign has an investigation event or an alert of a confirmed rule in the last 8.6 days';
 const ENDED_RULE =
-  'This campaign has no investigation event and no alert of a confirmed rule in the last 207 hours';
+  'This campaign has no investigation event and no alert of a confirmed rule in the last 8.6 days';
 
 /** The one-sentence hover text of the state chip. `waits` is true when the
  *  payload states that no decision is in force. An older server states no
  *  decision, and the sentence then claims no wait. Open and Ended state the
  *  end rule of the server (round 4, E1): a campaign ends one horizon, 207
- *  hours, after its last activity. The last activity is the later of the
+ *  hours or 8.6 days, after its last activity. The last activity is the later of the
  *  last investigation event and the last alert of a confirmed rule. */
 export function stateChipTitle(
   c: {
@@ -1842,6 +1980,9 @@ export const LEAD_OF_CAMPAIGN_TITLE =
 export const OPEN_LEAD = 'Open the lead';
 /** A lead of the campaign with no hunt of its own, while the campaign has hunts. */
 export const LEAD_COVERED = 'The hunts of the campaign cover this lead.';
+/** An open lead of a campaign with a decision in force. A case closes no lead,
+ *  so the lead stays open, and it waits on no one (panel, L10). */
+export const LEAD_DECIDED = 'The decision on the campaign covers this lead.';
 /** A lead with no hunt at all. The words of the lead page. */
 export const LEAD_NOT_HUNTED = 'No hunt ran on this lead.';
 /** A related lead is no lead of the campaign. */
@@ -1872,22 +2013,6 @@ export const HUNT_STARTER_LABEL: Record<string, string> = {
 /** The words for a starter. A value from a newer server reads "Hunt". */
 export function huntStarterLabel(starter: string | null | undefined): string {
   return HUNT_STARTER_LABEL[starter ?? ''] ?? 'Hunt';
-}
-
-/** "2 findings, 1 threat finding", "4 findings, no threat finding", "No finding". */
-export function huntFindingsWords(findings: number, threats: number): string {
-  if (!(findings > 0)) return 'No finding';
-  const threat = threats > 0 ? plural(threats, 'threat finding') : 'no threat finding';
-  return `${plural(findings, 'finding')}, ${threat}`;
-}
-
-/** The words of one hunt, for its mark and its hover: "Campaign hunt,
- *  2026-10-28 22:52 UTC: 2 findings, 1 threat finding. Complete." */
-export function huntMarkWords(
-  h: { starter: string; startedAt: string | null; findings: number; threatFindings: number },
-  status: string,
-): string {
-  return `${huntStarterLabel(h.starter)}, ${utcStamp(h.startedAt)}: ${huntFindingsWords(h.findings, h.threatFindings)}. ${status}.`;
 }
 
 /** The counts after the title of the fold: "2 leads, 3 hunts". */
@@ -2570,9 +2695,11 @@ export function foldNeedsMoreInfo(n: number): string | null {
   return n > 0 ? `${n.toLocaleString()} ${n === 1 ? 'needs' : 'need'} more info` : null;
 }
 
-/** "1 open lead waits": the open leads of the campaign. */
+/** "1 open lead waits on your decision": the open leads of a campaign with
+ *  no decision. The words name the party, as the fold of the investigations
+ *  does (panel, L10). */
 export function foldOpenLeads(n: number): string | null {
-  return n > 0 ? `${n.toLocaleString()} open ${n === 1 ? 'lead waits' : 'leads wait'}` : null;
+  return n > 0 ? `${n.toLocaleString()} open ${n === 1 ? 'lead waits' : 'leads wait'} on your decision` : null;
 }
 
 /** The tail of an exclusion that is no longer in force: the investigation

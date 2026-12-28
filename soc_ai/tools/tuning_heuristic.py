@@ -42,6 +42,15 @@ MIN_FP = 3  # at least this many false positives in the trend
 OVERRIDE_FP_SIGNAL = 2
 
 
+def override_words(n: int) -> str:
+    """ "an analyst changed 2 verdicts to false positive": the corrections of a person.
+
+    The console tests a reason for the start of these words (analystSignal in
+    DetectionTuningPanel.tsx), so that it states the count one time.
+    """
+    return f"an analyst changed {n} {'verdict' if n == 1 else 'verdicts'} to false positive"
+
+
 def assess(
     alert_count: int,
     fp: int,
@@ -83,6 +92,7 @@ def assess(
     """
     triaged = fp + tp + nmi if triaged is None else triaged
     strong_override = override_fp >= OVERRIDE_FP_SIGNAL
+    overrides = override_words(override_fp)
 
     # A rule that ever caught a real positive is never a mute/monitor candidate —
     # however noisy, suppressing it risks dropping a true positive. This safety
@@ -113,8 +123,7 @@ def assess(
                 "monitor",
                 (
                     f"fired {alert_count}× in a burst with no recurring rate, "
-                    f"so volume says nothing about noise; {override_fp} analyst "
-                    "FP-overrides on this rule, so watch it"
+                    f"so volume says nothing about noise; {overrides}, so watch it"
                 ),
             )
         return (
@@ -137,8 +146,7 @@ def assess(
                 "monitor",
                 (
                     f"fired {alert_count}×, below the {MIN_ALERTS} volume floor, but "
-                    f"{override_fp} analyst FP-overrides; the analyst keeps correcting "
-                    "this rule to false positive, so watch it"
+                    f"{overrides}, so watch it"
                 ),
             )
         return (
@@ -146,6 +154,11 @@ def assess(
             "none",
             f"fired {alert_count}×, below the noisy-rule volume floor of {MIN_ALERTS}",
         )
+
+    # The order and the words of the verdict column of Detection tuning.
+    counts = f"{fp} false positive, 0 true positive, {nmi} needs more info"
+    # A verdict of needs more info is no false positive (SS-40).
+    trend = "no true positive" if nmi else "all false positive"
 
     # High volume but not yet enough AI triage history to trust the trend. Normally
     # → monitor, but repeated analyst FP-overrides upgrade the lean: at high volume
@@ -159,8 +172,7 @@ def assess(
                 recommendation,
                 (
                     f"fired {alert_count}×, {triaged} triaged "
-                    f"({fp} FP / {nmi} NMI, 0 TP); thin AI trend, but "
-                    f"{override_fp} analyst FP-overrides corrected it to benign"
+                    f"({counts}); few investigations, but {overrides}"
                 ),
             )
         return (
@@ -168,22 +180,18 @@ def assess(
             "monitor",
             (
                 f"fired {alert_count}×, {triaged} triaged "
-                f"({fp} FP / {nmi} NMI, 0 TP); high volume but thin triage history, "
+                f"({counts}); high volume but thin triage history, "
                 "so watch it"
             ),
         )
 
     # Clearly all-false-positive AND high volume → confident mute.
     if alert_count >= MUTE_MIN_ALERTS:
-        override_note = f", {override_fp} analyst FP-overrides" if strong_override else ""
+        override_note = f", and {overrides}" if strong_override else ""
         return (
             True,
             "mute",
-            (
-                f"fired {alert_count}×, {triaged} triaged; "
-                f"all false positive ({fp} FP / {nmi} NMI), 0 true positive"
-                f"{override_note}"
-            ),
+            (f"fired {alert_count}×, {triaged} triaged; {trend} ({counts}){override_note}"),
         )
 
     # All-FP and over the noisy floor but under the high-volume bar. Normally →
@@ -193,18 +201,14 @@ def assess(
         return (
             True,
             "mute",
-            (
-                f"fired {alert_count}×, {triaged} triaged; "
-                f"all false positive ({fp} FP / {nmi} NMI), 0 true positive, "
-                f"and {override_fp} analyst FP-overrides corrected it to benign"
-            ),
+            (f"fired {alert_count}×, {triaged} triaged; {trend} ({counts}), and {overrides}"),
         )
     return (
         True,
         "monitor",
         (
             f"fired {alert_count}×, {triaged} triaged; "
-            f"all false positive ({fp} FP / {nmi} NMI), 0 true positive, "
+            f"{trend} ({counts}), "
             f"but under the high-volume bar of {MUTE_MIN_ALERTS}"
         ),
     )

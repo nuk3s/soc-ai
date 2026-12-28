@@ -387,8 +387,10 @@ describe('the chips', () => {
     vi.mocked(getHostChat).mockResolvedValue(thread([]));
     render(<App at={`/hosts/${HOST_A}`} />);
     fireEvent.click(screen.getByRole('button', { name: 'Ask soc-ai about this host' }));
+    // The questions show after the read of the thread.
+    const starter = await screen.findByRole('button', { name: 'Who has it talked to today?' });
     await act(async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'Who has it talked to today?' }));
+      fireEvent.click(starter);
     });
     await waitFor(() =>
       expect(postHostChat).toHaveBeenCalledWith(HOST_A, 'Who has it talked to today?'),

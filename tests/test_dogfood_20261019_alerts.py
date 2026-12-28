@@ -269,7 +269,7 @@ def test_the_zeek_prefetch_hint_reads_as_what_happened() -> None:
         ),
     ]
     detail = _step(events, 1).detail
-    assert "soc-ai already loaded the Zeek events of this flow." in detail
+    assert "soc-ai already loaded the Zeek events of this connection." in detail
     assert "orchestrator" not in detail
 
 

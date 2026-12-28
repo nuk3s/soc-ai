@@ -70,6 +70,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { Investigations } from './Investigations';
+import { onRow } from '../test/rowNames';
 
 const A = row('INV-A', 'ET MALWARE Known C2 Beacon');
 const B = row('INV-B', 'ET TROJAN Second Stage Download');
@@ -96,7 +97,7 @@ beforeEach(() => {
 
 /** Press "Confirm dismiss" of an open row confirm, once the read of the scope answered. */
 async function confirmDismiss(scope: HTMLElement) {
-  const button = within(scope).getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement;
+  const button = within(scope).getByRole('button', { name: onRow('Confirm dismiss') }) as HTMLButtonElement;
   await waitFor(() => expect(button.disabled).toBe(false));
   fireEvent.click(button);
 }
@@ -118,8 +119,8 @@ describe('the waiting actions on the pending-action list', () => {
     executeAction.mockReturnValue(new Promise((resolve) => (finish = resolve)));
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
-    fireEvent.click(within(actions).getByRole('button', { name: 'Escalate to case' }));
-    fireEvent.click(within(actions).getByRole('button', { name: 'Open the case' }));
+    fireEvent.click(within(actions).getByRole('button', { name: /^Escalate to case: / }));
+    fireEvent.click(within(actions).getByRole('button', { name: onRow('Open the case') }));
     const reads = listInvestigations.mock.calls.length;
     await act(async () => {
       finish({
@@ -132,6 +133,8 @@ describe('the waiting actions on the pending-action list', () => {
     });
     await waitFor(() => expect(screen.queryByTestId('inv-name-INV-A')).toBeNull());
     expect(screen.getByTestId('inv-name-INV-B')).toBeTruthy();
+    // The row held the focus and left. The next row with an action takes it.
+    expect(screen.getByTestId('waiting-actions-INV-B')).toHaveFocus();
     expect(screen.getByTestId('investigations-count').textContent).toContain('1 investigation ');
     // The list asks the server again. The server decides what still waits.
     await waitFor(() => expect(listInvestigations.mock.calls.length).toBeGreaterThan(reads));
@@ -146,7 +149,7 @@ describe('the waiting actions on the pending-action list', () => {
     restoreAction.mockResolvedValue({ dismissed: false, by: 'ana', at: '2026-10-20T10:01:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
-    fireEvent.click(within(actions).getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(within(actions).getByRole('button', { name: /^Dismiss: / }));
     await confirmDismiss(actions);
     await waitFor(() => expect(screen.queryByTestId('inv-name-INV-A')).toBeNull());
     await act(async () => {
@@ -173,7 +176,7 @@ describe('the waiting actions on the pending-action list', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const first = await screen.findByTestId('waiting-action-INV-C-0');
-    fireEvent.click(within(first).getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(within(first).getByRole('button', { name: /^Dismiss: / }));
     await confirmDismiss(first);
     await waitFor(() => expect(screen.queryByTestId('waiting-action-INV-C-0')).toBeNull());
     expect(screen.getByTestId('waiting-action-INV-C-1')).toBeTruthy();
@@ -192,10 +195,10 @@ describe('the waiting actions on the pending-action list', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
-    fireEvent.click(within(actions).getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(within(actions).getByRole('button', { name: /^Dismiss: / }));
     await confirmDismiss(actions);
     expect(
-      await screen.findByText('No recommended action waits for you in the last 30 days.'),
+      await screen.findByText('No recommended action waits on you in the last 30 days.'),
     ).toBeTruthy();
   });
 
@@ -206,6 +209,6 @@ describe('the waiting actions on the pending-action list', () => {
     mount('/investigations?range=30d');
     await screen.findByTestId('inv-name-INV-A');
     expect(screen.queryByTestId('waiting-actions-INV-A')).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Escalate to case' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Escalate to case\b/ })).toBeNull();
   });
 });

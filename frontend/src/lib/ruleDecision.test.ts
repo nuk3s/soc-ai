@@ -105,6 +105,11 @@ describe('the window of a decision in the history', () => {
 });
 
 describe('reasonLabel', () => {
+  // Panel of 1.6.2, L9: the server label has the past tense too.
+  it('states an automatic acknowledge that was off in the past tense', () => {
+    expect(reasonLabel('auto_ack_off', [])).toBe('The automatic acknowledge was off');
+  });
+
   it('names the hold of a blocklist or MISP hit when the server sends no label', () => {
     expect(reasonLabel('ioc_hit', [])).toBe('An indicator of the alert matched a blocklist or a MISP event');
   });
@@ -117,7 +122,7 @@ describe('reasonLabel', () => {
 
   it('names a flow that soc-ai did not read when the server sends no label', () => {
     expect(reasonLabel('flow_unread', [])).toBe(
-      'soc-ai could not read the records of the flow of the alert. Investigate the alert again',
+      'soc-ai could not read the records of the connection of the alert. Investigate the alert again',
     );
   });
 

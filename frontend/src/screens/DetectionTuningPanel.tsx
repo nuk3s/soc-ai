@@ -198,12 +198,13 @@ export function nextStepSentence(
 /**
  * The analyst-feedback signal for a nomination — the human corrections that drove
  * (or strengthened) it. Returns '' when the analyst has not touched the rule, so
- * the caller can skip rendering the line entirely.
+ * the caller can skip rendering the line entirely. The reason of a rule can name
+ * the override count already, and then this line does not repeat it.
  */
 function analystSignal(n: DetectionNomination): string {
   const parts: string[] = [];
-  if (n.override_fp > 0) {
-    parts.push(`${n.override_fp} analyst FP-override${n.override_fp === 1 ? '' : 's'}`);
+  if (n.override_fp > 0 && !n.reason.includes('an analyst changed')) {
+    parts.push(`an analyst changed ${n.override_fp} verdict${n.override_fp === 1 ? '' : 's'} to false positive`);
   }
   const resolved = n.chat_resolved + n.manual_resolved;
   if (resolved > 0) {
@@ -272,10 +273,10 @@ export function DetectionTuningPanel({
       {!collapsed && (
       <>
       <div className="mb-3 text-body leading-[1.5] text-dim">
-        soc-ai nominates a rule that fires often and returns a false positive each time. A mute
-        hides the alerts of that rule from the default feed. A mute is reversible. A mute{' '}
-        <strong>never changes Security Onion</strong>. soc-ai never nominates a rule that caught a
-        true positive.
+        soc-ai nominates a rule that fires often, or a rule whose verdict an analyst changed to
+        false positive. A mute hides the alerts of that rule from the default feed. A mute is
+        reversible. A mute <strong>never changes Security Onion</strong>. soc-ai never suggests a
+        mute for a rule that caught a true positive.
       </div>
 
       {actionError && (

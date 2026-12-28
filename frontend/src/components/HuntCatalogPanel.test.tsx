@@ -276,7 +276,7 @@ describe('HuntCatalogPanel run state', () => {
     });
     mount();
     const row = (await screen.findByText(PROFILE.title)).closest('li')!;
-    expect(row.textContent).toContain('blind 489 · capped at 500');
+    expect(row.textContent).toContain('blind hosts 489 · capped at 500');
   });
 
   it('says when the profile sweep is off', async () => {
@@ -351,7 +351,7 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     expect(screen.queryByText('Sweeps on')).toBeNull();
     expect(screen.getByTestId('catalog-sweep-result').textContent).toBe(
       'Last sweep failed 13m ago. soc-ai could not connect to the grid. ' +
-        '25 of 25 runs failed in 24 h. First failure 4d ago.',
+        '25 of 25 sweeps failed in 24 h. First failure 4d ago.',
     );
   });
 
@@ -359,11 +359,11 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     vi.mocked(getHuntCatalog).mockResolvedValue(DOWN);
     mount();
     const row = (await screen.findByText(SPEC.title)).closest('li')!;
-    expect(within(row).getByText(/fired 0 · fresh 0 · handled 0 in 24 h · failed 24 of 25 runs/)).toBeTruthy();
+    expect(within(row).getByText(/fired 0 · fresh 0 · handled 0 in 24 h · failed 24 of 25 sweeps/)).toBeTruthy();
     const chip = within(row).getByTestId('last-run-failed');
     expect(chip.getAttribute('title')).toBe('soc-ai could not connect to the grid.');
     expect(row.textContent).not.toContain('ConnectionError');
-    expect(within(row).getByText('live, last run failed')).toBeTruthy();
+    expect(within(row).getByText('live, last sweep failed')).toBeTruthy();
   });
 
   it('keeps the green tag for a healthy loop and shows no result line', async () => {
@@ -407,10 +407,10 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     const row = (await screen.findByText(PROFILE.title)).closest('li')!;
     const chip = within(row).getByTestId('last-run-failed');
     expect(chip.textContent).toContain('Could not read the grid');
-    expect(within(row).getByText('live, last run failed')).toBeTruthy();
+    expect(within(row).getByText('live, last sweep failed')).toBeTruthy();
     expect(screen.getByTestId('profile-sweep-state').textContent).toBe(
       'Profile sweep: Last sweep did not run 5m ago. The grid did not answer the health check. ' +
-        'soc-ai skipped the sweep. 2 of 3 runs did not complete in the last 3 h. First failure 2h ago.',
+        'soc-ai skipped the sweep. 2 of 3 sweeps did not complete in the last 3 h. First failure 2h ago.',
     );
   });
 
@@ -457,7 +457,7 @@ describe('HuntCatalogPanel, failed sweeps', () => {
     });
     mount();
     const state = await screen.findByTestId('profile-sweep-state');
-    expect(state.textContent).toBe('Profile sweep overdue. The newest run completed 3h ago.');
+    expect(state.textContent).toBe('Profile sweep overdue. The last sweep completed 3h ago.');
   });
 
   it('counts a method group with its unit and its retired analytics', async () => {
@@ -553,6 +553,6 @@ describe('the zero counts of the query group', () => {
     vi.mocked(getHuntCatalog).mockResolvedValue(quiet(2, { failed_24h: 3, sweeps_24h: 24 }));
     mount();
     await screen.findByText('Analytic 0');
-    expect(screen.getAllByTestId('row-counts')[0].textContent).toBe('failed 3 of 24 runs');
+    expect(screen.getAllByTestId('row-counts')[0].textContent).toBe('failed 3 of 24 sweeps');
   });
 });

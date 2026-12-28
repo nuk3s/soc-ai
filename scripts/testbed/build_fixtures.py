@@ -164,7 +164,7 @@ def main() -> int:
         return 1
     print(
         f"{args.out}: {len(joined['alerts'])} alerts and {len(joined['documents'])} documents "
-        f"from {len(args.inputs)} files"
+        f"from {len(args.inputs)} file{'' if len(args.inputs) == 1 else 's'}"
     )
     return 0
 

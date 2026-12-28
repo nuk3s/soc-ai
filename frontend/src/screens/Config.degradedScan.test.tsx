@@ -244,3 +244,13 @@ describe('Internal identifiers — a scan that is still running says so', () => 
     expect(screen.getByText(/last scan:/)).toBeTruthy();
   });
 });
+
+// SS-41 of the 1.6.2 dogfood: the second model has one name, the Oracle.
+it('names the Oracle in the intro of the identifiers', async () => {
+  await mount({ scanned_events: 0, errors: [] });
+  const panel = document.getElementById('internal-identifiers')!;
+  expect(panel).toHaveTextContent(
+    'soc-ai strips an internal domain suffix and a bare hostname from a payload before a review by the Oracle.',
+  );
+  expect(panel).not.toHaveTextContent('cloud second opinion');
+});

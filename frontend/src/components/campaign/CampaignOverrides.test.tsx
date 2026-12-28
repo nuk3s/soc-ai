@@ -149,6 +149,55 @@ describe('the rows of the Investigations fold', () => {
     await waitFor(() => expect(undoCampaignOverride).toHaveBeenCalledWith(CAMPAIGN.id, 'run-actor'));
   });
 
+  // Panel of 1.6.2, M6: the confirm takes the place of its button, and the focus
+  // went to the body. Each letter of a reason was then a shortcut of the page.
+  describe('the focus of the confirm of a row', () => {
+    const typed = (key: string) => {
+      const seen = vi.fn();
+      window.addEventListener('keydown', seen);
+      fireEvent.keyDown(document.activeElement!, { key });
+      window.removeEventListener('keydown', seen);
+      return seen.mock.calls.length;
+    };
+
+    it('goes to the reason, and back to the button on Escape and on Cancel', () => {
+      mount();
+      openFold('fold-investigations', 'Investigations');
+      const opener = () => within(screen.getByTestId('member-run-seed')).getByRole('button', { name: /^Exclude/ });
+      fireEvent.click(opener());
+      expect(screen.getByLabelText('Reason')).toHaveFocus();
+      // Escape closes this layer only.
+      expect(typed('Escape')).toBe(0);
+      expect(screen.queryByTestId('member-exclude-confirm')).toBeNull();
+      expect(opener()).toHaveFocus();
+      fireEvent.click(opener());
+      fireEvent.click(within(screen.getByTestId('member-exclude-confirm')).getByRole('button', { name: 'Cancel' }));
+      expect(opener()).toHaveFocus();
+    });
+
+    it('goes to Cancel when the confirm has no field', () => {
+      mount();
+      const row = within(openFold('fold-excluded', 'Excluded')).getByTestId(`excluded-${EXCLUDED_RUN.runId}`);
+      fireEvent.click(within(row).getByRole('button', { name: /^Include/ }));
+      expect(within(row).getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    });
+
+    it('goes to the fold after the write, and to the reason after a refusal', async () => {
+      vi.mocked(includeInCampaign).mockRejectedValueOnce(new Error('No.')).mockResolvedValue(CAMPAIGN_WAITS);
+      mount();
+      const fold = openFold('fold-related', 'Related, not proven');
+      fireEvent.click(within(screen.getByTestId('related-run-run-nmi')).getByRole('button', { name: /^Include/ }));
+      const confirm = screen.getByTestId('related-include-confirm');
+      const send = within(confirm).getByRole('button', { name: 'Include' });
+      fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'Same test.' } });
+      send.focus();
+      fireEvent.click(send);
+      await waitFor(() => expect(within(confirm).getByLabelText('Reason')).toHaveFocus());
+      fireEvent.click(send);
+      await waitFor(() => expect(fold).toHaveFocus());
+    });
+  });
+
   it('states the refusal of the server and keeps the confirm', async () => {
     vi.mocked(excludeFromCampaign).mockRejectedValue(new Error('The investigation is already excluded.'));
     const onDecided = mount();
@@ -181,7 +230,11 @@ describe('Include and the Excluded fold', () => {
     openFold('fold-related', 'Related, not proven');
     fireEvent.click(within(screen.getByTestId('related-run-run-nmi')).getByRole('button', { name: /^Include/ }));
     const confirm = screen.getByTestId('related-include-confirm');
-    expect(confirm).toHaveTextContent('Include joins this investigation to the campaign. The campaign then holds it.');
+    // Pilot item 9: the campaign holds no investigation with another verdict,
+    // so the confirm names what stays.
+    expect(confirm).toHaveTextContent(
+      'Include adds this investigation to the campaign. It then shows under Verdicts that differ. The verdict and the stage stay the same. The investigation stays an item of its own in Needs you until a person decides on it. soc-ai writes an audit record.',
+    );
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'Same test.' } });
     fireEvent.click(within(confirm).getByRole('button', { name: 'Include' }));
     await waitFor(() =>

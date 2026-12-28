@@ -1,5 +1,5 @@
 import { ChevronRight, Copy, Key, ShieldAlert, Users } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
 import { ApplyBadge, RoleChip, SourceBadge } from '../components/Badges';
@@ -8,7 +8,7 @@ import { ManagedList } from '../components/ManagedList';
 import { SectionTitle } from '../components/Panel';
 import { DemoDisabledState } from '../components/DemoDisabledState';
 import { ErrorState, LoadingInline, LoadingState, Spinner } from '../components/States';
-import { DoctorList, type DoctorFilter, type SettingTarget, statusCounts } from '../components/DoctorList';
+import { DoctorList, type DoctorFilter, gradeWord, type SettingTarget, statusCounts } from '../components/DoctorList';
 import { QualityLastRun } from '../components/QualityLastRun';
 import { HelpText, sectionIdsFromLayout } from '../components/HelpText';
 import { ChangePasswordModal } from '../shell/ChangePasswordModal';
@@ -51,8 +51,9 @@ import {
   parentTitle,
 } from '../lib/configLayout';
 import { utcTimesInText } from '../lib/timeRange';
-import { pageScrollKey, usePageScroll } from '../lib/pageScroll';
+import { pageScrollKey, scrollBoxOf, usePageScroll } from '../lib/pageScroll';
 import { PressError } from '../components/PressError';
+import { hasFocus } from '../lib/useInlineConfirmFocus';
 
 /** Nearest scrollable ancestor (the AppShell's overflow-y-auto content pane). */
 function scrollContainerOf(el: HTMLElement): HTMLElement | null {
@@ -332,6 +333,9 @@ function ModelFitnessChip({
   );
 }
 
+/** The button of each connection test, with the names of Status. */
+const CONN_TEST_LABEL = { es: 'Test Elasticsearch', llm: 'Test the model gateway' } as const;
+
 /** The connection settings each Test can try before a save (H1-I2). The
  *  server holds the same map and refuses a key of another target. */
 const CONN_TEST_TARGET: Record<string, 'es' | 'llm'> = {
@@ -350,9 +354,24 @@ const SETTING_KEYWORDS: Record<string, string> = {
   analyst_model: 'model battery fitness check investigation analyst',
 };
 
-/** A setting whose control is a block of several lines. Its control takes
- *  the whole width of the row under the help. */
-const WIDE_CONTROL_KEYS = new Set(['analyst_model']);
+/** The settings whose key holds the retired word for the network. The page does
+ *  not print these keys (SS-09 of the 1.6.2 dogfood). The search still finds a
+ *  row by its key. docs/HUNTING.md names the keys for an edit of .env. */
+const UNPRINTED_KEYS = new Set([
+  'profile_estate_rare_hosts',
+  'profile_estate_common_share',
+  'estate_model_enabled',
+]);
+
+/** A setting whose control is a block of several lines, or whose value is too
+ *  long for a field at the right. Its control takes the whole width of the row
+ *  under the help. The default alerts query needs 240 px, and a field at the
+ *  right has 174 px for text (SS-10 of the 1.6.2 dogfood). */
+const WIDE_CONTROL_KEYS = new Set(['analyst_model', 'webui_alerts_query']);
+
+/** Whether the row says "Saved in the console." An older server sends no base
+ *  value, and such a row keeps its badge. */
+const savedInConsole = (s: Setting) => s.source === 'db' && !!s.base_source;
 
 /** A setting value in a sentence: on/off for a switch, "empty" for "". */
 function showValue(v: boolean | number | string | null | undefined): string {
@@ -361,13 +380,101 @@ function showValue(v: boolean | number | string | null | undefined): string {
   return String(v);
 }
 
+/** The edits that wait for Apply, kept for the tab. A visit to another page
+ *  closed Settings, and the edits went with no word (obs-3 of the 1.6.2
+ *  dogfood). The record names its user, so another user gets no edit of the
+ *  first one. It holds the settings rows only. A Connections field can hold a
+ *  secret, so its value never comes here. */
+const DRAFT_KEY = 'soc-ai:config:draft';
+
+function loadDraft(user: string): Record<string, string> {
+  try {
+    const kept = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null') as {
+      user?: string;
+      staged?: Record<string, string>;
+    } | null;
+    return (kept?.user === user && kept.staged) || {};
+  } catch {
+    return {}; // storage is off, or the record is damaged
+  }
+}
+
+function saveDraft(user: string, staged: Record<string, string>): void {
+  try {
+    if (Object.keys(staged).length) sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ user, staged }));
+    else sessionStorage.removeItem(DRAFT_KEY);
+  } catch {
+    /* storage is off: the edits last as long as the page */
+  }
+}
+
+/** What the server said to one Apply: the edits that it got, the values that it
+ *  had before, the keys that it saved, and the reason of each refusal. */
+interface ApplyAnswer {
+  sent: Record<string, string>;
+  before: Record<string, string>;
+  savedKeys: string[];
+  errors: Record<string, string>;
+  restartRequired: boolean;
+}
+
+/** The edits that still wait after an answer. An edit that a person changed
+ *  during the Apply stays, because the server got the earlier value. A return to
+ *  the value of before the Apply is such an edit when the server saved the key.
+ *  When it refused the key, that value is still the value of the server. */
+const stillUnsaved = (edits: Record<string, string>, { sent, before, savedKeys }: ApplyAnswer) =>
+  Object.fromEntries(
+    Object.entries(edits).filter(([key, value]) => {
+      if (!(key in sent)) return true;
+      return value !== (savedKeys.includes(key) ? sent[key] : before[key]);
+    }),
+  );
+
+/** The values that the server holds after an answer, by key. */
+const savedValues = ({ sent, savedKeys }: ApplyAnswer) =>
+  Object.fromEntries(savedKeys.map((key) => [key, sent[key]]));
+
+/** Change the kept edits of `user` when no page can do it. A record of another
+ *  user stays as it is. */
+function trimDraft(user: string | null, keep: (edits: Record<string, string>) => Record<string, string>): void {
+  const kept = user === null ? {} : loadDraft(user);
+  if (user !== null && Object.keys(kept).length) saveDraft(user, keep(kept));
+}
+
+/** The Apply that waits for its answer. It outlives the page: a person can leave
+ *  Settings and come back before the answer, and the page that is open then
+ *  takes it. Without it that page called a saved value unsaved. */
+let openApply: { user: string | null; sent: Record<string, string>; answer: Promise<ApplyAnswer> } | null = null;
+
+async function sendEdits(
+  user: string | null,
+  sent: Record<string, string>,
+  before: Record<string, string>,
+): Promise<ApplyAnswer> {
+  const entries = Object.entries(sent);
+  const answer: ApplyAnswer = { sent, before, savedKeys: [], errors: {}, restartRequired: false };
+  const results = await Promise.allSettled(entries.map(([key, value]) => setSetting(key, value)));
+  results.forEach((r, i) => {
+    const key = entries[i][0];
+    if (r.status === 'fulfilled') {
+      answer.savedKeys.push(key);
+      if (r.value.restart_required) answer.restartRequired = true;
+    } else {
+      answer.errors[key] = r.reason instanceof Error ? r.reason.message : String(r.reason);
+    }
+  });
+  // Settings can be closed now, and then no render stores the rest.
+  trimDraft(user, (kept) => stillUnsaved(kept, answer));
+  return answer;
+}
+
 /** The Diagnostics header chips, FAIL first. Each has the wash of its
  *  StateChip tone and no border. A pressed chip adds a ring. Whole literal
  *  strings, because Tailwind reads this file to build its CSS. */
-const DOCTOR_CHIPS: { grade: 'FAIL' | 'WARN' | 'INFO'; tone: string }[] = [
-  { grade: 'FAIL', tone: 'bg-danger/[0.08] text-danger' },
-  { grade: 'WARN', tone: 'bg-warn/[0.12] text-warn' },
-  { grade: 'INFO', tone: 'bg-dim/[0.12] text-text-2' },
+const DOCTOR_CHIPS: { grade: 'FAIL' | 'WARN' | 'INFO'; tone: string; title: string }[] = [
+  { grade: 'FAIL', tone: 'bg-danger/[0.08] text-danger', title: 'Show the failing checks only.' },
+  { grade: 'WARN', tone: 'bg-warn/[0.12] text-warn', title: 'Show the warning checks only.' },
+  { grade: 'INFO', tone: 'bg-dim/[0.12] text-text-2', title: 'Show the info checks only.' },
 ];
 
 /** How long an "Applied N changes." notice stays on the sticky bar. */
@@ -469,14 +576,12 @@ function ModelBatteryPanel({
           </Button>
         </div>
       )}
-      {/* The quiet buttons lead the row, and the row moves left by their
-          padding, so their words line up with the help above them. The
+      {/* The two battery starts have the border of the other buttons. The
+          quiet form of 2026-12-05 read as a bold sentence (D-37 of the 1.6.2
+          dogfood). Check fitness stays first, on the line above them. The
           state of a battery follows the buttons. */}
-      <div data-testid="battery-actions" className="-ml-3 flex flex-wrap items-center gap-2">
-        {/* The two battery starts are quiet, so Check fitness reads as the
-            first control of the model (review 2026-12-05, Settings). */}
+      <div data-testid="battery-actions" className="flex flex-wrap items-center gap-2">
         <Button
-          variant="quiet"
           onClick={() => setConfirm('battery')}
           disabled={running || demo || staged || confirm !== null}
           title={
@@ -490,7 +595,6 @@ function ModelBatteryPanel({
           Run the model battery
         </Button>
         <Button
-          variant="quiet"
           onClick={() => setConfirm('all')}
           disabled={running || demo || staged || confirm !== null}
           title={
@@ -615,15 +719,9 @@ export function Config() {
   // The doctor rows per grade, and the grade the list shows (null = all).
   const [doctorCounts, setDoctorCounts] = useState<Record<string, number>>({});
   const [doctorFilter, setDoctorFilter] = useState<DoctorFilter>(null);
-  // Advanced folds (day1 tier, Wave 2) don't have ONE fixed default: a mixed
-  // section (some day1 items, some not) starts collapsed, but an all-advanced
-  // section starts OPEN (see advCollapsed in renderGroup below — the single
-  // source of truth for that default). So the toggle takes the CURRENT
-  // EFFECTIVE value as an explicit argument and flips exactly that, instead
-  // of re-deriving its own default: a hardcoded fallback here (e.g. `?? true`)
-  // would silently disagree with a section whose default is "open", making
-  // the first click on an all-advanced fold's toggle do nothing — the same
-  // dead-click shape this file was already careful about, just inverted.
+  // The toggle takes the CURRENT EFFECTIVE value as an explicit argument and
+  // flips exactly that. The default of the fold is in one place only:
+  // advCollapsed in renderGroup below.
   const toggleAdvanced = (key: string, currentlyCollapsed: boolean) =>
     setCollapsed((c) => ({ ...c, [key]: !currentlyCollapsed }));
   const { data, loading, error } = useAsync(() => adminRead(getConfig), [nonce]);
@@ -673,9 +771,14 @@ export function Config() {
   // use defaultValue) to remount and re-read the current server/staged value.
   const [formNonce, setFormNonce] = useState(0);
   const remountOnData = useRef(false);
+  // The value that the server holds for a key that it changed, until the next
+  // read of the settings lands: the page shows the earlier value until then.
+  // null: "Use the default" removed the value, and only the read names the new one.
+  const unread = useRef<Record<string, string | null>>({});
   useEffect(() => {
     if (!remountOnData.current) return;
     remountOnData.current = false;
+    unread.current = {};
     setFormNonce((n) => n + 1);
   }, [data]);
   const [applying, setApplying] = useState(false);
@@ -879,6 +982,34 @@ export function Config() {
   const dirtyKeys = Object.keys(staged);
   const isDirty = dirtyKeys.length > 0;
 
+  // The apply bar is sticky, so it lies over the rows at the bottom of the
+  // view. While it shows, the scroll container keeps its height free: a row that
+  // was just staged, and a control that Tab reaches, stop above the bar (panel
+  // of 1.6.2, L8). A new chip can wrap the bar, so the count runs this again.
+  const applyBar = useRef<HTMLDivElement>(null);
+  const lastStaged = useRef<string | null>(null);
+  const barShown = isDirty || applyResult !== null;
+  useLayoutEffect(() => {
+    const bar = applyBar.current;
+    const pane = bar && scrollContainerOf(bar);
+    if (!pane) return;
+    const before = pane.style.scrollPaddingBottom;
+    // The bar stands 16 px (bottom-4) above the padding of the pane. Keep 16 px
+    // above the bar too.
+    const inset = parseFloat(getComputedStyle(pane).paddingBottom) || 0;
+    pane.style.scrollPaddingBottom = `${bar.offsetHeight + inset + 32}px`;
+    if (lastStaged.current) {
+      document
+        .querySelector<HTMLElement>(`[data-setting-key="${CSS.escape(lastStaged.current)}"]`)
+        ?.scrollIntoView?.({ block: 'nearest' });
+      lastStaged.current = null;
+    }
+    // The pages share this container, so the padding goes back.
+    return () => {
+      pane.style.scrollPaddingBottom = before;
+    };
+  }, [barShown, dirtyKeys.length]);
+
   const { toast } = useToast();
   // The signed-in user: which Users row is "you", whether the console has a
   // user at all (a token needs one), and whether the generated admin password
@@ -891,8 +1022,81 @@ export function Config() {
       .catch(() => { if (live) setMe(null); });
     return () => { live = false; };
   }, [nonce]);
+  // The kept edits come back one time, when the settings and the user are both
+  // read. Until then nothing is stored, so the empty first render removes no
+  // record. An edit of this visit wins over a kept one.
+  const [draftUser, setDraftUser] = useState<string | null>(null);
+  const [earlierApply] = useState(openApply);
+  useEffect(() => {
+    if (!data || !me || draftUser !== null) return;
+    // A key that an Apply of an earlier visit sent stays also when it equals the
+    // value here: this read can be older than the save.
+    const sent = earlierApply?.user === me.username ? earlierApply.sent : {};
+    const server = new Map(data.groups.flatMap((g) => g.items).map((i) => [i.key, String(i.value)]));
+    const kept = Object.entries(loadDraft(me.username)).filter(
+      ([key, value]) => server.has(key) && (server.get(key) !== value || key in sent),
+    );
+    if (kept.length) {
+      setStaged((s) => ({ ...Object.fromEntries(kept), ...s }));
+      setFormNonce((n) => n + 1); // remount uncontrolled inputs on the kept values
+    }
+    setDraftUser(me.username);
+  }, [data, me, draftUser, earlierApply]);
+  useEffect(() => {
+    if (draftUser !== null) saveDraft(draftUser, staged);
+  }, [draftUser, staged]);
+  // Read the settings again. The uncontrolled fields remount only once the read
+  // LANDS. Bumped beside it, they remounted on the old server value and showed
+  // it until a reload (RC1). Until then they keep the typed value, which is the
+  // value just applied.
+  const readAgain = (changed: Record<string, string | null>) => {
+    Object.assign(unread.current, changed);
+    remountOnData.current = true;
+    setNonce((n) => n + 1);
+  };
+  // Show the answer of an Apply. Each refusal is inline on its control, and that
+  // edit stays staged. The saved ones clear, and the settings are read again,
+  // also when the server refused some: a saved row showed its old value.
+  const landApply = (answer: ApplyAnswer) => {
+    const saved = answer.savedKeys.length;
+    const failed = Object.keys(answer.errors).length;
+    setApplyErrors(answer.errors);
+    setStaged((s) => stillUnsaved(s, answer));
+    setApplyResult(
+      failed === 0
+        ? {
+            ok: true,
+            msg: answer.restartRequired
+              ? `Applied ${saved} change${saved === 1 ? '' : 's'}. Some changes need a service restart.`
+              : `Applied ${saved} change${saved === 1 ? '' : 's'}.`,
+          }
+        : {
+            ok: false,
+            msg: `${saved} applied, ${failed} failed. Check the highlighted field${failed === 1 ? '' : 's'}.`,
+          },
+    );
+    if (saved) readAgain(savedValues(answer));
+    setApplying(false);
+  };
+  // An Apply of an earlier visit was open when this page opened. Its answer
+  // comes here, after the kept edits are back. Another user gets the new values
+  // and not the answer.
+  useEffect(() => {
+    if (!earlierApply || draftUser === null) return;
+    let live = true;
+    const own = earlierApply.user === draftUser;
+    if (own) setApplying(true);
+    void earlierApply.answer.then((answer) => {
+      if (!live) return;
+      if (own) landApply(answer);
+      else readAgain(savedValues(answer));
+    });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [earlierApply, draftUser]);
   const [pwModalOpen, setPwModalOpen] = useState(false);
   const [confirmResetId, setConfirmResetId] = useState<number | null>(null);
+  const [confirmAdminId, setConfirmAdminId] = useState<number | null>(null);
   const [tokenName, setTokenName] = useState('');
   const [tokenNameError, setTokenNameError] = useState('');
   const [confirmRevokeId, setConfirmRevokeId] = useState<number | null>(null);
@@ -936,6 +1140,21 @@ export function Config() {
   const [dangerLoading, setDangerLoading] = useState(false);
   const [dangerError, setDangerError] = useState('');
   const [dangerEditKey, setDangerEditKey] = useState<string | null>(null);
+  // The Edit button goes when its form opens, and the form goes on Cancel and
+  // on a save. Each time the browser dropped the focus on the body (obs-6 of
+  // the 1.6.2 dogfood). An answer that comes late takes the focus from no
+  // other control.
+  const lastEditKey = useRef<string | null>(null);
+  useEffect(() => {
+    if (dangerEditKey) {
+      lastEditKey.current = dangerEditKey;
+      document.getElementById(`conn-edit-${dangerEditKey}`)?.focus();
+      return;
+    }
+    const key = lastEditKey.current;
+    lastEditKey.current = null;
+    if (key && hasFocus(null)) document.getElementById(`conn-open-${key}`)?.focus();
+  }, [dangerEditKey]);
   const [dangerEditValue, setDangerEditValue] = useState('');
   const [dangerConfirm, setDangerConfirm] = useState('');
   const [dangerSaving, setDangerSaving] = useState(false);
@@ -1058,6 +1277,18 @@ export function Config() {
       : validId(storedSection)
         ? storedSection
         : (flatSections[0]?.id ?? '');
+  // A link to another section starts at the top of the page. The page kept the
+  // scroll of the section before, so the list of sections stood in part under
+  // the top bar (SS-12 of the 1.6.2 dogfood). This effect is above
+  // usePageScroll, so on Back that hook puts the old place back after it.
+  const lastHash = useRef(hashId);
+  useLayoutEffect(() => {
+    if (lastHash.current === hashId) return;
+    lastHash.current = hashId;
+    const box = scrollBoxOf(pageScrollRef.current);
+    if (box) box.scrollTop = 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hashId]);
   // The place of the page on Back, by address (seams Y6). A click in the
   // nav writes the section into the hash, so the hash names the section
   // that the page shows and is part of the place. The key reads the
@@ -1438,6 +1669,23 @@ export function Config() {
   if (error instanceof ApiError && error.reason === 'demo_mode') {
     return <div className="p-6"><DemoDisabledState what="Admin configuration" /></div>;
   }
+  // The same for a role that is not admin. An analyst can still follow a link
+  // to a section, and the reason was behind "Details" of the outage card
+  // (panel 1.6.2, O11). About is open to each signed-in user, and the version
+  // line of the sidebar opens it here.
+  if (error instanceof ApiError && error.reason === 'admin_required') {
+    return (
+      <div className="p-6">
+        {hashId !== 'about' && (
+          <div className="mb-6 rounded-panel border border-border bg-surface-1 px-4 py-8 text-center">
+            <div className="text-body font-semibold text-text-2">Only an admin can open Settings.</div>
+            <div className="mt-2 text-body leading-[1.6] text-faint">Ask an admin to read or change a setting.</div>
+          </div>
+        )}
+        <AboutPanel />
+      </div>
+    );
+  }
   if (error) return <div className="p-6"><ErrorState error={error} /></div>;
   if (!data) return null;
 
@@ -1445,8 +1693,16 @@ export function Config() {
 
   // Stage an edit locally (does NOT persist — Apply does that). Records the value
   // as a string; clears back to "not staged" when it matches the server value so
-  // a no-op round-trip doesn't leave the form spuriously dirty.
+  // a no-op round-trip doesn't leave the form spuriously dirty. During an open
+  // Apply that sent the key, the server value is about to change, so a return to
+  // it stays an edit until the answer (landApply). "Use the default" is the same.
+  // From the answer to the next read, the value to compare with is in `unread`.
   const stage = (key: string, value: string, serverValue: string) => {
+    const sentNow = (openApply?.user === draftUser && key in openApply.sent) || clearing === key;
+    const held = key in unread.current ? unread.current[key] : serverValue;
+    // A text field stages on each keystroke. Only the first one adds a chip, so a
+    // later one must not leave a scroll that waits for Apply.
+    if (value !== held && !(key in staged)) lastStaged.current = key;
     setApplyResult(null);
     setApplyErrors((e) => {
       if (!(key in e)) return e;
@@ -1456,7 +1712,7 @@ export function Config() {
     });
     setStaged((s) => {
       const next = { ...s };
-      if (value === serverValue) delete next[key];
+      if (value === held && !sentNow) delete next[key];
       else next[key] = value;
       return next;
     });
@@ -1485,62 +1741,23 @@ export function Config() {
     setFormNonce((n) => n + 1); // remount uncontrolled inputs so the field resets
   };
 
-  // Persist every staged edit. Each failure is surfaced inline on its control and
-  // that key stays staged; successful keys clear. Restart-required notes bubble up
-  // to the sticky bar. On full success we refetch the config to re-sync sources.
+  // Persist every staged edit. landApply shows the answer, on this page or on the
+  // one that is open when it comes.
   const applyStaged = async () => {
-    const entries = Object.entries(staged);
-    if (!entries.length) return;
+    if (!isDirty) return;
     const blocked = demoBlocked(demo);
     if (blocked) { setApplyResult({ ok: false, msg: blocked }); return; } // demo: no doomed write
     setApplying(true);
     setApplyErrors({});
     setApplyResult(null);
-    const errors: Record<string, string> = {};
-    let restartRequired = false;
-    let saved = 0;
-    const savedKeys: string[] = [];
-    const results = await Promise.allSettled(
-      entries.map(([key, value]) => setSetting(key, value)),
+    const before = Object.fromEntries(
+      Object.keys(staged).map((key) => [key, unread.current[key] ?? String(findSetting(key)?.value)]),
     );
-    results.forEach((r, i) => {
-      const key = entries[i][0];
-      if (r.status === 'fulfilled') {
-        saved += 1;
-        savedKeys.push(key);
-        if (r.value.restart_required) restartRequired = true;
-      } else {
-        const reason = r.reason;
-        errors[key] = reason instanceof Error ? reason.message : String(reason);
-      }
-    });
-    setApplyErrors(errors);
-    setStaged((s) => {
-      const next = { ...s };
-      for (const key of savedKeys) delete next[key];
-      return next;
-    });
-    const failed = Object.keys(errors).length;
-    if (failed === 0) {
-      setApplyResult({
-        ok: true,
-        msg: restartRequired
-          ? `Applied ${saved} change${saved === 1 ? '' : 's'}. Some changes need a service restart.`
-          : `Applied ${saved} change${saved === 1 ? '' : 's'}.`,
-      });
-      // Remount the uncontrolled fields only once the refetch LANDS. Bumped here,
-      // beside the refetch, they remounted on the old server value and showed
-      // it until a reload (RC1). Until then the fields keep the typed value,
-      // which is the value just applied.
-      remountOnData.current = true;
-      setNonce((n) => n + 1); // refetch config → re-sync source badges / values
-    } else {
-      setApplyResult({
-        ok: false,
-        msg: `${saved} applied, ${failed} failed. Check the highlighted field${failed === 1 ? '' : 's'}.`,
-      });
-    }
-    setApplying(false);
+    const mine = { user: draftUser, sent: staged, answer: sendEdits(draftUser, staged, before) };
+    openApply = mine;
+    const answer = await mine.answer;
+    if (openApply === mine) openApply = null;
+    landApply(answer);
   };
 
   // "Use the default": drop the console value of one setting. The console
@@ -1552,26 +1769,28 @@ export function Config() {
     setClearing(s.key);
     const what = s.base_source === 'env' ? 'the .env value' : 'the default';
     const label = s.label || s.key;
+    // The edit of the row at the press goes. A later edit stays.
+    const atPress = staged[s.key];
+    const without = (edits: Record<string, string>, value: string | undefined) =>
+      Object.fromEntries(Object.entries(edits).filter(([key, v]) => key !== s.key || v !== value));
     clearSetting(s.key)
       .then((r) => {
+        // Settings can be closed now, and then no render stores the rest.
+        trimDraft(draftUser, (kept) => without(kept, atPress));
         setApplyResult({
           ok: true,
           msg: r.restart_required
             ? `${label} returns to ${what} at the next restart of soc-ai.`
             : `${label} now uses ${what}.`,
         });
-        setStaged((st) => {
-          if (!(s.key in st)) return st;
-          const next = { ...st };
-          delete next[s.key];
-          return next;
-        });
-        remountOnData.current = true;
-        setNonce((n) => n + 1);
+        setStaged((st) => without(st, atPress));
+        readAgain({ [s.key]: null });
       })
-      .catch((e: unknown) =>
-        setApplyErrors((er) => ({ ...er, [s.key]: e instanceof Error ? e.message : 'soc-ai could not remove the value.' })),
-      )
+      .catch((e: unknown) => {
+        // The server still holds the value, so a return to it is no edit.
+        setStaged((st) => without(st, String(s.value)));
+        setApplyErrors((er) => ({ ...er, [s.key]: e instanceof Error ? e.message : 'soc-ai could not remove the value.' }));
+      })
       .finally(() => setClearing(null));
   };
 
@@ -1605,7 +1824,7 @@ export function Config() {
             onChange={(v) => stage(s.key, String(v), serverStr)}
           />
           {isAutoAckThreshold && !thresholdEnabled && (
-            <div className="text-micro text-faint mt-1">This value applies if auto-acknowledge is on</div>
+            <div className="text-micro text-faint mt-1">This value applies if the automatic acknowledge is on.</div>
           )}
         </div>
       );
@@ -1743,13 +1962,13 @@ export function Config() {
           defaultValue={stagedStr(s.key, serverStr)}
           aria-label={s.label || s.key}
           onChange={(e) => stage(s.key, e.target.value, serverStr)}
-          className="w-[200px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
+          className={`${WIDE_CONTROL_KEYS.has(s.key) ? 'w-full' : 'w-[200px]'} rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent`}
         />
       );
     }
     const wide = WIDE_CONTROL_KEYS.has(s.key);
     return (
-      <div className={`flex flex-col gap-1 ${wide ? 'items-start' : 'items-end'}`}>
+      <div className={`flex flex-col gap-1 ${wide ? 'w-full items-start' : 'items-end'}`}>
         {control}
         {err && (
           <span className={`max-w-[220px] text-micro text-danger${wide ? '' : ' text-right'}`}>{err}</span>
@@ -1761,7 +1980,8 @@ export function Config() {
   // ── #7 Auto-ack coupling: does the current (staged) config actually let
   // auto-ack do anything? Auto-ack only acks FPs that get INVESTIGATED, so it is
   // inert unless auto-triage runs, and its severity floor is medium/low (high/
-  // critical are never auto-acked). Detect the inert case to escalate the note to
+  // critical alerts are held, unless a standing rule decision covers the rule).
+  // Detect the inert case to escalate the note to
   // a warning. Sibling settings may live in the DB config; fall back gracefully.
   const autoAckToggle = findSetting('auto_ack_fp_enabled');
   const autoAckOn = autoAckToggle ? autoAckEnabled(autoAckToggle) : false;
@@ -2007,8 +2227,8 @@ export function Config() {
     >
       <div className="mb-2.5 text-meta text-dim">
         soc-ai learns these redaction identifiers from your data. You confirm them here. soc-ai
-        strips an internal domain suffix and a bare hostname from a payload before any cloud second
-        opinion. On means soc-ai uses the identifier to redact and classify. Off means soc-ai
+        strips an internal domain suffix and a bare hostname from a payload before a review
+        by the Oracle. On means soc-ai uses the identifier to redact and classify. Off means soc-ai
         ignores the identifier. Reserved defaults stay on.
       </div>
       <div className="mb-2.5 text-meta text-dim">
@@ -2142,10 +2362,10 @@ export function Config() {
     </div>
   );
 
-  // What the origin badge stands on. A DB row names the value under it and
+  // The origin of a value in words. A saved row names the value under it and
   // offers to return to it; an ENV row names the default (R5-D7, R5-D19).
   const renderOrigin = (s: Setting) => {
-    if (s.source === 'db' && s.base_source) {
+    if (savedInConsole(s)) {
       const what = s.base_source === 'env' ? 'The .env value' : 'The default';
       return (
         <div data-testid={`origin-${s.key}`} className="mt-1 flex flex-wrap items-center gap-2 text-meta text-faint">
@@ -2198,11 +2418,13 @@ export function Config() {
         <div className="min-w-0 flex-1 basis-[360px]">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-body font-semibold text-text">{s.label || s.key}</span>
-            <span className="font-mono text-micro text-faint">{s.key}</span>
+            {!UNPRINTED_KEYS.has(s.key) && <span className="font-mono text-micro text-faint">{s.key}</span>}
             {/* The two tokens wrap as one group, so neither sits alone on
                 a line (review 2026-12-05, R7). */}
             <span className="flex flex-none items-center gap-2">
-              <SourceBadge source={s.source} />
+              {/* The line "Saved in the console." states the same origin in
+                  words, so the badge "db" does not repeat it (D-37). */}
+              {!savedInConsole(s) && <SourceBadge source={s.source} />}
               <ApplyBadge apply={s.apply} />
             </span>
             {s.pending_restart && (
@@ -2244,9 +2466,9 @@ export function Config() {
         >
           <span aria-hidden className="flex-none pt-px">{autoAckInert ? '⚠' : 'ℹ'}</span>
           <span>
-            Auto-acknowledge acts only on a false positive that soc-ai investigates.
+            The automatic acknowledge acts only on a false positive that soc-ai investigates.
             {autoAckInert && scheduleOn === false && ' Continuous Auto-Investigate is off. soc-ai investigates nothing automatically.'}
-            {autoAckInert && floorTooHigh && ` The Auto-Investigate severity floor is “${minSev}”. Auto-acknowledge never acts on a critical alert. It acts on a high alert only if the alert is a Suricata alert, the classification is policy violation or inappropriate content, and each signature severity is Informational.`}
+            {autoAckInert && floorTooHigh && ` The Auto-Investigate severity floor is “${minSev}”. The automatic acknowledge holds each critical alert, and each high alert that is not informational. A standing rule decision lifts this hold for one rule.`}
             {' '}Run Auto-Investigate to clear a backlog.
             {scheduleOn !== true && ' You can also turn on Continuous Auto-Investigate in this group.'}
             {' '}Set its severity floor to medium or low.
@@ -2262,21 +2484,18 @@ export function Config() {
   // Day1 tier (Wave 2): a group's day1 items render up front; everything else
   // sits behind a per-section "Advanced (N)" fold, keyed `${g.title}:advanced`
   // in the SAME `collapsed` record whole-section folds already use (so it
-  // persists the same way). A group with no day1 items at all still shows its
-  // header — the nav must stay complete — with every item behind the fold
-  // (day1Items is simply empty; advItems is simply all of them).
+  // persists the same way). A group with no day1 items shows each row and no
+  // fold line: a line over every row of a section separates nothing, and it
+  // called the main switch of 14 sections advanced (D-36 of the 1.6.2 dogfood).
   const renderGroup = (id: string, g: SettingGroup) => {
     const day1Items = g.items.filter((s) => s.day1);
     const advItems = g.items.filter((s) => !s.day1);
     const advKey = `${g.title}:advanced`;
-    // Default: collapsed for a MIXED section, OPEN for an all-advanced one.
-    // The fold exists to protect a day-1 surface from overload; where a
-    // section has no day1 items, folding everything adds a click without
-    // decluttering anything (reviewer's rationale, controller-ratified). The
-    // user's own stored choice (`collapsed[advKey]`) always wins over either
-    // default. See toggleAdvanced above for why the toggle takes this exact
-    // computed value as an argument rather than re-deriving its own default.
-    const advCollapsed = collapsed[advKey] ?? day1Items.length > 0;
+    // Default: collapsed. The stored choice of the user wins. A section with
+    // no day1 item has no fold, so a choice stored for it by an older build
+    // has no effect.
+    const hasFold = day1Items.length > 0 && advItems.length > 0;
+    const advCollapsed = hasFold && (collapsed[advKey] ?? true);
     // The first row on screen carries the tour anchor of a setting row.
     const firstRow = day1Items[0] ?? (advCollapsed ? undefined : advItems[0]);
     const row = (s: Setting) => renderSettingRow(s, s === firstRow ? 'settings-row' : undefined);
@@ -2312,24 +2531,22 @@ export function Config() {
         {!collapsed[g.title] && (
         <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
           {day1Items.map(row)}
-          {advItems.length > 0 && (
-            <>
-              <button
-                type="button"
-                onClick={() => toggleAdvanced(advKey, advCollapsed)}
-                aria-expanded={!advCollapsed}
-                className="group flex w-full items-center gap-1.5 border-b border-border-2 px-4 py-2 text-left text-meta font-medium text-dim hover:text-text"
-              >
-                <ChevronRight
-                  size={12}
-                  className="flex-none transition-transform"
-                  style={{ transform: advCollapsed ? 'none' : 'rotate(90deg)' }}
-                />
-                Advanced ({advItems.length})
-              </button>
-              {!advCollapsed && advItems.map(row)}
-            </>
+          {hasFold && (
+            <button
+              type="button"
+              onClick={() => toggleAdvanced(advKey, advCollapsed)}
+              aria-expanded={!advCollapsed}
+              className="group flex w-full items-center gap-1.5 border-b border-border-2 px-4 py-2 text-left text-meta font-medium text-dim hover:text-text"
+            >
+              <ChevronRight
+                size={12}
+                className="flex-none transition-transform"
+                style={{ transform: advCollapsed ? 'none' : 'rotate(90deg)' }}
+              />
+              Advanced ({advItems.length})
+            </button>
           )}
+          {!advCollapsed && advItems.map(row)}
         </div>
         )}
       </div>
@@ -2352,6 +2569,15 @@ export function Config() {
       // (dogfood 2026-10-19, H1-D1).
       .then((r) => setResetPw({ id: u.id, password: r.password }))
       .catch((e: unknown) => setUserError(e instanceof Error ? e.message : 'soc-ai could not reset the password.'));
+  };
+  const doSetRole = (u: AdminUser, role: string) =>
+    setUserRole(u.id, role)
+      .then(() => setNonce((n) => n + 1))
+      .catch((e: unknown) => setUserError(e instanceof Error ? e.message : 'soc-ai could not set the role.'));
+  // The question closes, and the focus goes back to the role list of the row.
+  const closeAdminConfirm = (u: AdminUser) => {
+    setConfirmAdminId(null);
+    document.getElementById(`user-role-${u.id}`)?.focus();
   };
   const usersSection = (
       <CollapsibleConfigSection
@@ -2446,13 +2672,20 @@ export function Config() {
                   <select
                     value={u.role}
                     aria-label={`Role of ${u.username}`}
+                    id={`user-role-${u.id}`}
                     onChange={(e) => {
                       const blocked = demoBlocked(demo);
                       if (blocked) { setUserError(blocked); return; } // demo: no doomed write
                       setUserError('');
-                      setUserRole(u.id, e.target.value)
-                        .then(() => setNonce((n) => n + 1))
-                        .catch((e: unknown) => setUserError(e instanceof Error ? e.message : 'soc-ai could not set the role.'));
+                      // An admin can change each setting and each user, so this
+                      // role asks first. The list keeps the present role until
+                      // the answer (SS-29 of the 1.6.2 dogfood).
+                      if (e.target.value === 'admin') {
+                        setConfirmResetId(null);
+                        setConfirmAdminId(u.id);
+                      } else {
+                        doSetRole(u, e.target.value);
+                      }
                     }}
                     className="rounded-control border border-border-input bg-bg px-2 py-1 text-meta text-text outline-none focus:border-accent"
                   >
@@ -2482,7 +2715,7 @@ export function Config() {
                     </Button>
                   ) : (
                     <Button variant="danger"
-                      onClick={() => { setUserError(''); setConfirmResetId(u.id); }}
+                      onClick={() => { setUserError(''); setConfirmAdminId(null); setConfirmResetId(u.id); }}
                       disabled={resetPw?.id === u.id || confirmResetId === u.id}
                     >
                       Reset password
@@ -2490,6 +2723,34 @@ export function Config() {
                   )}
                 </div>
               </div>
+              {confirmAdminId === u.id && (
+                <div
+                  role="group"
+                  aria-label={`Confirm the admin role of ${u.username}`}
+                  data-testid="admin-confirm"
+                  onKeyDown={(e) => { if (e.key === 'Escape') closeAdminConfirm(u); }}
+                  className="mt-2.5 flex flex-wrap items-center gap-2 rounded-control border px-3 py-2"
+                  style={{ borderColor: 'rgb(var(--danger) / .3)', background: 'rgb(var(--danger) / .05)' }}
+                >
+                  <span className="min-w-0 flex-1 basis-[220px] text-meta leading-[1.45] text-text-2">
+                    Make <span className="font-mono">{u.username}</span> an admin? An admin can change each
+                    setting and each user.
+                  </span>
+                  <Button variant="danger"
+                    onClick={() => { closeAdminConfirm(u); doSetRole(u, 'admin'); }}
+                  >
+                    Make admin
+                  </Button>
+                  {/* The arrow keys of the role list open this question, so
+                      the focus goes to the button that writes nothing. */}
+                  <Button variant="quiet"
+                    autoFocus
+                    onClick={() => closeAdminConfirm(u)}
+                  >
+                    Cancel
+                  </Button>
+                </div>
+              )}
               {resetTarget?.id === u.id && (
                 <div
                   role="group"
@@ -2523,48 +2784,58 @@ export function Config() {
         </div>
 
         {/* Create user form */}
-        <div className="mt-3 flex flex-wrap items-center gap-2">
-          <input
-            placeholder="username"
-            aria-label="New username"
-            value={newUser.username}
-            onChange={(e) => setNewUser((u) => ({ ...u, username: e.target.value }))}
-            className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
-          />
-          <input
-            type="password"
-            placeholder="password"
-            aria-label="New password"
-            value={newUser.password}
-            onChange={(e) => setNewUser((u) => ({ ...u, password: e.target.value }))}
-            className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
-          />
-          <select
-            value={newUser.role}
-            aria-label="Role of the new user"
-            onChange={(e) => setNewUser((u) => ({ ...u, role: e.target.value }))}
-            className="rounded-control border border-border-input bg-bg px-2 py-1.5 text-body text-text outline-none focus:border-accent"
-          >
-            <option value="analyst">analyst</option>
-            <option value="admin">admin</option>
-          </select>
-          <Button
-            onClick={() => {
-              const blocked = demoBlocked(demo);
-              if (blocked) { setUserError(blocked); return; } // demo: no doomed write
-              setUserError('');
-              createUser(newUser.username, newUser.password, newUser.role)
-                .then(() => {
-                  setNonce((n) => n + 1);
-                  setNewUser({ username: '', password: '', role: 'analyst' });
-                })
-                .catch((e: unknown) => {
-                  setUserError(e instanceof Error ? e.message : 'soc-ai could not create the user.');
-                });
-            }}
-          >
-            Create user
-          </Button>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          <div className="flex flex-col gap-1">
+            <label htmlFor="new-user-name" className="text-meta text-dim">Username</label>
+            <input
+              id="new-user-name"
+              value={newUser.username}
+              onChange={(e) => setNewUser((u) => ({ ...u, username: e.target.value }))}
+              className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label htmlFor="new-user-password" className="text-meta text-dim">Password</label>
+            <input
+              id="new-user-password"
+              type="password"
+              aria-describedby="new-user-password-rule"
+              value={newUser.password}
+              onChange={(e) => setNewUser((u) => ({ ...u, password: e.target.value }))}
+              className="w-[160px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <select
+              value={newUser.role}
+              aria-label="Role of the new user"
+              onChange={(e) => setNewUser((u) => ({ ...u, role: e.target.value }))}
+              className="rounded-control border border-border-input bg-bg px-2 py-1.5 text-body text-text outline-none focus:border-accent"
+            >
+              <option value="analyst">analyst</option>
+              <option value="admin">admin</option>
+            </select>
+            <Button
+              onClick={() => {
+                const blocked = demoBlocked(demo);
+                if (blocked) { setUserError(blocked); return; } // demo: no doomed write
+                setUserError('');
+                createUser(newUser.username, newUser.password, newUser.role)
+                  .then(() => {
+                    setNonce((n) => n + 1);
+                    setNewUser({ username: '', password: '', role: 'analyst' });
+                  })
+                  .catch((e: unknown) => {
+                    setUserError(e instanceof Error ? e.message : 'soc-ai could not create the user.');
+                  });
+              }}
+            >
+              Create user
+            </Button>
+          </div>
+        </div>
+        <div id="new-user-password-rule" className="mt-1.5 text-meta text-dim">
+          Use a password of at least 8 characters.
         </div>
         {userError && (
           <PressError text={userError} className="mt-1.5 text-meta text-danger" />
@@ -2639,27 +2910,28 @@ export function Config() {
             </Link>
           </div>
         ) : (
-          <div className="mb-2.5 flex flex-wrap items-start gap-2">
-            <div className="flex flex-col gap-1">
+          <div className="mb-2.5 flex flex-col items-start gap-1">
+            <label htmlFor="token-name" className="text-meta text-dim">Token name</label>
+            <div className="flex flex-wrap items-center gap-2">
               <input
+                id="token-name"
                 value={tokenName}
                 onChange={(e) => { setTokenName(e.target.value); setTokenNameError(''); }}
                 onKeyDown={(e) => { if (e.key === 'Enter') createToken(); }}
-                placeholder="token name, for example siem-export"
-                aria-label="Token name"
+                placeholder="siem-export"
                 maxLength={64}
                 aria-invalid={tokenNameError ? true : undefined}
                 className="w-[260px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
               />
-              {tokenNameError && (
-                <PressError as="span" alert text={tokenNameError} className="text-micro text-danger" />
-              )}
+              <Button
+                onClick={createToken}
+              >
+                Create token
+              </Button>
             </div>
-            <Button
-              onClick={createToken}
-            >
-              Create token
-            </Button>
+            {tokenNameError && (
+              <PressError as="span" alert text={tokenNameError} className="text-micro text-danger" />
+            )}
           </div>
         )}
         {tokenMsg && (
@@ -2773,14 +3045,13 @@ export function Config() {
                     data-testid={`doctor-${c.grade.toLowerCase()}-chip`}
                     aria-pressed={on}
                     onClick={() => setDoctorFilter((f) => (f === c.grade ? null : c.grade))}
-                    title={on ? 'Show every doctor row.' : `Show the ${c.grade} rows only.`}
+                    title={on ? 'Show every check.' : c.title}
                     className={`inline-flex min-h-5 items-center gap-1 rounded-chip px-1.5 text-meta font-medium ${c.tone} ${
                       on ? 'ring-1 ring-inset ring-current' : ''
                     }`}
                   >
                     <span className="font-mono tabular-nums">{doctorCounts[c.grade]}</span>{' '}
-                    {/* The grade word stays the text. It shows in sentence case. */}
-                    <span className="inline-block lowercase first-letter:uppercase">{c.grade}</span>
+                    {gradeWord(c.grade)}
                   </button>
                 );
               })}
@@ -2799,7 +3070,7 @@ export function Config() {
                     onClick={() => handleConnTest(target)}
                     disabled={res?.loading}
                   >
-                    {res?.loading ? 'Testing' : `Test ${target.toUpperCase()}`}
+                    {res?.loading ? 'Testing' : CONN_TEST_LABEL[target]}
                   </Button>
                   {res && !res.loading && (
                     <span className="text-micro" style={{ color: res.ok ? 'rgb(var(--success))' : 'rgb(var(--danger))' }}>
@@ -2939,6 +3210,7 @@ export function Config() {
                     {s.source !== 'unset' && <SourceBadge source={s.source === 'env' ? 'env' : 'db'} />}
                     {!isEditing && (
                       <Button
+                        id={`conn-open-${s.key}`}
                         onClick={() => {
                           setDangerEditKey(s.key);
                           // The edit starts from the current value. A secret
@@ -2964,7 +3236,7 @@ export function Config() {
                           <input
                             id={`conn-edit-${s.key}`}
                             type={s.type === 'secret' ? 'password' : 'text'}
-                            className="w-full rounded-chip border border-border bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
+                            className="w-full rounded-chip border border-border-input bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
                             placeholder={s.type === 'secret' ? 'Enter a new value' : s.label}
                             value={dangerEditValue}
                             onChange={e => { setDangerEditValue(e.target.value); setEditTest(null); }}
@@ -2997,8 +3269,7 @@ export function Config() {
                         <input
                           id={`conn-confirm-${s.key}`}
                           type="text"
-                          className="w-full rounded-chip border border-border bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
-                          placeholder={s.key}
+                          className="w-full rounded-chip border border-border-input bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
                           value={dangerConfirm}
                           onChange={e => setDangerConfirm(e.target.value)}
                           autoComplete="off"
@@ -3112,8 +3383,8 @@ export function Config() {
     'api-tokens': apiTokensSection,
     maintenance: (
       <MaintenancePanel
-        collapsed={!!collapsed['Scheduled maintenance']}
-        onToggleCollapse={() => toggleSection('Scheduled maintenance')}
+        collapsed={!!collapsed['Feed files and backups']}
+        onToggleCollapse={() => toggleSection('Feed files and backups')}
       />
     ),
     tls: <TlsPanel collapsed={!!collapsed['TLS']} onToggleCollapse={() => toggleSection('TLS')} />,
@@ -3191,7 +3462,7 @@ export function Config() {
           >
             <div className="min-w-0 flex-1">
               <span className="text-body font-semibold text-text">{h.label}</span>
-              {h.kind === 'setting' && (
+              {h.kind === 'setting' && !UNPRINTED_KEYS.has(h.settingKey ?? '') && (
                 <span className="ml-2 font-mono text-micro text-faint">{h.settingKey}</span>
               )}
             </div>
@@ -3219,13 +3490,13 @@ export function Config() {
           over a page the guide called "Settings" (dogfood 2026-10-06). The
           explainer of the origin badges is one sentence now, because no
           paragraph comes before the first content (review 2026-12-05,
-          design rule 3). Each badge names its origin in its title. */}
+          design rule 3). A saved value has a line in place of the badge. */}
       <PageHeader
         title="Settings"
         tour="settings-header"
         testId="settings-header"
         className="mb-4"
-        sentence="A value that you save here wins over the .env value and the code default. The badge of each value names its origin."
+        sentence="A value that you save here wins over the .env value and the code default. Each row names the origin of its value."
       />
       {searchInput('mb-4 w-full lg:hidden')}
 
@@ -3236,8 +3507,11 @@ export function Config() {
           or a fresh apply result to report, removing the "did that save?"
           ambiguity of the old per-field auto-save. */}
       {(isDirty || applyResult) && (
-        <div className="sticky bottom-4 z-20 mt-4 flex items-center gap-3 rounded-panel border border-border-strong bg-surface-2/95 px-4 py-3 shadow-lg backdrop-blur">
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-body">
+        <div ref={applyBar} data-testid="apply-bar" className="sticky bottom-4 z-20 mt-4 flex flex-wrap items-center gap-3 rounded-panel border border-border-strong bg-surface-2/95 px-4 py-3 shadow-lg backdrop-blur">
+          {/* The chips ask for 16rem. A narrow bar has no room for them beside the
+              buttons, so the buttons go to their own line. At 390 px Discard lay
+              over the ✕ of a chip, and a press there dropped each edit. */}
+          <div className="flex min-w-0 flex-[1_1_16rem] flex-wrap items-center gap-1.5 text-body">
             {isDirty ? (
               <>
                 {/* Every staged edit is NAMED: a chip per dirty setting. Click →
@@ -3306,12 +3580,14 @@ export function Config() {
               </span>
             ) : null}
           </div>
-          <Button size="md" onClick={discardStaged} disabled={!isDirty || applying}>
-            Discard
-          </Button>
-          <Button variant="primary" size="md" onClick={applyStaged} loading={applying} disabled={!isDirty}>
-            {`Apply changes${isDirty ? ` (${dirtyKeys.length})` : ''}`}
-          </Button>
+          <div className="ml-auto flex items-center gap-3">
+            <Button size="md" onClick={discardStaged} disabled={!isDirty || applying}>
+              Discard
+            </Button>
+            <Button variant="primary" size="md" onClick={applyStaged} loading={applying} disabled={!isDirty}>
+              {`Apply changes${isDirty ? ` (${dirtyKeys.length})` : ''}`}
+            </Button>
+          </div>
         </div>
       )}
       </div>

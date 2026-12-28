@@ -55,8 +55,10 @@ acknowledgement never arrived is either in the index or not; the next claim on
 its seq either conflicts (it landed — adopt its hash and move on) or succeeds
 (it did not).
 
-Fail policy: a READ/triage audit write that fails is logged locally and dropped
-(audit loss is preferable to crashing an in-flight read). A *mutating* audit
+Fail policy: a READ/triage audit write that fails never crashes its read. The
+server keeps the record in its store and sends it again later
+(:mod:`soc_ai.store.audit_outbox`, :meth:`AuditLogger.send_late`). A logger with
+no outbox (the CLI, the MCP server) logs the loss and drops the record. A *mutating* audit
 write (an SO-state-changing ack/escalate/comment) that fails raises
 :class:`AuditWriteError` when ``audit_fail_closed`` is True, so the caller aborts
 the mutation rather than performing a state change with no audit record.
@@ -79,12 +81,12 @@ import logging
 import random
 import re
 import time
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Coroutine, Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any, Literal
 
-from elastic_transport import TransportError
+from elastic_transport import SerializationError, TransportError
 from elasticsearch import ConflictError, NotFoundError
 
 from soc_ai.audit.chain import GENESIS_PREV_HASH, GENESIS_SEQ, compute_hash
@@ -100,6 +102,9 @@ from soc_ai.audit.write_health import (
 )
 from soc_ai.config import Settings
 from soc_ai.so_client.elastic import ElasticClient, GridPartialResultsError
+
+if TYPE_CHECKING:
+    from soc_ai.store.audit_outbox import AuditOutbox
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -309,10 +314,7 @@ def _create_retry_later(exc: BaseException) -> bool:
     """
     if isinstance(exc, TransportError | TimeoutError):
         return True
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = getattr(exc, "status", None)
-    return status in _CREATE_RETRY_STATUSES
+    return _status_of(exc) in _CREATE_RETRY_STATUSES
 
 
 def _index_already_exists(exc: BaseException) -> bool:
@@ -351,10 +353,79 @@ class _WriteAttempt:
     ``index`` names the index of the latest request, so a refused claim is
     resolved in the index that refused it: the monthly index, or the fallback
     index when the grid had no shard for the monthly one.
+
+    ``tries`` names each request of this record that got no answer, with its
+    index, seq and hash. Such a request can have landed. ``late`` is True for a
+    record of the outbox, whose earlier tries are in the list from the start.
     """
 
     request_in_flight: bool = False
     index: str = ""
+    tries: list[dict[str, Any]] = field(default_factory=list)
+    late: bool = False
+
+
+class _NotLandedError(Exception):
+    """One record did not land, as far as soc-ai knows.
+
+    ``stopped`` and ``dropped`` are the log lines of the two fail policies, as
+    the arguments of the log call. ``permanent`` is True when the grid refuses
+    this record each time, so a later try is of no use.
+    """
+
+    def __init__(
+        self,
+        failure: FailureClass,
+        cause: BaseException | None,
+        *,
+        stopped: tuple[Any, ...],
+        dropped: tuple[Any, ...],
+        permanent: bool = False,
+    ) -> None:
+        super().__init__(failure)
+        self.failure: FailureClass = failure
+        self.cause = cause
+        self.stopped = stopped
+        self.dropped = dropped
+        self.permanent = permanent
+
+
+# How a try of a waiting record ended: it is in the index, the grid refuses it
+# each time, or it still waits.
+LateOutcome = Literal["landed", "refused", "waits"]
+
+# The most unanswered tries that one record remembers. The watcher makes one
+# each 30 s, so an older one is hours old and cannot land any more.
+_MAX_TRIES = 200
+
+
+def _status_of(exc: BaseException) -> int | None:
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        status = getattr(exc, "status", None)
+    return status if isinstance(status, int) else None
+
+
+def _answered(exc: BaseException) -> bool:
+    """True iff *exc* is an answer that proves the request did not land."""
+    status = _status_of(exc)
+    return status is not None and status < 500
+
+
+def _refused_for_good(exc: BaseException) -> bool:
+    """True iff the grid refuses this one record each time.
+
+    A 400 of the shard limit is a state of the grid and not of the record
+    (:func:`_shard_limit_refused`). So are a 403, a 429 and each 5xx.
+    """
+    if _shard_limit_refused(exc):
+        return False
+    return isinstance(exc, SerializationError) or _status_of(exc) in (400, 413)
+
+
+def _saved_event(event: AuditEvent) -> dict[str, Any]:
+    """The record as the outbox keeps it: no time and no place in the chain."""
+    return event.model_dump(mode="json", exclude={"timestamp", "seq", "prev_hash", "hash"})
 
 
 def _seq_already_claimed(exc: BaseException) -> bool:
@@ -369,10 +440,7 @@ def _seq_already_claimed(exc: BaseException) -> bool:
     """
     if isinstance(exc, ConflictError):
         return True
-    status = getattr(exc, "status_code", None)
-    if status is None:
-        status = getattr(exc, "status", None)
-    return status == 409
+    return _status_of(exc) == 409
 
 
 def _mget_docs(resp: Any) -> list[Any]:
@@ -538,9 +606,17 @@ def _stamp_origin(event: AuditEvent) -> None:
 class AuditLogger:
     """Indexes :class:`AuditEvent` records into the SO ES cluster."""
 
-    def __init__(self, settings: Settings, elastic: ElasticClient) -> None:
+    def __init__(
+        self, settings: Settings, elastic: ElasticClient, *, outbox: AuditOutbox | None = None
+    ) -> None:
         self._settings = settings
         self._elastic = elastic
+        # Where a record waits when the grid does not take it. The server sets
+        # it. With None a record that fails is lost, as in the CLI.
+        self.outbox = outbox
+        # The saves that a cancelled task started. The set holds each task
+        # until it ends, because the event loop keeps no strong reference.
+        self._saves: set[asyncio.Task[None]] = set()
         self._template_ensured = False
         # The monthly index this process has created or found, so the create
         # request goes out once for each UTC month. See _ensure_index.
@@ -851,16 +927,6 @@ class AuditLogger:
         self._seq = GENESIS_SEQ - 1
         self._last_hash = GENESIS_PREV_HASH
 
-    def _note_failure(self, failure: FailureClass, *, mutating: bool) -> bool:
-        """Note one failed write in :attr:`write_health`. True when it aborts its action.
-
-        The fail policy in one place: under ``audit_fail_closed`` a mutating
-        write that fails stops the action it guards, and anything else is lost.
-        """
-        aborting = mutating and self._settings.audit_fail_closed
-        self.write_health.note_failure(failure, aborted=aborting)
-        return aborting
-
     def _write_timeout_s(self, *, mutating: bool) -> float:
         """Wall-clock bound for one audit write, derived from the console budget.
 
@@ -869,14 +935,13 @@ class AuditLogger:
         giving up on it aborts an ack the analyst asked for. Trading a real action
         away to save a caller a few seconds is the wrong side of that bargain, so
         it waits as long as an interactive grid read is allowed to. A best-effort
-        write buys nothing by waiting (it is dropped on any error today), so it
-        gets a slice.
+        write buys nothing by waiting, so it gets a slice.
         """
         budget = float(self._settings.webui_grid_timeout_s)
         return budget if mutating else max(1.0, budget * _BEST_EFFORT_WRITE_BUDGET)
 
     async def log(self, event: AuditEvent, *, mutating: bool = False) -> None:
-        """Index ``event`` into the date-stamped audit index, under a bound.
+        """Index ``event`` into the audit index of its month, under a bound.
 
         Applies redaction in-place if ``AUDIT_REDACT=true``, stamps the
         tamper-evident hash chain (``seq``/``prev_hash``/``hash``), then writes.
@@ -887,7 +952,14 @@ class AuditLogger:
         - ``mutating=True`` (an SO-state-changing write): if the ES write fails
           AND ``audit_fail_closed`` is True, raise :class:`AuditWriteError` so
           the caller aborts the state change. If ``audit_fail_closed`` is False,
-          behave fail-open (log + drop) like a read.
+          behave fail-open like a read.
+
+        A record that fails open goes to the outbox, and
+        :meth:`send_late` sends it later. A task that is cancelled inside the
+        write keeps its record too (panel of 1.6.2, F5). A mutating record that
+        stopped its action is not kept, because the action did not run. When its
+        write got no answer, the intent can be in the index, so the outbox keeps
+        a result for it (:meth:`_close_intent`).
 
         A write that never comes back is a THIRD outcome and gets the same policy
         as a failure, deliberately: bounding a write must not quietly turn
@@ -918,104 +990,279 @@ class AuditLogger:
         cannot answer the first one in time.
         """
         _stamp_origin(event)
-        budget = self._write_timeout_s(mutating=mutating)
+        self._redact(event)
         attempt = _WriteAttempt()
         try:
+            failed = await self._bounded(event, attempt, mutating=mutating)
+        except asyncio.CancelledError:
+            await self._shielded(self._keep_cancelled(event, attempt, mutating=mutating))
+            raise
+        if failed is None:
+            return
+        if mutating and self._settings.audit_fail_closed:
+            self.write_health.note_failure(failed.failure, aborted=True)
+            _LOGGER.error(*failed.stopped)
+            await self._close_intent(event, attempt)
+            raise AuditWriteError(failure=failed.failure) from failed.cause
+        kept = not failed.permanent and await self._keep(event, attempt)
+        self.write_health.note_failure(failed.failure, aborted=False, lost=not kept)
+        if not kept:
+            _LOGGER.warning(*failed.dropped)
+            return
+        # docs/DEPLOYMENT.md section 10 quotes the first sentence.
+        _LOGGER.warning(
+            "An audit write failed, so soc-ai keeps the record and writes it later. The "
+            "event type is %s. %s Reason: %s",
+            event.kind,
+            FAILURE_SENTENCE[failed.failure],
+            str(failed.cause or "") or failed.failure,
+        )
+
+    async def send_late(
+        self, saved: dict[str, Any], first_at: datetime, tries: Sequence[dict[str, Any]]
+    ) -> tuple[LateOutcome, list[dict[str, Any]]]:
+        """Send one record of the outbox. How the try ended, and the unanswered tries.
+
+        The record gets the time of now, because the verifier splits the
+        epochs of the chain by the time. Its payload names the time of the
+        action. An earlier try with no answer can have landed, so a read of its
+        id comes first, and each refused claim compares the hash too. A failed
+        try is no new loss, and this method keeps nothing by itself.
+        """
+        event = AuditEvent(**{**saved, "timestamp": datetime.now(UTC)})
+        event.payload = {
+            **event.payload,
+            "late": True,
+            "first_tried_at": first_at.replace(tzinfo=UTC).isoformat(),
+        }
+        attempt = _WriteAttempt(tries=list(tries), late=True)
+        failed = await self._bounded(event, attempt, mutating=False)
+        if failed is None:
+            self.write_health.late += 1
+            return "landed", []
+        self.write_health.note_failure(
+            failed.failure, aborted=False, lost=failed.permanent, retry=True
+        )
+        if failed.permanent:
+            _LOGGER.warning(*failed.dropped)
+            return "refused", []
+        return "waits", attempt.tries[-_MAX_TRIES:]
+
+    async def tries_landed(self, tries: list[dict[str, Any]]) -> bool | None:
+        """Whether one of *tries* is in the index. None while one can still land.
+
+        False when another record holds the position of each try: the grid then
+        refuses a late request for it. Removes such a try from the list. Raises
+        the error of a failed read.
+        """
+        for index in {str(t["index"]) for t in tries}:
+            here = [t for t in tries if t["index"] == index]
+            ids = [_doc_id(int(t["seq"])) for t in here]
+            resp = await self._elastic._client.mget(index=index, ids=ids)
+            found = {
+                src.get("seq"): src.get("hash") for d in _mget_docs(resp) if (src := _doc_source(d))
+            }
+            if any(found.get(t["seq"]) == t["hash"] for t in here):
+                return True
+            for t in here:
+                if t["seq"] in found:
+                    tries.remove(t)
+        return None if tries else False
+
+    async def holds_outbox_id(self, outbox_id: str) -> bool:
+        """Whether the audit indices hold the record of one outbox row. Raises on a failed read."""
+        pattern = f"{self._settings.audit_index_alias}-*"
+        resp = await self._elastic._client.search(
+            index=pattern, body={"size": 1, "query": {"term": {"payload.outbox_id": outbox_id}}}
+        )
+        _raise_if_partial(pattern, resp, consequence="soc-ai cannot tell if a record landed")
+        return bool(_top_source(resp))
+
+    async def _keep(self, event: AuditEvent, attempt: _WriteAttempt) -> bool:
+        """Keep a record that did not land in the outbox. False when it is lost."""
+        if self.outbox is None:
+            return False
+        kept = await self.outbox.keep(_saved_event(event), event.timestamp, tries=attempt.tries)
+        if kept is None:
+            return False
+        self.write_health.waiting += 1
+        return True
+
+    async def _close_intent(self, event: AuditEvent, attempt: _WriteAttempt) -> None:
+        """Keep a result for an intent that stopped its action and that can have landed.
+
+        The audit trail otherwise holds an intent of an action that never ran.
+        """
+        payload = event.payload
+        intent = event.kind == "tool_call" and payload.get("phase") == "intent"
+        if self.outbox is None or not intent or not attempt.tries:
+            return
+        result = {
+            **payload,
+            "phase": "result",
+            "ok": False,
+            "sent": False,
+            "error": "The audit write of the intent got no answer, so soc-ai stopped the action.",
+        }
+        saved = {**_saved_event(event), "kind": "tool_result", "payload": result}
+        await self.outbox.keep(saved, event.timestamp, tries=attempt.tries, if_landed=True)
+
+    async def _keep_cancelled(
+        self, event: AuditEvent, attempt: _WriteAttempt, *, mutating: bool
+    ) -> None:
+        """The record of a task that was cancelled inside its audit write.
+
+        The caller of a mutating record never reached its action.
+        """
+        if mutating:
+            await self._close_intent(event, attempt)
+        elif not await self._keep(event, attempt):
+            self.write_health.dropped += 1
+
+    async def _shielded(self, work: Coroutine[Any, Any, None]) -> None:
+        """Do *work* to its end, also when a second cancel stops the wait for it."""
+        task = asyncio.create_task(work)
+        self._saves.add(task)
+        task.add_done_callback(self._saves.discard)
+        await asyncio.shield(task)
+
+    def _redact(self, event: AuditEvent) -> None:
+        """Apply ``AUDIT_REDACT`` in place. It comes before the save in the outbox."""
+        if not self._settings.audit_redact:
+            return
+        event.payload, was_redacted = redact_value(event.payload)
+        if event.reasoning_trace is not None:
+            event.reasoning_trace, trace_redacted = redact_value(event.reasoning_trace)
+            was_redacted = was_redacted or trace_redacted
+        event.redacted = was_redacted
+
+    async def _bounded(
+        self, event: AuditEvent, attempt: _WriteAttempt, *, mutating: bool
+    ) -> _NotLandedError | None:
+        """One bounded write. None when the record landed, else why it did not."""
+        budget = self._write_timeout_s(mutating=mutating)
+        try:
             async with asyncio.timeout(budget):
-                await self._write(event, mutating=mutating, attempt=attempt)
+                await self._write(event, attempt)
+        except _NotLandedError as failed:
+            return failed
         except TimeoutError as exc:
             if attempt.request_in_flight:
                 # A record may have landed under a seq this logger does not know
                 # it used; re-read the head before stamping the next one.
                 self._head_uncertain = True
-            if self._note_failure("timeout", mutating=mutating):
-                _LOGGER.error(
+            return _NotLandedError(
+                "timeout",
+                exc,
+                stopped=(
                     "The audit write for a mutating action did not answer in %.1f s. "
                     "Fail-closed is on, so soc-ai stops the action. The event type is %s, "
                     "and the seq is %s. soc-ai does not know whether the record landed.",
                     budget,
                     event.kind,
                     event.seq,
-                )
-                raise AuditWriteError(failure="timeout") from exc
-            _LOGGER.warning(
-                "An audit write did not answer in %.1f s, so soc-ai drops the record. The "
-                "event type is %s, and the seq is %s. soc-ai does not know whether the "
-                "record landed in the index.",
-                budget,
-                event.kind,
-                event.seq,
+                ),
+                dropped=(
+                    "An audit write did not answer in %.1f s, so soc-ai drops the record. The "
+                    "event type is %s, and the seq is %s. soc-ai does not know whether the "
+                    "record landed in the index.",
+                    budget,
+                    event.kind,
+                    event.seq,
+                ),
             )
+        self.write_health.note_ok()
+        return None
 
-    async def _head_for_write(self, *, mutating: bool) -> bool:
-        """Read the chain head for one record. False when the record is deferred.
+    async def _head_for_write(self) -> None:
+        """Read the chain head for one record. Raises when the record is deferred.
 
-        A deferred record follows the fail policy: under ``audit_fail_closed``
-        a mutating write raises :class:`AuditWriteError`, and anything else is
-        logged and dropped. The head stays unknown, so the next write reads it
-        again. A failed read with no head held gets
-        :data:`_HEAD_READ_ATTEMPTS` reads, with a short pause between them.
+        A deferred record follows the fail policy of :meth:`log`. The head
+        stays unknown, so the next write reads it again. A failed read with no
+        head held gets :data:`_HEAD_READ_ATTEMPTS` reads, with a short pause
+        between them.
         """
         for read in range(_HEAD_READ_ATTEMPTS):
             try:
                 await self._ensure_chain_head()
-                return True
+                return
             except _HeadUnreadable as e:
                 if read + 1 < _HEAD_READ_ATTEMPTS:
                     await self._claim_backoff(read)
                     continue
-                # The head stays unknown (seq -1), so the next write reads it
-                # again. Same fail policy as a partial read.
-                if self._note_failure(e.failure, mutating=mutating):
-                    _LOGGER.error(
+                raise _NotLandedError(
+                    e.failure,
+                    e.cause,
+                    stopped=(
                         "soc-ai cannot read the audit chain head, so it cannot place the "
                         "audit record. Fail-closed is on, so soc-ai stops the action. The "
                         "next write reads the head again. Reason: %s",
                         e.cause,
-                    )
-                    raise AuditWriteError(failure=e.failure) from e.cause
-                _LOGGER.warning(
-                    "soc-ai drops an audit record, because it cannot read the audit "
-                    "chain head. The next write reads the head again. Reason: %s",
-                    e.cause,
-                )
-                return False
+                    ),
+                    dropped=(
+                        "soc-ai drops an audit record, because it cannot read the audit "
+                        "chain head. The next write reads the head again. Reason: %s",
+                        e.cause,
+                    ),
+                ) from e
             except GridPartialResultsError as e:
                 # A half-read audit index with no head to fall back on: there is
                 # no trustworthy seq to stamp, and a guessed one manufactures a
-                # permanent false TAMPER (see _ensure_chain_head). Same fail
-                # policy as a failed index write — fail-closed aborts a mutating
-                # action, everything else is logged and dropped. The head stays
-                # unknown, so the next write retries recovery.
-                if self._note_failure("partial_read", mutating=mutating):
-                    _LOGGER.error(
+                # permanent false TAMPER (see _ensure_chain_head).
+                raise _NotLandedError(
+                    "partial_read",
+                    e,
+                    stopped=(
                         "soc-ai cannot recover the audit chain head, because the grid "
                         "read only part of the audit index. Fail-closed is on, so "
                         "soc-ai stops the action. Reason: %s",
                         e,
-                    )
-                    raise AuditWriteError(failure="partial_read") from e
-                _LOGGER.warning(
-                    "soc-ai drops an audit record, because it cannot read the audit "
-                    "chain head. The grid read only part of the audit index, and "
-                    "soc-ai does not guess a seq. Reason: %s",
-                    e,
-                )
-                return False
-        return False
+                    ),
+                    dropped=(
+                        "soc-ai drops an audit record, because it cannot read the audit "
+                        "chain head. The grid read only part of the audit index, and "
+                        "soc-ai does not guess a seq. Reason: %s",
+                        e,
+                    ),
+                ) from e
 
-    async def _write(self, event: AuditEvent, *, mutating: bool, attempt: _WriteAttempt) -> None:
-        """Redact, chain-stamp and index one event. Bounded by :meth:`log`."""
-        if self._settings.audit_redact:
-            redacted_payload, was_redacted = redact_value(event.payload)
-            event.payload = redacted_payload
-            if event.reasoning_trace is not None:
-                new_trace, trace_redacted = redact_value(event.reasoning_trace)
-                event.reasoning_trace = new_trace
-                was_redacted = was_redacted or trace_redacted
-            event.redacted = was_redacted
+    @staticmethod
+    def _write_failed(event: AuditEvent, exc: BaseException) -> _NotLandedError:
+        """A write that the grid refused or did not answer."""
+        return _NotLandedError(
+            classify_failure(exc, shard_limit=_shard_limit_refused(exc)),
+            exc,
+            stopped=(
+                "The audit write for a mutating action failed. Fail-closed "
+                "is on, so soc-ai stops the action. Reason: %s",
+                exc,
+            ),
+            # The event type names the action that lost its record.
+            dropped=(
+                "An audit write failed, so soc-ai drops the record. The event type "
+                "is %s, and the seq is %s. Reason: %s",
+                event.kind,
+                event.seq,
+                exc,
+            ),
+            permanent=_refused_for_good(exc),
+        )
 
+    async def _write(self, event: AuditEvent, attempt: _WriteAttempt) -> None:
+        """Chain-stamp and index one event. Bounded by :meth:`_bounded`.
+
+        Returns when the record is in the index. Raises
+        :class:`_NotLandedError` for each other end.
+        """
         monthly = self._index_for(event.timestamp)
+
+        if attempt.tries:
+            try:
+                if await self.tries_landed(attempt.tries):
+                    self._head_uncertain = True
+                    return
+            except Exception as e:
+                raise self._write_failed(event, e) from e
 
         # Stamp the hash chain under the lock so the seq/prev_hash/hash are
         # assigned atomically and the in-memory head advances exactly once per
@@ -1036,8 +1283,7 @@ class AuditLogger:
             # both broken" purely from this ordering.
             await self._ensure_template()
             for claim_attempt in range(_SEQ_CLAIM_ATTEMPTS):
-                if not await self._head_for_write(mutating=mutating):
-                    return
+                await self._head_for_write()
                 seq = self._seq + 1
                 prev_hash = self._last_hash
                 event.seq = seq
@@ -1058,55 +1304,53 @@ class AuditLogger:
                         # where the chain actually is and claim the next one. In
                         # the index that refused the claim, which in the
                         # shard-limit fallback is not the monthly one.
-                        await self._resync_after_claim_conflict(attempt.index, seq)
+                        held = await self._resync_after_claim_conflict(attempt.index, seq)
+                        if held & {digest, *(t["hash"] for t in attempt.tries)}:
+                            # An earlier request for this record got no answer,
+                            # and the record is there.
+                            return
+                        if attempt.late and not held:
+                            # soc-ai cannot see who holds the seq. It can be
+                            # this record, so a next claim could write it twice.
+                            raise self._write_failed(event, e) from e
+                        if held:
+                            # Another record holds the seq, so no try landed there.
+                            place = (attempt.index, seq)
+                            attempt.tries[:] = [
+                                t for t in attempt.tries if (t["index"], t["seq"]) != place
+                            ]
                         await self._claim_backoff(claim_attempt)
                         continue
-                    failure = classify_failure(e, shard_limit=_shard_limit_refused(e))
-                    if self._note_failure(failure, mutating=mutating):
-                        # Do NOT advance the chain head — this record was not
-                        # persisted, so the next record links from the same prev.
-                        _LOGGER.error(
-                            "The audit write for a mutating action failed. Fail-closed "
-                            "is on, so soc-ai stops the action. Reason: %s",
-                            e,
-                        )
-                        raise AuditWriteError(failure=failure) from e
-                    # The event type names the action that lost its record.
-                    # docs/DEPLOYMENT.md section 10 quotes the first sentence.
-                    _LOGGER.warning(
-                        "An audit write failed, so soc-ai drops the record. The event type "
-                        "is %s, and the seq is %s. Reason: %s",
-                        event.kind,
-                        seq,
-                        e,
-                    )
-                    return
+                    # Do NOT advance the chain head: this record was not
+                    # persisted, so the next record links from the same prev.
+                    raise self._write_failed(event, e) from e
 
                 # Persisted — advance the in-memory head.
                 attempt.request_in_flight = False
                 self._seq = seq
                 self._last_hash = digest
-                self.write_health.note_ok()
                 return
 
-            # Every seq this record reached for was already taken. Dropping it
-            # loses one audit record; forcing it in at a seq someone else holds
-            # is what "tamper detected" is made of, so the chain wins.
-            if self._note_failure("claim_exhausted", mutating=mutating):
-                _LOGGER.error(
+            # Every seq this record reached for was already taken. Forcing it
+            # in at a seq someone else holds is what "tamper detected" is made
+            # of, so the chain wins.
+            raise _NotLandedError(
+                "claim_exhausted",
+                None,
+                stopped=(
                     "The audit write for a mutating action found no free chain position "
                     "in %d attempts. Fail-closed is on, so soc-ai stops the action. "
                     "The event type is %s.",
                     _SEQ_CLAIM_ATTEMPTS,
                     event.kind,
-                )
-                raise AuditWriteError(failure="claim_exhausted")
-            _LOGGER.warning(
-                "soc-ai drops an audit record, because it found no free chain position "
-                "in %d attempts. The event type is %s. Another writer takes the chain "
-                "positions of this audit index faster than soc-ai.",
-                _SEQ_CLAIM_ATTEMPTS,
-                event.kind,
+                ),
+                dropped=(
+                    "soc-ai drops an audit record, because it found no free chain position "
+                    "in %d attempts. The event type is %s. Another writer takes the chain "
+                    "positions of this audit index faster than soc-ai.",
+                    _SEQ_CLAIM_ATTEMPTS,
+                    event.kind,
+                ),
             )
 
     async def _create_record(
@@ -1171,6 +1415,9 @@ class AuditLogger:
         """
         attempt.index = index
         attempt.request_in_flight = True
+        # An unanswered request stays in ``tries``: it can have landed.
+        sent = {"index": index, "seq": seq, "hash": body["hash"]}
+        attempt.tries.append(sent)
         try:
             await self._elastic._client.index(
                 index=index,
@@ -1178,8 +1425,12 @@ class AuditLogger:
                 op_type="create",
                 body=body,
             )
-        except Exception:
+        except Exception as exc:
             attempt.request_in_flight = False
+            # A refused claim proves nothing by itself: the grid client repeats a
+            # request with no answer, so the holder of the seq can be this record.
+            if _answered(exc) and not _seq_already_claimed(exc):
+                attempt.tries.remove(sent)
             raise
         attempt.request_in_flight = False
 
@@ -1317,8 +1568,8 @@ class AuditLogger:
         ceiling = min(_CLAIM_BACKOFF_BASE_S * (2**attempt), _CLAIM_BACKOFF_CAP_S)
         await asyncio.sleep(random.uniform(0.0, ceiling))  # noqa: S311 - not a secret
 
-    async def _resync_after_claim_conflict(self, index_name: str, seq: int) -> None:
-        """Catch up to whichever writer won the race for *seq*.
+    async def _resync_after_claim_conflict(self, index_name: str, seq: int) -> set[str]:
+        """Catch up to whichever writer won the race for *seq*. The hashes that it read.
 
         Reads the run of records starting at *seq* by ``_id`` in one multi-get.
         Two properties of that call are the point of it. It is REALTIME in
@@ -1352,9 +1603,10 @@ class AuditLogger:
                 e,
             )
             self._head_uncertain = True
-            return
+            return set()
         advanced = False
         run = 0
+        hashes: set[str] = set()
         for doc in _mget_docs(resp):
             src = _doc_source(doc)
             found_seq = src.get("seq")
@@ -1362,6 +1614,7 @@ class AuditLogger:
             if not isinstance(found_seq, int) or not isinstance(found_hash, str):
                 break  # gap in the run — stop here and re-claim it
             run += 1
+            hashes.add(found_hash)
             if found_seq > self._seq:
                 self._seq = found_seq
                 self._last_hash = found_hash
@@ -1377,6 +1630,7 @@ class AuditLogger:
             # attempt asks the search for the head. The head only moves
             # forward, so a stale answer costs nothing.
             self._head_behind = True
+        return hashes
 
     async def log_kind(
         self,

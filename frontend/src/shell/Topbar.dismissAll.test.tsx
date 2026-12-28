@@ -73,7 +73,8 @@ const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync
 const flush = () => tick(0);
 const bell = () => screen.getByRole('button', { name: /^Notifications/ });
 const panel = () => screen.getByRole('dialog', { name: 'Notifications' });
-const badge = () => document.querySelector('[data-testid="notif-badge"]')?.textContent;
+/** The number of the panel heading "Needs you". The bell shows none (D-30). */
+const total = () => within(panel()).getByTestId('needs-you-page-link').textContent?.replace('Needs you', '');
 const titles = () => within(panel()).queryAllByTestId('bell-title').map((t) => t.textContent);
 
 const mount = async () => {
@@ -110,24 +111,24 @@ afterEach(() => {
   localStorage.clear();
 });
 
-describe('the bell panel accounts for every unit of the badge', () => {
-  it('lists each decision part with its scope, and the parts add up to the badge', async () => {
+describe('the bell panel accounts for every unit of its number', () => {
+  it('lists each decision part with its scope, and the parts add up to the number', async () => {
     vi.mocked(getNotifications).mockResolvedValue([
       event('inv-done:A', 'Verdict false_positive: ET A', minutesAgo(5)),
       event('hunt-done:B', 'Hunt finished: no threat found. Sweep', minutesAgo(6)),
     ]);
     await mount();
-    // The badge counts decisions. 300 unread hits are review work
+    // The number counts decisions. 300 unread hits are review work
     // (production review 2026-11-12, ui-core 4).
-    expect(badge()).toBe('9');
+    expect(total()).toBe('9');
     const block = within(panel()).getByTestId('needs-you-block');
     const parts = within(block).getAllByTestId(/^needs-you-part-/).map((p) => p.textContent);
     expect(parts).toEqual([
       '2 investigations wait on your decision, at any age',
-      '7 leads wait on a decision, all open',
+      '7 leads wait on a decision, at any age',
     ]);
     const sum = parts.reduce((s, p) => s + Number(p!.split(' ')[0]), 0);
-    expect(String(sum)).toBe(badge());
+    expect(String(sum)).toBe(total());
     expect(within(block).getByTestId('needs-you-review').textContent).toBe(
       '300 shadow hits to review, all unread',
     );
@@ -152,7 +153,7 @@ describe('the bell panel accounts for every unit of the badge', () => {
     expect(titles()).toEqual(['False positive: ET A']);
   });
 
-  it('says a part it could not read, as the badge "+" does', async () => {
+  it('says a part it could not read, as the "+" of the number does', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({
       ...PROD,
       untriaged_groups: null,
@@ -160,16 +161,24 @@ describe('the bell panel accounts for every unit of the badge', () => {
     });
     vi.mocked(getNotifications).mockResolvedValue([]);
     await mount();
-    expect(badge()).toBe('9+');
+    expect(total()).toBe('9+');
     expect(within(panel()).getByTestId('needs-you-part-untriaged_groups').textContent).toBe(
       'Could not count the alert groups. The grid did not answer.',
     );
   });
 });
 
+/** Answer the list by its limit. The read of the whole window of a cut list
+ *  (lib/useWholeWindow) stays open, so the list states no total. */
+const answerByLimit = (first: Notification[], second: Notification[]) =>
+  vi.mocked(getNotifications).mockImplementation((query) => {
+    if (query?.limit === 200) return new Promise(() => {});
+    return Promise.resolve(query?.limit === 12 ? first : second);
+  });
+
 describe('Show more in the bell panel', () => {
   it('loads 20 more rows, and hides the control when the answer is not full', async () => {
-    vi.mocked(getNotifications).mockResolvedValueOnce(runs(12)).mockResolvedValueOnce(runs(20));
+    answerByLimit(runs(12), runs(20));
     await mount();
     expect(titles()).toHaveLength(12);
     fireEvent.click(within(panel()).getByRole('button', { name: 'Show more' }));
@@ -192,9 +201,7 @@ describe('Show more in the bell panel', () => {
   // Range 2026-12-21, R2C-01: the cap of one source cut a row, so a short
   // answer had more behind it, and the bell offered no Show more.
   it('offers Show more under a short list when the server states a cut', async () => {
-    vi.mocked(getNotifications)
-      .mockResolvedValueOnce(Object.assign(runs(7), { more: true }))
-      .mockResolvedValueOnce(Object.assign(runs(8), { more: false }));
+    answerByLimit(Object.assign(runs(7), { more: true }), Object.assign(runs(8), { more: false }));
     await mount();
     expect(titles()).toHaveLength(7);
     fireEvent.click(within(panel()).getByRole('button', { name: 'Show more' }));
@@ -209,8 +216,8 @@ describe('Show more in the bell panel', () => {
 });
 
 // The bell holds the two presses of the Notifications page (bulk plan,
-// decision 19): "Dismiss all N in this window" dismisses on the server for
-// the operator, and "Mark N hits read" is a press of its own. No press opens
+// decision 19): "Dismiss all N of the last 24 hours" dismisses on the server for
+// the operator, and "Mark N shadow hits read" is a press of its own. No press opens
 // a confirm.
 describe('Dismiss all in the bell panel', () => {
   const tamper = event(
@@ -275,7 +282,7 @@ describe('Dismiss all in the bell panel', () => {
     await mount();
     // The label reads the count of a preview of the window.
     await flush();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all 2 in this window' }));
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Dismiss all 2 of the last 24 hours' }));
     await flush();
     // The press takes the token of that preview.
     expect(previewBulk).toHaveBeenCalledTimes(1);
@@ -295,14 +302,14 @@ describe('Dismiss all in the bell panel', () => {
     vi.mocked(getNotifications).mockResolvedValue(runs(2));
     await mount();
     vi.mocked(getNeedsYouCount).mockResolvedValue({ ...PROD, unread_shadow_hits: 0, review: 0, total: 9 });
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Mark 300 hits read' }));
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Mark 300 shadow hits read' }));
     await flush();
     // The count the button named travels with the call, so the server refuses
     // to mark a hit that arrived after it.
     expect(markAllShadowHitsRead).toHaveBeenCalledWith(NOW.toISOString(), 300);
     expect(executeBulk).not.toHaveBeenCalled();
     expect(titles()).toHaveLength(2);
-    expect(badge()).toBe('9');
+    expect(total()).toBe('9');
   });
 
   it('states a failed mark and keeps the press', async () => {
@@ -311,9 +318,9 @@ describe('Dismiss all in the bell panel', () => {
     );
     vi.mocked(getNotifications).mockResolvedValue(runs(2));
     await mount();
-    fireEvent.click(within(panel()).getByRole('button', { name: 'Mark 300 hits read' }));
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Mark 300 shadow hits read' }));
     await flush();
     expect(within(panel()).getByRole('alert').textContent).toBe('New shadow hits arrived.');
-    expect(within(panel()).getByRole('button', { name: 'Mark 300 hits read' })).toBeTruthy();
+    expect(within(panel()).getByRole('button', { name: 'Mark 300 shadow hits read' })).toBeTruthy();
   });
 });

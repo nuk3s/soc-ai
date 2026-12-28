@@ -45,7 +45,7 @@ import { Alerts, bulkInvestigateSummary } from './Alerts';
  *  completion toast without needing the 2 s status poll. */
 const finished = (reasons: Record<string, number>): AutoTriageStatus => ({
   active: false,
-  total: 5,
+  total: 2,
   hunted: 2,
   skipped: Object.values(reasons).reduce((a, b) => a + b, 0),
   failed: 0,
@@ -154,6 +154,7 @@ describe('auto-triage skip-reason labels', () => {
 describe('the summary of a Bulk Investigate batch', () => {
   const status = (o: Partial<AutoTriageStatus>): AutoTriageStatus => ({
     ...finished({}),
+    total: 0,
     hunted: 0,
     skipped: 0,
     ...o,
@@ -181,18 +182,18 @@ describe('the summary of a Bulk Investigate batch', () => {
       bulkInvestigateSummary(status({ hunted: 20, events_not_read: 40, pairs_over_cap: 5 }), true),
     ).toBe(
       'The sweep of the last 24 hours investigated 20 alerts. ' +
-        'The plan did not read 40 alerts of these rules. It reads the newest 20 alerts of each rule. ' +
-        'The cap of one sweep left out 5 alert pairs. The next sweep can take them.',
+        'This sweep left out 40 older alerts of these rules. A sweep reads the newest 20 alerts of each rule. ' +
+        'The limit of one sweep left out 5 alerts, one for each rule and pair of machines. The next sweep can take them.',
     );
   });
 
   it('names soc-ai as the subject of a selection, and states a failure', () => {
     expect(
       bulkInvestigateSummary(
-        status({ hunted: 1, skipped: 1, failed: 2, skipped_reasons: { already_triaged: 1, retry_limit: 0 } }),
+        status({ total: 3, hunted: 1, skipped: 1, failed: 2, skipped_reasons: { already_triaged: 1, retry_limit: 0 } }),
         false,
       ),
-    ).toBe('soc-ai investigated 1 alert and skipped 1. 1 is already triaged. The investigation of 2 alerts failed.');
+    ).toBe('soc-ai investigated 1 of 3 alerts and skipped 1. 1 is already triaged. The investigation of 2 alerts failed.');
   });
 
   it('holds no aside, no middle dot and ends with a full stop', () => {
@@ -206,6 +207,25 @@ describe('the summary of a Bulk Investigate batch', () => {
       'The sweep of the last 24 hours investigated 3 alerts and skipped 4. 2 are in progress. ' +
         '1 is at the retry limit. 1 has the reason "not found".',
     );
+  });
+
+  // Panel 1.6.2, M3: a covered alert is in the total and in no other count, and
+  // a sweep that read a part of the grid read as a whole one.
+  it('states the alerts of earlier verdicts and the failed queries of a sweep', () => {
+    const s = status({
+      total: 25,
+      hunted: 20,
+      prior_covered: 5,
+      degraded: true,
+      grid_errors: ['severity critical'],
+    });
+    expect(bulkInvestigateSummary(s, true)).toBe(
+      'The sweep of the last 24 hours investigated 20 of 25 alerts. ' +
+        'Earlier verdicts of their rule gave 5 alerts a verdict with no model. ' +
+        'The sweep could not read the grid for 1 of its queries. More alerts can wait.',
+    );
+    // The mark stays from the last sweep, so it says nothing of a selection.
+    expect(bulkInvestigateSummary(s, false)).not.toContain('could not read the grid');
   });
 
   it('NEGATIVE CONTROL: a batch with no skip states only what it investigated', () => {

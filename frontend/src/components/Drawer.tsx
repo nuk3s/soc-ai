@@ -16,6 +16,10 @@ interface DrawerProps {
   /** Where focus goes on close when the opener was not focusable, such as a
    *  list row opened by a keyboard shortcut. */
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /** Start the focus on the dialog and not on its first control. For a drawer
+   *  whose first control leaves the record on screen: Enter then does nothing,
+   *  and Tab goes to the first control. A form drawer starts in its first field. */
+  focusDialog?: boolean;
   children: ReactNode;
 }
 
@@ -32,6 +36,7 @@ export function Drawer({
   size = 'default',
   ariaLabel,
   returnFocusRef,
+  focusDialog = false,
   children,
 }: DrawerProps) {
   const asideRef = useRef<HTMLElement>(null);
@@ -39,7 +44,7 @@ export function Drawer({
   // Modal-focus contract (stack count, scroll lock, initial focus, Tab trap,
   // Escape-yields-to-palette, focus restore) — shared with every other
   // aria-modal surface via useModalSurface.
-  useModalSurface({ open, onClose, containerRef: asideRef, returnFocusRef });
+  useModalSurface({ open, onClose, containerRef: asideRef, returnFocusRef, initialFocusRef: focusDialog ? asideRef : undefined });
 
   if (!open) return null;
 

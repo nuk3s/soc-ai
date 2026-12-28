@@ -40,8 +40,9 @@ beforeEach(() => {
     .mockResolvedValue([
       lead(5, [['ip', '192.0.2.12']], { '192.0.2.12': 'ws-it-02' }),
       lead(4, [['ip', '192.0.2.50']]),
+      lead(3, [['host', 'dc-02']], { 'dc-02': 'dc-02' }),
     ]);
-  vi.mocked(getLeadCounts).mockReset().mockResolvedValue(leadCountsOf(() => 2));
+  vi.mocked(getLeadCounts).mockReset().mockResolvedValue(leadCountsOf(() => 3));
 });
 
 describe('LeadsStrip: the machine of a lead row', () => {
@@ -55,5 +56,19 @@ describe('LeadsStrip: the machine of a lead row', () => {
     expect(screen.getByTestId('lead-machine-5').textContent).toBe('ws-it-02 192.0.2.12');
     // NEGATIVE CONTROL: a lead with no host name keeps its address.
     expect(screen.getByTestId('lead-machine-4').textContent).toBe('192.0.2.50');
+  });
+
+  // Panel of 1.6.2, L14: the link read "10.20.10.24Lead 8" and
+  // "dc-02 dc-02Lead 2".
+  it('holds a space before the lead number, and names a machine once', async () => {
+    render(
+      <MemoryRouter>
+        <LeadsStrip status="all" />
+      </MemoryRouter>,
+    );
+    await waitFor(() => expect(screen.getByTestId('lead-headline-5')).toBeTruthy());
+    expect(screen.getByTestId('lead-headline-5').textContent).toBe('ws-it-02 192.0.2.12 Lead 5');
+    expect(screen.getByTestId('lead-headline-4').textContent).toBe('192.0.2.50 Lead 4');
+    expect(screen.getByTestId('lead-headline-3').textContent).toBe('dc-02 Lead 3');
   });
 });

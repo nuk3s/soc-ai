@@ -960,7 +960,8 @@ class CloseScope:
     :data:`CLOSE_SCOPE_MAX` alert events wait. ``alert_ids`` holds the ids
     of the alert events, at most :data:`CLOSE_SCOPE_MAX`. ``alert_times``
     holds the ``@timestamp`` of each of them, so the acknowledge of each
-    searches a narrow range (soc_ai.tools.ack_alert).
+    searches a narrow range (soc_ai.tools.ack_alert). ``alert_rules`` holds
+    the rule of each of them, for the name on the Alerts row.
     """
 
     alerts: int | None
@@ -968,6 +969,7 @@ class CloseScope:
     capped: bool = False
     alert_ids: tuple[str, ...] = ()
     alert_times: Mapping[str, str] = field(default_factory=dict)
+    alert_rules: Mapping[str, str] = field(default_factory=dict)
 
 
 def _dig(source: Mapping[str, Any], path: str) -> Any:
@@ -1074,6 +1076,7 @@ async def read_close_scope(
         return CloseScope(alerts=None, rules=None)
     ids: list[str] = []
     times: dict[str, str] = {}
+    names: dict[str, str] = {}
     rules: set[str] = set()
     for hit in result.hits:
         source = hit.get("_source")
@@ -1090,6 +1093,7 @@ async def read_close_scope(
         name = _rule_of(held)
         if name is not None:
             rules.add(rule_name_key(name))
+            names[doc_id] = name
     capped = len(result.hits) > CLOSE_SCOPE_MAX
     kept = tuple(ids[:CLOSE_SCOPE_MAX])
     return CloseScope(
@@ -1098,6 +1102,7 @@ async def read_close_scope(
         capped=capped,
         alert_ids=kept,
         alert_times={doc_id: times[doc_id] for doc_id in kept if doc_id in times},
+        alert_rules={doc_id: names[doc_id] for doc_id in kept if doc_id in names},
     )
 
 

@@ -92,7 +92,8 @@ export interface ChatActionCard {
   consoleHref: string | null;
   stakes: ChatActionStakes;
   writesSo: boolean;
-  /** Set for a write to Security Onion, with the count of high or critical alerts. */
+  /** Set for a write to Security Onion, with the count of high or critical alerts.
+   *  Also set for a bulk card whose investigations changed after it. */
   warning: string | null;
   highAlerts: number | null;
   canUndo: boolean;
@@ -118,6 +119,17 @@ export interface ChatActionCard {
   /** True when the setting Chat actions is off. An open card then shows no
    *  button. Absent on an older server. */
   actionsOff?: boolean;
+  /** The operator who pressed a card that is not bulk, and the time of the
+   *  press. A bulk card holds both on its press. Absent on an older server. */
+  claimed_by?: string | null;
+  claimed_at?: string | null;
+  /** The true positives that a bulk card takes. Null or absent when the plan
+   *  counts none. An Archive with a count starts with no reason. */
+  truePositives?: number | null;
+  /** True when a card that is not bulk holds the reason "other" in its
+   *  parameters. The card then asks for a note and sends it with the press.
+   *  Absent on an older server. */
+  needsNote?: boolean;
 }
 
 /** The answer of a press or an undo. A bulk press that works on is `running`. */

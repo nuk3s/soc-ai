@@ -51,6 +51,19 @@ describe('Receipt', () => {
     expect(undo.getAttribute('data-key-action')).toBe('undo');
   });
 
+  // Panel of 1.6.2, L16: a decided row of Needs you showed two bare times.
+  it('names its time when the caller gives the word', () => {
+    const { rerender } = render(
+      <Receipt at="2026-12-05T14:02:00Z" atLabel="Decided">
+        Case opened.
+      </Receipt>,
+    );
+    expect(screen.getByRole('note')).toHaveTextContent('Case opened. Decided 2026-12-05 14:02 UTC');
+    // NEGATIVE CONTROL: a receipt with no word keeps its bare time.
+    rerender(<Receipt at="2026-12-05T14:02:00Z">Case opened.</Receipt>);
+    expect(screen.getByRole('note')).not.toHaveTextContent('Decided');
+  });
+
   it('names who decided when the line does not', () => {
     render(<Receipt who="j.chen">dismissed the action.</Receipt>);
     expect(screen.getByRole('note').textContent).toBe('j.chen dismissed the action.');

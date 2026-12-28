@@ -84,6 +84,12 @@ AuditKind = Literal[
     "self_consistency_vote",
     # a "no host telemetry" sentence rewritten from the prefetch host coverage
     "host_coverage_grounding",
+    # F3. The address took the place of a machine name that no record holds, or
+    # the sentence of the name went. Payload: each name with its address.
+    "machine_name_grounding",
+    # F3. Each sentence of the summary named such a machine, so no reason was
+    # left and the verdict became needs_more_info.
+    "machine_name_downgrade",
     # decision helpers
     "decision_template_match",
     "recommended_actions_blocked",

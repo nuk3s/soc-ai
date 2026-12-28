@@ -32,7 +32,9 @@ from soc_ai.agent._partial_replay import (
 )
 from soc_ai.agent.egress_guard import EgressGuard, entity_identifiers, teach_egress_guard
 from soc_ai.agent.evidence import is_refused_call
+from soc_ai.agent.guarded_model import guarded_model, static_text
 from soc_ai.agent.hunt import (
+    HUNT_SYNTH_PROMPT,
     HUNT_SYSTEM_PROMPT,
     HuntFinding,
     HuntReport,
@@ -153,9 +155,14 @@ async def _build_hunt_run(
         fail_closed = ctx.settings.analyst_redaction_fail_closed
         for fragment in (user_msg, guard.sanitize_text(inventory), guard.sanitize_text(dossier)):
             guard.check_or_raise(fragment, fail_closed=fail_closed)
-    agent = build_hunt_agent(
-        build_investigator_model(ctx.settings), ctx, system_prompt=system_prompt
+    # The hunt sends this prompt again with each request. A name of the objective
+    # that a tool result teaches later is replaced there (finding M18).
+    model = guarded_model(
+        build_investigator_model(ctx.settings),
+        guard,
+        static=[*static_text(HUNT_SYSTEM_PROMPT, "objective"), primer],
     )
+    agent = build_hunt_agent(model, ctx, system_prompt=system_prompt)
     return guard, agent, user_msg
 
 
@@ -519,10 +526,11 @@ async def _synthesize_partial_hunt(
     runs in label space, and the synthesizer must too. When ``ctx`` carries a
     guard, the objective (raw analyst free text — it rides the synth
     instructions) and the composed user message are sanitized with the run's
-    shared mapping and swept fail-closed BEFORE the model call; the replayed
-    transcript is already label-space (``_stream_node`` gathers the sanitized
-    node messages). The caller desanitizes the labeled report via
-    :func:`_desanitize_hunt_report`, exactly as on the full-run path.
+    shared mapping and swept fail-closed BEFORE the model call. The guarded
+    model replaces the learned names of the replayed transcript, whose first
+    request can hold a name from before the guard learned it. The caller
+    desanitizes the labeled report via :func:`_desanitize_hunt_report`, exactly
+    as on the full-run path.
 
     ``text_only`` is the second attempt, after the replay stopped on a usage
     limit. The transcript goes into the user message as text
@@ -557,9 +565,12 @@ async def _synthesize_partial_hunt(
         # the tool boundary sanitized each result. It gets the same pass again
         # and no residue sweep, which is the boundary of the replayed history.
         transcript = guard.sanitize_text(transcript)
-    synth = build_hunt_synthesizer(
-        build_investigator_model(ctx.settings), objective=synth_objective
+    model = guarded_model(
+        build_investigator_model(ctx.settings),
+        guard,
+        static=static_text(HUNT_SYNTH_PROMPT, "objective"),
     )
+    synth = build_hunt_synthesizer(model, objective=synth_objective)
     if text_only:
         return await synth.run(
             transcript + user_msg, usage_limits=UsageLimits(request_limit=3), usage=usage
@@ -1237,6 +1248,15 @@ _NO_GRID_READS_NOTE = (
 )
 _NO_GRID_READS_TITLE = "No grid reads. The hunt read nothing"
 
+# Why a hunt that read nothing stopped, in one sentence, by the title of the
+# finding that marks it. The narrative of such a hunt opens with the banner and
+# goes on with the text of the model, so a lead row cannot print it.
+BLIND_HUNT_CAUSE: dict[str, str] = {
+    _GRID_OUTAGE_TITLE: "The hunt could not read the grid.",
+    _QUERIES_REJECTED_TITLE: "The grid rejected every query of the hunt.",
+    _NO_GRID_READS_TITLE: "The hunt made no grid query.",
+}
+
 
 def _grid_tool_outcomes(tool_results: list[Any]) -> tuple[int, int, int]:
     """Count ``(succeeded, failed, rejected)`` over the GRID-backed tool results.
@@ -1348,21 +1368,32 @@ def _gate_hunt_evidence(report: Any, tool_results: list[Any]) -> tuple[Any, str 
     return _mark_no_grid_reads(report), NO_GRID_READS_REASON
 
 
+def _all_of(n: int, noun: str = "") -> str:
+    """Every one of ``n`` queries, in words: "the one", "both" or "all 3".
+
+    "All 2 grid queries failed." is no sentence that a person writes.
+    """
+    kind = f"{noun} " if noun else ""
+    if n == 1:
+        return f"the one {kind}query"
+    return f"both {kind}queries" if n == 2 else f"all {n} {kind}queries"
+
+
 def _mark_grid_outage(report: Any, failures: int) -> Any:
     """Stamp a hunt report that could not read the grid as exactly that."""
+    of_hunt, of_grid = _all_of(failures, "Security Onion"), _all_of(failures, "grid")
     return _mark_blind_hunt(
         report,
         title=_GRID_OUTAGE_TITLE,
         detail=(
-            f"All {failures} Security Onion queries of this hunt failed. The hunt did "
-            "not confirm the objective and did not rule it out. Do not read this "
-            "report as proof of a quiet network. Run the hunt again when the grid is "
-            "reachable."
+            f"{of_hunt[:1].upper()}{of_hunt[1:]} of this hunt failed. The hunt did "
+            "not confirm the objective and did not rule it out. Select Hunt again "
+            "when the grid is reachable."
         ),
         note=_GRID_OUTAGE_NOTE,
         banner=(
             "**Grid unavailable. The hunt could not read the network.** "
-            f"All {failures} grid queries failed. Nothing below rules anything out. "
+            f"{of_grid[:1].upper()}{of_grid[1:]} failed. Nothing below rules anything out. "
             "The model wrote the text below without grid data."
         ),
     )
@@ -1375,21 +1406,26 @@ def _mark_queries_rejected(report: Any, rejections: int) -> Any:
     answered every call — it rejected what the model asked. The remedy is a
     re-run (fresh queries), not waiting out an outage.
     """
+    bad = (
+        "The query or its arguments were"
+        if rejections == 1
+        else "The queries or their arguments were"
+    )
     return _mark_blind_hunt(
         report,
         title=_QUERIES_REJECTED_TITLE,
         detail=(
-            f"The grid rejected all {rejections} Security Onion queries of this hunt "
-            "as invalid. The grid was reachable. The queries or their arguments were "
-            "bad. The hunt did not confirm the objective and did not rule it out. Do "
-            "not read this report as proof of a quiet network. Run the hunt again. If "
+            f"The grid rejected {_all_of(rejections, 'Security Onion')} of this hunt "
+            f"as invalid. The grid was reachable. {bad} bad. "
+            "The hunt did not confirm the objective and did not rule it out. Do not "
+            "read this report as proof of a quiet network. Select Hunt again. If "
             "the grid rejects every query again, the queries that the model writes do "
             "not match this grid."
         ),
         note=_QUERIES_REJECTED_NOTE,
         banner=(
             "**The grid rejected every query. The hunt read nothing.** "
-            f"The grid rejected all {rejections} queries as invalid. Nothing below "
+            f"The grid rejected {_all_of(rejections)} as invalid. Nothing below "
             "rules anything out. The model wrote the text below without grid data."
         ),
     )
@@ -1408,8 +1444,8 @@ def _mark_no_grid_reads(report: Any) -> Any:
         detail=(
             "The hunt wrote its report without a Security Onion query. It did not "
             "confirm the objective against the network telemetry and did not rule it "
-            "out. Do not read this report as proof of a quiet network. Run the hunt "
-            "again."
+            "out. Do not read this report as proof of a quiet network. Select "
+            "Hunt again."
         ),
         note=_NO_GRID_READS_NOTE,
         banner=(

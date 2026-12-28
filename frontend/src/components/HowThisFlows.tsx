@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
-import { Link, useLocation, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 
 import { cn } from '../lib/cn';
 import { useOverflowsX } from '../lib/useOverflowsX';
@@ -20,6 +20,7 @@ import {
   OVERVIEW_FLOW,
 } from '../lib/tooltips';
 import { Drawer } from './Drawer';
+import { FLOW_PARAM } from './ShellFlowDrawer';
 import { Button } from './ui/Button';
 
 // ---------------------------------------------------------------------------
@@ -50,8 +51,7 @@ import { Button } from './ui/Button';
 // cannot clash with another inline SVG on the page.
 // ---------------------------------------------------------------------------
 
-/** The address parameter that opens the drawer. */
-export const FLOW_PARAM = 'flow';
+export { FLOW_PARAM };
 
 /** The words on the link. One phrase, so the link reads the same in the header
  *  and at the end of every definition line. */
@@ -162,36 +162,10 @@ export function FlowLink({ className }: { className?: string }) {
   const next = new URLSearchParams(params);
   next.set(FLOW_PARAM, '1');
   return (
-    <Link to={{ search: `?${next.toString()}` }} className={cn('text-accent hover:underline', className)}>
+    <Link to={{ search: `?${next.toString()}` }} className={cn('rounded-chip text-accent hover:underline', className)}>
       {FLOW_LINK_LABEL}
     </Link>
   );
-}
-
-/** The page that mounts its own drawer. The shell copy stays off there. */
-const HUNTS_PATH = '/hunts';
-
-/**
- * The drawer at the shell level. It opens from `?flow=1` on any page and
- * closes by taking the parameter out of the address, with no new history
- * entry, so the page under it keeps its place.
- */
-export function ShellFlowDrawer() {
-  const [params, setParams] = useSearchParams();
-  const { pathname } = useLocation();
-  const open = params.get(FLOW_PARAM) === '1' && pathname !== HUNTS_PATH;
-  const close = useCallback(() => {
-    setParams(
-      (prev) => {
-        const next = new URLSearchParams(prev);
-        next.delete(FLOW_PARAM);
-        return next;
-      },
-      { replace: true },
-    );
-  }, [setParams]);
-  if (!open) return null;
-  return <HowThisFlowsDrawer open onClose={close} />;
 }
 
 /** The sentence above the chart when the box is narrower than the chart. */

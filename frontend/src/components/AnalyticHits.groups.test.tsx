@@ -30,6 +30,7 @@ import {
 import { HIT_GROUP_APPROVE, HIT_GROUP_REJECT, hitGroupMarkRead } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticHits, GROUP_PREVIEW, groupHits } from './AnalyticHits';
+import { anyRow, onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -169,13 +170,13 @@ describe('one decision for each analytic', () => {
   it('offers one Approve, one Reject and one Mark N read on the header, and none on a card', async () => {
     mount();
     const rate = await groupOf(RATE);
-    expect(within(rate).getAllByRole('button', { name: 'Approve analytic' })).toHaveLength(1);
-    expect(within(rate).getAllByRole('button', { name: 'Reject analytic' })).toHaveLength(1);
-    expect(within(rate).getAllByRole('button', { name: 'Mark 116 read' })).toHaveLength(1);
+    expect(within(rate).getAllByRole('button', { name: onRow('Approve analytic') })).toHaveLength(1);
+    expect(within(rate).getAllByRole('button', { name: onRow('Reject analytic') })).toHaveLength(1);
+    expect(within(rate).getAllByRole('button', { name: onRow('Mark 116 read') })).toHaveLength(1);
     // Two shadow analytics, so two of each on the whole block. Six cards of
     // those analytics are on the page.
-    expect(screen.getAllByRole('button', { name: 'Approve analytic' })).toHaveLength(2);
-    expect(screen.getAllByRole('button', { name: 'Reject analytic' })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: onRow('Approve analytic') })).toHaveLength(2);
+    expect(screen.getAllByRole('button', { name: onRow('Reject analytic') })).toHaveLength(2);
     for (const card of cardsIn(rate)) {
       expect(within(card).queryByRole('button', { name: /analytic/ })).toBeNull();
     }
@@ -184,9 +185,9 @@ describe('one decision for each analytic', () => {
   it('NEGATIVE CONTROL: offers no decision and no bulk read on a live analytic', async () => {
     mount();
     const live = await groupOf(DCSYNC);
-    expect(within(live).queryByRole('button', { name: 'Approve analytic' })).toBeNull();
-    expect(within(live).queryByRole('button', { name: 'Reject analytic' })).toBeNull();
-    expect(within(live).queryByRole('button', { name: /^Mark \d+ read$/ })).toBeNull();
+    expect(within(live).queryByRole('button', { name: anyRow('Approve analytic') })).toBeNull();
+    expect(within(live).queryByRole('button', { name: anyRow('Reject analytic') })).toBeNull();
+    expect(within(live).queryByRole('button', { name: /^Mark \d+ read/ })).toBeNull();
     expect(within(live).queryByTestId('analytic-group-effects')).toBeNull();
   });
 
@@ -196,13 +197,13 @@ describe('one decision for each analytic', () => {
     expect(within(rate).getByTestId('analytic-group-effects').textContent).toBe(
       `${HIT_GROUP_APPROVE} ${HIT_GROUP_REJECT} ${hitGroupMarkRead(116)}`,
     );
-    expect(within(rate).getByRole('button', { name: 'Approve analytic' }).getAttribute('title')).toBe(
+    expect(within(rate).getByRole('button', { name: onRow('Approve analytic') }).getAttribute('title')).toBe(
       HIT_GROUP_APPROVE,
     );
-    expect(within(rate).getByRole('button', { name: 'Reject analytic' }).getAttribute('title')).toBe(
+    expect(within(rate).getByRole('button', { name: onRow('Reject analytic') }).getAttribute('title')).toBe(
       HIT_GROUP_REJECT,
     );
-    expect(within(rate).getByRole('button', { name: 'Mark 116 read' }).getAttribute('title')).toBe(
+    expect(within(rate).getByRole('button', { name: onRow('Mark 116 read') }).getAttribute('title')).toBe(
       hitGroupMarkRead(116),
     );
     expect(hitGroupMarkRead(116)).toBe(
@@ -213,14 +214,14 @@ describe('one decision for each analytic', () => {
   it('asks for the reason, posts the approval, then reads the unread hits of that analytic', async () => {
     mount();
     const rate = await groupOf(RATE);
-    fireEvent.click(within(rate).getByRole('button', { name: 'Approve analytic' }));
+    fireEvent.click(within(rate).getByRole('button', { name: onRow('Approve analytic') }));
     expect(within(rate).getByTestId('analytic-decision-note').textContent).toBe(
       'The analytic goes live with this reason. It raises what it finds. Its 116 unread hits are marked read.',
     );
     fireEvent.change(within(rate).getByPlaceholderText('Why it goes live'), {
       target: { value: 'matches the change window' },
     });
-    fireEvent.click(within(rate).getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(within(rate).getByRole('button', { name: onRow('Confirm') }));
     await waitFor(() =>
       expect(setAnalyticStatus).toHaveBeenCalledWith(RATE, 'live', 'matches the change window'),
     );
@@ -233,14 +234,14 @@ describe('one decision for each analytic', () => {
   it('retires the analytic on Reject, and reads no hit', async () => {
     mount();
     const drop = await groupOf(DROP);
-    fireEvent.click(within(drop).getByRole('button', { name: 'Reject analytic' }));
+    fireEvent.click(within(drop).getByRole('button', { name: onRow('Reject analytic') }));
     expect(within(drop).getByTestId('analytic-decision-note').textContent).toBe(
       'The analytic is retired with this reason. It stops running. Its hits leave this list.',
     );
     fireEvent.change(within(drop).getByPlaceholderText('Why it is rejected'), {
       target: { value: 'fires on every backup' },
     });
-    fireEvent.click(within(drop).getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(within(drop).getByRole('button', { name: onRow('Confirm') }));
     await waitFor(() =>
       expect(setAnalyticStatus).toHaveBeenCalledWith(DROP, 'retired', 'fires on every backup'),
     );
@@ -252,7 +253,7 @@ describe('Mark N read', () => {
   it('reads the unread hits of one analytic in one write, with the count on the button', async () => {
     mount();
     const rate = await groupOf(RATE);
-    fireEvent.click(within(rate).getByRole('button', { name: 'Mark 116 read' }));
+    fireEvent.click(within(rate).getByRole('button', { name: onRow('Mark 116 read') }));
     await waitFor(() => expect(markAnalyticShadowHitsRead).toHaveBeenCalledTimes(1));
     const [analytic, before, expected] = vi.mocked(markAnalyticShadowHitsRead).mock.calls[0];
     expect(analytic).toBe(RATE);
@@ -266,15 +267,15 @@ describe('Mark N read', () => {
   it('takes a hit that this session read off the count on the button', async () => {
     mount();
     const rate = await groupOf(RATE);
-    fireEvent.click(within(cardsIn(rate)[0]).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(cardsIn(rate)[0]).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(() =>
-      expect(within(rate).getByRole('button', { name: 'Mark 115 read' })).toBeTruthy(),
+      expect(within(rate).getByRole('button', { name: onRow('Mark 115 read') })).toBeTruthy(),
     );
     expect(within(rate).getByTestId('analytic-group-counts').textContent).toBe(
       '116 hits · 115 unread · 44 machines',
     );
     // NEGATIVE CONTROL: the other analytic keeps its count.
-    expect(within(await groupOf(DROP)).getByRole('button', { name: 'Mark 66 read' })).toBeTruthy();
+    expect(within(await groupOf(DROP)).getByRole('button', { name: onRow('Mark 66 read') })).toBeTruthy();
   });
 
   it('states the refusal of the server and marks nothing', async () => {
@@ -287,7 +288,7 @@ describe('Mark N read', () => {
     );
     mount();
     const rate = await groupOf(RATE);
-    fireEvent.click(within(rate).getByRole('button', { name: 'Mark 116 read' }));
+    fireEvent.click(within(rate).getByRole('button', { name: onRow('Mark 116 read') }));
     expect(await within(rate).findByTestId('analytic-group-failed')).toBeTruthy();
     expect(within(rate).getByTestId('analytic-group-failed').textContent).toContain(
       '2 new shadow hits arrived after the count.',
@@ -301,9 +302,9 @@ describe('the rows fold under the header', () => {
     const rate = await groupOf(RATE);
     expect(GROUP_PREVIEW).toBe(3);
     expect(cardsIn(rate)).toHaveLength(3);
-    fireEvent.click(within(rate).getByRole('button', { name: 'Show 2 more hits' }));
+    fireEvent.click(within(rate).getByRole('button', { name: onRow('Show 2 more hits') }));
     expect(cardsIn(rate)).toHaveLength(5);
-    fireEvent.click(within(rate).getByRole('button', { name: 'Show fewer hits' }));
+    fireEvent.click(within(rate).getByRole('button', { name: onRow('Show fewer hits') }));
     expect(cardsIn(rate)).toHaveLength(3);
   });
 
@@ -337,7 +338,7 @@ describe('the rows fold under the header', () => {
       'The list holds 0 of the 1 hit of this analytic. Show more reads the next hits of the list.',
     );
     // The hits of the analytic can still be read in one press.
-    expect(within(later).getByRole('button', { name: 'Mark 1 read' })).toBeTruthy();
+    expect(within(later).getByRole('button', { name: onRow('Mark 1 read') })).toBeTruthy();
   });
 
   it('keeps every hit of the page in one group and in no other', async () => {
@@ -345,7 +346,7 @@ describe('the rows fold under the header', () => {
     await groupOf(RATE);
     for (const analytic of [RATE, DROP, DCSYNC]) {
       const el = await groupOf(analytic);
-      const toggle = within(el).queryByRole('button', { name: /more hits$/ });
+      const toggle = within(el).queryByRole('button', { name: /more hits: / });
       if (toggle) fireEvent.click(toggle);
     }
     expect(screen.getAllByTestId(/^analytic-hit-\d+$/)).toHaveLength(ROWS.length);
@@ -360,7 +361,7 @@ describe('a server that sends no groups', () => {
     expect(within(rate).getByTestId('analytic-group-counts').textContent).toBe(
       '5 hits · 5 unread · 5 machines',
     );
-    expect(within(rate).getByRole('button', { name: 'Mark 5 read' })).toBeTruthy();
+    expect(within(rate).getByRole('button', { name: onRow('Mark 5 read') })).toBeTruthy();
     expect(within(rate).queryByTestId('analytic-group-share')).toBeNull();
   });
 });

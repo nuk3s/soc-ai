@@ -115,10 +115,10 @@ describe('investigationLines', () => {
     const lines = investigationLines(7, 6, '/investigations?entity=agent%3Aea2d&range=all');
     expect(lines).toEqual([
       {
-        text: '6 investigations of this host reached a true-positive verdict.',
+        text: '6 investigations of this host reached a true positive verdict.',
         to: '/investigations?entity=agent%3Aea2d&range=all',
         tone: 'alarm',
-        scope: 'all time',
+        scope: 'at any age',
         count: 6,
       },
     ]);
@@ -239,7 +239,7 @@ describe('investigationLines', () => {
         text: '3 true positive investigations of this host wait.',
         to: '/investigations?entity=ip%3Am1&range=all&verdict=true_positive&waits=true',
         tone: 'alarm',
-        scope: 'all time',
+        scope: 'at any age',
         count: 3,
       },
       {
@@ -247,7 +247,7 @@ describe('investigationLines', () => {
         to: '/campaigns/2',
         tone: 'info',
         count: 1,
-        scope: 'all time',
+        scope: 'at any age',
       },
     ]);
     // NEGATIVE CONTROL: nothing waits, so no line is an alarm.
@@ -280,17 +280,17 @@ describe('investigationCountLine', () => {
 
   it('states the investigations of all time when no true positive waits', () => {
     expect(investigationCountLine(2, 2, '/inv', parts(0))).toEqual({
-      text: '2 investigations name this machine. 2 reached a true-positive verdict, and none of them waits.',
+      text: '2 investigations name this machine. 2 reached a true positive verdict, and none of them waits.',
       to: '/inv',
       tone: 'info',
-      scope: 'all time',
+      scope: 'at any age',
       count: 2,
     });
     expect(investigationCountLine(1, 1, '/inv', parts(0, { total: 1 }))?.text).toBe(
-      '1 investigation names this machine. 1 reached a true-positive verdict, and it does not wait.',
+      '1 investigation names this machine. 1 reached a true positive verdict, and it does not wait.',
     );
     expect(investigationCountLine(4, 0, '/inv', null)?.text).toBe(
-      '4 investigations name this machine. None reached a true-positive verdict.',
+      '4 investigations name this machine. None reached a true positive verdict.',
     );
   });
 

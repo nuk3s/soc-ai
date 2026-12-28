@@ -22,6 +22,7 @@ import {
   type StrandedClaims,
 } from '../lib/api';
 import { EscalationLedgerPanel } from './EscalationLedgerPanel';
+import { onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -66,15 +67,33 @@ beforeEach(() => {
   vi.mocked(checkEscalationClaim).mockReset();
 });
 
+// Panel of 1.6.2, F10: the claim of a lost attach held its case number, and the
+// row said "Security Onion has not confirmed a case."
+describe('A claim whose create or attach got no answer', () => {
+  it('states what soc-ai knows of the case', async () => {
+    const note = 'Security Onion created case case-9, and the attach of the alert got no answer.';
+    vi.mocked(getStrandedEscalations).mockResolvedValue({
+      ...STUCK,
+      claims: [{ ...STUCK.claims[0], note }, { ...STUCK.claims[1], note: null }],
+    });
+    mount();
+    await screen.findByText('ET POLICY example one');
+    expect(rowOf('ET POLICY example one')).toHaveTextContent(note);
+    expect(rowOf('ET POLICY example one')).not.toHaveTextContent('has not confirmed a case');
+    // The control: a claim with no note keeps its sentence.
+    expect(rowOf('ET POLICY example two')).toHaveTextContent('Security Onion has not confirmed a case.');
+  });
+});
+
 describe('Check Security Onion now', () => {
   it('offers the check on each row', async () => {
     mount();
     await screen.findByText('ET POLICY example one');
     expect(
-      within(rowOf('ET POLICY example one')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example one')).getByRole('button', { name: onRow('Check Security Onion now') }),
     ).toBeEnabled();
     expect(
-      within(rowOf('ET POLICY example two')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example two')).getByRole('button', { name: onRow('Check Security Onion now') }),
     ).toBeEnabled();
   });
 
@@ -93,7 +112,7 @@ describe('Check Security Onion now', () => {
     vi.mocked(getStrandedEscalations).mockResolvedValue(AFTER_SETTLE);
 
     fireEvent.click(
-      within(rowOf('ET POLICY example one')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example one')).getByRole('button', { name: onRow('Check Security Onion now') }),
     );
 
     expect(checkEscalationClaim).toHaveBeenCalledWith('ev-one');
@@ -121,7 +140,7 @@ describe('Check Security Onion now', () => {
     await screen.findByText('ET POLICY example two');
 
     fireEvent.click(
-      within(rowOf('ET POLICY example two')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example two')).getByRole('button', { name: onRow('Check Security Onion now') }),
     );
 
     expect(await screen.findByTestId('escalation-check-result')).toHaveTextContent(
@@ -139,7 +158,7 @@ describe('Check Security Onion now', () => {
     await screen.findByText('ET POLICY example one');
 
     fireEvent.click(
-      within(rowOf('ET POLICY example one')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example one')).getByRole('button', { name: onRow('Check Security Onion now') }),
     );
 
     expect(await screen.findByTestId('escalation-check-result')).toHaveTextContent(
@@ -160,15 +179,15 @@ describe('Check Security Onion now', () => {
     await screen.findByText('ET POLICY example one');
 
     fireEvent.click(
-      within(rowOf('ET POLICY example one')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example one')).getByRole('button', { name: onRow('Check Security Onion now') }),
     );
 
     const running = within(rowOf('ET POLICY example one')).getByRole('button', {
-      name: 'Checking Security Onion',
+      name: onRow('Checking Security Onion'),
     });
     expect(running).toBeDisabled();
     const other = within(rowOf('ET POLICY example two')).getByRole('button', {
-      name: 'Check Security Onion now',
+      name: onRow('Check Security Onion now'),
     });
     expect(other).toBeDisabled();
     fireEvent.click(other);
@@ -184,7 +203,7 @@ describe('Check Security Onion now', () => {
       });
     });
     expect(
-      within(rowOf('ET POLICY example two')).getByRole('button', { name: 'Check Security Onion now' }),
+      within(rowOf('ET POLICY example two')).getByRole('button', { name: onRow('Check Security Onion now') }),
     ).toBeEnabled();
   });
 

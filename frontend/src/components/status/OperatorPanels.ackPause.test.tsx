@@ -86,7 +86,7 @@ describe('the Auto-Investigate panel and the write pause', () => {
       ack_pause_cause: 'grid',
     });
     const note = await screen.findByTestId('autotriage-ack-paused');
-    expect(note.textContent).toContain('Security Onion did not accept an acknowledge.');
+    expect(note.textContent).toContain('Security Onion did not accept an acknowledge or did not answer it.');
     expect(note.textContent).toContain('1 alert waits for automatic acknowledge.');
   });
 

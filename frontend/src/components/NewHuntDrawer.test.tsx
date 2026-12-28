@@ -73,6 +73,14 @@ beforeEach(() => {
 // W11: the dialog states the range, the cap the grid answers to, the run time
 // and the reason a starter does not apply. It stated none of them.
 describe('NewHuntDrawer range, cap and run time (W11)', () => {
+  // HHC-33: "The agent" is the program on a machine.
+  it('names soc-ai as the actor of a hunt', () => {
+    mount();
+    expect(document.body.textContent).toContain('soc-ai correlates the events across the hosts and the time range.');
+    expect(document.body.textContent).toContain('A hunt only reads.');
+    expect(document.body.textContent).not.toMatch(/the agent/i);
+  });
+
   it('states the cap and the run time, and sends the range the analyst chose', async () => {
     mount();
     expect((await screen.findByTestId('new-hunt-range-cap')).textContent).toBe(

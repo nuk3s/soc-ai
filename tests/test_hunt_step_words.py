@@ -27,7 +27,7 @@ _CAP_ERROR = "time_range_minutes must be <= 43200, got 100000"
 
 def test_a_cap_error_reads_as_two_sentences() -> None:
     assert translate_tool_error(_CAP_ERROR, retried=True) == (
-        "The query asked for 69 days. The grid answers 30 days. The agent tried again."
+        "The query asked for 69 days. The grid answers 30 days. soc-ai tried again."
     )
     assert translate_tool_error("lookback_days must be <= 30, got 60") == (
         "The query asked for 60 days. The grid answers 30 days."
@@ -55,7 +55,7 @@ def test_a_search_names_what_it_looked_for() -> None:
     failed = {"error": True, "message": _CAP_ERROR}
     assert search_title("t_query_events_oql", args, failed, running=False, retried=True) == (
         "Search for traffic to 10.99.0.30 over 30 days failed. The query asked for 69 days. "
-        "The grid answers 30 days. The agent tried again."
+        "The grid answers 30 days. soc-ai tried again."
     )
     only_dataset = {"query": "event.dataset:zeek.dns"}
     assert search_title("t_query_events_oql", only_dataset, {"total": 4}, running=False) == (
@@ -91,7 +91,7 @@ def test_the_timeline_names_the_searches_and_translates_the_error() -> None:
     titles = [s.title for s in _build_hunt_timeline(_trace(), "complete")]
     assert titles[1] == (
         "Search for traffic to 10.99.0.30 over 69 days failed. The query asked for 69 days. "
-        "The grid answers 30 days. The agent tried again."
+        "The grid answers 30 days. soc-ai tried again."
     )
     assert titles[2] == "Searched for traffic to 10.99.0.30 over 30 days: 0 events"
     assert not any("must be <=" in t for t in titles)
@@ -100,7 +100,7 @@ def test_the_timeline_names_the_searches_and_translates_the_error() -> None:
 def test_the_current_activity_follows_the_newest_event() -> None:
     trace = _trace()
     assert current_activity(trace) == "the model reads the results"
-    assert current_activity(trace[:4]) == "the agent searches the events"
+    assert current_activity(trace[:4]) == "soc-ai searches the events"
     assert current_activity(trace[:1]) == "the model plans the hunt"
     assert current_activity([]) is None
 
@@ -162,7 +162,7 @@ def test_a_running_hunt_carries_its_step_and_the_typical_run(client: TestClient)
 
     running_id, done_id = asyncio.run(seed())
     detail = client.get(f"/api/v1/hunts/{running_id}").json()
-    assert detail["currentStep"] == "the agent searches the events"
+    assert detail["currentStep"] == "soc-ai searches the events"
     assert detail["typicalRun"] == {"lowMin": 5, "highMin": 8, "medianMin": 6, "samples": 4}
     assert detail["timeline"][-1]["title"] == "Searching for traffic from 10.0.0.5"
     # Negative control: a finished hunt carries neither.
@@ -222,7 +222,7 @@ def test_the_timeline_states_a_prevalence_in_plain_words() -> None:
         ),
     ]
     titles = [s.title for s in _build_hunt_timeline(trace, "complete")]
-    assert titles[1] == "Indicator prevalence: 192.0.2.5 is common. 99,976 events on 13 days."
+    assert titles[1] == "Prevalence check: 192.0.2.5 is common. 99,976 events on 13 days."
     assert "That is one wave. soc-ai states no rate for each day." in titles[2]
     assert "background rate" not in titles[2]
 

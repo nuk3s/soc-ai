@@ -26,10 +26,16 @@ export interface ReceiptProps {
   who?: ReactNode;
   /** The time of the decision, an ISO string. It shows in UTC. */
   at?: string | null;
+  /** The word before the time, such as "Decided", where the row shows a
+   *  second time. */
+  atLabel?: string;
   /** The undo, or none when the write has no undo. */
   undo?: {
     /** The write that the undo makes. */
     label: string;
+    /** The name of the row (lib/rowName.ts), for the name of the button on a
+     *  list. A page with one record gives none. */
+    rowName?: string;
     onUndo: () => void | Promise<unknown>;
     title?: string;
     testId?: string;
@@ -42,7 +48,7 @@ export interface ReceiptProps {
 
 const FAILED = 'soc-ai did not store the change. Try again.';
 
-export function Receipt({ children, who, at, undo, error, testId, className }: ReceiptProps) {
+export function Receipt({ children, who, at, atLabel, undo, error, testId, className }: ReceiptProps) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const press = () => {
@@ -73,7 +79,13 @@ export function Receipt({ children, who, at, undo, error, testId, className }: R
       <span className="min-w-0 max-w-[80ch] break-words text-meta text-text-2">
         {who != null && <span className="font-medium text-text">{who} </span>}
         {children}
-        {at && <span className="ml-2 whitespace-nowrap font-mono text-faint"><UtcTime iso={at} seconds={false} /></span>}
+        {at && atLabel && ' '}
+        {at && (
+          <span className="ml-2 whitespace-nowrap text-faint">
+            {atLabel && `${atLabel} `}
+            <span className="font-mono"><UtcTime iso={at} seconds={false} /></span>
+          </span>
+        )}
       </span>
       {undo && (
         <Button
@@ -83,6 +95,7 @@ export function Receipt({ children, who, at, undo, error, testId, className }: R
           loading={busy}
           onClick={press}
           title={undo.title}
+          aria-label={undo.rowName && `${undo.label}: ${undo.rowName}`}
           data-testid={undo.testId}
           data-key-action="undo"
           className="-ml-2.5"

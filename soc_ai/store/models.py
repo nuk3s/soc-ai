@@ -636,6 +636,9 @@ class AlertAssignment(Base):
     ``owned`` (default on assign) → ``in_review`` → ``done``. The fourth
     conceptual state, ``unassigned``, is the ABSENCE of a row — so a persisted
     ``state`` is always one of the three above, never ``unassigned``.
+    ``state_by`` is the person who set the state (migration 0085). It can be
+    another person than the owner. NULL after an assign, and on a row whose
+    state was set before 0085.
     """
 
     __tablename__ = "alert_assignments"
@@ -644,6 +647,7 @@ class AlertAssignment(Base):
     rule_name: Mapped[str] = mapped_column(String(512), unique=True, index=True)
     owner: Mapped[str] = mapped_column(String(128))
     state: Mapped[str] = mapped_column(String(16), default="owned", server_default="owned")
+    state_by: Mapped[str | None] = mapped_column(String(128), default=None)
     assigned_at: Mapped[datetime] = mapped_column(DateTime(), server_default=func.now())
 
 
@@ -2390,3 +2394,54 @@ class NotificationState(Base):
     notification_id: Mapped[str] = mapped_column(String(128))
     dismissed_at: Mapped[datetime] = mapped_column(DateTime())
     press_id: Mapped[int | None] = mapped_column(Integer, default=None)
+
+
+class AuditOutboxRow(Base):
+    """One audit record that is not in the audit index yet (migration 0083).
+
+    ``state`` is ``waiting``. The column leaves room for ``open_write``, a write
+    to Security Onion that has no result yet. ``event`` holds the record after
+    the redaction, with no chain fields and no time. ``first_at`` is the time
+    of the action. ``tries`` holds the index, the seq and the hash of each
+    earlier try that got no answer: such a try can have landed. A row with
+    ``if_landed`` closes an intent that stopped its action. It goes to the grid
+    only when the intent of its ``tries`` landed. See
+    :mod:`soc_ai.store.audit_outbox`.
+    """
+
+    __tablename__ = "audit_outbox"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    state: Mapped[str] = mapped_column(String(12))
+    event: Mapped[Any] = mapped_column(JSON)
+    first_at: Mapped[datetime] = mapped_column(DateTime())
+    tries: Mapped[Any] = mapped_column(JSON)
+    if_landed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+
+
+class RuleMark(Base):
+    """Who acknowledged one alert last, or who deleted its investigation (migration 0084).
+
+    ``action`` is ``acknowledged`` or ``investigation_deleted``. One alert has
+    one row for each action, and a later act replaces it. ``rule_name`` is the
+    name of the group of the alert on the Alerts page. ``event_at`` is the time
+    of the alert, because the page window and the counts of the row use that
+    time. ``marked_by`` is the ``identify_caller`` text of the person, and
+    ``marked_at`` is the time of the act. ``verdict`` is the verdict of the
+    deleted investigation. See :mod:`soc_ai.store.rule_marks`.
+    """
+
+    __tablename__ = "rule_marks"
+    __table_args__ = (
+        UniqueConstraint("alert_id", "action", name="uq_rule_marks_alert_action"),
+        Index("ix_rule_marks_rule_event", "rule_name", "event_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    alert_id: Mapped[str] = mapped_column(String(512))
+    action: Mapped[str] = mapped_column(String(24))
+    rule_name: Mapped[str] = mapped_column(String(512))
+    event_at: Mapped[datetime] = mapped_column(DateTime())
+    marked_by: Mapped[str] = mapped_column(String(128))
+    marked_at: Mapped[datetime] = mapped_column(DateTime())
+    verdict: Mapped[str | None] = mapped_column(String(32), default=None)

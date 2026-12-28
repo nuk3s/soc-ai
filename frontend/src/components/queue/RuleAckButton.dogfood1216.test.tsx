@@ -94,7 +94,7 @@ describe('RuleAckButton and the count of the grid', () => {
     fireEvent.click(button);
     await waitFor(() => expect(button.textContent).toBe('Acknowledge 25 alerts'));
     expect(screen.getByTestId('needs-you-rule-ack-line').textContent).toBe(
-      'One press acknowledges 25 alerts in Security Onion. Press again to acknowledge them.',
+      'soc-ai wrote nothing. The rule has 25 alerts to acknowledge. Press again to acknowledge them in Security Onion.',
     );
     expect(api.executeBulk).not.toHaveBeenCalled();
     fireEvent.click(button);
@@ -135,7 +135,7 @@ describe('RuleAckButton and the count of the grid', () => {
   });
 
   it.each([
-    [{ alerts: 1 }, 'Acknowledge 1 alert', 'One press acknowledges 1 alert in Security Onion. Press again to acknowledge it.'],
+    [{ alerts: 1 }, 'Acknowledge 1 alert', 'soc-ai wrote nothing. The rule has 1 alert to acknowledge. Press again to acknowledge it in Security Onion.'],
     [
       { alerts: 1, alerts_known: false },
       'Acknowledge 1 false positive',
@@ -199,9 +199,11 @@ describe('RuleAckButton and the count of the grid', () => {
     width.mockRestore();
   });
 
-  it('NEGATIVE CONTROL: a row with no count of its own stays off', () => {
+  it('NEGATIVE CONTROL: a row with no count of its own offers no press', () => {
+    // Decision D-27: the reason stands in place of the off button.
     mount({ count: 0 });
-    expect((screen.getByTestId('needs-you-rule-ack') as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.queryByTestId('needs-you-rule-ack')).toBeNull();
+    expect(screen.getByTestId('needs-you-rule-ack-reason').textContent).toMatch(/Acknowledge one of them on the Alerts page\.$/);
   });
 
   it('states an unknown count before the write', async () => {

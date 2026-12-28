@@ -150,7 +150,7 @@ export function ApiKeysPanel({
                     disabled={k.can_store === false}
                     title={k.can_store === false ? (storeHint ?? undefined) : undefined}
                   >
-                    {k.isSet ? 'Replace' : 'Set'}
+                    {k.isSet ? 'Replace' : 'Set the key'}
                   </Button>
                 )}
                 {!editing && k.isSet && pendingClear === k.key && (

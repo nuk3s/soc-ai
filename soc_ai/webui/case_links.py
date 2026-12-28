@@ -166,13 +166,15 @@ async def cases_of_alert(
     elastic: ElasticClient,
     settings: Settings,
     alert_id: str,
+    *,
+    timeout_s: float | None = None,
 ) -> tuple[list[str], bool]:
     """The cases ``alert_id`` is on, and whether Security Onion confirmed the list.
 
     The two sources of the duplicate-case guard of the execute route, in its
     order: soc-ai's escalation ledger, then the case links of Security Onion.
     The ledger is a store read and cannot lag. The grid read is bounded by
-    ``webui_grid_timeout_s``. A failed grid read leaves the ledger case alone,
+    ``timeout_s``, or by ``webui_grid_timeout_s``. A failed grid read leaves the ledger case alone,
     and the list is then not confirmed. Best-effort: a failure of both reads
     answers an empty list, and the console then names no case.
     """
@@ -189,7 +191,8 @@ async def cases_of_alert(
     ids: list[str] = []
     complete = False
     try:
-        async with asyncio.timeout(settings.webui_grid_timeout_s):
+        limit = settings.webui_grid_timeout_s if timeout_s is None else timeout_s
+        async with asyncio.timeout(limit):
             ids = await all_case_ids_for_alert(elastic, settings, alert_id)
         complete = len(ids) < MAX_CASES_PER_ALERT
     except Exception as exc:

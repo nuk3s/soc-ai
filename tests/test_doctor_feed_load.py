@@ -316,6 +316,130 @@ def test_a_seed_list_warns_only_when_it_does_not_parse(tmp_path: Path) -> None:
     assert "soc-ai did not load the feed internal_seed" in row.detail
 
 
+def _seed_only(tmp_path: Path, body: str) -> Settings:
+    settings = _three_feeds(tmp_path)
+    settings.blocklist_sources = ["feodo", "tor", "internal_seed"]
+    (settings.blocklist_data_dir / "internal_seed.yaml").write_text(body, encoding="utf-8")
+    return settings
+
+
+def test_the_row_states_the_entries_that_soc_ai_cannot_use(tmp_path: Path) -> None:
+    """A download with a few bad lines gives the count and no permanent warning."""
+    settings = _three_feeds(tmp_path)
+    settings.blocklist_sources = ["feodo", "tor"]
+    _write_tor(settings, "198.51.100.1", "203.0.113.0/24", "word")
+    load = _start(settings).last
+    assert load.skipped == {"tor": 2}
+    [row] = check_blocklists(settings, feed_load=load)
+    assert row.status == "PASS"
+    assert "soc-ai cannot use 2 entries of the Tor file." in row.detail
+    # The CLI reads the same count from the record on disk.
+    assert check_blocklists(settings) == [row]
+
+    _write_tor(settings, "198.51.100.1", "word")
+    [row] = check_blocklists(settings, feed_load=_start(settings).last)
+    assert "soc-ai cannot use 1 entry of the Tor file." in row.detail
+
+
+def test_a_reload_counts_the_entries_that_soc_ai_cannot_use(tmp_path: Path) -> None:
+    settings = _settings(tmp_path)
+    _write_tor(settings, "198.51.100.1")
+    reloader = _start(settings)
+    assert reloader.last.skipped == {}
+    _write_tor(settings, "198.51.100.1", "word", "203.0.113.0/24")
+    assert asyncio.run(reloader.check()) is True
+    assert reloader.last.skipped == {"tor": 2}
+    record = read_load_record(settings)
+    assert record is not None
+    assert record.skipped == {"tor": 2}
+
+
+SEED_HINT = (
+    "Correct internal_seed.yaml. Use only the keys ips, domains and hashes. Write one indicator "
+    "in each entry, with no range and no URL. See docs/BLOCKLISTS.md."
+)
+
+
+def test_a_seed_list_of_bare_lines_warns(tmp_path: Path) -> None:
+    """The row said nothing about a seed file that gave no entry."""
+    settings = _seed_only(tmp_path, "ips:\n  - 198.51.100.1\n  - 198.51.100.2\n")
+    [row] = check_blocklists(settings, feed_load=_start(settings).last)
+    assert row.status == "WARN"
+    assert (
+        "soc-ai did not load the feed internal_seed, because its file holds no entry that "
+        "soc-ai can use."
+    ) in row.detail
+    assert "soc-ai cannot use 2 entries of the internal_seed file." in row.detail
+    # The refresh does not write the seed list, so the hint does not name it.
+    assert row.hint == SEED_HINT
+
+
+def test_a_seed_list_with_one_bad_entry_warns(tmp_path: Path) -> None:
+    settings = _seed_only(
+        tmp_path, "ips:\n  - indicator: 198.51.100.1\n  - indicator: 198.51.100.0/24\n"
+    )
+    [row] = check_blocklists(settings, feed_load=_start(settings).last)
+    assert row.status == "WARN"
+    assert "internal_seed 1." in row.detail
+    assert "soc-ai cannot use 1 entry of the internal_seed file." in row.detail
+    assert row.hint == SEED_HINT
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "ip: 198.51.100.1\n",
+        "addresses: {indicator: 198.51.100.1}\n",
+        "domains:\n  - indicator: http://bad.example.org/x\n",
+        "hashes:\n  - indicator: word\n",
+    ],
+)
+def test_a_seed_list_with_no_usable_content_warns(tmp_path: Path, body: str) -> None:
+    settings = _seed_only(tmp_path, body)
+    [row] = check_blocklists(settings, feed_load=_start(settings).last)
+    assert row.status == "WARN"
+    assert "soc-ai did not load the feed internal_seed" in row.detail
+    assert row.hint == SEED_HINT
+
+
+def test_a_seed_file_that_does_not_parse_gives_the_seed_hint(tmp_path: Path) -> None:
+    """The refresh does not write the seed list, so the hint does not name it."""
+    settings = _seed_only(tmp_path, "- 198.51.100.1\n")
+    [row] = check_blocklists(settings, feed_load=_start(settings).last)
+    assert row.status == "WARN"
+    assert "its file does not parse" in row.detail
+    assert row.hint == SEED_HINT
+
+
+def test_a_failed_reload_of_the_seed_file_gives_the_seed_hint(tmp_path: Path) -> None:
+    settings = _seed_only(tmp_path, "ips:\n  - indicator: 198.51.100.1\n")
+    reloader = _start(settings)
+    (settings.blocklist_data_dir / "internal_seed.yaml").write_text(
+        "- 198.51.100.1\n", encoding="utf-8"
+    )
+    assert asyncio.run(reloader.check()) is False
+    [row] = check_blocklists(settings, feed_load=reloader.last)
+    assert "the new file of the feed internal_seed does not parse" in row.detail
+    assert SEED_HINT in row.hint
+
+
+def test_the_seed_hint_stands_beside_the_hint_of_another_feed(tmp_path: Path) -> None:
+    settings = _seed_only(tmp_path, "ips:\n  - 198.51.100.1\n")
+    settings.blocklist_sources = ["threatfox", "feodo", "tor", "internal_seed"]
+    (settings.blocklist_data_dir / "threatfox.json").write_text("{}", encoding="utf-8")
+    [row] = check_blocklists(settings, feed_load=_start(settings).last)
+    assert SEED_HINT in row.hint
+    assert "run `soc-ai blocklists refresh` for a downloaded feed" in row.hint
+
+
+def test_a_record_of_an_older_version_has_no_skipped_count() -> None:
+    load = FeedLoad.from_json({"loaded_at": LOADED.isoformat(), "counts": {"tor": 2}})
+    assert load is not None
+    assert load.skipped == {}
+    full = FeedLoad(loaded_at=LOADED, counts={"tor": 2}, skipped={"tor": 4})
+    assert FeedLoad.from_json(full.to_json()) == full
+
+
 def test_spamhaus_with_no_license_setting_is_not_fresh(tmp_path: Path) -> None:
     settings = _three_feeds(tmp_path)
     settings.blocklist_sources = ["feodo", "spamhaus_drop"]

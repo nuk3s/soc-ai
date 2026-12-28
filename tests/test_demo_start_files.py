@@ -180,7 +180,9 @@ def test_the_docs_state_what_a_setting_does_with_the_demo_off(
 
 HARNESS_CONTROLS = (
     *("--testbed", "--degraded-control", "mock_llm", "seed_blind"),
-    *("/__writes", "/__next", "/__mode", "/__degrade", "/__stats"),
+    *("--whole-hours", "--fixed-ids", "colleague"),
+    *("--night", "/__arrivals", "--varied-answers"),
+    *("/__writes", "/__next", "/__mode", "/__degrade", "/__stats", "/__answers"),
 )
 
 

@@ -211,9 +211,30 @@ describe('the timeline of an authorized campaign', () => {
     expect(marks.some((m) => m.getAttribute('data-type') === 'expiry')).toBe(false);
   });
 
+  it('names the band of the period in the key, in the color of the band (CI-13)', () => {
+    timeline({});
+    const key = screen.getByTestId('timeline-key-period');
+    expect(key).toHaveTextContent(/^Period of the authorization$/);
+    // The band takes no pointer, so the key carries its words and its times.
+    expect(key.title).toBe(screen.getByTestId('timeline-period').querySelector('title')?.textContent);
+    expect(key.title).toContain('The period of the authorization Red team test: 2026-10-24 00:40');
+    const fills = (e: Element) => [...e.querySelectorAll('rect')].map((r) => r.getAttribute('fill'));
+    expect(fills(key)).toEqual(fills(screen.getByTestId('timeline-period')));
+    expect(screen.queryByTestId('timeline-key-since')).toBeNull();
+    expect(forbiddenWords(key)).toEqual([]);
+  });
+
+  it('holds no entry of a period that is outside the axis', () => {
+    // NEGATIVE CONTROL: the period starts after the last event.
+    timeline({ startsAt: '2026-11-15T09:00:00Z' });
+    expect(screen.queryByTestId('timeline-period')).toBeNull();
+    expect(screen.queryByTestId('timeline-key-period')).toBeNull();
+  });
+
   it('draws no band with no authorization', () => {
     // NEGATIVE CONTROL.
     timeline(null);
     expect(screen.queryByTestId('timeline-period')).toBeNull();
+    expect(screen.queryByTestId('timeline-key-period')).toBeNull();
   });
 });

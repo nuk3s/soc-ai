@@ -85,6 +85,14 @@ describe('escalateGroup', () => {
     expect(body()).toEqual({ rule_name: 'ET SCAN Nmap', kind: 'suricata', range: '7d' });
   });
 
+  it('sends the count that the confirm stated, and no limit when it stated none', async () => {
+    await escalateGroup(GROUP, {}, undefined, 5);
+    expect(body()).toMatchObject({ at_most: 5 });
+    fetchMock.mockClear();
+    await escalateGroup(GROUP, {});
+    expect('at_most' in body()).toBe(false);
+  });
+
   it('never forwards hideAcked — the server hard-codes it for writes', async () => {
     await escalateGroup(GROUP, { range: '24h', hideAcked: true, q: 'x:1' });
     expect('hideAcked' in body()).toBe(false);

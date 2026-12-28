@@ -250,9 +250,11 @@ def shoot_alerts(page: Page, base: str, manifest: dict, out: Path) -> None:
     page.get_by_text("ET MALWARE Win32/Emotet CnC Activity (POST)", exact=False).first.wait_for(
         state="visible", timeout=20000
     )
-    # "Tune rule" renders statically on every group row (no hover needed) —
-    # wait for it directly so the shot never lands before rows finish paint.
-    page.get_by_text("Tune rule", exact=True).first.wait_for(state="visible", timeout=10000)
+    # "Open investigation" renders on every row with a verdict. Wait for it
+    # directly so the shot never lands before rows finish paint.
+    page.get_by_text("Open investigation", exact=True).first.wait_for(
+        state="visible", timeout=10000
+    )
     _settle(page)
     page.screenshot(path=str(out / "screenshot-alerts.png"))
     print("  captured screenshot-alerts.png")
@@ -282,16 +284,19 @@ def shoot_needs_you(page: Page, base: str, manifest: dict, out: Path) -> None:
     """/app/needs-you: the home page, the queue.
 
     The Dashboard held this place until the design refresh of 2026-11-22. The
-    shot waits for the list and for the marks of the timeline. The fake
-    SO_HOST of this stack makes the Security Onion probe fail, so the cell
-    "System" of the situation strip names that failure. That is the true
-    state of the stack, and the shot keeps it.
+    shot waits for the count and for the first item of the list. The fake SO_HOST
+    of this stack makes the Security Onion probe fail, so the fault line names
+    that failure. That is the true state of the stack, and the shot waits for the
+    line and keeps it. With ``--demo-mode`` each probe answers and the page
+    shows no such line, so the shot waits for the list only.
     """
     page.goto(f"{base}/app/needs-you", wait_until="networkidle")
     page.get_by_test_id("needs-you-total").wait_for(state="visible", timeout=15000)
-    page.get_by_test_id("situation-strip").wait_for(state="visible", timeout=15000)
+    page.get_by_test_id("needs-you-item").first.wait_for(state="visible", timeout=15000)
+    if not manifest.get("demo_mode"):
+        page.get_by_test_id("needs-you-fault").wait_for(state="visible", timeout=15000)
     page.mouse.move(0, 0)
-    _settle(page, 1500)  # the counts of the strip and the list
+    _settle(page, 1500)  # the counts of the list
     page.screenshot(path=str(out / "screenshot-needs-you.png"))
     print("  captured screenshot-needs-you.png")
 
@@ -299,12 +304,11 @@ def shoot_needs_you(page: Page, base: str, manifest: dict, out: Path) -> None:
 def shoot_hunt(page: Page, base: str, manifest: dict, out: Path) -> None:
     """/app/hunts/<id> — a completed hunt's disposition + visual summary."""
     page.goto(f"{base}/app/hunts/{manifest['hunt']}", wait_until="networkidle")
+    # The outcome chip of the brief (OUTCOME_LABELS in frontend/src/lib/labels.ts).
     page.get_by_text(
         re.compile(
-            r"No threat found|No threat observed|No malicious activity found"
-            r"|Malicious activity found"
-            r"|Suspicious activity found|Low-severity findings",
-            re.IGNORECASE,
+            r"^(No threat found|No threat confirmed|Did not confirm a threat|Threats? (found|confirmed)"
+            r"|Suspicious|No answer|\d+ confirmed)"
         )
     ).first.wait_for(state="visible", timeout=15000)
     page.get_by_text("Visual summary", exact=False).first.wait_for(state="visible", timeout=10000)
@@ -328,6 +332,7 @@ def shoot_operate(page: Page, base: str, manifest: dict, out: Path) -> None:
     # scroll the page column until the panel sits at the top.
     catalog = page.locator("#catalog")
     catalog.get_by_text("Analytics", exact=True).first.wait_for(state="attached", timeout=10000)
+    catalog.get_by_test_id("catalog-rows-line").click()
     catalog.evaluate(
         "el => { el.scrollIntoView({block: 'start'});"
         " document.getElementById('main-content')?.scrollBy(0, -24); }"
@@ -340,8 +345,9 @@ def shoot_operate(page: Page, base: str, manifest: dict, out: Path) -> None:
 def shoot_config_day1(page: Page, base: str, manifest: dict, out: Path) -> None:
     """/app/config#triage-automation — day-1 rows + the collapsed Advanced fold.
 
-    Triage automation carries all four day-1 auto-triage knobs plus several
-    non-day1 settings (auto-ack, inheritance, scheduled hunts, ...), so a
+    Triage automation carries five day-1 settings (the four auto-triage
+    knobs and auto-ack) plus several non-day1 settings (inheritance,
+    scheduled hunts, ...), so a
     fresh session (no localStorage) renders exactly the wave's thesis: the
     day-1 rows up front, everything else behind a collapsed "Advanced (N)"
     fold. Being inside the Operate group, this also force-expands that

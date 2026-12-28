@@ -989,10 +989,10 @@ def test_the_guard_applies_to_served_ports_and_not_to_outbound_ports() -> None:
     assert [d.member for d in result.departures] == ["8220"]
 
 
-def test_the_note_states_documents_in_the_window_not_sweeps() -> None:
+def test_the_note_states_events_in_the_window_not_sweeps() -> None:
     # "The sweep saw it 2 times" sat beside "seen 19 times" on one row, and
     # the two numbers measured different things. The note says what the
-    # count is: documents, in the window the sweep read.
+    # count is: events, in the window the sweep read.
     result = evaluate_prior(
         _spec(),
         profile=_profile(vector={"22": _seen(40)}),
@@ -1001,11 +1001,11 @@ def test_the_note_states_documents_in_the_window_not_sweeps() -> None:
         role_confidence=0.9,
         window_hours=12,
     )
-    assert "4 documents in the last 12 h" in result.note
+    assert "4 events in the last 12 h" in result.note
     assert "saw it" not in result.note
 
 
-def test_one_document_reads_in_the_singular() -> None:
+def test_one_event_reads_in_the_singular() -> None:
     result = evaluate_prior(
         _spec(min_observations=1),
         profile=_profile(vector={"22": _seen(40)}),
@@ -1014,7 +1014,7 @@ def test_one_document_reads_in_the_singular() -> None:
         role_confidence=0.9,
         window_hours=24,
     )
-    assert "1 document in the last 24 h" in result.note
+    assert "1 event in the last 24 h" in result.note
 
 
 # ---------------------------------------------------------------------------

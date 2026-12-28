@@ -92,7 +92,7 @@ describe('tooltip vocabulary', () => {
       'Alert severity: High. Security Onion records this level on the alert. The rule that raised the alert sets it.',
     );
     expect(TIP.severityTitle('Unknown')).toBe(
-      'Alert severity: none. The alert document carries no severity label.',
+      'Alert severity: none. The alert carries no severity label.',
     );
     expect(TIP.severityTitle('High', 'finding')).toBe('Finding severity: High. The hunt reported it.');
   });

@@ -33,6 +33,7 @@ import { ToastProvider } from '../lib/toast';
 import { forbiddenWords } from '../test/analystWords';
 import { flushEffects } from '../test/flushEffects';
 import { readReceipts } from '../lib/sessionReceipts';
+import { anyRow, onRow } from '../test/rowNames';
 
 const NMI: NeedsYouItem = {
   type: 'investigation',
@@ -103,10 +104,10 @@ async function closeRow() {
   );
   const rows = await screen.findAllByTestId('needs-you-item');
   const row = rows.find((r) => r.textContent?.includes('ET POLICY SSH session'))!;
-  fireEvent.click(within(row).getByRole('button', { name: 'Close with no verdict' }));
+  fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
   const confirm = within(row).getByTestId('needs-you-item-close-confirm');
   fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'An old test of the owner.' } });
-  fireEvent.click(within(confirm).getByRole('button', { name: 'Close with no verdict' }));
+  fireEvent.click(within(confirm).getByRole('button', { name: onRow('Close with no verdict') }));
   await waitFor(() => expect(closeWithNoVerdict).toHaveBeenCalledWith('run-nmi', 'An old test of the owner.'));
   return row;
 }
@@ -125,18 +126,18 @@ describe('the result of a close on a row of Needs you', () => {
     const row = await closeRow();
     const note = await within(row).findByTestId('needs-you-item-closed');
     expect(note).toHaveTextContent(LINE);
-    expect(within(row).queryByRole('button', { name: 'Close with no verdict' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: /^Close with no verdict\b/ })).toBeNull();
     // The server decides the put back. The row reads the investigation once.
-    await waitFor(() => expect(within(note).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
+    await waitFor(() => expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
     expect(getInvestigation).toHaveBeenCalledWith('run-nmi');
     // The receipt of the row is the one closure: no toast (finding queue-3).
     expect(toasts()).toBeNull();
     expect(row).toHaveAttribute('data-decided', 'true');
-    fireEvent.click(within(note).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(note).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(putBackInNeedsYou).toHaveBeenCalledWith('run-nmi'));
     // NEGATIVE CONTROL: the item waits again, and the row offers the close again.
     await waitFor(() => expect(within(row).queryByTestId('needs-you-item-closed')).toBeNull());
-    expect(within(row).getByRole('button', { name: 'Close with no verdict' })).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: /^Close with no verdict: / })).toBeInTheDocument();
     expect(screen.queryByText('investigation page')).toBeNull();
   });
 
@@ -155,8 +156,8 @@ describe('the result of a close on a row of Needs you', () => {
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(screen.getAllByTestId('needs-you-item')).toHaveLength(2);
     const note = within(screen.getAllByTestId('needs-you-item')[0]).getByTestId('needs-you-item-closed');
-    await waitFor(() => expect(within(note).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
-    fireEvent.click(within(note).getByRole('button', { name: 'Put back in Needs you' }));
+    await waitFor(() => expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
+    fireEvent.click(within(note).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(putBackInNeedsYou).toHaveBeenCalledWith('run-nmi'));
     // The put back reads the list again, and the server decides the row.
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(3));
@@ -170,7 +171,7 @@ describe('the result of a close on a row of Needs you', () => {
     const note = await within(row).findByTestId('needs-you-item-closed');
     await waitFor(() => expect(getInvestigation).toHaveBeenCalledWith('run-nmi'));
     expect(note).toHaveTextContent(LINE);
-    expect(within(note).queryByRole('button', { name: 'Put back in Needs you' })).toBeNull();
+    expect(within(note).queryByRole('button', { name: anyRow('Put back in Needs you') })).toBeNull();
     expect(toasts()).toBeNull();
     // The headline opens the investigation, whose page states the line.
     fireEvent.click(within(row).getAllByRole('link')[0]);
@@ -179,7 +180,7 @@ describe('the result of a close on a row of Needs you', () => {
   });
 
   it('NEGATIVE CONTROL: a failed close keeps the form and states the error', async () => {
-    vi.mocked(closeWithNoVerdict).mockRejectedValue(new Error('This item is closed already. Put it back in Needs you first.'));
+    vi.mocked(closeWithNoVerdict).mockRejectedValue(new Error('This item is closed already. Open the investigation to see who closed it.'));
     const row = await closeRow();
     expect(await within(row).findByRole('alert')).toHaveTextContent('This item is closed already.');
     expect(within(row).queryByTestId('needs-you-item-closed')).toBeNull();
@@ -195,7 +196,7 @@ describe('the result row of a close stays until the analyst leaves the page', ()
   // The two items with the step of each row.
   const NMI_STEP: NeedsYouItem = {
     ...NMI,
-    action: { label: 'Override verdict', writes: 'soc-ai stores the verdict. Nothing goes to Security Onion.' },
+    action: { label: 'Decide on the verdict', writes: 'soc-ai stores the verdict. Nothing goes to Security Onion.' },
   };
   const TP_STEP: NeedsYouItem = {
     ...TP,
@@ -235,9 +236,9 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     ]);
     const note = within(rows[0]).getByTestId('needs-you-item-closed');
     expect(note).toHaveTextContent(LINE);
-    await waitFor(() => expect(within(note).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
+    await waitFor(() => expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
     // NEGATIVE CONTROL: the row offers no second close and states no step.
-    expect(within(rows[0]).queryByRole('button', { name: 'Close with no verdict' })).toBeNull();
+    expect(within(rows[0]).queryByRole('button', { name: /^Close with no verdict\b/ })).toBeNull();
     expect(within(rows[0]).queryByTestId('needs-you-item-action')).toBeNull();
     expect(within(rows[1]).getByTestId('needs-you-item-action')).toBeInTheDocument();
     // A later read keeps the row too.
@@ -246,19 +247,19 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     rows = screen.getAllByTestId('needs-you-item');
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByTestId('needs-you-item-closed')).toHaveTextContent(LINE);
-    // The timeline holds the items that wait, and the closed item waits no more.
-    expect(screen.getByTestId('queue-timeline-older')).toHaveTextContent('Older · 1');
+    // The total counts the items that wait, and the closed item waits no more.
+    expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.');
   });
 
   // The row of the close leaves the list when the analyst opens the page
-  // again. The receipt stays in the fold "Decided in this session" with its
+  // again. The receipt stays in the fold "Decided from this list" with its
   // put back, so a reload keeps the record and the undo (decide-f1).
   it('NEGATIVE CONTROL: the row of the close leaves the list after a reload, and the fold keeps its receipt', async () => {
     dropAfterClose();
     await closeRow();
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     const live = await within(screen.getAllByTestId('needs-you-item')[0]).findByTestId('needs-you-item-closed');
-    await waitFor(() => expect(within(live).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
+    await waitFor(() => expect(within(live).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
     // The page holds the row in place: the fold does not repeat it.
     expect(screen.queryByTestId('needs-you-decided')).toBeNull();
     cleanup();
@@ -268,16 +269,39 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     expect(within(screen.getByTestId('needs-you-list')).queryByText('ET POLICY SSH session')).toBeNull();
     const fold = await screen.findByTestId('needs-you-decided');
     expect(fold).not.toHaveAttribute('open');
-    expect(within(fold).getByText('Decided in this session · 1')).toBeInTheDocument();
+    expect(within(fold).getByText('Decided from this list · 1')).toBeInTheDocument();
     const row = within(fold).getByTestId('needs-you-decided-item');
     expect(within(row).getByRole('link', { name: 'ET POLICY SSH session' })).toHaveAttribute('href', '/investigation/run-nmi');
     expect(within(row).getByTestId('needs-you-decided-receipt')).toHaveTextContent(LINE);
     // The same undo write as the row receipt. A stored undo ends the receipt.
-    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [NMI_STEP, TP_STEP], total: 2 });
-    fireEvent.click(within(row).getByRole('button', { name: 'Put back in Needs you' }));
+    let answer: (list: { items: NeedsYouItem[]; total: number }) => void = () => {};
+    vi.mocked(getNeedsYouItems).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    const undo = within(row).getByRole('button', { name: onRow('Put back in Needs you') });
+    undo.focus();
+    fireEvent.click(undo);
     await waitFor(() => expect(putBackInNeedsYou).toHaveBeenCalledWith('run-nmi'));
+    // The status line takes the place of the row, so the head of the fold takes the focus.
+    await within(fold).findByTestId('needs-you-decided-back');
+    expect(fold.querySelector('summary')).toHaveFocus();
+    await act(async () => answer({ items: [NMI_STEP, TP_STEP], total: 2 }));
     await waitFor(() => expect(screen.queryByTestId('needs-you-decided')).toBeNull());
     await waitFor(() => expect(screen.getAllByTestId('needs-you-item')).toHaveLength(2));
+  });
+
+  // Panel of 1.6.2, L16: the time of the decision had no word.
+  it('names the time Decided in the fold when the line holds no time', async () => {
+    dropAfterClose();
+    vi.mocked(closeWithNoVerdict).mockImplementation(async () => {
+      emitNeedsYouChanged();
+      return { needsYouCleared: 'casey closed this item with no verdict.' };
+    });
+    const decided = /closed this item with no verdict\. Decided \d{4}-\d\d-\d\d \d\d:\d\d UTC/;
+    await closeRow();
+    await screen.findByTestId('needs-you-item-closed');
+    await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
+    cleanup();
+    mount();
+    expect(await screen.findByTestId('needs-you-decided-receipt')).toHaveTextContent(decided);
   });
 
   it('NEGATIVE CONTROL: a put back that the server refuses ends the stored receipt', async () => {
@@ -285,15 +309,15 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     await closeRow();
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     const live = await within(screen.getAllByTestId('needs-you-item')[0]).findByTestId('needs-you-item-closed');
-    await waitFor(() => expect(within(live).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
+    await waitFor(() => expect(within(live).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
     cleanup();
     mount();
     const fold = await screen.findByTestId('needs-you-decided');
     vi.mocked(putBackInNeedsYou).mockRejectedValue(new ApiError('This item is not closed.', 409));
-    fireEvent.click(within(fold).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(fold).getByRole('button', { name: onRow('Put back in Needs you') }));
     // The row states the refusal and offers no second undo.
     expect(await within(fold).findByRole('alert')).toHaveTextContent('This item is not closed.');
-    expect(within(fold).queryByRole('button', { name: 'Put back in Needs you' })).toBeNull();
+    expect(within(fold).queryByRole('button', { name: anyRow('Put back in Needs you') })).toBeNull();
     // The store holds the receipt no more: a second reload shows no fold.
     cleanup();
     mount();
@@ -337,10 +361,10 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     const note = await within(screen.getAllByTestId('needs-you-item')[0]).findByTestId('needs-you-item-closed');
-    await waitFor(() => expect(within(note).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
+    await waitFor(() => expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
     // The read after the put back does not land.
     vi.mocked(getNeedsYouItems).mockReturnValue(new Promise(() => {}));
-    fireEvent.click(within(note).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(note).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(putBackInNeedsYou).toHaveBeenCalledWith('run-nmi'));
     await waitFor(() => expect(within(screen.getAllByTestId('needs-you-item')[0]).queryByTestId('needs-you-item-closed')).toBeNull());
     // The row is open, and every count states it waits.
@@ -355,7 +379,7 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     act(() => emitNeedsYouChanged());
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(3));
     expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.');
-    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent).join(' ')).toMatch(/1 decided on this page/);
+    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent).join(' ')).toMatch(/· 1 decided(?! on this page)/);
   });
 
   it('NEGATIVE CONTROL: after Put back the list read decides the row', async () => {
@@ -365,14 +389,14 @@ describe('the result row of a close stays until the analyst leaves the page', ()
     const note = await within(screen.getAllByTestId('needs-you-item')[0]).findByTestId('needs-you-item-closed');
     // The server lists the item again after the put back.
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [NMI_STEP, TP_STEP], total: 2 });
-    await waitFor(() => expect(within(note).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled());
-    fireEvent.click(within(note).getByRole('button', { name: 'Put back in Needs you' }));
+    await waitFor(() => expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled());
+    fireEvent.click(within(note).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(putBackInNeedsYou).toHaveBeenCalledWith('run-nmi'));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('2 decisions wait on you.'));
     const rows = screen.getAllByTestId('needs-you-item');
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).queryByTestId('needs-you-item-closed')).toBeNull();
-    expect(within(rows[0]).getByRole('button', { name: 'Close with no verdict' })).toBeInTheDocument();
+    expect(within(rows[0]).getByRole('button', { name: /^Close with no verdict: / })).toBeInTheDocument();
   });
 });
 
@@ -382,10 +406,10 @@ describe('Close with no verdict on a row of Needs you', () => {
     mount();
     const rows = await screen.findAllByTestId('needs-you-item');
     const row = rows.find((r) => r.textContent?.includes('ET POLICY SSH session'))!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
     const confirm = within(row).getByTestId('needs-you-item-close-confirm');
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'An old test of the owner.' } });
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: onRow('Close with no verdict') }));
     await waitFor(() => expect(closeWithNoVerdict).toHaveBeenCalledWith('run-nmi', 'An old test of the owner.'));
     // The press does not open the item.
     expect(screen.queryByText('investigation page')).toBeNull();
@@ -401,7 +425,7 @@ describe('Close with no verdict on a row of Needs you', () => {
     mount();
     const rows = await screen.findAllByTestId('needs-you-item');
     const row = rows.find((r) => r.textContent?.includes('ET POLICY SSH session'))!;
-    fireEvent.click(within(row).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
     const confirm = within(row).getByTestId('needs-you-item-close-confirm');
     const title = within(row).getByTestId('needs-you-item-title');
     expect(title.parentElement!.contains(confirm)).toBe(true);
@@ -418,7 +442,7 @@ describe('Close with no verdict on a row of Needs you', () => {
     mount();
     const rows = await screen.findAllByTestId('needs-you-item');
     const row = rows.find((r) => r.textContent?.includes('ET EXPLOIT Example Upload Request'))!;
-    expect(within(row).queryByRole('button', { name: 'Close with no verdict' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: /^Close with no verdict\b/ })).toBeNull();
   });
 
   it('reads the field of the server and no verdict', async () => {
@@ -432,7 +456,54 @@ describe('Close with no verdict on a row of Needs you', () => {
     const rows = await screen.findAllByTestId('needs-you-item');
     expect(rows).toHaveLength(2);
     for (const row of rows) {
-      expect(within(row).queryByRole('button', { name: 'Close with no verdict' })).toBeNull();
+      expect(within(row).queryByRole('button', { name: /^Close with no verdict\b/ })).toBeNull();
     }
+  });
+});
+
+// Dogfood 2026-12-25, NY-27: the step was a text link, and the close that ends
+// the work with no verdict had the frame.
+describe('the weight of the step and of the close on a row', () => {
+  it('frames the step, and draws the close as a quiet button', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [{ ...NMI, action: { label: 'Decide on the verdict', writes: 'soc-ai stores the verdict.' } }],
+      total: 1,
+    });
+    mount();
+    const row = await screen.findByTestId('needs-you-item');
+    const step = within(row).getByTestId('needs-you-item-action');
+    expect(step).toHaveAttribute('data-variant', 'secondary');
+    expect(step).toHaveAttribute('href', '/investigation/run-nmi');
+    expect(step).toHaveAccessibleName(onRow('Decide on the verdict'));
+    expect(within(row).getByTestId('needs-you-item-close')).toHaveAttribute('data-variant', 'quiet');
+  });
+});
+
+// Dogfood 2026-12-25, NY-05: a colleague closed the item, and the row kept its
+// open form and its wait.
+describe('a row that a colleague closed first', () => {
+  const COLLEAGUE = 'robin closed this item with no verdict at 2026-12-25 22:03 UTC. Reason: An old test.';
+
+  it('shows the receipt of the colleague with the put back, and stores no receipt', async () => {
+    vi.mocked(closeWithNoVerdict).mockRejectedValue(new ApiError('This item is closed already.', 409, 'already_cleared'));
+    vi.mocked(getInvestigation).mockResolvedValue({ id: 'run-nmi', needsYouCleared: COLLEAGUE, canPutBack: true } as unknown as Investigation);
+    vi.mocked(putBackInNeedsYou).mockResolvedValue({ needsYouCleared: null });
+    vi.mocked(getNeedsYouItems).mockResolvedValueOnce({ items: [NMI, TP], total: 2 }).mockResolvedValue({ items: [TP], total: 1 });
+    sessionStorage.clear();
+    const row = await closeRow();
+    const note = await within(row).findByTestId('needs-you-item-closed');
+    expect(note).toHaveTextContent(COLLEAGUE);
+    expect(within(row).queryByRole('alert')).toBeNull();
+    expect(within(row).queryByTestId('needs-you-item-age')).toBeNull();
+    // The counts read again, and the row stays at its place.
+    await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
+    expect(screen.getAllByTestId('needs-you-item')).toHaveLength(2);
+    // The heading names no page: robin decided on another one (NY-05).
+    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toContain('Other investigations · 0 wait · 1 decided');
+    // This person did not decide: the fold of this session holds no receipt.
+    flushEffects();
+    expect(readReceipts()).toEqual([]);
+    fireEvent.click(within(note).getByRole('button', { name: onRow('Put back in Needs you') }));
+    await waitFor(() => expect(putBackInNeedsYou).toHaveBeenCalledWith('run-nmi'));
   });
 });

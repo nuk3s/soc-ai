@@ -9,7 +9,7 @@ import { EmptyState } from './States';
 // group. Each row shows the value (mono), a source tag badge, optional
 // provenance from `evidence`, and right-aligned controls: an Active toggle per
 // row (always-on env/reserved rows render the toggle ON + disabled/locked),
-// plus Remove for manual rows. An inline "+ add" input appends a manual
+// plus Remove for manual rows. An inline "Add" input appends a manual
 // identifier.
 //
 // Long lists (a real sensor grid detects hundreds of hostnames) opt into three
@@ -82,16 +82,10 @@ function provenanceLine(row: IdentifierRow): string | null {
 type TagTone = { label: string; color: string; bg: string; border: string };
 
 /** Map a row's source to its tag badge. State is shown by the Active toggle. */
-function rowTag(row: IdentifierRow): TagTone {
-  if (!row.mutable) {
-    // always-on env / reserved — neutral "reserved" chip.
-    return {
-      label: 'always-on',
-      color: '#94a3b8',
-      bg: 'rgba(148,163,184,.1)',
-      border: 'rgba(148,163,184,.28)',
-    };
-  }
+function rowTag(row: IdentifierRow): TagTone | null {
+  // A row that cannot change says "always on" under its switch. The mark here
+  // printed the same state a second time (SS-41 of the 1.6.2 dogfood).
+  if (!row.mutable) return null;
   if (row.source === 'manual') {
     return { label: 'manual', color: '#3fb950', bg: 'rgba(34,197,94,.1)', border: 'rgba(34,197,94,.3)' };
   }
@@ -331,7 +325,7 @@ export function ManagedList({
                     >
                       {row.value}
                     </span>
-                    <Tag tone={tone} />
+                    {tone && <Tag tone={tone} />}
                   </div>
                   {prov && <div className="mt-1 text-meta text-faint">{prov}</div>}
                 </div>
@@ -349,6 +343,7 @@ export function ManagedList({
                   {row.mutable && row.source === 'manual' && row.id != null && (
                     <button
                       onClick={() => onRemove(row.id as number)}
+                      aria-label={`Remove: ${row.value}`}
                       className="rounded-control border px-3 py-1 text-meta font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
                       style={{ borderColor: 'rgba(240,68,56,.3)' }}
                     >
@@ -365,6 +360,7 @@ export function ManagedList({
                             onDismiss(row.id as number);
                             setPendingDismiss(null);
                           }}
+                          aria-label={`Confirm: ${row.value}`}
                           className="rounded-control border px-3 py-1 text-meta font-semibold text-danger hover:bg-[rgba(240,68,56,.12)]"
                           style={{ borderColor: 'rgba(240,68,56,.3)' }}
                         >
@@ -372,6 +368,7 @@ export function ManagedList({
                         </button>
                         <button
                           onClick={() => setPendingDismiss(null)}
+                          aria-label={`Cancel: ${row.value}`}
                           className="rounded-control border border-border-strong bg-surface-3 px-2 py-1 text-meta font-semibold text-dim hover:text-text"
                         >
                           Cancel
@@ -380,6 +377,7 @@ export function ManagedList({
                     ) : (
                       <button
                         onClick={() => setPendingDismiss(row.id as number)}
+                        aria-label={`Dismiss: ${row.value}`}
                         title="Dismiss removes this suggestion permanently. Add it again by hand to restore it."
                         className="rounded-control border border-border-strong bg-surface-3 px-3 py-1 text-meta font-semibold text-dim hover:border-accent hover:text-text"
                       >
@@ -405,7 +403,7 @@ export function ManagedList({
         )}
       </div>
 
-      {/* + add inline input */}
+      {/* The inline input that adds a value */}
       <div className="mt-2 flex items-center gap-2">
         <input
           placeholder={addPlaceholder ?? 'add value'}
@@ -417,7 +415,7 @@ export function ManagedList({
           className="w-[240px] rounded-control border border-border-input bg-bg px-3 py-1.5 font-mono text-body text-text outline-none focus:border-accent"
         />
         <button onClick={submit} disabled={!value.trim()} className={ctrlBtn}>
-          + add
+          Add
         </button>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import { ChevronUp, KeyRound, LogOut } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { RoleChip } from '../components/Badges';
+import { RoleChip } from '../components/PlainBadges';
 import { SkeletonBar } from '../components/States';
 import { setMyStatus, signOut } from '../lib/api';
 import type { Me } from '../lib/types';
@@ -193,30 +193,30 @@ export function AccountMenu({ me, onMe }: Props) {
             <>
             <div className="border-b border-border-2 px-3.5 py-2.5">
               <div className="pb-1 text-meta text-dim">
-                Status
+                Your status
               </div>
               {editingStatus ? (
                 <input
                   ref={statusRef}
                   value={statusDraft}
                   maxLength={64}
-                  aria-label="Status"
+                  aria-label="Your status"
                   onChange={(e) => setStatusDraft(e.target.value)}
                   onBlur={commitEdit}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') commitEdit();
                   }}
                   className="w-full rounded-control border border-border-input bg-bg px-2 py-1 text-meta text-text outline-none focus:border-accent"
-                  placeholder="Set status"
+                  placeholder="Set your status"
                 />
               ) : (
                 <button
                   type="button"
                   onClick={startEdit}
-                  aria-label={me.status ? `Status: ${me.status}. Set status` : 'Set status'}
+                  aria-label={me.status ? `Your status: ${me.status}. Set your status` : 'Set your status'}
                   className="w-full break-words rounded-control px-0 py-px text-left text-meta text-dim outline-none hover:text-text focus-visible:ring-1 focus-visible:ring-accent"
                 >
-                  {me.status || <span className="italic text-faint">Set status</span>}
+                  {me.status || <span className="italic text-faint">Set your status</span>}
                 </button>
               )}
             </div>

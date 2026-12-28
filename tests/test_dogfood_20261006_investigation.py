@@ -42,6 +42,7 @@ async def _seed(
     status: str = "complete",
     summary: str | None = None,
     rationale: str | None = None,
+    model_summary: str | None = None,
 ) -> str:
     from soc_ai.store import investigations as inv_svc
 
@@ -50,6 +51,8 @@ async def _seed(
             db, alert_es_id=alert_es_id, started_by="tester", rule_name=rule_name
         )
         inv.report = {"recommended_actions": actions, "summary": summary or ""}
+        if model_summary is not None:
+            inv.report = {**inv.report, "model_summary": model_summary}
         inv.verdict = verdict
         inv.confidence = confidence
         inv.status = status
@@ -290,7 +293,9 @@ def test_acknowledge_this_alert_only_writes_one_alert(client: TestClient) -> Non
         ).json()
         assert body["status"] == "executed"
         assert [c["alert_id"] for c in calls] == ["own"]
-        fetch.assert_not_called()
+        # One read after the write tells the Alerts list if the rule has another
+        # open alert (review of AL-18). It adds no write.
+        assert (fetch.await_count, body["covered"]) == (1, "alert")
         # After an earlier write that left this alert open, "this alert only"
         # still writes. Negative control: a group press repeats nothing.
         again = client.post(
@@ -313,12 +318,20 @@ def test_the_escalate_scope_is_one_case_for_this_alert(client: TestClient) -> No
         "hosts": None,
         "held": 0,
         "rangeLabel": "",
-        "sentence": "Open one Security Onion case for this alert.",
+        "sentence": (
+            "Open one Security Onion case for this alert. "
+            "Security Onion marks the alert escalated and acknowledged."
+        ),
         # No case on the grid of this fixture, and none in the ledger. The
         # grid read of the fixture does not answer, so the list is not
         # confirmed (2026-10-20, V3-N2).
         "cases": [],
         "casesComplete": False,
+        # The cases of other alerts of the pair, on an escalate only (M8).
+        "pairCases": [],
+        "pairAlerts": 0,
+        "pairNote": None,
+        "commentText": None,
         # Only the case of a finding with a press that has no result sets these.
         "retry": False,
         "retrySentence": None,
@@ -393,6 +406,11 @@ def test_the_ack_scope_names_the_rule_when_the_group_read_fails(client: TestClie
         "sentence": _UNREAD_SCOPE,
         "cases": [],
         "casesComplete": False,
+        # The cases of other alerts of the pair, on an escalate only (M8).
+        "pairCases": [],
+        "pairAlerts": 0,
+        "pairNote": None,
+        "commentText": None,
         "retry": False,
         "retrySentence": None,
         "alertGone": False,
@@ -430,7 +448,8 @@ def test_the_label_and_the_write_agree_when_the_grid_returns_between_the_reads(
     assert scope["count"] is None
     assert body["status"] == "executed"
     assert body["count"] == 3
-    assert body["covered"] == "group"
+    # The press left e3 open for a person, so the Alerts list keeps the rule.
+    assert body["covered"] is None
     assert body["detail"].startswith("Acknowledged 3 alerts of this rule from the last 7 days.")
     assert _OTHERS_UNREAD not in body["detail"]
     assert sorted(c["alert_id"] for c in calls) == ["e1", "e2", "own"]
@@ -502,9 +521,9 @@ def test_an_already_acked_alert_of_an_empty_group_names_no_unread_group(
     assert body["detail"] == "This alert is already acknowledged in Security Onion."
 
 
-def test_this_alert_only_while_the_grid_is_down_reads_no_group(client: TestClient) -> None:
-    """NEGATIVE CONTROL: "Acknowledge this alert only" does no group read, and
-    its result names no unread group."""
+def test_this_alert_only_while_the_grid_is_down_names_no_unread_group(client: TestClient) -> None:
+    """NEGATIVE CONTROL: "Acknowledge this alert only" plans no group. The read
+    after its write can fail, and the result then names no unread group."""
     inv_id = _ack_fixture(client)
     calls: list[dict[str, Any]] = []
     fetch = AsyncMock(side_effect=RuntimeError("down"))
@@ -516,9 +535,9 @@ def test_this_alert_only_while_the_grid_is_down_reads_no_group(client: TestClien
         body = client.post(
             f"/api/v1/investigations/{inv_id}/actions/0/execute", json={"scope": "alert"}
         ).json()
-    fetch.assert_not_called()
     assert [c["alert_id"] for c in calls] == ["own"]
     assert body["detail"] == "Alert acknowledged in Security Onion."
+    assert body["covered"] == "alert"
 
 
 # The Alerts drawer hid the whole rule after any executed press of the group
@@ -552,12 +571,12 @@ def test_the_result_states_that_a_fallback_covered_this_alert_only(client: TestC
 
 
 def test_a_real_group_ack_states_that_it_covered_the_group(client: TestClient) -> None:
-    """NEGATIVE CONTROL: a group ack with a healthy grid says group. A repeat
-    press writes nothing and states no cover."""
+    """NEGATIVE CONTROL: a group ack that leaves no alert open says group. A
+    repeat press writes nothing and states no cover."""
     inv_id = _ack_fixture(client)
     calls: list[dict[str, Any]] = []
     with (
-        patch("soc_ai.webui.alerts_query.fetch_group_events", AsyncMock(return_value=_GROUP)),
+        patch("soc_ai.webui.alerts_query.fetch_group_events", AsyncMock(return_value=_GROUP[:2])),
         patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=False)),
         patch("soc_ai.tools.write_exec.get_tool", return_value=_write_tool(calls, {"ok": True})),
     ):
@@ -714,6 +733,281 @@ def test_an_override_with_no_reason_names_the_analyst(client: TestClient) -> Non
         detail = client.get(f"/api/v1/investigations/{inv_id}").json()
     assert detail["rationale"] == f"Verdict set by {out['resolvedBy']}."
     assert detail["actions"] == []
+
+
+_MSSQL_SUMMARY = "The MSSQL traffic is a known backup job. It runs each night at 02:00."
+
+
+def _row_headlines(client: TestClient, inv_id: str) -> dict[str, str | None]:
+    """The headline of one investigation on the three lists that print it."""
+    from soc_ai.api.webui.routes_alerts import _headline
+    from soc_ai.store.models import Investigation
+
+    async def alerts_row() -> str | None:
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            return _headline(await db.get(Investigation, inv_id))
+
+    rows = client.get("/api/v1/investigations").json()["rows"]
+    items = client.get("/api/v1/needs-you/items").json()["items"]
+    return {
+        "investigations": next(r["headline"] for r in rows if r["id"] == inv_id),
+        "needs_you": next(i["headline"] for i in items if i["id"] == inv_id),
+        "alerts": asyncio.run(alerts_row()),
+    }
+
+
+def _override(
+    client: TestClient, summary: str | None, *, model_summary: str | None = None, **body: Any
+) -> tuple[str, str]:
+    """An override of a false positive. Returns the id and the analyst.
+
+    With ``model_summary`` a gate refuted the claim of the model, and the
+    summary is the reason of the gate.
+    """
+    inv_id = asyncio.run(
+        _seed(
+            client,
+            alert_es_id="es-ov-row",
+            rule_name="ET INFO Outbound MSSQL",
+            actions=[],
+            verdict="false_positive",
+            confidence=0.8,
+            summary=summary,
+            rationale="Benign MSSQL traffic on a non-standard port.",
+            model_summary=model_summary,
+        )
+    )
+    with patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=None)):
+        out = client.post(
+            f"/api/v1/investigations/{inv_id}/override", json={"verdict": "true_positive", **body}
+        ).json()
+    return inv_id, out["resolvedBy"]
+
+
+def test_a_row_after_an_override_with_no_reason_keeps_the_words_of_soc_ai(
+    client: TestClient,
+) -> None:
+    """The row read "Verdict set by admin." and said nothing of the alert (pilot, L17).
+
+    The words name their author, so a benign sentence is not read as the reason
+    of the true positive.
+    """
+    inv_id, by = _override(client, _MSSQL_SUMMARY)
+    said = f"Before {by} set the verdict, soc-ai wrote: The MSSQL traffic is a known backup job."
+    assert _row_headlines(client, inv_id) == dict.fromkeys(
+        ("investigations", "needs_you", "alerts"), said
+    )
+    # The page keeps the plain line: its summary stands under it.
+    with patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=None)):
+        detail = client.get(f"/api/v1/investigations/{inv_id}").json()
+    assert detail["rationale"] == f"Verdict set by {by}."
+
+
+@pytest.mark.parametrize(
+    ("summary", "body", "line"),
+    [
+        (None, {}, "Verdict set by {by}."),
+        (
+            _MSSQL_SUMMARY,
+            {"rationale": "PCAP shows theft"},
+            "Verdict set by {by}: PCAP shows theft.",
+        ),
+    ],
+    ids=["no-summary", "a-reason"],
+)
+def test_a_row_after_another_override_keeps_its_line(
+    client: TestClient, summary: str | None, body: dict[str, Any], line: str
+) -> None:
+    """NEGATIVE CONTROLS: a run with no summary, and an override with a reason."""
+    inv_id, by = _override(client, summary, **body)
+    assert set(_row_headlines(client, inv_id).values()) == {line.format(by=by)}
+
+
+def test_the_words_of_soc_ai_on_a_row_follow_the_mark_and_hold_no_secret() -> None:
+    """A mark that holds drops a denied authorization from the summary first."""
+    from soc_ai.api.webui._timeline import list_headline
+
+    mark: Any = SimpleNamespace(holds=True)
+    text = "No authorization covers this scan. The scan reached 3 hosts."
+    row = {"rationale": "Verdict set by ana.", "summary": text}
+    assert list_headline({}, **row, mark=mark) == (
+        "Before ana set the verdict, soc-ai wrote: The scan reached 3 hosts."
+    )
+    assert list_headline({}, **row, mark=None).endswith("No authorization covers this scan.")
+    assert list_headline({}, rationale=None, summary="An open port at 10.0.0.5", mark=None) == (
+        "An open port at 10.0.0.5"
+    )
+
+
+def _said(summary: str) -> str:
+    from soc_ai.api.webui._timeline import list_headline
+
+    line = list_headline({}, rationale="Verdict set by ana.", summary=summary, mark=None)
+    head = "Before ana set the verdict, soc-ai wrote: "
+    assert line.startswith(head)
+    return line.removeprefix(head)
+
+
+@pytest.mark.parametrize(
+    "first",
+    [
+        "The host sent approx. 40 requests to 10.0.0.5.",
+        "The host ran a shell (e.g. PowerShell) at night.",
+        "The source is in the U.S. Office range.",
+        "The backup starts at 2 a.m. UTC each night.",
+        "The alert matches rule No. 40 of the set.",
+        "The count is 40 vs. 3 on other days.",
+    ],
+)
+def test_the_first_sentence_of_a_row_does_not_stop_at_an_abbreviation(first: str) -> None:
+    assert _said(f"{first} It is benign.") == first
+
+
+def test_a_short_answer_ends_the_first_sentence_of_a_row() -> None:
+    """NEGATIVE CONTROL: "No." is a sentence when no number follows it."""
+    assert _said("No. The host is a scanner.") == "No."
+    assert _said("The host runs v4.1. It is benign.") == "The host runs v4.1."
+
+
+@pytest.mark.parametrize(
+    ("summary", "first"),
+    [
+        ("**Benign.** The `svchost.exe` call is normal.", "Benign."),
+        ("**The `svchost.exe` call is normal.** It is benign.", "The svchost.exe call is normal."),
+        ("## Verdict\n\nThe call is normal. It is benign.", "The call is normal."),
+        ("- The call is normal.\n- It is benign.", "The call is normal."),
+        ("## Only a heading", "Only a heading."),
+        ("The pattern .ds-logs-*-so-* gave 3 rows.", "The pattern .ds-logs-*-so-* gave 3 rows."),
+    ],
+)
+def test_the_words_of_soc_ai_on_a_row_hold_no_marks(summary: str, first: str) -> None:
+    assert _said(summary) == first
+
+
+def test_the_rule_page_and_the_campaign_page_keep_the_words_of_soc_ai(client: TestClient) -> None:
+    """Both pages printed the bare "Verdict set by ana." of an override with no reason."""
+    from soc_ai.api.webui.routes_rule_decisions import _summaries
+    from soc_ai.api.webui.routes_threats import _what_happened
+    from soc_ai.store.models import Investigation
+    from soc_ai.webui.rule_decisions import rule_key
+
+    inv_id, by = _override(client, _MSSQL_SUMMARY)
+    said = f"Before {by} set the verdict, soc-ai wrote: The MSSQL traffic is a known backup job."
+    key = rule_key("ET INFO Outbound MSSQL")
+    page = client.get(f"/api/v1/rule-decisions/{key}").json()
+    assert [t["title"] for t in page["truePositives"]] == [said]
+
+    async def read() -> tuple[dict[str, str], str]:
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            inv = await db.get(Investigation, inv_id)
+            return await _summaries(db, [inv_id]), _what_happened(inv, {})
+
+    samples, campaign = asyncio.run(read())
+    assert samples == {inv_id: said}
+    assert campaign == said
+
+
+def test_the_rule_page_and_the_campaign_page_keep_the_reason_of_an_override(
+    client: TestClient,
+) -> None:
+    """NEGATIVE CONTROL: a reason stays the line of the row."""
+    from soc_ai.webui.rule_decisions import rule_key
+
+    _inv_id, by = _override(client, _MSSQL_SUMMARY, rationale="PCAP shows theft")
+    key = rule_key("ET INFO Outbound MSSQL")
+    page = client.get(f"/api/v1/rule-decisions/{key}").json()
+    assert [t["title"] for t in page["truePositives"]] == [
+        f"Verdict set by {by}: PCAP shows theft."
+    ]
+
+
+_GATE_SUMMARY = "The claim of a scan has no cited evidence. No entry matches."
+_MODEL_SUMMARY = "The host scans the network. It is a threat."
+
+
+def _every_headline(client: TestClient, inv_id: str) -> dict[str, str | None]:
+    """The headline on the lists, the rule page, the campaign page and the page."""
+    from soc_ai.api.webui.routes_rule_decisions import _summaries
+    from soc_ai.api.webui.routes_threats import _what_happened
+    from soc_ai.store.models import Investigation
+    from soc_ai.webui.rule_decisions import rule_key
+
+    async def read() -> tuple[dict[str, str], str]:
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            inv = await db.get(Investigation, inv_id)
+            return await _summaries(db, [inv_id]), _what_happened(inv, {})
+
+    samples, campaign = asyncio.run(read())
+    rule_page = client.get(f"/api/v1/rule-decisions/{rule_key('ET INFO Outbound MSSQL')}").json()
+    with patch("soc_ai.api.webui._timeline._alert_ack_state", AsyncMock(return_value=None)):
+        detail = client.get(f"/api/v1/investigations/{inv_id}").json()
+    return {
+        **_row_headlines(client, inv_id),
+        "rule_page": next(t["title"] for t in rule_page["truePositives"]),
+        "rule_sample": samples[inv_id],
+        "campaign": campaign,
+        "page": detail["rationale"],
+    }
+
+
+def test_the_reason_of_an_override_leads_after_a_gate_refuted_the_claim(
+    client: TestClient,
+) -> None:
+    """The sentence of the gate argues against the claim. It took the place of the
+    reason of the analyst, with no author, on a confirmed true positive."""
+    inv_id, by = _override(
+        client, _GATE_SUMMARY, model_summary=_MODEL_SUMMARY, rationale="PCAP shows theft"
+    )
+    assert set(_every_headline(client, inv_id).values()) == {
+        f"Verdict set by {by}: PCAP shows theft."
+    }
+
+
+def test_an_override_with_no_reason_names_soc_ai_after_a_gate_refuted_the_claim(
+    client: TestClient,
+) -> None:
+    inv_id, by = _override(client, _GATE_SUMMARY, model_summary=_MODEL_SUMMARY)
+    shown = _every_headline(client, inv_id)
+    # The page keeps the plain line: its summary stands under it.
+    assert shown.pop("page") == f"Verdict set by {by}."
+    assert set(shown.values()) == {
+        f"Before {by} set the verdict, soc-ai wrote: The claim of a scan has no cited evidence."
+    }
+
+
+@pytest.mark.parametrize(
+    ("resolution", "rationale", "line"),
+    [
+        ({"resolved_via": "chat"}, "The PCAP shows theft.", "The PCAP shows theft."),
+        # NEGATIVE CONTROLS: no person set the verdict, or the chat gave no reason.
+        (None, "Escalate the host.", "The claim of a scan has no cited evidence"),
+        (
+            {"provenance": "pipeline_fallback"},
+            "Escalate the host.",
+            "The claim of a scan has no cited evidence",
+        ),
+        ({"resolved_via": "chat"}, None, "The claim of a scan has no cited evidence"),
+    ],
+    ids=["chat", "no-person", "fallback", "chat-no-reason"],
+)
+def test_only_a_reason_that_a_person_wrote_or_applied_replaces_the_sentence_of_the_gate(
+    resolution: dict[str, Any] | None, rationale: str | None, line: str
+) -> None:
+    """A verdict that an analyst applied in chat lost its reason the same way."""
+    from soc_ai.api.webui._timeline import _run_text, list_headline
+
+    report: dict[str, Any] = {"summary": _GATE_SUMMARY, "model_summary": _MODEL_SUMMARY}
+    if resolution is not None:
+        report["resolution"] = resolution
+    assert list_headline(report, rationale=rationale, summary=None, mark=None) == line
+    inv: Any = SimpleNamespace(rationale=rationale, summary=None)
+    if resolution == {"resolved_via": "chat"}:
+        # The page has no line for the text of the model after an analyst verdict, so
+        # the summary holds it, with its author (panel 1.6.2, CI-01).
+        both = f"{_GATE_SUMMARY}\n\nThe model wrote: {_MODEL_SUMMARY}"
+        assert _run_text(report, inv) == (both, line, None)
+    else:
+        assert _run_text(report, inv) == (_GATE_SUMMARY, line, _MODEL_SUMMARY)
 
 
 def test_the_escalate_an_override_adds_carries_a_case_title() -> None:

@@ -31,6 +31,7 @@ from sqlalchemy import String, cast, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.store.auth import utcnow
+from soc_ai.store.ids import add_with_next_id
 from soc_ai.store.models import ActionProposal
 
 PROPOSAL_TTL = timedelta(minutes=15)
@@ -115,11 +116,16 @@ async def create(
     the sha256 of the sorted ``type|id`` keys of ``targets``. A chat action
     whose targets the press reads again (the freeze mode ``plan``) passes
     its own count.
+
+    The intent record of a press names the row, so its id is never the id of
+    an earlier row (:mod:`soc_ai.store.ids`).
     """
     token = secrets.token_urlsafe(32)
     now = utcnow()
     keys = [f"{t.get('type')}|{t.get('id')}" for t in targets]
-    row = ActionProposal(
+    row = await add_with_next_id(
+        db,
+        ActionProposal,
         token_hash=token_hash(token),
         source=source,
         created_by=owner_key(created_by),
@@ -138,7 +144,6 @@ async def create(
         message_id=chat.message_id if chat is not None else None,
         request_text=request_text,
     )
-    db.add(row)
     await db.commit()
     await db.refresh(row)
     return row, token

@@ -26,7 +26,10 @@ __all__ = [
     "hunt_title",
     "is_operator_step",
     "lead_entities",
+    "lead_sentence",
     "objective_headline",
+    "plain_marks",
+    "split_sentences",
     "validator_note",
     "window_phrase",
 ]
@@ -68,6 +71,48 @@ def first_sentence(text: str) -> str:
     if not plain:
         return ""
     return _SENTENCE_END.split(plain, maxsplit=1)[0]
+
+
+def plain_marks(text: str) -> str:
+    """A Markdown text for a field that prints plain text, with every word kept.
+
+    The bold marks, the backticks and the marks of a heading go. A single star
+    and an underscore stay: an index pattern such as ``.ds-logs-*-so-*`` holds
+    stars, and a field name can hold underscores (panel 1.6.2, L3).
+    """
+    plain = re.sub(r"\*{2,}|`+", "", text or "")
+    return re.sub(r"^[ \t]*#{1,6}[ \t]+", "", plain, flags=re.MULTILINE)
+
+
+# The stop of an abbreviation ends no sentence: "approx. 40 requests", and two
+# letters with stops such as "e.g.", "U.S." and "a.m.". "No." is an
+# abbreviation only before a number, because "No." also is a whole answer.
+_STOP = (
+    r"(?<=[.!?])(?<!\bapprox\.)(?<!\bincl\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\b[a-z]\.[a-z]\.)"
+    r"(?!(?<=\bno\.)\s+\d)\s+"
+)
+_SENTENCES = re.compile(_STOP, re.IGNORECASE)
+# The same end, when no lower case letter follows. A sentence of a model can
+# hold a stop that no rule above names.
+_LEAD_END = re.compile(rf"{_STOP}(?-i:(?=[^a-z\s]))", re.IGNORECASE)
+_HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t].*$", re.MULTILINE)
+_BULLET = re.compile(r"^[ \t]*[-+*][ \t]+", re.MULTILINE)
+
+
+def split_sentences(text: str) -> list[str]:
+    """The sentences of a plain text. An abbreviation ends no sentence."""
+    return _SENTENCES.split(text)
+
+
+def lead_sentence(text: str) -> str:
+    """The first sentence of a stored summary for one row, as plain text, whole.
+
+    The Markdown marks go, and so do a heading line and a list bullet. A text
+    that holds only a heading keeps the words of the heading.
+    """
+    body = _HEADING_LINE.sub("", text or "")
+    plain = _BULLET.sub("", plain_marks(body if body.strip() else text))
+    return _LEAD_END.split(" ".join(plain.split()), maxsplit=1)[0]
 
 
 def objective_headline(objective: str) -> str:
@@ -175,7 +220,8 @@ _LEGACY_ALERT_ONLY = re.compile(
 # stored text. The page reads one fact per sentence (R3 STE 25), and every
 # stored row reads the new words with no rewrite of the store.
 _UNRESOLVED_CITES = re.compile(
-    r"citations did not resolve to gathered evidence.*?severity (?:capped )?to (?P<sev>[a-z]+)",
+    r"citations (?:did not resolve to gathered evidence|are not in the evidence)"
+    r".*?severity (?:capped )?to (?P<sev>[a-z]+)",
     re.IGNORECASE,
 )
 _HIGH_NO_CITES = re.compile(r"high-severity finding has no citations", re.IGNORECASE)
@@ -197,7 +243,8 @@ def _reworded(text: str) -> str:
     if unresolved is not None:
         severity = unresolved.group("sev").lower()
         return (
-            f"The citations name no gathered evidence. soc-ai lowered the severity to {severity}."
+            "The citations are not in the evidence of this hunt. "
+            f"soc-ai lowered the severity to {severity}."
         )
     if _HIGH_NO_CITES.search(text):
         return "This finding cites no evidence. soc-ai lowered the severity from high to medium."

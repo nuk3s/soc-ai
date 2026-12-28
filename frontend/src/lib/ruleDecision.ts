@@ -138,13 +138,13 @@ const REASON_WORDS: Record<string, string> = {
   uncited: 'The report cites no evidence',
   ioc_hit: 'An indicator of the alert matched a blocklist or a MISP event',
   ioc_unread: 'soc-ai could not read the blocklist and MISP results of the alert',
-  flow_unread: 'soc-ai could not read the records of the flow of the alert. Investigate the alert again',
+  flow_unread: 'soc-ai could not read the records of the connection of the alert. Investigate the alert again',
   oracle_dissent: 'The Oracle disagrees with the verdict',
   oracle_other_verdict: 'The Oracle gave a verdict that is not a false positive',
   earlier_true_positive: 'An earlier investigation of the alert is a true positive',
   earlier_runs_unread: 'soc-ai could not read the earlier investigations of the alert',
   auto_ack_failed: 'The automatic acknowledge failed',
-  auto_ack_off: 'The automatic acknowledge is off',
+  auto_ack_off: 'The automatic acknowledge was off',
 };
 
 /** The words of a hold reason: the label of the group, else the label of
@@ -497,7 +497,7 @@ export function standingWrites(n: number, days?: number | null): string {
     n === 0 ? 'no alert' : `the alerts of ${n === 1 ? '1 investigation' : `${n.toLocaleString()} investigations`}`;
   return (
     `Writes: soc-ai acknowledges ${what} now. For ${standingTerm(days)}, soc-ai also acknowledges each later ` +
-    'false positive of this rule. A later verdict with weak evidence still waits for you. ' +
+    'false positive of this rule. A later verdict with weak evidence still waits on you. ' +
     'A true positive verdict on the rule ends the decision.'
   );
 }
@@ -601,7 +601,7 @@ export function standingInForceWords(s: { by: string; at: string; endsAt: string
 
 export const END_STANDING_LABEL = 'End the standing decision';
 export const END_STANDING_WRITES =
-  'Writes: soc-ai ends the standing decision. Each later false positive of this rule waits for you again.';
+  'Writes: soc-ai ends the standing decision. Each later false positive of this rule waits on you again.';
 
 /** The progress of a decision that soc-ai still writes. */
 export function progressWords(alerts: number | null): string {

@@ -68,6 +68,8 @@ async def test_an_unloaded_feed_is_not_a_clean_lookup(settings_kratos: Settings)
     assert e.blocklist_sources == []
     assert e.blocklist_checked is False
     assert any("blocklist" in err and "no sources loaded" in err for err in e.errors), e.errors
+    # A host with no internet access cannot run the refresh.
+    assert any("copy the feed files into BLOCKLIST_DATA_DIR" in err for err in e.errors), e.errors
 
 
 @pytest.mark.asyncio

@@ -70,6 +70,7 @@ import {
   getWorkspaces,
   startAutoTriage,
 } from '../lib/api';
+import { emitChatActionDone } from '../lib/chatActions';
 import { queueOf } from '../test/alertQueue';
 import { flushEffects } from '../test/flushEffects';
 import { Alerts } from './Alerts';
@@ -467,7 +468,7 @@ describe('F61 — sub-minute notification time reads "now"', () => {
       </MemoryRouter>,
     );
     await waitFor(() => expect(getNotifications).toHaveBeenCalled());
-    fireEvent.click(screen.getByLabelText('Notifications'));
+    fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }));
     expect(await screen.findByText('now')).toBeInTheDocument();
     expect(screen.queryByText('now ago')).toBeNull();
   });
@@ -501,5 +502,112 @@ describe('F62 — sidebar highlights Investigations on its detail routes', () =>
       </MemoryRouter>,
     );
     expect(activeBg('Investigations')).not.toBe('transparent');
+  });
+});
+
+// Panel 1.6.2, F1: after an acknowledge the group left the list, j went back
+// to row 1, and the next a wrote a group that nobody chose.
+describe('the row keys after an acknowledge', () => {
+  const [one, two, three] = ['One', 'Two', 'Three'].map((n, i) =>
+    mkGroup({ id: `es-${n}`, name: `ET RULE ${n}`, count: 1, latestTs: `2026-12-01T10:0${5 - i}:00Z` }),
+  );
+  const key = async (k: string, init: KeyboardEventInit = {}) => {
+    await act(async () => {
+      fireEvent.keyDown(window, { key: k, ...init });
+    });
+    flushEffects();
+  };
+
+  it('j goes to the row after the acknowledged one, and a writes that row', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([one, two, three]));
+    renderAlerts();
+    await screen.findByText(two.name);
+    flushEffects();
+    await key('j');
+    await key('j');
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([one, three]));
+    await key('a');
+    await waitFor(() => expect(screen.queryByText(two.name)).toBeNull());
+    flushEffects();
+    // Nothing is highlighted by itself: a second a writes nothing.
+    await key('a');
+    expect(ackGroup).toHaveBeenCalledTimes(1);
+    await key('j');
+    await key('a');
+    expect(vi.mocked(ackGroup).mock.calls.map((c) => c[0].name)).toEqual([two.name, three.name]);
+  });
+
+  it('writes one time for two presses, while the write is on its way and after its answer', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([one, two]));
+    let answer: (r: never) => void = () => {};
+    vi.mocked(ackGroup).mockImplementation(() => new Promise((r) => { answer = r as never; }));
+    renderAlerts({ toasts: true });
+    await screen.findByText(one.name);
+    flushEffects();
+    await key('j');
+    await key('a');
+    await key('a');
+    expect(ackGroup).toHaveBeenCalledTimes(1);
+    // The list still holds the row after the answer.
+    await act(async () => answer({ acked: 1, failed: 0, capped: false } as never));
+    flushEffects();
+    expect(screen.queryByText(`soc-ai already acknowledged ${one.name}.`)).toBeNull();
+    await key('a');
+    expect(ackGroup).toHaveBeenCalledTimes(1);
+    // The key says why it wrote nothing.
+    expect(screen.getByText(`soc-ai already acknowledged ${one.name}.`)).toBeInTheDocument();
+  });
+
+  // Review 2 of alerts-target: with "Hide acknowledged" off the row stays in
+  // the list. The key stayed closed after somebody opened the alerts again.
+  it('writes again after the alerts are open again in Security Onion', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([one, two]));
+    vi.mocked(ackGroup).mockResolvedValue({ acked: 1, failed: 0, capped: false } as never);
+    renderAlerts({ toasts: true });
+    await screen.findByText(one.name);
+    flushEffects();
+    const read = async (ackedCount: number | null) => {
+      const calls = vi.mocked(getAlerts).mock.calls.length;
+      vi.mocked(getAlerts).mockResolvedValue(queueOf([{ ...one, ackedCount }, two]));
+      await act(async () => emitChatActionDone());
+      await waitFor(() => expect(vi.mocked(getAlerts).mock.calls.length).toBeGreaterThan(calls));
+      await act(async () => {});
+      flushEffects();
+    };
+    await key('j');
+    await key('a');
+    // NEGATIVE CONTROLS: a read from before the change, a read that cannot
+    // state the count, and the read that shows the change keep the key closed.
+    for (const count of [0, null, 1]) {
+      await read(count);
+      await key('a');
+      expect(ackGroup).toHaveBeenCalledTimes(1);
+    }
+    expect(screen.getAllByText(`soc-ai already acknowledged ${one.name}.`).length).toBeGreaterThan(0);
+    await read(0);
+    await key('a');
+    expect(ackGroup).toHaveBeenCalledTimes(2);
+  });
+
+  it('a held key writes nothing more', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([one, two]));
+    renderAlerts();
+    await screen.findByText(one.name);
+    flushEffects();
+    await key('j');
+    await key('a', { repeat: true });
+    expect(ackGroup).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: a press after a failed write tries again', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([one, two]));
+    vi.mocked(ackGroup).mockRejectedValue(new Error('refused'));
+    renderAlerts();
+    await screen.findByText(one.name);
+    flushEffects();
+    await key('j');
+    await key('a');
+    await key('a');
+    expect(ackGroup).toHaveBeenCalledTimes(2);
   });
 });

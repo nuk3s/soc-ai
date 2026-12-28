@@ -245,6 +245,23 @@ def test_the_departures_sit_in_the_last_two_days_at_every_hour(hour: int) -> Non
     assert {_at(held[i]).hour for i in night} <= set(range(5))
 
 
+def test_the_early_flows_of_the_copy_are_on_one_day_at_every_start_hour() -> None:
+    """A port of two calendar days is known, and the lead of the copy then never comes.
+
+    start.sh --seed moves the history by whole hours. Two flows on the two sides of a full
+    hour are on two days when that hour becomes midnight.
+    """
+    history = seed_history.build(anchor=ANCHOR.replace(minute=0, second=0, microsecond=0))
+    held = {d["_id"]: d["_source"] for d in history.fixture["documents"]}
+    copy = history.departures[0]
+    assert copy.expected == ("novel_consumed_port", "above_baseline")
+    times = [_at(held[i]) for i in copy.as_dict()["document_ids"]]
+    early = [at for at in times if at < max(times) - timedelta(hours=20)]
+    assert early
+    for hours in range(24):
+        assert len({(at + timedelta(hours=hours)).date() for at in early}) == 1, hours
+
+
 @pytest.mark.parametrize("seed", range(6))
 def test_a_departure_is_new_to_its_machine(seed: int) -> None:
     history = seed_history.build(anchor=ANCHOR, seed=seed)

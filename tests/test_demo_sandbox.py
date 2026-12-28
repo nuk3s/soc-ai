@@ -12,6 +12,7 @@ import ctypes
 import gc
 import hashlib
 import json
+import math
 import os
 import re
 import sqlite3
@@ -58,7 +59,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.demo_app import RESET, STATUS, Demo, refused, running_demo, touch
+from tests.demo_app import RESET, STATUS, Clock, Demo, refused, running_demo, touch
 from tests.demo_view_grid import _Handler
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -73,8 +74,31 @@ async def app_demo(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[De
         yield demo
 
 
+def _to_a_whole_second(clock: Clock) -> None:
+    """Give a test a start of its own, whatever fractions the earlier tests added.
+
+    A sum of whole seconds is exact from a whole second only. From 1002.2, 30 steps of
+    60 seconds give 1799.9999999999998, which is under the idle time. The clock goes
+    forward only, because the demo keeps times between two tests.
+    """
+    clock.now = float(math.ceil(clock.now))
+
+
+@pytest.mark.parametrize("start", [1000.0, 1002.2, 5000.3])
+async def test_an_idle_time_in_steps_is_exact_for_each_start(start: float) -> None:
+    clock = Clock()
+    clock.now = start
+    _to_a_whole_second(clock)
+    begin = clock()
+    assert begin >= start
+    for _ in range(limits.COPY_IDLE_SECONDS // 60):
+        clock.now += 60
+    assert clock() - begin == limits.COPY_IDLE_SECONDS
+
+
 @pytest_asyncio.fixture(loop_scope="module")
 async def demo(app_demo: Demo) -> AsyncIterator[Demo]:
+    _to_a_whole_second(app_demo.clock)
     yield app_demo
     await app_demo.fresh()
 

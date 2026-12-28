@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import { useEffect } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GO_CHORD_MS, GO_KEY_HELP, GO_KEYS, goTarget, useGoKeys } from './pageKeys';
+import { GO_KEY_HELP, GO_KEYS, goTarget, useGoKeys } from './pageKeys';
 import { ShellProvider } from './ShellContext';
 
 function Address() {
@@ -89,17 +89,33 @@ describe('the page keys', () => {
     expect(address()).toBe('/operate');
   });
 
-  it('forgets the "g" after the chord time', () => {
+  // Panel 1.6.2, F1: the chord ended after 1.5 s. The late "a" then reached
+  // Alerts and acknowledged the highlighted group.
+  it.each([[['g']], [['g', 'g']]])('%j, a pause, then "a" opens Alerts and acknowledges nothing', (first) => {
+    const seen: string[] = [];
+    mount(seen);
+    for (const k of first) {
+      press(k);
+      act(() => {
+        vi.advanceTimersByTime(10_000);
+      });
+    }
+    press('a');
+    expect(address()).toBe('/alerts');
+    expect(seen).not.toContain('a');
+  });
+
+  it('ends the chord on another key and on a press of the pointer', () => {
     const seen: string[] = [];
     mount(seen);
     press('g');
-    act(() => {
-      vi.advanceTimersByTime(GO_CHORD_MS + 100);
-    });
+    press('x');
     press('a');
+    press('g');
+    fireEvent.pointerDown(document.body);
+    press('h');
     expect(address()).toBe('/operate');
-    // Control: the late "a" reached the page layer.
-    expect(seen).toEqual(['g', 'a']);
+    expect(seen).toEqual(['g', 'x', 'a', 'g', 'h']);
   });
 
   it('does not fire with a modifier key', () => {

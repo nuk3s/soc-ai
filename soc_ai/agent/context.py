@@ -18,9 +18,10 @@ import re
 from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from soc_ai import event_time
@@ -30,12 +31,16 @@ from soc_ai.config import Settings
 from soc_ai.enrichment.blocklists import BlocklistDB
 from soc_ai.enrichment.cloud_tags import CloudPrefixDB
 from soc_ai.enrichment.maxmind import MaxmindReader
+from soc_ai.hunting.weight import Kind
 from soc_ai.so_client import id_lookup
 from soc_ai.so_client.auth import SoAuthClient
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.models import SoAlert
 from soc_ai.tools.enrichment import MispClient
 from soc_ai.tools.write_exec import GridWriteRecord
+
+if TYPE_CHECKING:
+    from soc_ai.store.models import Hunt
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -76,6 +81,11 @@ class InvestigationContext:
     elastic: ElasticClient
     misp: MispClient | None = None
     audit: AuditLogger | None = None
+    # Who started the investigation, as the store row names it (``started_by``).
+    # Each audit record of the investigation carries it as its ``user``. The two
+    # callers that record an investigation set it: ``run_recorded`` and the
+    # stream route.
+    actor: str = "unknown"
     # Default time-window anchor for query tools. Set by the
     # orchestrator to ``alert.timestamp`` immediately after prefetch, so
     # the investigator's `t_query_*` tools center their search on the
@@ -286,6 +296,11 @@ class HuntSubject(BaseModel):
     lead_id: int | None = None
     observations: list[SubjectObservation] = Field(default_factory=list)
     related_leads: list[SubjectRelatedLead] = Field(default_factory=list)
+    # The text of the hunt that an analyst or the code of soc-ai wrote: the
+    # objective, and the report of a catalog sweep. The machine name check
+    # reads it as a record (F3). Empty on a subject built by hand: the writer
+    # of its objective is not known.
+    written_records: list[str] = Field(default_factory=list)
     # The cited documents, fetched by id. The promoted finding's documents
     # come first, then the rest newest first. These ARE the prefetched
     # evidence: the pipeline hands them to the prefetch bundle so the evidence
@@ -345,6 +360,25 @@ class HuntSubject(BaseModel):
         if finding is None:
             return []
         return [h for h in finding.hosts if isinstance(h, str) and h.strip()]
+
+    def machine_name_texts(self) -> list[str]:
+        """What the subject knows of the machines, with no text of a model.
+
+        The machine name check of the report reads it as a record
+        (:func:`soc_ai.agent.narrative_grounding.machine_name_records`). The
+        entity and the summary of an observation come from the records of the
+        grid, and so do the entities of a related lead. The summary of a hunt
+        finding is the title that a model wrote, so it is left out. The
+        narrative and the findings are left out for the same reason.
+        """
+        texts = list(self.written_records)
+        for o in self.observations:
+            texts.append(o.entity)
+            if o.kind != Kind.HUNT_FINDING.value:
+                texts.append(o.summary)
+        for lead in self.related_leads:
+            texts.extend(str(entity) for entity in lead.entities)
+        return [t for t in texts if t]
 
     def claim(self) -> dict[str, Any] | None:
         """The claim of the promoted finding for the Oracle case, or None.
@@ -664,6 +698,49 @@ async def _fetch_subject_documents(
     return documents, max(0, len(ordered) - cap)
 
 
+# The lines of the objective of a lead hunt that name entities only: the head line
+# and one line per related lead (:func:`soc_ai.store.leads.objective_for`). The
+# other lines repeat the summaries of the observations, and the summary of a hunt
+# finding is the text of a model.
+_LEAD_OBJECTIVE_HEAD = re.compile(r"\[lead \d+\] ")
+_LEAD_OBJECTIVE_NAMES = re.compile(r"^(?:\[lead \d+\] |- lead \d+ on ).*$", re.MULTILINE)
+
+
+async def _written_records(db: AsyncSession, hunt: Hunt) -> list[str]:
+    """The text of the hunt that no model wrote, for the machine name check (F3).
+
+    A catalog sweep runs with no model, so its whole report counts. The
+    objective of each other hunt counts when an analyst or the code wrote it.
+    The chat can propose a hunt with an objective of its own, and the press of
+    the analyst stores the same text. The proposals of the chats tell the two
+    apart. They are looked up by their text, because the hunt row holds no
+    link to its proposal. A proposal can start with the head of a lead hunt,
+    so the lookup comes before the test of that head.
+    """
+    objective = str(hunt.objective or "")
+    if hunt.kind == "triggered":
+        return [objective, str(hunt.narrative or ""), json.dumps(hunt.report, default=str)]
+
+    from soc_ai.store.models import ActionProposal, GeneralChatMessage  # noqa: PLC0415 - lazy
+
+    in_chat = GeneralChatMessage.meta[("proposal", "objective")].as_string()
+    in_action = ActionProposal.params[("params", "objective")].as_string()
+    in_template = ActionProposal.params[("params", "objective_template")].as_string()
+    proposed: list[Any] = []
+    for text in (in_chat, in_action, in_template):
+        proposed.extend(await db.scalars(select(text).where(text.is_not(None))))
+    # The start route adds a time range and the analytics of a template.
+    asked = " ".join(objective.split())
+    texts = [t for p in proposed if (t := " ".join(str(p).split()))]
+    if _LEAD_OBJECTIVE_HEAD.match(objective):
+        # A lead hunt repeats the summaries of its observations, and a proposal
+        # can hold the same words. So only a proposal with the head counts here.
+        if any(asked.startswith(t) and _LEAD_OBJECTIVE_HEAD.match(t) for t in texts):
+            return []
+        return _LEAD_OBJECTIVE_NAMES.findall(objective)
+    return [] if any(t in asked for t in texts) else [objective]
+
+
 async def build_hunt_subject(
     db: AsyncSession,
     *,
@@ -705,7 +782,10 @@ async def build_hunt_subject(
                     entity=f"{row.entity_kind} {row.entity_key}",
                     # The words of today, as the lead page states them.
                     summary=str(
-                        reword_legacy_summary(row.summary, observed_at=row.observed_at) or ""
+                        reword_legacy_summary(
+                            row.summary, observed_at=row.observed_at, source=row.source
+                        )
+                        or ""
                     ),
                     document_ids=_observation_document_ids(row.evidence_json),
                 )
@@ -757,6 +837,7 @@ async def build_hunt_subject(
             for r in (related_leads or [])
             if isinstance(r, dict) and r.get("lead_id") is not None
         ],
+        written_records=await _written_records(db, hunt),
         documents=documents,
         documents_omitted=omitted,
         cited_times={doc_id: (span.start, span.end) for doc_id, span in cited.times.items()},

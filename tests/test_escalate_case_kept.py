@@ -272,7 +272,7 @@ def test_an_attach_that_raises_on_an_investigation_press_keeps_the_claim(
 
     assert out["status"] == "error", out
     assert out["error"] == (
-        "Security Onion created case case-1. The attach of the alert got no answer. "
+        "Security Onion opened the case case-1. The attach of the alert got no answer. "
         "soc-ai cannot confirm that the alert is on the case. "
         "Open case case-1 in Security Onion to check for the alert."
     )

@@ -172,7 +172,8 @@ async def lead_seed_context(db: Any, lead: Any, *, ctx: InvestigationContext) ->
         # The words of today, as the lead page states them.
         observations=[
             (
-                reword_legacy_summary(o.summary, observed_at=o.observed_at) or kind_label(o.kind)
+                reword_legacy_summary(o.summary, observed_at=o.observed_at, source=o.source)
+                or kind_label(o.kind)
             ).strip()
             for o in observations
         ],

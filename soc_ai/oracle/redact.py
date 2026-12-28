@@ -97,6 +97,7 @@ from soc_ai.oracle._cred_data import (
     plausible_learned_host,
     plausible_netbios_domain,
 )
+from soc_ai.oracle._evidence_words import is_evidence_word
 from soc_ai.oracle.credentials import mask_credentials
 from soc_ai.oracle.sanitize import (
     _DEFANG_DOT_RE,
@@ -107,6 +108,10 @@ from soc_ai.oracle.sanitize import (
     _reserve_planted_labels,
     _resolve_suffixes,
     _sanitize_str,
+    alias_first_label,
+    keep_each_key,
+    label_path_users,
+    labels_before_suffix,
 )
 
 # ---------------------------------------------------------------------------
@@ -507,13 +512,15 @@ _USER_PARENT_KEYS: frozenset[str] = frozenset({"user"})
 #
 # A dot anywhere in the candidate disqualifies it (public FQDNs have dots; a
 # real NetBIOS name never does), so ``DESKTOP-AB12.example.com`` is left wholly
-# untouched here — its suffix-FQDN-ness is the suffix rules' job, not ours.
+# untouched here — its suffix-FQDN-ness is the suffix rules' job, not ours.  The
+# full stop that ends a sentence is no such dot: ``box DESKTOP-AB12. Next`` holds
+# a bare name (finding F7).
 
 # Prefix form: AFFIX- then >=1 alnum char.  e.g. DESKTOP-AB12, WIN-7G3K9J2, PC-01.
 _NETBIOS_PREFIX_RE = re.compile(
     r"(?<![\w.-])"
     r"(?:DESKTOP|LAPTOP|WIN|WORKSTATION|PC|WKS|SRV|DC)-[A-Z0-9-]*[A-Z0-9]"
-    r"(?![\w.-])",
+    r"(?![\w-]|\.[\w-])",
     re.IGNORECASE,
 )
 
@@ -521,7 +528,7 @@ _NETBIOS_PREFIX_RE = re.compile(
 _NETBIOS_SUFFIX_RE = re.compile(
     r"(?<![\w.-])"
     r"[A-Z0-9][A-Z0-9-]*-(?:PC|LAPTOP|DESKTOP|WKS|WS|WORKSTATION|SRV)"
-    r"(?![\w.-])",
+    r"(?![\w-]|\.[\w-])",
     re.IGNORECASE,
 )
 
@@ -614,7 +621,7 @@ _CRED_ACCOUNT_DOMAIN_RE = re.compile(
 # is the common case.
 _CRED_NETBIOS_RE = re.compile(
     r"(?<![\w.\\])(?P<dom>[A-Za-z0-9][A-Za-z0-9._-]{1,62})(?P<sep>\\{1,2})"
-    r"(?P<usr>" + _CRED_VALUE + r")(?![\w.\\@-])"
+    r"(?P<usr>" + _CRED_VALUE + r")(?![\w\\@-]|\.[\w-])"
 )
 
 # Tokens that are NOT internal-identifying usernames — never tokenise these.
@@ -635,7 +642,7 @@ _NT_DOMAIN_STOPSET: frozenset[str] = frozenset(
 # ``TOKEN\TOKEN`` shape of a down-level logon name.  A path is NOT a credential;
 # reject the NetBIOS match when the left token is one of these technical prefixes
 # so ``HKLM\Software`` is left verbatim (multi-segment paths are already rejected
-# by the trailing ``(?![\w.\\@-])`` — this covers the single-separator 2-segment
+# by the trailing ``(?![\w\\@-]|\.[\w-])`` — this covers the single-separator 2-segment
 # case a structural constraint cannot distinguish from ``DOMAIN\user``).
 _NONDOMAIN_PREFIXES: frozenset[str] = frozenset({"hklm", "hkcu", "hkcr", "hku", "hkcc"})
 
@@ -831,7 +838,14 @@ def _harvest_pass(
         if _path in _HOST_LIST_FIELDS or _path.endswith(tuple(f".{f}" for f in _HOST_LIST_FIELDS)):
             for item in obj:
                 if isinstance(item, str) and item:
-                    _label_field_host(item, mapping, no_propagate, analyst=analyst)
+                    _label_field_host(
+                        item,
+                        mapping,
+                        no_propagate,
+                        analyst=analyst,
+                        suffixes=suffixes,
+                        machine=_names_a_machine(_path),
+                    )
         elif _path in _IP_LIST_FIELDS or _path.endswith(tuple(f".{f}" for f in _IP_LIST_FIELDS)):
             for item in obj:
                 if isinstance(item, str) and item and _is_internal_ip(item):
@@ -839,13 +853,14 @@ def _harvest_pass(
         elif _path in _CLAIM_HOST_LIST_FIELDS:
             for item in obj:
                 if isinstance(item, str) and item:
-                    _harvest_claim_host(item, mapping, no_propagate)
+                    _harvest_claim_host(item, mapping, no_propagate, suffixes)
         elif _path in _DOMAIN_LIKE_LIST_FIELDS or _path.endswith(
             tuple(f".{f}" for f in _DOMAIN_LIKE_LIST_FIELDS)
         ):
             for item in obj:
                 if isinstance(item, str) and item and _is_internal_domain_like(item, suffixes):
-                    mapping.label_for(item, "HOST")
+                    label = mapping.label_for(item, "HOST")
+                    alias_first_label(item, label, mapping, suffixes)
                     if len(item) <= 3:
                         no_propagate.add(item)
                         no_propagate.add(item.lower())
@@ -884,7 +899,9 @@ def _is_ip_literal(value: str) -> bool:
     return True
 
 
-def _harvest_claim_host(value: str, mapping: Mapping, no_propagate: set[str]) -> None:
+def _harvest_claim_host(
+    value: str, mapping: Mapping, no_propagate: set[str], suffixes: tuple[str, ...]
+) -> None:
     """Learn one element of ``subject_claim.hosts``.
 
     An address takes the IP rule: a private one gets a label and a public one
@@ -899,22 +916,24 @@ def _harvest_claim_host(value: str, mapping: Mapping, no_propagate: set[str]) ->
     match = _CLAIM_HOST_RE.match(value)
     if match is None:
         if any(c.isalnum() for c in value):
-            _learn_claim_name(value.strip(), mapping, no_propagate)
+            _learn_claim_name(value.strip(), mapping, no_propagate, suffixes)
         return
     name, tail = match.group(1), match.group(2)
     if _is_ip_literal(name):
         if _is_internal_ip(name):
             mapping.label_for(name, "IP")
     elif any(c.isalnum() for c in name):
-        _learn_claim_name(name, mapping, no_propagate)
+        _learn_claim_name(name, mapping, no_propagate, suffixes)
     for raw in (tail or "").split(","):
         part = raw.strip()
         if part and _is_ip_literal(part) and _is_internal_ip(part):
             mapping.label_for(part, "IP")
 
 
-def _learn_claim_name(name: str, mapping: Mapping, no_propagate: set[str]) -> None:
-    mapping.label_for(name, "HOST")
+def _learn_claim_name(
+    name: str, mapping: Mapping, no_propagate: set[str], suffixes: tuple[str, ...]
+) -> None:
+    alias_first_label(name, mapping.label_for(name, "HOST"), mapping, suffixes)
     if len(name) <= 3:
         no_propagate.add(name)
         no_propagate.add(name.lower())
@@ -935,8 +954,26 @@ def _hold_in_field(value: str, no_propagate: set[str]) -> None:
     no_propagate.add(value.lower())
 
 
+# The labels that make a public domain of the labels before an internal suffix:
+# ``github.com`` of ``github.com.corp.example``. A label that is also a common
+# name of a site or a department (``site``, ``dev``, ``de``) is not in it, so
+# ``filesrv.site.corp.example`` teaches ``filesrv``.
+_PUBLIC_LABELS: frozenset[str] = frozenset(
+    {
+        "com", "net", "org", "edu", "gov", "mil", "info", "biz", "io", "co", "ru", "cn", "xyz",
+        "top", "online", "club", "icu",
+    }
+)  # fmt: skip
+
+
 def _label_field_host(
-    value: str, mapping: Mapping, no_propagate: set[str], *, analyst: bool
+    value: str,
+    mapping: Mapping,
+    no_propagate: set[str],
+    *,
+    analyst: bool,
+    suffixes: tuple[str, ...],
+    machine: bool = False,
 ) -> None:
     """Label a host name read from a host field.
 
@@ -948,6 +985,14 @@ def _label_field_host(
     that fails the same rule (a common word such as ``after``, a two-letter
     token) is labelled in its field only, so it does not rewrite the prompt
     text (finding D11).
+
+    Outside a field that names a *machine* of the network the value can be
+    ``github.com.corp.example``, the name that a DNS search suffix makes. Its
+    first label is public, so such a name teaches nothing when the labels
+    before the suffix form a public domain (finding F7). ``filesrv`` of
+    ``filesrv.site.corp.example`` is a machine. The sender of the traffic
+    chooses the value of the other fields, so a word of the evidence
+    (``mimikatz``, ``severity``) teaches nothing there.
     """
     label = mapping.label_for(value, "HOST")
     if analyst and not plausible_learned_host(value):
@@ -956,7 +1001,14 @@ def _label_field_host(
         short = value.split(".", 1)[0]
         # More than 3 characters, the DOMAIN_LIKE rule: a global replace of
         # ``www`` or ``dc`` would rewrite public names.
-        if len(short) > 3 and plausible_learned_host(short):
+        head = labels_before_suffix(value, suffixes) or []
+        if (
+            (machine or _PUBLIC_LABELS.isdisjoint(part.lower() for part in head[1:]))
+            and len(short) > 3
+            and not short.startswith("_")
+            and plausible_learned_host(short)
+            and (machine or not is_evidence_word(short))
+        ):
             mapping.alias(short, label)
 
 
@@ -981,14 +1033,19 @@ def _label_field_user(
 
 
 def _label_domain_like_host(
-    value: str, mapping: Mapping, no_propagate: set[str], *, analyst: bool
+    value: str,
+    mapping: Mapping,
+    no_propagate: set[str],
+    *,
+    analyst: bool,
+    suffixes: tuple[str, ...],
 ) -> None:
     """Label an internal value of a DOMAIN_LIKE field as a HOST.
 
     A value of 3 characters or fewer is labelled in its field only: a global
     replace of ``dc`` would turn ``dc.evil.com`` into an internal name.
     """
-    _label_field_host(value, mapping, no_propagate, analyst=analyst)
+    _label_field_host(value, mapping, no_propagate, analyst=analyst, suffixes=suffixes)
     if len(value) <= 3:
         _hold_in_field(value, no_propagate)
 
@@ -1013,7 +1070,7 @@ def _harvest_url_host(
             mapping.label_for(host, "IP")
         return
     if _is_internal_domain_like(host, suffixes):
-        _label_domain_like_host(host, mapping, no_propagate, analyst=analyst)
+        _label_domain_like_host(host, mapping, no_propagate, analyst=analyst, suffixes=suffixes)
 
 
 def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field rules
@@ -1037,7 +1094,14 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
 
     # HOST fields — unconditional.
     if any(s in _HOST_FIELDS for s in suffixes_of_path):
-        _label_field_host(value, mapping, no_propagate, analyst=analyst)
+        _label_field_host(
+            value,
+            mapping,
+            no_propagate,
+            analyst=analyst,
+            suffixes=suffixes,
+            machine=_names_a_machine(path),
+        )
         return
 
     # USER fields — unconditional on the Oracle path. A value with no letter
@@ -1077,7 +1141,7 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
         cn = _DN_CN_RE.match(value)
         name = (cn.group(1) if cn is not None else value).replace("\\,", ",").strip()
         if name and "=" not in name and _is_internal_domain_like(name, suffixes):
-            _label_domain_like_host(name, mapping, no_propagate, analyst=analyst)
+            _label_domain_like_host(name, mapping, no_propagate, analyst=analyst, suffixes=suffixes)
         return
 
     if leaf_lower in _WINLOG_DN_USER_LEAF_KEYS or any(
@@ -1110,7 +1174,9 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
             # ``cifs/filesrv``, ``HTTP/web01.corp.lan:443@CORP``: the host part.
             spn_host = value.split("/", 1)[1].split("@", 1)[0].rsplit(":", 1)[0].strip()
             if spn_host and _is_internal_domain_like(spn_host, suffixes):
-                _label_domain_like_host(spn_host, mapping, no_propagate, analyst=analyst)
+                _label_domain_like_host(
+                    spn_host, mapping, no_propagate, analyst=analyst, suffixes=suffixes
+                )
         return
 
     # Winlog/EVTX credential leaf keys (TargetUserName / SubjectUserName /
@@ -1138,7 +1204,9 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
             if _is_internal_ip(host_val):
                 mapping.label_for(host_val, "IP")
         elif any(c.isalnum() for c in host_val) and _is_internal_domain_like(host_val, suffixes):
-            _label_domain_like_host(host_val, mapping, no_propagate, analyst=analyst)
+            _label_domain_like_host(
+                host_val, mapping, no_propagate, analyst=analyst, suffixes=suffixes
+            )
         return
 
     # Winlog/EVTX HOST leaf keys (TargetServerName / Workstation / WorkstationName
@@ -1163,7 +1231,14 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
         # the no-alphanumeric case is skipped — a real host like ``MAIL`` / ``PROXY``
         # still has an alnum char and is routed, so the prior fix's leak stays shut.
         if any(c.isalnum() for c in host_val):
-            _label_field_host(host_val, mapping, no_propagate, analyst=analyst)
+            _label_field_host(
+                host_val,
+                mapping,
+                no_propagate,
+                analyst=analyst,
+                suffixes=suffixes,
+                machine=_names_a_machine(path),
+            )
         return
 
     # Winlog/EVTX DOMAIN leaf keys (SubjectDomainName / TargetDomainName / …) —
@@ -1236,7 +1311,9 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
                 mapping.label_for(value, "IP")
             return
         if _is_internal_domain_like(value, suffixes):
-            _label_domain_like_host(value, mapping, no_propagate, analyst=analyst)
+            _label_domain_like_host(
+                value, mapping, no_propagate, analyst=analyst, suffixes=suffixes
+            )
         return
 
     # DOMAIN fields — internal suffix only.  Match the FULL dotted suffix so the
@@ -1245,10 +1322,16 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
     if any(s in _DOMAIN_FIELDS for s in suffixes_of_path):
         v_lower = value.lower().rstrip(".")
         if any(v_lower.endswith(s) for s in suffixes):
-            mapping.label_for(value, "HOST")
+            # The sender of a query chooses the name, so its first label is a
+            # strict alias (finding F7).
+            label = mapping.label_for(value, "HOST")
+            if any(s in _DNS_DOMAIN_FIELDS for s in suffixes_of_path):
+                alias_first_label(value, label, mapping, suffixes)
         elif v_lower and "." not in v_lower and any(c.isalnum() for c in v_lower):
             if any(s in _DNS_DOMAIN_FIELDS for s in suffixes_of_path):
-                _label_domain_like_host(value, mapping, no_propagate, analyst=analyst)
+                _label_domain_like_host(
+                    value, mapping, no_propagate, analyst=analyst, suffixes=suffixes
+                )
             else:
                 mapping.label_for(value, "HOST")
                 mapping.realms.add(value)
@@ -1260,7 +1343,14 @@ def _try_harvest_scalar(  # noqa: PLR0912, PLR0915 - one ordered list of field r
     leaf = path.rsplit(".", maxsplit=1)[-1]
     if leaf == "name":
         if parent_key in _HOST_PARENT_KEYS:
-            _label_field_host(value, mapping, no_propagate, analyst=analyst)
+            _label_field_host(
+                value,
+                mapping,
+                no_propagate,
+                analyst=analyst,
+                suffixes=suffixes,
+                machine=_names_a_machine(path),
+            )
             return
         if parent_key in _USER_PARENT_KEYS:
             _label_field_user(value, mapping, no_propagate, analyst=analyst)
@@ -1307,7 +1397,14 @@ def _build_learned_re(
         return None
     # Sort longest first to prevent a shorter value from consuming a prefix of a
     # longer one when they share a substring.
-    escaped = [re.escape(real) for real in sorted(propagatable, key=len, reverse=True)]
+    # A strict alias keeps the border of the re-sweep, so ``intranet`` does not
+    # rewrite ``intranet-cdn.evil.com`` in a later payload.
+    escaped = [
+        rf"(?<![.-]){re.escape(real)}(?!-|\.[\w-])"
+        if real in mapping.strict_aliases
+        else re.escape(real)
+        for real in sorted(propagatable, key=len, reverse=True)
+    ]
     return re.compile(r"(?<!\w)(?:" + "|".join(escaped) + r")(?!\w)", re.IGNORECASE)
 
 
@@ -1346,8 +1443,9 @@ def _replace_learned(text: str, mapping: Mapping, learned_re: re.Pattern[str] | 
 def _build_resweep_re(values: Iterable[str]) -> re.Pattern[str] | None:
     """Compile an alternation over *values* for the Pass-2 propagation re-sweep.
 
-    Unlike :func:`_build_learned_re`, the boundaries reject a leading/trailing
-    ``.`` or ``-`` as well as a word char.  A value learned during Pass 2 (from a
+    Unlike :func:`_build_learned_re`, the boundaries reject a leading ``.`` or
+    ``-``, a trailing ``-``, and a dot that joins a further label. The full stop
+    of a sentence ends the value.  A value learned during Pass 2 (from a
     free-text credential / NetBIOS context) is lower-confidence than a typed
     field, so it is propagated ONLY to standalone whole-word occurrences — never
     spliced into a compound token (a filename ``mimikatz.exe``, an FQDN
@@ -1359,7 +1457,7 @@ def _build_resweep_re(values: Iterable[str]) -> re.Pattern[str] | None:
     if not vals:
         return None
     escaped = [re.escape(v) for v in vals]
-    return re.compile(r"(?<![\w.-])(?:" + "|".join(escaped) + r")(?![\w.-])", re.IGNORECASE)
+    return re.compile(r"(?<![\w.-])(?:" + "|".join(escaped) + r")(?![\w-]|\.[\w-])", re.IGNORECASE)
 
 
 def _resweep_learned(obj: Any, mapping: Mapping, resweep_re: re.Pattern[str] | None) -> Any:
@@ -1374,15 +1472,45 @@ def _resweep_learned(obj: Any, mapping: Mapping, resweep_re: re.Pattern[str] | N
     if isinstance(obj, str):
         return _replace_learned(obj, mapping, resweep_re)
     if isinstance(obj, dict):
-        return {
-            _resweep_learned(k, mapping, resweep_re): _resweep_learned(v, mapping, resweep_re)
+        return keep_each_key(
+            (_resweep_learned(k, mapping, resweep_re), _resweep_learned(v, mapping, resweep_re))
             for k, v in obj.items()
-        }
+        )
     if isinstance(obj, list):
         return [_resweep_learned(item, mapping, resweep_re) for item in obj]
     if isinstance(obj, tuple):
         return tuple(_resweep_learned(item, mapping, resweep_re) for item in obj)
     return obj
+
+
+def _lift_names_of_text(
+    text: str,
+    mapping: Mapping,
+    *,
+    suffixes: tuple[str, ...],
+    extra_hosts: tuple[str, ...],
+    orig_to_ph: dict[str, str],
+) -> None:
+    """Lift each strict alias that a text rule finds as a user or a machine.
+
+    The learned replace writes ``user=HOST_01`` before the credential rule
+    reads ``user=wilson``, so that rule never taught the user. A later command
+    line with the word then dropped the alias, and the user left in clear
+    (review 4 of F7). The text rules read the raw *text* here with a map of
+    their own, so each rule teaches what it teaches without the alias.
+    """
+    low = text.casefold()
+    if not any(fold in low for fold in mapping.strict_folds):
+        return
+    own = Mapping(scan_field=mapping.scan_field, evidence_words=mapping.evidence_words)
+    raw = label_path_users(text, own, orig_to_ph)
+    raw = _label_http_host_header(raw, own, suffixes)
+    raw = _redact_netbios_hostnames(raw, own)
+    raw = _redact_credentials(raw, own)
+    _sanitize_str(raw, own, suffixes=suffixes, extra_hosts=extra_hosts, orig_to_ph=orig_to_ph)
+    for value in own.forward:
+        if value not in own.strict_aliases and value not in own.in_place_only:
+            mapping.lift(value)
 
 
 def _global_scan_pass(
@@ -1418,16 +1546,22 @@ def _global_scan_pass(
             label = mapping.forward.get(obj) or mapping.forward.get(obj.lower())
             if label:
                 return label
-        # (a.2) Replace learned real values (word-boundary, case-insensitive).
-        text = _replace_learned(obj, mapping, learned_re)
+        _lift_names_of_text(
+            obj, mapping, suffixes=suffixes, extra_hosts=extra_hosts, orig_to_ph=orig_to_ph
+        )
+        # (a.2) The user of a home or a profile path, before a learned name can
+        # take a part of a dotted user (``/home/USER_01.doe``, finding F7).
+        text = label_path_users(obj, mapping, orig_to_ph)
+        # (a.3) Replace learned real values (word-boundary, case-insensitive).
+        text = _replace_learned(text, mapping, learned_re)
         text = _drop_internal_domain_after_label(text, suffixes)
         text = _replace_realm_after_word(text, mapping)
         text = _label_http_host_header(text, mapping, suffixes)
-        # (a.3) Pattern-based NetBIOS/Windows bare-hostname catch — conservative;
+        # (a.4) Pattern-based NetBIOS/Windows bare-hostname catch — conservative;
         # only fires on structurally-shaped computer names in free text (a name
         # that appears here but in no structured host field would otherwise leak).
         text = _redact_netbios_hostnames(text, mapping)
-        # (a.4) Credential-context usernames in free text (user=jdoe, DOMAIN\jdoe)
+        # (a.5) Credential-context usernames in free text (user=jdoe, DOMAIN\jdoe)
         # — anchored on the credential key, so only an explicitly-labelled account
         # token is tokenised, never an arbitrary word.  Redacted IN-PLACE only (not
         # learned in Pass 1 / not globally propagated) so a free-text match cannot
@@ -1449,32 +1583,35 @@ def _global_scan_pass(
         # exists for a value that equals a name held in its field.
         # A key that is a segment of a field rule (``user``, ``host``,
         # ``event_data``) is structure, and stays as it is.
-        return {
+        return keep_each_key(
             (
-                k
-                if isinstance(k, str) and k.lower() in _structural_keys()
-                else _global_scan_pass(
-                    k,
+                (
+                    k
+                    if isinstance(k, str) and k.lower() in _structural_keys()
+                    else _global_scan_pass(
+                        k,
+                        mapping,
+                        suffixes=suffixes,
+                        extra_hosts=extra_hosts,
+                        orig_to_ph=orig_to_ph,
+                        learned_re=learned_re,
+                        direct_replace=frozenset(),
+                        _path=_path,
+                    )
+                ),
+                _global_scan_pass(
+                    v,
                     mapping,
                     suffixes=suffixes,
                     extra_hosts=extra_hosts,
                     orig_to_ph=orig_to_ph,
                     learned_re=learned_re,
-                    direct_replace=frozenset(),
-                    _path=_path,
-                )
-            ): _global_scan_pass(
-                v,
-                mapping,
-                suffixes=suffixes,
-                extra_hosts=extra_hosts,
-                orig_to_ph=orig_to_ph,
-                learned_re=learned_re,
-                direct_replace=direct_replace,
-                _path=f"{_path}.{k}" if _path else str(k),
+                    direct_replace=direct_replace,
+                    _path=f"{_path}.{k}" if _path else str(k),
+                ),
             )
             for k, v in obj.items()
-        }
+        )
     if isinstance(obj, list):
         return [
             _global_scan_pass(
@@ -1534,6 +1671,147 @@ _MACHINE_NAME_PATHS: tuple[str, ...] = (
 )
 
 
+def _is_machine_path(low: str) -> bool:
+    """True if the lower-case field path *low* names a machine of the network."""
+    parts = low.split(".")
+    return any(low == p or low.endswith("." + p) for p in _MACHINE_NAME_PATHS) or (
+        parts[-1] in _WINLOG_HOST_LEAF_KEYS and ("event_data" in parts or "winlog" in parts)
+    )
+
+
+# The parents under which ``hostname`` names an end of a connection.
+_FAR_END_PARENTS: frozenset[str] = frozenset(
+    {"http", "url", "tls", "ssl", "dns", "source", "destination", "client", "server"}
+)
+
+
+def _names_a_machine(path: str) -> bool:
+    """:func:`_is_machine_path`, a plain ``hostname``, and the searched names.
+
+    ``hostname`` teaches its first label like ``host.name``, and it teaches no
+    DNS domain: that rule stays with :func:`_is_machine_path`.
+    """
+    low = path.lower()
+    parts = low.split(".")
+    return (
+        _is_machine_path(low)
+        or low == "searched.names"
+        or low.endswith(".searched.names")
+        or (parts[-1] == "hostname" and _FAR_END_PARENTS.isdisjoint(parts[-2:-1]))
+    )
+
+
+# The fields whose value is evidence: what ran, and which rule matched. The
+# last names of the path, without case.
+_EVIDENCE_PATHS: tuple[str, ...] = (
+    "process.name",
+    "process.title",
+    "process.args",
+    "parent.name",
+    "parent.title",
+    "parent.args",
+    "process.pe.original_file_name",
+    "file.name",
+    "file.path",
+    "file.target_path",
+    "file.directory",
+    "dll.name",
+    "dll.path",
+    "user_agent.original",
+    "user_agent.name",
+    "rule.name",
+    "rule.category",
+    "rule.description",
+    "alert.category",
+    # The whole rule text, as Suricata writes it into the EVE record.
+    "alert.rule",
+    "rule.rule",
+    "notice.note",
+    "threat.name",
+    "threat.software.name",
+    "threat.technique.name",
+)
+_EVIDENCE_LEAVES: frozenset[str] = frozenset(
+    {
+        *("command_line", "commandline", "parentcommandline", "executable", "process_name"),
+        *("image", "parentimage", "originalfilename", "newprocessname", "parentprocessname"),
+        *("processname", "scriptblocktext", "script_block_text", "signature", "rule_name"),
+        *("rule_title", "detection_name", "classtype", "file_path", "targetfilename"),
+        *("working_directory", "currentdirectory", "user_agent", "zeek_http_user_agent"),
+    }
+)
+# The keys of a detection that hold rule text, and the keys that only a
+# detection has. ``t_get_rule_content`` and ``t_query_detections`` return them at
+# the top of the object, where ``title`` alone says nothing about its role.
+_DETECTION_TEXT_KEYS: frozenset[str] = frozenset({"title", "description", "content"})
+_DETECTION_MARKS: frozenset[str] = frozenset({"public_id", "publicid", "ruleset", "is_enabled"})
+_DETECTION_PARENTS: frozenset[str] = frozenset({"so_detection", "detection", "detections"})
+# A word of an evidence field. A label before a dot is a part of a name such as
+# ``filesrv.corp.example``, so it is no word here.
+_EVIDENCE_WORD_RE = re.compile(r"(?<![\w.-])[^\W_][\w-]{3,62}(?![\w-]|\.[\w-])")
+# The name of a program file, in any text.
+_PROGRAM_FILE_RE = re.compile(
+    r"(?<![\w.-])([^\W_][\w-]{3,62})\.(?:exe|dll|sys|ps1|psm1|bat|cmd|vbs|hta|msi|py)(?![\w-])",
+    re.IGNORECASE,
+)
+# The text before a word that is the host or the user of a command. Two slashes
+# or two backslashes name a host at the start of a token only. Inside a path
+# they are one doubled separator (``C:\\tools\\kvtool``, ``/opt//kvtool``).
+_AT_WORD_START = r"(?:^|[\s\"'=,;<>|(\[]|(?<![A-Za-z0-9])[/-][A-Za-z]{1,16}:)"
+_HOST_POSITION_RE = re.compile(
+    r"(?:" + _AT_WORD_START + r"(?:\\{2,8}|//)|[A-Za-z][A-Za-z0-9+.-]+://|\\UNC\\{1,4}|@"
+    r"|(?:/home/|[/\\]Users[/\\]+|[/\\]Documents and Settings[/\\]+)"
+    r"|(?:^|[\s\"',])[/-]{1,2}(?:node|server|computer|computername|cn|host|hostname|h|v(?=:)|dc|target"
+    r"|remotehost|user|username|u)[:=\s]\s*[\"']?"
+    r"|\b(?:ping|ssh|sftp|telnet|tracert|traceroute|nslookup|dig|mstsc|winrs|nmap|query)"
+    r"(?:\.exe)?[\"']?\s+)\Z",
+    re.IGNORECASE,
+)
+
+
+def _is_evidence_path(path: str) -> bool:
+    low = path.lower()
+    return low.rsplit(".", 1)[-1] in _EVIDENCE_LEAVES or any(
+        low == p or low.endswith("." + p) for p in _EVIDENCE_PATHS
+    )
+
+
+def _is_detection(obj: dict[Any, Any], path: str) -> bool:
+    """True if *obj* is a detection rule, by its parent key or by its own keys."""
+    return path.rsplit(".", 1)[-1].lower() in _DETECTION_PARENTS or any(
+        isinstance(key, str) and key.lower() in _DETECTION_MARKS for key in obj
+    )
+
+
+def _evidence_words_of(obj: Any, path: str = "") -> set[str]:
+    """The words that the evidence fields of *obj* use, and each program file name.
+
+    A word in the place of a host (``ssh filesrv``, ``\\\\filesrv\\share``) is
+    left out, so a command line does not free the name of a machine.
+    """
+    out: set[str] = set()
+    if isinstance(obj, dict):
+        detection = _is_detection(obj, path)
+        for key, value in obj.items():
+            name = str(key)
+            if detection and name.lower() in _DETECTION_TEXT_KEYS:
+                name = "rule.name"
+            out |= _evidence_words_of(value, f"{path}.{name}" if path else name)
+    elif isinstance(obj, (list, tuple)):
+        for item in obj:
+            out |= _evidence_words_of(item, path)
+    elif isinstance(obj, str) and obj:
+        found = [(m.group(1), m.start()) for m in _PROGRAM_FILE_RE.finditer(obj)]
+        if _is_evidence_path(path):
+            found.extend((m.group(0), m.start()) for m in _EVIDENCE_WORD_RE.finditer(obj))
+        out.update(
+            word.casefold()
+            for word, at in found
+            if not _HOST_POSITION_RE.search(obj[max(0, at - 40) : at])
+        )
+    return out
+
+
 def _machine_names(obj: Any, path: str = "") -> list[str]:
     """Each string of *obj* in a field that names a machine of the network."""
     out: list[str] = []
@@ -1547,10 +1825,7 @@ def _machine_names(obj: Any, path: str = "") -> list[str]:
         return out
     if not isinstance(obj, str) or not path:
         return out
-    parts = path.split(".")
-    if any(path == p or path.endswith("." + p) for p in _MACHINE_NAME_PATHS) or (
-        parts[-1] in _WINLOG_HOST_LEAF_KEYS and ("event_data" in parts or "winlog" in parts)
-    ):
+    if _is_machine_path(path):
         out.append(obj)
     return out
 
@@ -1609,7 +1884,7 @@ def _replace_realm_after_word(text: str, mapping: Mapping) -> str:
     names = sorted({r for r in mapping.realms if r}, key=len, reverse=True)
     pattern = re.compile(
         r"(?P<word>(?<![\w-])" + _REALM_WORDS + r"[ \t]*[:=]?[ \t]*)"
-        r"(?P<realm>" + "|".join(re.escape(n) for n in names) + r")(?![\w.-])",
+        r"(?P<realm>" + "|".join(re.escape(n) for n in names) + r")(?![\w-]|\.[\w-])",
         re.IGNORECASE,
     )
 
@@ -1653,7 +1928,9 @@ def _label_http_host_header(text: str, mapping: Mapping, suffixes: tuple[str, ..
             or not _is_internal_domain_like(host, suffixes)
         ):
             return m.group(0)
-        return m.group("key") + mapping.label_for(host, "HOST", text_rule="HTTP Host header")
+        label = mapping.label_for(host, "HOST", text_rule="HTTP Host header")
+        alias_first_label(host, label, mapping, suffixes)
+        return m.group("key") + label
 
     return _HTTP_HOST_RE.sub(_sub, text)
 
@@ -1812,6 +2089,8 @@ def sanitize_case(
     # NOT be globally propagated in Pass 2 — they're tokenised in their own
     # structured field but would corrupt public FQDNs if globally replaced.
     no_propagate: set[str] = set(no_propagate_in)
+    # The words of the evidence come first: a name of the traffic takes none.
+    mapping.protect(_evidence_words_of(case))
     _harvest_pass(case, mapping, suffixes=suffixes, no_propagate=no_propagate, analyst=analyst)
 
     # ----- Pass 1b: the domains of the labelled host names -----
@@ -1832,7 +2111,9 @@ def sanitize_case(
     # Snapshot the values known BEFORE Pass 2 so we can tell which were learned
     # DURING it (credential-context / NetBIOS free-text values, redacted in place
     # only — they are not in ``learned_re``, which was compiled just above).
-    pre_pass2_values = set(mapping.forward)
+    # A value that a web path labelled in its place counts as new when a host
+    # path of this case teaches it.
+    pre_pass2_values = set(mapping.forward) - mapping.in_place_only
     # _global_scan_pass is typed Any→Any for generality; since we passed a
     # dict[str, Any] in, the return value is guaranteed to be dict[str, Any].
     result: dict[str, Any] = _global_scan_pass(

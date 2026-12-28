@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
-import { ArrowRight, ChevronRight, Server } from 'lucide-react';
+import { AlertTriangle, ArrowRight, ChevronRight, Server } from 'lucide-react';
 import { Link, useLocation, useNavigate, useNavigationType, useSearchParams } from 'react-router-dom';
 import { SeverityTag, VerdictPill } from '../components/Badges';
 import { RELATED_ANCHOR, differingLine } from '../components/RelatedVerdicts';
@@ -8,8 +8,12 @@ import { CampaignStageChip, CampaignStateChip } from '../components/campaign/sha
 import { CloseNoVerdict, PUT_BACK_ACTION, PUT_BACK_FAILED, PUT_BACK_TITLE } from '../components/CloseNoVerdict';
 import { detailWithoutStage } from '../lib/campaignWords';
 import { MARKED_HANDLED_LINE, MarkHandled } from '../components/MarkHandled';
-import { GridGapStrip } from '../components/GridGapStrip';
+import { GridGapStrip, useGridGaps } from '../components/GridGapStrip';
+import { LateNotice } from '../components/LateNotice';
 import { FlowLink } from '../components/HowThisFlows';
+import { focusContainer, hasFocus } from '../lib/useInlineConfirmFocus';
+import { GlossaryButton, Term } from '../components/Term';
+import { Checkbox } from '../components/Controls';
 import { Panel } from '../components/Panel';
 import { filterChipClass, filterChipCountClass } from '../components/ListToolbar';
 import { BulkBar, pressClearsSelection } from '../components/BulkBar';
@@ -19,8 +23,6 @@ import { RuleAckButton, RuleBanner, RuleStrip } from '../components/queue/NeedsY
 import type { BulkFilter, BulkPress, BulkTarget } from '../lib/bulkApi';
 import { usePageWindow } from '../lib/usePageWindow';
 import { useListSelection } from '../lib/useListSelection';
-import { QueueTimeline, queueAgeId, queueRowId } from '../components/queue/QueueTimeline';
-import { SITUATION_RANGE, SITUATION_WINDOW, SituationStrip } from '../components/queue/SituationStrip';
 import { EmptyState, ErrorState, LoadingInline, PendingCount, SkeletonRows } from '../components/States';
 import {
   KEY_DISMISS_EVENT,
@@ -30,7 +32,7 @@ import {
   dismissedByWords,
   waitingKey,
 } from '../components/WaitingActions';
-import { DataToken } from '../components/ui/Chip';
+import { DataToken, StateChip } from '../components/ui/Chip';
 // The lead state and the pill come from their own files, so the Needs you
 // chunk does not pull the whole leads list (seams Y11).
 import { LeadStatePill } from '../components/LeadStatePill';
@@ -38,9 +40,12 @@ import { REOPENED_LABEL, REOPEN_UNDO_LABEL, huntQueued, leadState } from '../lib
 import { LeadQueueDecision } from '../components/queue/LeadQueueDecision';
 import { NavArrow } from '../components/ui/NavArrow';
 import { ToolText } from '../components/ToolText';
-import { leadClosedWords, leadDismissedWords, leadHuntResult, leadRowSentence } from '../lib/leadWords';
+import { HUNT_STOPPED_ONLY, leadClosedWords, leadDecisionFacts, leadDismissedWords, leadHuntResult, leadRowSentence, withStop } from '../lib/leadWords';
+import { pageFrame } from '../components/ui/PageFrame';
 import { PageHeader } from '../components/ui/PageHeader';
+import { useNoticeLanded } from '../lib/noticeWait';
 import { usePageScroll } from '../lib/pageScroll';
+import { downDeps, type DownDep, systemStateSentence, type SystemState, useSystemState } from '../lib/systemState';
 import { Button, ButtonLink } from '../components/ui/Button';
 import { Receipt } from '../components/ui/Receipt';
 import { Row } from '../components/ui/Row';
@@ -65,10 +70,11 @@ import {
   type NeedsYouRowAction,
 } from '../lib/api';
 import { fieldChipTitle, fieldWords } from '../lib/citations';
-import { confidenceText } from '../lib/labels';
+import { confidenceText, verdictMeta } from '../lib/labels';
 import { DEMO_ACTION_NOTE, DemoListNote, actionsClosed, useDemo } from '../lib/demo';
+import { gapLine } from '../lib/openQuestions';
 import { plainHeadline, plainText, splitHeadline } from '../lib/headline';
-import { toolLabel } from '../lib/toolLabels';
+import { resultPairWords, toolLabel } from '../lib/toolLabels';
 import { citedEventIds } from '../lib/eventIds';
 import { DocumentChip } from '../components/DocumentDrawer';
 import {
@@ -91,14 +97,24 @@ import {
   needsYouAgeHeading,
   needsYouSingleAgeWords,
   needsYouAgeOf,
-  CAMPAIGN_TIME_LABEL,
-  LEAD_TIME_LABEL,
+  needsYouRowName,
+  needsYouRowWhich,
+  needsYouTimeLabel,
   needsYouTimeWords,
   leadFormedWords,
   needsYouGroupOf,
   needsYouGroupHeading,
   needsYouGroups,
+  evidenceText,
   needsYouHeadline,
+  repeatsRowLine,
+  foldEqualLines,
+  foldHeadline,
+  foldRuleWords,
+  foldSeverity,
+  longestWait,
+  rulesSelectWords,
+  sweepAddedWords,
   needsYouPartHeading,
   needsYouSections,
   needsYouShowsImpact,
@@ -112,9 +128,12 @@ import {
   NEEDS_YOU_LIMIT,
   needsYouFilterEmpty,
   needsYouFilterOf,
+  CAMPAIGN_FIRST_REASON,
+  campaignLeads,
   NEEDS_YOU_SCOPE_STEPS,
   needsYouPartOf,
   needsYouHeaderWords,
+  needsYouHousekeepingWords,
   needsYouTotalWords,
   needsYouUnreadWords,
   waitAge,
@@ -149,16 +168,18 @@ import {
   type StoredReceipt,
   type StoredUndo,
 } from '../lib/sessionReceipts';
+import { rowName } from '../lib/rowName';
 import { timeTitle, utcStamp, withLocalTime } from '../lib/timeRange';
-import type { Investigation, Severity, Verdict, WaitingAction } from '../lib/types';
+import type { GridGaps, Investigation, Severity, Verdict, WaitingAction } from '../lib/types';
 import { EVIDENCE_GROUPS, HOLDS_ACKNOWLEDGE } from '../lib/tooltips';
-import { useAsync } from '../lib/useAsync';
+import { useAsync, type UseAsyncResult } from '../lib/useAsync';
 import { useTabTitle } from '../lib/useTabTitle';
 import { RuleRowFacts } from '../components/rule/RuleRowFacts';
 import { StandingRuleDecisions } from '../components/rule/StandingRuleDecisions';
 import { TimeText } from '../components/TimeText';
 import { UtcTime } from '../components/UtcTime';
 import { useConsoleTimeZone } from '../lib/clock';
+import { isRepeat, pressWrote } from '../lib/repeatedWrite';
 
 // ---------------------------------------------------------------------------
 // Needs you: the home page of the console, and the place of decision.
@@ -166,13 +187,16 @@ import { useConsoleTimeZone } from '../lib/clock';
 // The console opened on a Dashboard that said no threat waited while 18 true
 // positives waited here, and one decision took about 5 clicks on 2 to 4 pages
 // (usability study 2026-11-22, causes 1 and 2). The owner accepted the queue
-// as the home page with a situation strip for the window. The page order is
-// the order of every object page: the bottom line, the picture, the decision.
+// as the home page. The page is a work list, so it holds no picture and no
+// count of another page. A strip of the last 24 hours stood above the list and
+// a chart of the items by event time under it, until the panel of 1.6.2 (O2,
+// O3). The page order:
 //
-//   1. The bottom line: two counts, threat decisions and housekeeping.
-//   2. The situation strip: the last 24 hours in one line.
-//   3. The picture: a timeline of the items that wait, by event time and type.
-//   4. The list: two parts, and in each part "This week" and "Older".
+//   1. The bottom line: one sentence with the threat decisions and the
+//      housekeeping decisions.
+//   2. A line for a fault, only when a dependency is down or when soc-ai does
+//      not answer, and a line for each gap in the grid data.
+//   3. The list: two parts, and in each part "This week" and "Older".
 //
 // A row holds the verdict, the bottom line of the verdict, the machines with
 // the direction, the age and the write buttons of each action that the server
@@ -193,6 +217,9 @@ import { useConsoleTimeZone } from '../lib/clock';
 // ---------------------------------------------------------------------------
 
 const REFETCH_MS = 60_000;
+/** How long the list and the shell count can differ before the page reads the
+ *  older one again. A write starts both reads, and they land seconds apart. */
+export const COUNT_SETTLE_MS = 5_000;
 
 /** The time filter of Needs you (bulk plan, decision 46): all time by
  *  default, so no threat decision hides behind a window, and the preset
@@ -216,44 +243,125 @@ export const queueScrollKey = (search: string) => `${SCROLL_KEY}${search}`;
  *  The listener starts with the list. The short loading state clamped the
  *  box to 0, and that scroll event wrote 0 over the place. Only a Back or a
  *  Forward puts a place back: a fresh open from the sidebar opened at an old
- *  place, below the counts and the timeline (review 2026-11-23, R24). */
+ *  place, below the header (review 2026-11-23, R24). */
 function useScrollMemory(ready: boolean) {
   const { search } = useLocation();
   return usePageScroll(ready, queueScrollKey(search));
 }
 
-/** Scroll to a row or a part of the list. A row also takes the focus. */
-function reveal(target: HTMLElement, block: 'center' | 'start') {
-  target.scrollIntoView({ block, behavior: 'smooth' });
-  if (block === 'center') target.focus({ preventScroll: true });
+/** The id of the row of an item, the target of a link to the row. */
+function queueRowId(item: Pick<NeedsYouItem, 'type' | 'id'>): string {
+  return `queue-${item.type}-${item.id}`.replace(/[^A-Za-z0-9_-]/g, '_');
 }
 
-/** A press on a link to a row or a part of this page. The page scrolls
- *  inside the shell, so a hash link alone moves the router and no row. A
- *  type filter or a reason can hide the target: the press then shows every
- *  type at the same time filter (`widened`) and goes to the target. The
- *  press did nothing and wrote a hash to the address (review 2026-11-23,
- *  R26). The press dropped the time filter too (lane B review 2026-12-15). */
-function useQueueJump(filtered: boolean, widened: string): (id: string, block?: 'center' | 'start') => void {
+/** Scroll to a row of the list. The row takes the focus. */
+function reveal(target: HTMLElement) {
+  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  target.focus({ preventScroll: true });
+}
+
+/** A press on a link to a row of this page. The page scrolls inside the
+ *  shell, so a hash link alone moves the router and no row. A type
+ *  filter or a reason can hide the target: the press then shows every type at
+ *  the same time filter (`widened`) and goes to the target. The press did
+ *  nothing and wrote a hash to the address (review 2026-11-23, R26). The press
+ *  dropped the time filter too (lane B review 2026-12-15).
+ *
+ *  A row in a closed fold has no box, so no scroll and no focus reach it.
+ *  `openFor` opens the fold of a row and says whether it was closed. The jump
+ *  then waits for the render that shows the row (panel of 1.6.2, O5). */
+function useQueueJump(
+  filtered: boolean,
+  widened: string,
+  ready: boolean,
+  openFor: (id: string) => boolean,
+): (id: string) => void {
   const navigate = useNavigate();
-  const [pending, setPending] = useState<{ id: string; block: 'center' | 'start' } | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const openRef = useRef(openFor);
+  openRef.current = openFor;
+  // Each render: the row shows one render after its fold opens.
   useEffect(() => {
-    if (!pending || filtered) return;
+    if (!pending) return;
+    const target = document.getElementById(pending);
+    if (!target) {
+      if (!filtered && ready) setPending(null);
+      return;
+    }
+    if (openRef.current(pending)) return;
     setPending(null);
-    const target = document.getElementById(pending.id);
-    if (target) reveal(target, pending.block);
-  }, [pending, filtered]);
+    reveal(target);
+  });
   return useCallback(
-    (id: string, block: 'center' | 'start' = 'center') => {
+    (id: string) => {
       const target = document.getElementById(id);
       if (target) {
-        reveal(target, block);
+        if (openRef.current(id)) setPending(id);
+        else reveal(target);
       } else if (filtered) {
-        setPending({ id, block });
+        setPending(id);
         navigate(widened);
       }
     },
     [filtered, navigate, widened],
+  );
+}
+
+/** The one sentence of an outage that takes the grid and the Security Onion API.
+ *  Two sentences read as one fact twice (visual dogfood, NY-25). */
+const GRID_AND_API_DOWN =
+  'The grid and the Security Onion API are not reachable. soc-ai cannot read alerts or write to Security Onion.';
+
+function faultWords(deps: readonly DownDep[]): string {
+  const unreachable = (d: DownDep) => (d.key === 'es' || d.key === 'so') && d.headline === `${d.label} is not reachable.`;
+  const both = deps.filter(unreachable).length === 2;
+  const rest = both ? deps.filter((d) => !unreachable(d)) : deps;
+  return [...(both ? [GRID_AND_API_DOWN] : []), ...rest.map((d) => d.headline)].join(' ');
+}
+
+/** The one line of the system state on this page: a dependency that is down, or
+ *  a soc-ai that does not answer. A healthy system shows nothing. A degraded
+ *  dependency and the setup checks stay on the health pill, on the Operator
+ *  mark and on Status. While the read fails, the state keeps the last good
+ *  answer, so the failure of the read itself shows the line too (panel of
+ *  1.6.2, O3). */
+function SystemFaultLine({ system }: { system: SystemState }) {
+  const deps = downDeps(system.health).filter((d) => d.tone === 'danger');
+  if (!system.healthFailed && deps.length === 0) return null;
+  return (
+    <div
+      role="status"
+      data-testid="needs-you-fault"
+      className="flex flex-wrap items-start gap-x-3 gap-y-1 rounded-panel border border-border-2 bg-surface-1 px-3.5 py-2.5 text-body leading-[1.5] text-text-2"
+    >
+      <span className="flex min-w-0 items-start gap-2">
+        <AlertTriangle
+          data-testid="needs-you-fault-mark"
+          size={14}
+          aria-hidden
+          className="mt-1 flex-none text-danger"
+        />
+        <span data-testid="needs-you-fault-sentence">
+          {system.healthFailed ? systemStateSentence(system) : faultWords(deps)}
+        </span>
+      </span>
+      <NavArrow to="/operate">Open Status</NavArrow>
+    </div>
+  );
+}
+
+/** The gaps of the last 24 hours. The fault line states a grid that is down now. */
+function NeedsYouGridGaps({ system, read }: { system: SystemState; read: UseAsyncResult<GridGaps> }) {
+  const gridDown = !system.healthFailed && downDeps(system.health).some((d) => d.key === 'es' && d.tone === 'danger');
+  return (
+    <GridGapStrip
+      range="24h"
+      custom={null}
+      read={read}
+      className="mt-3"
+      tail="The alert counts of that time can be incomplete."
+      gridFaultShown={gridDown}
+    />
   );
 }
 
@@ -275,11 +383,20 @@ export function NeedsYou() {
   // button never acts on a window that its count does not state (lane B
   // review 2026-12-15).
   const listKey = `${page.window.key}|${reason ?? ''}`;
+  // The two notices above the list. The rows wait for both reads, so no
+  // notice moves a row or a button (lib/noticeWait).
+  const system = useSystemState();
+  const healthLanded = useNoticeLanded(
+    system.health !== null || system.healthFailed || system.healthMissed === true,
+  );
+  const gaps = useGridGaps('24h', null);
   const list = useAsync<NeedsYouList & { read: number; key: string; query: { since?: string; until?: string } }>(
-    () => {
+    async () => {
       const read = ++reads.current;
       const query = pageQuery();
-      return getNeedsYouList({ ...query, reason: reasons }).then((answer) => ({ ...answer, read, key: listKey, query }));
+      const answer = await getNeedsYouList({ ...query, reason: reasons });
+      await Promise.all([healthLanded, gaps.landed()]);
+      return { ...answer, read, key: listKey, query };
     },
     [page.window.key, reason],
     { refetchInterval: REFETCH_MS },
@@ -333,7 +450,7 @@ export function NeedsYou() {
           kind: 'restore',
           investigationId: action.investigationId,
           index: action.index,
-        }, key),
+        }, key, dismissalName(item, action)),
       );
     },
     [putReceipt, who],
@@ -349,15 +466,38 @@ export function NeedsYou() {
     (item: NeedsYouItem, action: NeedsYouRowAction, res: ExecuteActionResult) => {
       const before = reads.current;
       const line = res.detail || `soc-ai executed ${actionNoun(waitingActionOf(action), item.title)}.`;
+      const wrote = pressWrote(action.type, res);
       const wroteAt = new Date().toISOString();
       const key = waitingKey(action.investigationId, action.index);
       // The place of the row at the write, as for a Dismiss.
       const place = Math.max(shownRef.current.findIndex((other) => closedKey(other) === closedKey(item)), 0);
-      setWritten((cur) => new Map(cur).set(key, { item, index: place, action, before, line, at: wroteAt }));
+      setWritten((cur) => new Map(cur).set(key, { item, index: place, action, before, line, by: wrote ? who : null, at: wrote ? wroteAt : null }));
+      if (!wrote) {
+        // This analyst decided nothing, so the fold keeps no receipt, as for
+        // a close of a colleague (NY-05). The record of a repeat names the
+        // person who decided. The record of an alert that was on a case
+        // already names this press, so the receipt states no person.
+        if (!isRepeat(res)) return;
+        getInvestigation(action.investigationId)
+          .then((inv) => {
+            const record = inv.actions?.find((a) => a.id === action.actionId);
+            if (!record?.applied || !record.appliedBy || !record.appliedAt) return;
+            const { appliedBy: by, appliedAt: at } = record;
+            setWritten((cur) => {
+              const shown = cur.get(key);
+              return shown ? new Map(cur).set(key, { ...shown, by, at }) : cur;
+            });
+          })
+          // The receipt stays with no person.
+          .catch(() => {});
+        return;
+      }
       // A write to Security Onion has no undo. The receipt keeps the record.
-      putReceipt(storedReceipt(item, key, line, wroteAt, null, key));
+      // It names the person, as the receipt of the row does (NY-06).
+      const said = who ? `${line} ${decidedLabel(who)} ${utcStamp(wroteAt)}` : line;
+      putReceipt(storedReceipt(item, key, said, wroteAt, null, key));
     },
-    [putReceipt],
+    [putReceipt, who],
   );
   // The Undo of a Dismiss on a row that the read left out keeps its receipt,
   // with the spinner on the Undo, until a read that started after the Undo
@@ -430,11 +570,12 @@ export function NeedsYou() {
   const { patch: patchReceipt } = receipts;
   const closeOps = useMemo<CloseOps>(
     () => ({
-      closed: (item, line, undo, canPutBack = false, at) => {
+      closed: (item, line, undo, canPutBack = false, at, colleague = false) => {
         // The place of the row at the close, as for a Dismiss.
         const key = closedKey(item);
         const place = Math.max(shownRef.current.findIndex((other) => closedKey(other) === key), 0);
         setClosedRows((cur) => new Map(cur).set(key, { item, index: place, line, canPutBack, putBack: null, undo, at }));
+        if (colleague) return;
         putReceipt(storedReceipt(item, closedKey(item), line, at ?? new Date().toISOString(), closedUndo(item, undo, canPutBack)));
       },
       canPutBack: (item, canPutBack) => {
@@ -507,7 +648,7 @@ export function NeedsYou() {
   // The counts of the header and of the chips are the parts of the one
   // count that the top bar states.
   const count = useNeedsYouCount();
-  // The rows that an undo in the fold "Decided in this session" sent back to
+  // The rows that an undo in the fold "Decided from this list" sent back to
   // the list, by row key, each with the number of the last list read that
   // started before the undo. The fold row vanished at once, and the row came
   // back about 3 s later at the top, out of view: nothing confirmed the
@@ -554,30 +695,16 @@ export function NeedsYou() {
     });
   }, [list.data]);
   const rootRef = useScrollMemory(!!list.data);
-  const jumpTo = useQueueJump(filter !== null || reason !== null, jumpLink(params));
-  // A jump to a row of the closed rule section opens the section, then
-  // goes to the row. A hidden row has no box: the mark of a rule scrolled
-  // nowhere (lane B review 2026-12-15).
-  const [afterOpen, setAfterOpen] = useState<{ id: string; block: 'center' | 'start' } | null>(null);
-  const jump = useCallback(
-    (id: string, block: 'center' | 'start' = 'center') => {
-      const target = document.getElementById(id);
-      if (target?.closest('[hidden]')) {
-        setRulesOpen(true);
-        setAfterOpen({ id, block });
-        return;
-      }
-      jumpTo(id, block);
-    },
-    [jumpTo],
-  );
+  // "Show the rules" opens the rule section, then goes to its first row. A
+  // hidden row has no box, so the scroll waits for the render that shows it.
+  const [firstRule, setFirstRule] = useState<string | null>(null);
   useEffect(() => {
-    if (!afterOpen || !rulesShown) return;
-    setAfterOpen(null);
-    const target = document.getElementById(afterOpen.id);
-    if (target && !target.closest('[hidden]')) reveal(target, afterOpen.block);
-  }, [afterOpen, rulesShown]);
-  // One clock for a render pass of the list: the ages and the timeline agree.
+    if (!firstRule || !rulesShown) return;
+    setFirstRule(null);
+    const target = document.getElementById(firstRule);
+    if (target) reveal(target);
+  }, [firstRule, rulesShown]);
+  // One clock for a render pass of the list: the ages agree.
   const now = useMemo(() => Date.now(), [list.data]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const data = list.data && list.data.key === listKey ? list.data : null;
@@ -601,7 +728,6 @@ export function NeedsYou() {
   const back = [...foldBack.values()]
     .map(({ receipt }) => receipt)
     .filter((r) => !listedKeys.has(r.row) && (r.place?.type ?? r.row.split(':')[0]) !== 'alerts');
-  const backItems = back.flatMap((r) => (r.place ? [r.place] : []));
   const backIn = (part: NeedsYouPart, age: NeedsYouAge, group?: NeedsYouGroup) =>
     back.filter(
       ({ place }) =>
@@ -612,44 +738,101 @@ export function NeedsYou() {
         (!group || needsYouGroupOf(place) === group),
     ).length;
   useCountMarks(listRows, decidedKeys, count.mark);
+  const filtering = page.range !== 'all' || reason !== null;
+  // The changes of this tab that the read does not hold: a row that this tab
+  // decided leaves its count at the press, and a row that an undo opened again
+  // comes back. A put back from the fold can sit outside a page window, so it
+  // counts at all time only.
+  const changeOf = (type: NeedsYouItemType): number =>
+    type === 'alerts' || !data
+      ? 0
+      : (filtering ? 0 : back.filter((r) => (r.place?.type ?? r.row.split(':')[0]) === type).length) -
+        data.items.filter((item) => item.type === type && decidedKeys.has(closedKey(item))).length +
+        listRows.filter((item) => held.has(item) && item.type === type && !decidedKeys.has(closedKey(item))).length;
+  const change = NEEDS_YOU_FILTERS.reduce((sum, { type }) => sum + changeOf(type), 0);
+  // The one source of the counts of the page: the counts of the list with the
+  // changes of this tab. The sentence read the list and the chips read the
+  // shell count, and the two reads can be 60 s apart: the page stated 1
+  // threat decision beside a count of 13 (panel of 1.6.2, M13). Null on an
+  // older server and before the read: the shell count then stands in.
+  const shown = data?.counts_by_type ? shownCounts(data.counts_by_type, data.unknown ?? [], changeOf) : null;
+  const threats = shown ? (shown.campaign ?? 0) + (shown.investigation ?? 0) + (shown.lead ?? 0) : 0;
+  const housekeeping = shown ? (shown.rule ?? 0) + (shown.alerts ?? 0) : 0;
+  // The alert groups of a heading. Under a page window the item of the alert
+  // groups states its own count.
+  const alertGroups = shown && !filtering ? shown.alerts : needsYouPart(count.data, 'untriaged_groups');
+  useCountsInStep(
+    !!shown &&
+      !filtering &&
+      (data?.unknown ?? []).length === 0 &&
+      countsDiffer(count.data, threats, housekeeping),
+    list,
+    count,
+  );
   // The header sentence of both parts, at all time with no reason: "36
   // threat decisions and at least 106 housekeeping decisions wait on you."
-  // Each part holds the same changes of this tab as the total. Null when one
-  // part holds no item, when a part is not read at all, or on an older
+  // Housekeeping alone names its part (decision D-28). Null when no
+  // housekeeping waits, when a part is not read at all, or on an older
   // server: the sentence of the total then stays (dogfood 2026-12-16).
   const headerParts = (read: NeedsYouItems): string | null => {
-    const byType = read.counts_by_type;
-    if (!byType) return null;
-    const typePart = (type: string): NeedsYouPart => (type === 'rule' || type === 'alerts' ? 'housekeeping' : 'threat');
-    const changes = (part: NeedsYouPart) =>
-      back.filter((r) => typePart(r.place?.type ?? r.row.split(':')[0]) === part).length -
-      read.items.filter(
-        (item) => item.type !== 'alerts' && needsYouPartOf(item) === part && decidedKeys.has(closedKey(item)),
-      ).length +
-      listRows.filter(
-        (item) =>
-          held.has(item) && item.type !== 'alerts' && needsYouPartOf(item) === part && !decidedKeys.has(closedKey(item)),
-      ).length;
-    const threat = Math.max(0, (byType.campaign ?? 0) + (byType.investigation ?? 0) + (byType.lead ?? 0) + changes('threat'));
-    const housekeeping = Math.max(0, (byType.rule ?? 0) + (byType.alert_group ?? 0) + changes('housekeeping'));
-    if (threat === 0 || housekeeping === 0) return null;
+    if (!shown || housekeeping === 0) return null;
     const unknown = read.unknown ?? [];
-    const unreadOf = (part: NeedsYouPart) => unknown.filter((t) => typePart(t) === part).length;
+    const unreadOf = (part: NeedsYouPart) => unknown.filter((type) => needsYouPartOf({ type }) === part).length;
     // A part with no type read states no count: the sentence of the total
     // and its line of the types that soc-ai could not read stay.
     if (unreadOf('threat') === 3 || unreadOf('housekeeping') === 2) return null;
-    return needsYouHeaderWords(threat, housekeeping, {
-      threat: unreadOf('threat') > 0,
-      housekeeping: unreadOf('housekeeping') > 0 || floorOf(read.items),
-    });
+    const threatsRead = unreadOf('threat') === 0;
+    const housekeepingFloor = unreadOf('housekeeping') > 0 || floorOf(read.items);
+    if (threats === 0) return needsYouHousekeepingWords(housekeeping, housekeepingFloor, threatsRead);
+    return needsYouHeaderWords(threats, housekeeping, { threat: !threatsRead, housekeeping: housekeepingFloor });
   };
-  // The list in the order of the screen: parts, age groups and groups.
-  const sections = data && items.length > 0 ? needsYouSections(items, now) : [];
-  const ordered = sections
-    .flatMap(({ ages }) =>
-      ages.flatMap(({ items: aged }) => needsYouGroups(aged).flatMap(({ items: grouped }) => grouped)),
-    )
-    .filter((item) => rulesShown || item.type !== 'rule');
+  // The list in the order of the screen: parts, age groups and groups. Rows
+  // with one sentence stand in one fold (panel of 1.6.2, O5).
+  const folds = useFolds(`${listKey}|${filter ?? ''}`);
+  const sections = (data && items.length > 0 ? needsYouSections(items, now) : []).map(({ part, ages }) => ({
+    part,
+    ages: ages.map(({ age, items: aged }) => ({
+      age,
+      items: aged,
+      groups: needsYouGroups(aged).map((g) => ({
+        ...g,
+        // A row that states a differing verdict stays out of each fold: a
+        // closed line would hide its amber line.
+        entries: foldEqualLines(g.items, (item) => (differingLine(item) ? '' : rowBottomLine(item).line)).map((entry) => {
+          if (!entry.fold) return entry;
+          const key = `${part}|${age}|${entry.key}`;
+          const visible = new Set(entry.items.filter((item) => folds.isVisible(key, item)));
+          return { ...entry, key, visible, open: visible.size === entry.items.length };
+        }),
+      })),
+    })),
+  }));
+  const reasonAt = campaignLeads(sections.flatMap(({ ages }) => ages));
+  const entries = sections
+    .flatMap(({ ages }) => ages.flatMap(({ groups }) => groups.flatMap((g) => g.entries)))
+    .filter((entry) => entry.fold || rulesShown || entry.item.type !== 'rule');
+  const listedRows = entries.flatMap((entry) => (entry.fold ? entry.items : [entry.item]));
+  // The rows on screen: the keys j and k skip the hidden rows of a fold.
+  const ordered = entries.flatMap((entry) => (entry.fold ? entry.items.filter((item) => entry.visible.has(item)) : [entry.item]));
+  folds.useShown(
+    ordered,
+    // An investigation outside a fold has no key. A sweep can make a fold of it
+    // while the page is closed, and a Back must still show it.
+    data
+      ? entries.flatMap((entry): { key: string | null; rows: string[] }[] =>
+          entry.fold
+            ? [{ key: entry.key, rows: [...entry.visible].map(closedKey) }]
+            : entry.item.type === 'investigation'
+              ? [{ key: null, rows: [closedKey(entry.item)] }]
+              : [],
+        )
+      : null,
+  );
+  const jump = useQueueJump(filter !== null || reason !== null, jumpLink(params), data !== null, (id) => {
+    const closed = entries.find((e) => e.fold && e.items.some((item) => queueRowId(item) === id && !e.visible.has(item)));
+    if (closed?.fold) folds.open(closed.key);
+    return closed !== undefined;
+  });
   const { active, keyNote } = useQueueKeys(ordered);
   // The selection of the page and the bulk bar (bulk plan, decision 19).
   // Each row of a campaign, an investigation, a lead and a rule takes a
@@ -657,18 +840,18 @@ export function NeedsYou() {
   // none: "Select all that match the filter" takes the groups. A rule row
   // sends the window of the page in `seen`, so a press acts on the false
   // positives that the row states.
-  const filtering = page.range !== 'all' || reason !== null;
   // The header sentence counts the list under each filter, the type filter
   // too. It read "11 threat decisions and 9 housekeeping decisions" over a
   // list of 8 investigations, and "15 of 20 items" over 5 rows (review 2
-  // E4). The two part counts at the right keep the whole queue, so a press
-  // on one still opens a part that the type filter hides.
+  // E4).
   const headerFiltered = filtering || filter !== null;
   // The window of a rule row is the window of the read that listed it: the
   // row states the false positives of that read (lane B review 2026-12-15).
   const readQuery = data?.query;
   const seen = useMemo(() => ruleSeen(readQuery ?? {}, reasons), [readQuery, reasons]);
-  const selectable = ordered.filter((item) => item.type !== 'alerts' && !decidedKeys.has(closedKey(item)));
+  // The rows of a closed fold take a selection: the box of the fold and the
+  // box of the group select them, and the line of the fold names them.
+  const selectable = listedRows.filter((item) => item.type !== 'alerts' && !decidedKeys.has(closedKey(item)));
   const selection = useListSelection(
     selectable.map(closedKey),
     `${page.window.key}|${filter ?? ''}|${reason ?? ''}`,
@@ -696,12 +879,13 @@ export function NeedsYou() {
     [page.bulkWindow, reason, filter],
   );
   // The count that the strip states: the items that the filter press takes.
-  // The alert groups are no part of it.
-  const matchingTotal = data
-    ? filter && data.counts_by_type
-      ? (data.counts_by_type[needsYouCountKey(filter)] ?? 0)
-      : Math.max(0, (data.matching ?? data.total) - (data.counts_by_type?.alert_group ?? 0))
-    : 0;
+  // The alert groups are no part of it. A row that this tab decided leaves it
+  // at the press, as it leaves the sentence.
+  const matchingTotal = shown
+    ? filter
+      ? (shown[filter] ?? 0)
+      : threats + (shown.rule ?? 0)
+    : Math.max(0, (data?.matching ?? data?.total ?? 0) + (data ? change : 0));
   // The alert groups have no checkbox and no filter press.
   const offerMatching = filter !== 'alerts';
   // Under a page window the header counts the alert groups of the window
@@ -709,6 +893,14 @@ export function NeedsYou() {
   // "All 4" beside "5 of 137 items" states why the counts differ.
   const matchingNoun =
     !filter && (data?.counts_by_type?.alert_group ?? 0) > 0 ? MATCHING_NOUN_CHECKED : undefined;
+  // With no filter the offer names what it takes. "Select all 31 that match
+  // the filter" stood beside a menu number of 29, and 2 of the 31 were rules.
+  // The press sends no type, so the server also takes a type that the list
+  // could not read: the offer then names no scope. The press takes no alert
+  // group, so an unread alert part changes nothing here.
+  const scopeUnread = (data?.unknown ?? []).some((type) => type !== 'alerts');
+  const matchingWhole =
+    shown && !headerFiltered && !scopeUnread ? wholeOfferWords(threats, shown.rule ?? 0) : undefined;
   const ruleSelected = selection.matching
     ? reason !== null || filter === null || filter === 'rule'
     : targets.some((t: BulkTarget) => t.type === 'rule');
@@ -721,17 +913,18 @@ export function NeedsYou() {
     },
     [clearSelection],
   );
-  const groupSelect = (rows: readonly NeedsYouItem[]) => {
+  const groupSelect = (rows: readonly NeedsYouItem[], name: string) => {
     const keys = rows.filter((item) => item.type !== 'alerts' && !decidedKeys.has(closedKey(item))).map(closedKey);
     if (keys.length === 0) return null;
     const every = keys.every((key) => selection.isSelected(key));
+    const some = !every && keys.some((key) => selection.isSelected(key));
     return (
-      <input
-        type="checkbox"
-        data-testid="needs-you-group-select"
-        aria-label="Select every row of the group"
-        className="mr-2 align-middle"
+      <Checkbox
+        testId="needs-you-group-select"
+        aria-label={`Select every row of the group: ${name}`}
         checked={every}
+        // A part of the rows is in the selection. A closed fold shows no box of a row.
+        indeterminate={some}
         onChange={() => {
           for (const key of keys) if (selection.isSelected(key) === every) selection.toggle(key);
         }}
@@ -758,6 +951,58 @@ export function NeedsYou() {
     (data.rule_facts.rules > 0 || reason !== null || data.rule_facts.auto_ack_failed)
       ? data.rule_facts
       : null;
+  // The strip stands at the head of Housekeeping, before the age sections:
+  // its counts hold the rules of every age. It stood above the threats, and
+  // its title and its button showed again at the rules (panel of 1.6.2, O4).
+  // A list with no rule keeps it after the list: the rules can fall past the
+  // limit of the list, and the chip of a reason with no item must stay.
+  const stripInList = stripFacts !== null && items.some((item) => item.type === 'rule');
+  const ruleStrip = stripFacts && (
+    <RuleStrip
+      facts={stripFacts}
+      reason={reason}
+      onReason={setReason}
+      open={rulesShown}
+      // The filter Rules and a reason keep the rules open.
+      onToggle={
+        stripInList && filter !== 'rule' && reason === null
+          ? () => {
+              // The rows can start a screen further down, under the alert
+              // groups of this week: the press goes to the first rule.
+              const first = sections.flatMap(({ ages }) => ages.flatMap((a) => a.items)).find((i) => i.type === 'rule');
+              setRulesOpen(!rulesOpen && first !== undefined);
+              if (!rulesOpen && first) setFirstRule(queueRowId(first));
+            }
+          : null
+      }
+    />
+  );
+  // A closed rule group under the strip leaves the screen and stays in the
+  // page.
+  const closedByStrip = (group: NeedsYouGroup) => stripInList && !rulesShown && group === 'rule';
+  // The sentence counts investigations alone, so the list of another type
+  // leaves it out. The server counts at the read, and a row that this tab
+  // decided leaves the investigations at the press: the part never states more
+  // than the whole.
+  const waitingInvestigations = shown?.investigation ?? data?.sweep_added ?? 0;
+  const sweeps =
+    data && (filter === null || filter === 'investigation')
+      ? sweepAddedWords(
+          Math.min(data.sweep_added ?? 0, waitingInvestigations),
+          shown?.investigation ?? null,
+          data.sweep_added_floor === true && (data.sweep_added ?? 0) < waitingInvestigations,
+        )
+      : null;
+  // A space stands before each sentence: a margin alone joins two sentences in a
+  // copy of the text and for a screen reader (visual dogfood, obs-12).
+  const sweepSentence = sweeps && (
+    <>
+      {' '}
+      <span data-testid="needs-you-sweeps" className="text-dim">
+        {sweeps}
+      </span>
+    </>
+  );
   // Show every item: the time filter all, no reason, the same type.
   const clearFilter = () =>
     setParams(
@@ -770,36 +1015,44 @@ export function NeedsYou() {
     );
 
   return (
-    <div ref={rootRef} className="px-6 pb-12 pt-5">
-      {/* The header: the title, the two parts of the count at the right,
-          and one sentence of the total. The first row of the list starts
-          near 300 px: the timeline and the order of the list follow the
-          list (finding system-4). */}
+    // `beside-ask` (index.css): the page ends beside the open Ask soc-ai panel.
+    <div ref={rootRef} className={pageFrame('list', 'beside-ask')}>
+      {/* The header: the title and one sentence that states the two parts.
+          Two counts at the right stated the same parts again (panel of
+          1.6.2, O3). The order of the list follows the list, so the
+          first screen holds the decisions (finding system-4). */}
       <PageHeader
         title="Needs you"
         tour="queue-header"
         className="mb-4"
+        // The links stood in the filter row, and a count with two digits moved
+        // them to a second row (visual dogfood, NY-15).
         actions={
-          filtering ? (
-            data?.counts_by_type ? (
-              <PartCounts
-                data={count.data}
-                items={data.items}
-                onJump={jump}
-                filtered={{ counts: data.counts_by_type, unknown: data.unknown ?? [], alertFloor }}
-              />
-            ) : null
-          ) : (
-            <PartCounts data={count.data} items={data?.items ?? null} onJump={jump} />
-          )
+          <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+            {/* The fold of the session receipts closes the list, about
+                1,700 px down: two cold reviewers missed it after a reload
+                (walk 3 2026-12-06, decide-x1). The line names the count of
+                its rows and opens it. The fold reads the rows of the list:
+                no count before the read. */}
+            <DecidedFoldLink n={data ? foldCount(receipts.stored, listedKeys, filter, foldBack, foldRefused) : 0} />
+            {/* The one map of the objects: the chart "How this flows". The
+                link sat on the Dashboard tile (usability study 2026-11-22, A17). */}
+            <FlowLink className="text-meta font-medium" />
+            <GlossaryButton className="text-meta font-medium" />
+          </div>
         }
         sentence={
           data && headerFiltered ? (
             <>
               <span data-testid="needs-you-total">
                 {filterSentenceWords(
-                  filter ? typeMatching(data, filter, items.length) : (data.matching ?? data.items.length),
-                  data.window_total ?? data.total,
+                  filter
+                    ? // The one item of the alert groups counts as one row.
+                      filter === 'alerts' ? items.length : (shown?.[filter] ?? items.length)
+                    : typeof data.matching === 'number'
+                      ? Math.max(0, data.matching + change)
+                      : data.items.length,
+                  Math.max(0, (data.window_total ?? data.total) + change),
                   [
                     filter ? needsYouTypeWords(filter) : '',
                     needsYouWindowWords(page.range, page.custom),
@@ -813,8 +1066,10 @@ export function NeedsYou() {
                   unread !== null || (typeof data.window_total === 'number' ? floorOf(data.items) : weekFloor),
                 )}
               </span>
+              {sweepSentence}
+              {unread && ' '}
               {unread && (
-                <span data-testid="needs-you-unread" className="ml-2 text-warn">
+                <span data-testid="needs-you-unread" className="text-warn">
                   {unread}
                 </span>
               )}
@@ -830,19 +1085,14 @@ export function NeedsYou() {
                   // queue-20). A held row that a put back opened again
                   // waits, and the read total left it out (decide-f4). The
                   // next read recounts.
-                  Math.max(
-                    0,
-                    back.length +
-                      data.total -
-                      data.items.filter((item) => item.type !== 'alerts' && decidedKeys.has(closedKey(item))).length +
-                      listRows.filter((item) => held.has(item) && item.type !== 'alerts' && !decidedKeys.has(closedKey(item)))
-                        .length,
-                  ),
+                  Math.max(0, data.total + change),
                   unread !== null || floorOf(data.items),
                 )}
               </span>
+              {sweepSentence}
+              {unread && ' '}
               {unread && (
-                <span data-testid="needs-you-unread" className="ml-2 text-warn">
+                <span data-testid="needs-you-unread" className="text-warn">
                   {unread}
                 </span>
               )}
@@ -861,33 +1111,29 @@ export function NeedsYou() {
         }
       />
 
-      <SituationStrip />
-      {/* A gap in the grid data makes each count of the window short. */}
-      <GridGapStrip range={SITUATION_RANGE} custom={null} className="mt-3" windowWords={`the ${SITUATION_WINDOW}`} />
+      {/* The rows wait for the two notices. A notice past the limit of that
+          wait moves no row. */}
+      <LateNotice rowsShown={data !== null}>
+        <SystemFaultLine system={system} />
+        {/* A gap in the grid data makes the count of the alert groups short. The
+            gaps are those of the last 24 hours, at each time filter. */}
+        <NeedsYouGridGaps system={system} read={gaps.read} />
+      </LateNotice>
 
       {/* The filter line stands while the list loads, so the list does not
           move down 37 px when it lands (walk 3 2026-12-06, decide-x8). The
-          chips take the counts of the count read. */}
+          chips take the counts of the list, and the shell count until the
+          list lands. */}
       {!(list.error && !data) && (
         <div className="mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <FilterChips
             filter={filter}
-            counts={filtering && data?.counts_by_type ? listCounts(data.counts_by_type) : partCounts(count.data)}
-            alertFloor={filtering && data?.counts_by_type ? alertFloor : weekFloor}
+            counts={shown ?? partCounts(count.data)}
+            unknown={unknownTypes(data?.unknown, count.data?.unknown)}
+            alertFloor={shown ? alertFloor : weekFloor}
             search={params}
           />
           <TimeRangeFilter {...page.filterProps} />
-          {/* The fold of the session receipts closes the list, about
-              1,700 px down: two cold reviewers missed it after a reload
-              (walk 3 2026-12-06, decide-x1). The line names the count of
-              its rows and opens it. */}
-          <div className="ml-auto flex flex-wrap items-baseline gap-x-4">
-            {/* The fold reads the rows of the list: no count before the read. */}
-            <DecidedFoldLink n={data ? foldCount(receipts.stored, listedKeys, filter, foldBack, foldRefused) : 0} />
-            {/* The one map of the objects: the chart "How this flows". The
-                link sat on the Dashboard tile (usability study 2026-11-22, A17). */}
-            <FlowLink className="text-meta font-medium" />
-          </div>
         </div>
       )}
       {data && page.range === 'all' && !reason && olderLineWords(data.older, filter) && (
@@ -897,16 +1143,6 @@ export function NeedsYou() {
             {olderShowWords(data.older, filter)}
           </Button>
         </p>
-      )}
-      {/* The rule section leads the rules: a type filter of another type hides it. */}
-      {stripFacts && (
-        <RuleStrip
-          facts={stripFacts}
-          reason={reason}
-          onReason={setReason}
-          open={rulesShown}
-          onToggle={() => setRulesOpen((o) => !o)}
-        />
       )}
       {/* The banner keeps one place for the life of the page: a press of
           its bar keeps its poll, its progress line and Stop when the strip
@@ -938,6 +1174,7 @@ export function NeedsYou() {
             ? {
                 total: matchingTotal,
                 noun: matchingNoun,
+                whole: matchingWhole,
                 active: selection.matching,
                 // Needs you has no box in a head line that selects each row,
                 // so the offer comes after the first tick. It came only after
@@ -975,15 +1212,16 @@ export function NeedsYou() {
                     : filter
                       ? needsYouFilterEmpty(filter)
                       : NEEDS_YOU_EMPTY}
+                {filtering && ' '}
                 {filtering && (
-                  <Button variant="quiet" data-testid="needs-you-filter-clear" className="ml-1" onClick={clearFilter}>
+                  <Button variant="quiet" data-testid="needs-you-filter-clear" onClick={clearFilter}>
                     {NEEDS_YOU_FILTER_CLEAR}
                   </Button>
                 )}
                 {/* The time of the read: "nothing" is true at a time
-                    (walk 3 2026-12-06, decide-x9). */}
-                <span data-testid="needs-you-empty-read" className="ml-1 text-faint">
-                  <TimeText text={`Read at ${utcStamp(new Date(now).toISOString())}.`} />
+                    (walk 3 2026-12-06, decide-x9). */}{' '}
+                <span data-testid="needs-you-empty-read" className="text-faint">
+                  <TimeText text={`Checked at ${utcStamp(new Date(now).toISOString())}.`} />
                 </span>
               </EmptyState>
             ) : (
@@ -1005,21 +1243,33 @@ export function NeedsYou() {
                   // first screen (finding system-4).
                   const partHeading = (
                     <h2 data-testid="needs-you-part-heading" className="text-body font-semibold text-text">
-                      {needsYouPartHeading(part, null)}
+                      {part === 'housekeeping' ? (
+                        <Term term="Housekeeping">{needsYouPartHeading(part, null)}</Term>
+                      ) : (
+                        needsYouPartHeading(part, null)
+                      )}
                     </h2>
                   );
                   const single = ages.length === 1;
+                  const strip = stripInList && part === 'housekeeping' ? ruleStrip : null;
+                  // The heading of the part leads the strip.
+                  const headingFirst = !single || strip !== null;
                   return (
                     <section
                       key={part}
-                      id={partAnchor(part)}
                       aria-label={NEEDS_YOU_PART_LABEL[part]}
                       data-part={part}
                       className={p > 0 ? 'border-t border-border-strong' : ''}
                     >
-                      {!single && <div className="px-4 pb-1 pt-3">{partHeading}</div>}
-                      {ages.map(({ age, items: aged }) => (
-                        <section key={age} id={queueAgeId(part, age)} aria-label={NEEDS_YOU_AGE_LABEL[age]} data-age={age}>
+                      {headingFirst && <div className="px-4 pb-1 pt-3">{partHeading}</div>}
+                      {strip}
+                      {ages.map(({ age, items: aged, groups }) => (
+                        <section
+                          key={age}
+                          aria-label={NEEDS_YOU_AGE_LABEL[age]}
+                          data-age={age}
+                          hidden={aged.every((item) => closedByStrip(needsYouGroupOf(item)))}
+                        >
                           <div
                             className={
                               single
@@ -1027,7 +1277,7 @@ export function NeedsYou() {
                                 : 'border-t border-border-2 px-4 pb-0.5 pt-2.5'
                             }
                           >
-                            {single && partHeading}
+                            {!headingFirst && partHeading}
                             <h3
                               data-testid="needs-you-age-heading"
                               className={single ? 'text-meta text-dim' : 'text-meta font-medium text-dim'}
@@ -1036,12 +1286,17 @@ export function NeedsYou() {
                                 ? needsYouSingleAgeWords(age, page.range)
                                 : needsYouAgeHeading(
                                     age,
-                                    plusBack(itemsCount(waiting(aged), count.data), backIn(part, age)),
+                                    // The heading counts what it shows: the strip
+                                    // counts the rules of a closed group.
+                                    plusBack(
+                                      itemsCount(waiting(aged.filter((i) => !closedByStrip(needsYouGroupOf(i)))), alertGroups),
+                                      backIn(part, age) - (closedByStrip('rule') ? backIn(part, age, 'rule') : 0),
+                                    ),
                                     floorOf(aged),
                                   )}
                             </h3>
                           </div>
-                          {needsYouGroups(aged).map(({ group, items: grouped }) => {
+                          {groups.map(({ group, items: grouped, entries: placed }) => {
                             // The heading names the group. The filter chip
                             // and the header state the count: each count
                             // showed three times in the first screen (walk 2
@@ -1050,27 +1305,53 @@ export function NeedsYou() {
                             // waits, so it moves at the press (round 3, Q1).
                             // A floor keeps its "+".
                             const decidedHere = grouped.length - waiting(grouped).length;
+                            // The strip states the title of the rules, so the
+                            // heading of the open rules shows no second one
+                            // (visual dogfood, NY-07).
+                            const underStrip = stripInList && group === 'rule';
                             const floor = floorOf(grouped);
                             const n =
                               decidedHere > 0 || floor
                                 ? groupCount(
                                     group,
                                     waiting(grouped).length + backIn(part, age, group),
-                                    count.data,
+                                    alertGroups,
                                     grouped.find((item) => item.type === 'alerts'),
                                   )
                                 : null;
+                            const select =
+                              group !== 'rule' || rulesShown
+                                ? groupSelect(
+                                    grouped,
+                                    // One group can stand under two ages, and
+                                    // under two parts.
+                                    rowName(NEEDS_YOU_GROUP_LABEL[group], NEEDS_YOU_AGE_LABEL[age], NEEDS_YOU_PART_LABEL[part]),
+                                  )
+                                : null;
                             return (
-                            <section key={group} aria-label={NEEDS_YOU_GROUP_LABEL[group]} data-group={group}>
+                            <section
+                              key={group}
+                              aria-label={NEEDS_YOU_GROUP_LABEL[group]}
+                              data-group={group}
+                              hidden={closedByStrip(group)}
+                            >
                               <div className="flex items-baseline px-4 pb-0.5 pt-1.5">
-                                {(group !== 'rule' || rulesShown) && groupSelect(grouped)}
+                                {select && <span className="mr-2 self-center">{select}</span>}
                                 <h4
                                   data-testid="needs-you-group-heading"
-                                  className="text-meta font-medium text-text-2"
+                                  className={underStrip ? 'sr-only' : 'text-meta font-medium text-text-2'}
                                 >
                                   {needsYouGroupHeading(group, n, floor, decidedHere)}
                                 </h4>
-                                {group === 'rule' && !rulesShown && (
+                                {underStrip && (
+                                  // The check box and the heading have the whole name.
+                                  <span aria-hidden data-testid="needs-you-rules-select-label" className="text-meta text-dim">
+                                    {rulesSelectWords(select !== null, decidedHere)}
+                                  </span>
+                                )}
+                                {/* With no facts of the server no strip shows, and the
+                                    group holds the button. */}
+                                {group === 'rule' && !rulesShown && !stripInList && (
                                   <Button
                                     variant="quiet"
                                     data-testid="needs-you-rules-show"
@@ -1081,18 +1362,42 @@ export function NeedsYou() {
                                   </Button>
                                 )}
                               </div>
+                              {group === 'campaign' && aged === reasonAt?.items && (
+                                <p data-testid="needs-you-campaign-first" className="px-4 pb-1 text-meta text-dim">
+                                  {CAMPAIGN_FIRST_REASON}
+                                </p>
+                              )}
                               <ol hidden={group === 'rule' && !rulesShown}>
-                                {grouped.map((item) => (
+                                {/* The rows of a fold are siblings of its line, so a row keeps
+                                    its element, and an open form its text, when a later read
+                                    makes the fold. */}
+                                {placed.flatMap((entry) => [
+                                  entry.fold && (
+                                    <FoldLine
+                                      key={entry.key}
+                                      line={entry.line}
+                                      age={age}
+                                      items={entry.items}
+                                      wait={longestWait(waiting(entry.items), now)}
+                                      decided={entry.items.length - waiting(entry.items).length}
+                                      open={entry.open}
+                                      onToggle={() => (entry.open ? folds.close(entry.key, entry.items) : folds.open(entry.key))}
+                                      select={groupSelect(entry.items, rowName(foldHeadline(entry.items.length), entry.line))}
+                                    />
+                                  ),
+                                  ...(entry.fold ? entry.items : [entry.item]).map((item) => {
+                                    const fold = entry.fold ? (entry.visible.has(item) ? 'open' : 'closed') : null;
+                                    return (
                                   <NeedsYouRow
                                     key={`${item.type}:${item.id}`}
+                                    fold={fold}
                                     select={
                                       item.type === 'alerts' ? (
                                         <span />
                                       ) : (
-                                        <input
-                                          type="checkbox"
-                                          data-testid="needs-you-select"
-                                          aria-label={`Select ${item.title}`}
+                                        <Checkbox
+                                          testId="needs-you-select"
+                                          aria-label={`Select ${needsYouRowName(item)}`}
                                           checked={selection.isSelected(closedKey(item))}
                                           disabled={decidedKeys.has(closedKey(item))}
                                           onChange={() => selection.toggle(closedKey(item))}
@@ -1137,7 +1442,9 @@ export function NeedsYou() {
                                     heights={rowHeights}
                                     onRefused={receipts.drop}
                                   />
-                                ))}
+                                    );
+                                  }),
+                                ])}
                               </ol>
                             </section>
                             );
@@ -1149,6 +1456,7 @@ export function NeedsYou() {
                 })}
               </div>
             )}
+            {!stripInList && ruleStrip && <div className="border-t border-border-strong">{ruleStrip}</div>}
             <DecidedFold
               stored={receipts.stored}
               shown={listedKeys}
@@ -1162,20 +1470,6 @@ export function NeedsYou() {
                 longer the only undo of a press (dogfood 2026-12-16). */}
             <BulkPressFold onDone={onBulkDone} />
           </Panel>
-          {/* The picture holds the items of the list: a type filter
-              narrows both. With the rules filter the list said that no rule
-              waits, and the chart showed 12 items of other types (walk 2
-              2026-12-06, decide-w5). A filter with no item has no chart.
-              The picture follows the list: the first screen holds the
-              decisions (finding system-4). */}
-          {/* The marks are the items that wait: a decision of this tab
-              leaves the picture at the press, and an undo puts the item
-              back, as every count does (round 3, Q1). */}
-          <QueueTimeline
-            items={[...waiting(listRows), ...backItems].filter((item) => !filter || item.type === filter)}
-            now={now}
-            onGo={jump}
-          />
           <StandingRuleDecisions windowed={page.range !== 'all'} />
           {/* The order of the list explains a list: an empty list has no
               order to explain (walk 3 2026-12-06, decide-x9). */}
@@ -1197,6 +1491,156 @@ export function NeedsYou() {
         </>
       ) : null}
     </div>
+  );
+}
+
+/** Where the page keeps the open folds of a list for the Back button. */
+export const queueFoldsKey = (search: string) => `${queueScrollKey(search)}.folds`;
+
+/** The folds that a press opened, and the visible rows outside them. */
+interface StoredFolds {
+  open: string[];
+  rows: string[];
+}
+
+const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string') : []);
+
+function readFolds(key: string): StoredFolds {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(key) ?? '{}') as Partial<Record<keyof StoredFolds, unknown>> | null;
+    return { open: strings(stored?.open), rows: strings(stored?.rows) };
+  } catch {
+    return { open: [], rows: [] };
+  }
+}
+
+/** The folds of the rows with one sentence (panel of 1.6.2, O5). A fold is
+ *  closed until a press opens it. A Back shows the rows that were on screen,
+ *  so the highlighted row is on screen again.
+ *
+ *  A later read can make a fold of rows that the analyst sees, also of a row
+ *  with an open form. No row leaves the screen without a press, so each such
+ *  row stays. A sweep ends its investigations one at a time, so a row that was
+ *  never on screen stays behind the line: one visible row opened the whole
+ *  fold, and 18 new rows showed (review 1). `view` names the filter of the
+ *  list, and a new filter is a new view. */
+function useFolds(view: string) {
+  const { search, state } = useLocation();
+  const navigation = useNavigationType();
+  const storeKey = queueFoldsKey(search);
+  const [restored] = useState<StoredFolds>(() => {
+    const back = navigation === 'POP' || (state as { back?: unknown } | null)?.back === true;
+    return back ? readFolds(storeKey) : { open: [], rows: [] };
+  });
+  const [pressed, setPressed] = useState<ReadonlySet<string>>(() => new Set(restored.open));
+  const shown = useRef({ view, rows: new Set(restored.rows) });
+  if (shown.current.view !== view) shown.current = { view, rows: new Set() };
+  return {
+    isVisible: (key: string, item: NeedsYouItem): boolean => pressed.has(key) || shown.current.rows.has(closedKey(item)),
+    open: (key: string) => setPressed((cur) => new Set(cur).add(key)),
+    close: (key: string, items: readonly NeedsYouItem[]) => {
+      for (const item of items) shown.current.rows.delete(closedKey(item));
+      setPressed((cur) => new Set([...cur].filter((k) => k !== key)));
+    },
+    /** Record the rows on screen, and the visible rows of each fold. The key is
+     *  null for a row outside a fold. Null before the read. */
+    useShown: (rows: readonly NeedsYouItem[], folds: readonly { key: string | null; rows: readonly string[] }[] | null) => {
+      const stored =
+        folds &&
+        JSON.stringify({
+          open: folds.flatMap((f) => (f.key !== null && pressed.has(f.key) ? [f.key] : [])),
+          rows: folds.filter((f) => f.key === null || !pressed.has(f.key)).flatMap((f) => f.rows),
+        } satisfies StoredFolds);
+      // In the commit: a late record would undo the press that hides the rows.
+      useLayoutEffect(() => {
+        for (const item of rows) shown.current.rows.add(closedKey(item));
+      });
+      useEffect(() => {
+        if (stored === null) return;
+        try {
+          sessionStorage.setItem(storeKey, stored);
+        } catch {
+          /* no storage: Back shows closed folds */
+        }
+      }, [stored, storeKey]);
+    },
+  };
+}
+
+/** The line of the investigations with one sentence: the count, the sentence
+ *  one time, the rules and the highest severity. Its rows follow it. */
+function FoldLine({
+  line,
+  age,
+  items,
+  wait,
+  decided,
+  open,
+  onToggle,
+  select,
+}: {
+  line: string;
+  age: NeedsYouAge;
+  items: readonly NeedsYouItem[];
+  /** The longest wait of the rows that still wait (visual dogfood, NY-24). */
+  wait: ReturnType<typeof longestWait>;
+  /** The rows that this tab decided. */
+  decided: number;
+  open: boolean;
+  onToggle: () => void;
+  select: ReactNode;
+}) {
+  const severity = foldSeverity(items);
+  const words = open ? 'Hide the investigations' : 'Show the investigations';
+  return (
+    <Row
+      data-testid="needs-you-fold"
+      stateWidth="wide"
+      select={select ?? <span />}
+      headline={foldHeadline(items.length, decided)}
+      state={
+        <>
+          <VerdictPill verdict={(items[0].verdict ?? null) as Verdict} showConf={false} />
+          {severity && (
+            <span className="flex flex-col items-start text-meta text-faint">
+              Highest severity
+              <SeverityTag sev={severity} />
+            </span>
+          )}
+        </>
+      }
+      data={
+        <>
+          <span data-testid="needs-you-fold-line" className="max-w-[80ch] basis-full break-words text-body text-text">
+            {line}
+          </span>
+          <span data-testid="needs-you-fold-rules" className="min-w-0 basis-full break-words text-meta text-text-2">
+            {foldRuleWords(items)}
+          </span>
+        </>
+      }
+      decision={
+        <Button
+          variant="secondary"
+          data-testid="needs-you-fold-toggle"
+          aria-expanded={open}
+          aria-label={`${words}: ${rowName(line.replace(/\.$/, ''), NEEDS_YOU_AGE_LABEL[age])}`}
+          onClick={onToggle}
+          icon={<ChevronRight size={13} style={{ transform: open ? 'rotate(90deg)' : 'none' }} />}
+        >
+          {words}
+        </Button>
+      }
+      decisionLabel={foldHeadline(items.length)}
+      waitAge={
+        wait && (
+          <span data-testid="needs-you-fold-wait" data-old={wait.old}>
+            {wait.text}
+          </span>
+        )
+      }
+      waitTitle={wait ? timeTitle(wait.since) : undefined}
+    />
   );
 }
 
@@ -1246,7 +1690,7 @@ function useCountMarks(
 
 /** The sentence under the shortcut sheet on Needs you. */
 export const NEEDS_YOU_KEY_NOTE =
-  'The row keys act on the highlighted item. Escalate asks a confirm first. On an investigation, h and d write at once. Press u to undo. On a lead, d opens the Dismiss form and writes nothing. The keys do not fire while you type in a field.';
+  'The row keys act on the highlighted item. Escalate asks a confirm first. On an investigation, h writes at once. On a true positive, d asks a confirm first. On each other investigation, d writes at once. Press u to undo. On a lead, d opens the Dismiss form and writes nothing. The keys do not fire while you type in a field.';
 
 /** Where the page keeps the highlighted row of a list for the Back button. */
 export const queueActiveKey = (search: string) => `${queueScrollKey(search)}.at`;
@@ -1272,7 +1716,22 @@ function readActive(key: string): string | null {
 /** A surface outside the rows that owns its own arrow keys: the Help menu,
  *  the bell panel, a picker list. */
 const POPUP = '[role="menu"], [role="dialog"], [role="listbox"]';
+/** The Cancel of an open confirm or form of a row. */
+const OPEN_FORM = 'button[aria-label^="Cancel: "]';
 const CONTROL = 'a, button, summary, select, input, textarea, [role="button"], [role="dialog"], [role="menu"]';
+
+/** The index of the visible row beside the line of a fold: the first row after
+ *  it for j, or the last row before it for k. -1 when there is none. */
+function rowBeside(fold: Element, rows: readonly NeedsYouItem[], delta: 1 | -1): number {
+  const side = delta > 0 ? Node.DOCUMENT_POSITION_FOLLOWING : Node.DOCUMENT_POSITION_PRECEDING;
+  const isBeside = (item: NeedsYouItem) => {
+    const el = document.getElementById(queueRowId(item));
+    return !!el && (fold.compareDocumentPosition(el) & side) !== 0;
+  };
+  if (delta > 0) return rows.findIndex(isBeside);
+  for (let i = rows.length - 1; i >= 0; i -= 1) if (isBeside(rows[i])) return i;
+  return -1;
+}
 
 /** The row keys of the decide loop (finding queue-17): j and k move the
  *  highlight, Enter opens the item, and h, e and d press the decision of the
@@ -1302,6 +1761,9 @@ function useQueueKeys(ordered: readonly NeedsYouItem[]) {
   const storeKey = queueActiveKey(search);
   const storeKeyRef = useRef(storeKey);
   storeKeyRef.current = storeKey;
+  // The line of a fold that took the last press or focus. It is no row, so it
+  // holds no highlight, and it keeps the place for the next j or k.
+  const foldRef = useRef<Element | null>(null);
   // Each move of the highlight is stored in the session, so a Back puts the
   // highlight back with the scroll place. Back restored the scroll and no
   // highlight, and the next j went to the first row and scrolled the page
@@ -1345,6 +1807,7 @@ function useQueueKeys(ordered: readonly NeedsYouItem[]) {
       // and scrolled up (skeptic round 4, queue-r3). Only a control, a
       // dialog or a menu outside the rows takes the highlight away.
       if (!row && !target.closest(CONTROL)) return;
+      foldRef.current = row ? null : target.closest('[data-testid="needs-you-fold"]');
       const next = row ? closedKey(row) : null;
       if (next !== activeRef.current) setActive(next);
     };
@@ -1383,18 +1846,27 @@ function useQueueKeys(ordered: readonly NeedsYouItem[]) {
         // case" in the confirm of an escalate opened the investigation and
         // wrote no case (code review 2026-12-06, queue-r1). Enter opens the
         // row only from the row itself or from no control. A letter key
-        // acts on a control inside the highlighted row only.
+        // acts on a control inside the highlighted row only. The key o acts
+        // there too: it did nothing with the focus on Dismiss (obs-10).
         const item = rows[at];
         const el = item ? document.getElementById(queueRowId(item)) : null;
         const target = e.target instanceof Element ? e.target : null;
         const onPage = !target || target === document.body || target === el;
-        if (action.kind === 'open' && !onPage) return;
+        if (action.kind === 'open' && e.key === 'Enter' && !onPage) return;
         if (!onPage && target?.closest(CONTROL) && !el?.contains(target)) return;
+        // An open confirm or form of the row holds a Cancel. The key o would
+        // leave the page and lose the reason in it, wherever in the row the
+        // focus is.
+        if (action.kind === 'open' && el?.querySelector(OPEN_FORM)) return;
       }
       e.preventDefault();
+      // A held key moves the highlight and does nothing else, as on Alerts. A
+      // held d dismissed each action of the row.
+      if (e.repeat && action.kind !== 'move') return;
       setKeyNote(null);
       if (action.kind === 'move') {
-        const next = rows[nextFocusIndex(at, action.delta, rows.length)];
+        const fold = at < 0 && foldRef.current?.isConnected ? foldRef.current : null;
+        const next = rows[fold ? rowBeside(fold, rows, action.delta) : nextFocusIndex(at, action.delta, rows.length)];
         if (!next) return;
         setActive(closedKey(next));
         const el = document.getElementById(queueRowId(next));
@@ -1418,8 +1890,8 @@ function useQueueKeys(ordered: readonly NeedsYouItem[]) {
       // A key with no step on the row states so on the row, in one polite
       // line. It did nothing and gave no sign (review 2026-12-06, decide-f2).
       if (!button) return setKeyNote({ row: closedKey(item), text: queueKeyMiss(action.kind, item.type) });
-      // The key d on a true positive opens the confirm of the Dismiss. A
-      // press of the button keeps one press (review 2 B5).
+      // The key d on a true positive opens the confirm of the Dismiss, as a
+      // press of the button does (review 2 B5, panel of 1.6.2, M1).
       if (button.dataset.keyConfirm === 'true') button.dispatchEvent(new CustomEvent(KEY_DISMISS_EVENT));
       else button.click();
       // The receipt and its undo stay clear of the lower edge of the
@@ -1432,24 +1904,6 @@ function useQueueKeys(ordered: readonly NeedsYouItem[]) {
   }, [shell?.paletteOpen, shell?.modalOpen, keyHelpOpen, navigate, setActive]);
   return { active, keyNote: keyNote && keyNote.row === active ? keyNote.text : null };
 }
-
-const partAnchor = (part: NeedsYouPart) => `queue-part-${part}`;
-
-/** The parts of GET /needs-you that each count of the header sums: the
- *  sets of the server (needs_you_facts.THREAT_COUNT_PARTS). */
-const PART_KEYS: Record<NeedsYouPart, readonly string[]> = {
-  threat: ['campaigns', 'investigations_waiting', 'leads_needing_decision'],
-  housekeeping: ['untriaged_groups', 'rules_waiting'],
-};
-
-/** The key of the count read for a type that the list read could not read. */
-const UNREAD_COUNT_KEY: Record<NeedsYouItem['type'], string> = {
-  campaign: 'campaigns',
-  investigation: 'investigations_waiting',
-  lead: 'leads_needing_decision',
-  alerts: 'untriaged_groups',
-  rule: 'rules_waiting',
-};
 
 /** True when the Alerts read of the needs-you window stopped at the group
  *  limit of the grid: the alert part, and each count that sums it, is a
@@ -1470,14 +1924,6 @@ function listAlertFloor(items: readonly NeedsYouItem[], data: ReturnType<typeof 
   if (!item) return false;
   if (typeof item.count === 'number') return item.floor === true;
   return alertFloorOf(data);
-}
-
-/** The count of the list under a type filter. The one item of the alert
- *  groups counts as one row. The other types read the count of the server,
- *  because the list can stop at its limit. */
-function typeMatching(data: NeedsYouItems, filter: NeedsYouItemType, rows: number): number {
-  if (filter === 'alerts') return rows;
-  return data.counts_by_type?.[needsYouCountKey(filter)] ?? rows;
 }
 
 /** The header sentence under a filter. The count of the list and the total
@@ -1501,141 +1947,107 @@ function filterSentenceWords(
   return scope ? `${head}, ${scope}.` : `${head}.`;
 }
 
-/** "74", "74+" when the server could not read a part of the count, and "?"
- *  when it could read no part. The server counts an unread part as 0. The
- *  header stated a floor as an exact number while the top bar marked it with
- *  "+" (review 2026-11-23, R48). A part that sums the alert groups is also a
- *  floor when the alert read stopped at the group limit (X1). */
-function partCountWords(
-  n: number,
-  part: NeedsYouPart,
-  unknown: readonly string[],
-  alertFloor: boolean,
-): { words: string; title: string | undefined } {
-  const unread = PART_KEYS[part].filter((key) => unknown.includes(key)).length;
-  if (unread === PART_KEYS[part].length) return { words: '?', title: 'soc-ai could not read this count.' };
-  const words = `${n.toLocaleString()}+`;
-  if (unread > 0) return { words, title: 'soc-ai could not read each part of this count. The count is a floor.' };
-  if (alertFloor && PART_KEYS[part].includes('untriaged_groups')) {
-    return { words, title: 'The grid stopped at its group limit. The count is a floor.' };
-  }
-  return { words: n.toLocaleString(), title: undefined };
+/** The counts of the list by type, with the changes of this tab. Null for a
+ *  type that the list could not read: its chip shows "?". */
+function shownCounts(
+  counts: Partial<Record<string, number>>,
+  unknown: readonly NeedsYouItemType[],
+  changeOf: (type: NeedsYouItemType) => number,
+): Record<NeedsYouFilter, number | null> {
+  const of = (type: NeedsYouItemType) =>
+    unknown.includes(type) ? null : Math.max(0, (counts[needsYouCountKey(type)] ?? 0) + changeOf(type));
+  return {
+    campaign: of('campaign'),
+    investigation: of('investigation'),
+    lead: of('lead'),
+    alerts: of('alerts'),
+    rule: of('rule'),
+  };
 }
 
-/** The two counts of the header, at the right of the title. Each count is a
- *  link to its part of the list. The counts show only when both parts hold
- *  items, or when a count is a floor or unread. A count is a plain number: red is a threat,
- *  never a count of decisions (design system, 2026-12-05, finding system-4). */
-function PartCounts({
-  data,
-  items,
-  onJump,
-  filtered,
-}: {
-  data: ReturnType<typeof useNeedsYouCount>['data'];
-  /** Every item of the list, also under a type filter. Null before the read. */
-  items: readonly NeedsYouItem[] | null;
-  onJump: (id: string, block?: 'center' | 'start') => void;
-  /** Under a time filter or a reason: the counts of the filtered list. The
-   *  two parts then count the items under the filter, as the header does.
-   *  The parts stated the whole queue (lane B review 2026-12-15). */
-  filtered?: {
-    counts: Partial<Record<string, number>>;
-    unknown: readonly NeedsYouItem['type'][];
-    /** The floor of the alert groups of the filtered list (listAlertFloor). */
-    alertFloor: boolean;
-  };
-}) {
-  const c = filtered?.counts;
-  const parts: { part: NeedsYouPart; n: number | undefined; sub: string }[] = [
-    {
-      part: 'threat',
-      n: c ? (c.campaign ?? 0) + (c.investigation ?? 0) + (c.lead ?? 0) : data?.threat_decisions,
-      sub: 'Campaigns, investigations and leads.',
-    },
-    {
-      part: 'housekeeping',
-      n: c ? (c.rule ?? 0) + (c.alert_group ?? 0) : data?.housekeeping_decisions,
-      sub: 'Rules and alert groups with no verdict.',
-    },
-  ];
-  // An older server sends no part count. The sentence of the total stays.
-  if (parts.some((p) => typeof p.n !== 'number')) return null;
-  const words = parts.map(({ part, n }) =>
-    partCountWords(
-      n ?? 0,
-      part,
-      filtered ? filtered.unknown.map((t) => UNREAD_COUNT_KEY[t]) : (data?.unknown ?? []),
-      filtered ? filtered.alertFloor && (c?.alert_group ?? 0) > 0 : alertFloorOf(data),
-    ),
-  );
-  // With items in one part only, the part count repeats the total of the
-  // sentence under the title, so the counts hide. The total showed five
-  // times on one screen when housekeeping was 0 (finding system-4). A count
-  // that is a floor or unread stays, because it states more than the total.
-  const exact = words.every((w) => w.title === undefined);
-  if (exact && parts.filter(({ n }) => (n ?? 0) > 0).length < 2) return null;
-  return (
-    <div data-testid="needs-you-parts" className="flex flex-wrap items-center gap-1">
-      {parts.map(({ part, sub }, i) => {
-        const { words: shown, title } = words[i];
-        const listed = items?.some((item) => needsYouPartOf(item) === part) ?? false;
-        const body = (
-          <>
-            <span title={title} className="font-mono text-lead font-semibold tabular-nums text-text">
-              {shown}
-            </span>
-            <span className="text-meta text-dim">{NEEDS_YOU_PART_LABEL[part]}</span>
-          </>
-        );
-        const box = 'inline-flex items-baseline gap-1.5 rounded-control px-2 py-1';
-        // A part with no item in the list has no place to go to, and its
-        // count is no link.
-        return listed ? (
-          <a
-            key={part}
-            href={`#${partAnchor(part)}`}
-            data-testid={`needs-you-count-${part}`}
-            title={sub}
-            onClick={(e) => {
-              e.preventDefault();
-              onJump(partAnchor(part), 'start');
-            }}
-            className={`${box} transition-colors duration-120 ease-out hover:bg-surface-3`}
-          >
-            {body}
-          </a>
-        ) : (
-          <div key={part} data-testid={`needs-you-count-${part}`} title={sub} className={box}>
-            {body}
-          </div>
-        );
-      })}
-    </div>
-  );
+/** The bulk offer and the line of its selection with no filter: "Select all
+ *  31: 29 threat decisions and 2 rules". */
+function wholeOfferWords(threats: number, rules: number): { offer: string; selected: string } {
+  const n = (v: number, one: string, many: string) => `${v.toLocaleString('en-US')} ${v === 1 ? one : many}`;
+  const t = n(threats, 'threat decision', 'threat decisions');
+  const r = n(rules, 'rule', 'rules');
+  if (threats > 0 && rules > 0) {
+    const all = (threats + rules).toLocaleString('en-US');
+    return { offer: `Select all ${all}: ${t} and ${r}`, selected: `All ${all} are selected: ${t} and ${r}.` };
+  }
+  const one = rules > 0 ? r : t;
+  return { offer: `Select all ${one}`, selected: `All ${one} are selected.` };
+}
+
+/** True when the shell count and the list state other sums of a part. Both
+ *  sides hold the changes of this tab. A part that the shell count could not
+ *  read proves no difference. */
+function countsDiffer(
+  data: ReturnType<typeof useNeedsYouCount>['data'],
+  threats: number,
+  housekeeping: number,
+): boolean {
+  if (typeof data?.threat_decisions !== 'number' || typeof data.housekeeping_decisions !== 'number') return false;
+  if (data.unknown.some((key) => key === 'untriaged_groups' || Object.values<string>(MARK_PART).includes(key))) return false;
+  return data.threat_decisions !== threats || data.housekeeping_decisions !== housekeeping;
+}
+
+/** Bring the menu and the page into step. The shell count and the list poll
+ *  on timers of their own, so a verdict of a sweep reached one of them up to
+ *  60 s before the other (panel of 1.6.2, M13). A difference that lasts reads
+ *  the older of the two again. The shell count reads again when the tab
+ *  becomes visible, and the list did not: it now does the same. Both paths
+ *  share one limit of one extra read in 60 s, so a lasting difference of the
+ *  server cannot loop. */
+function useCountsInStep(
+  differ: boolean,
+  list: { loading: boolean; lastUpdated: number | null; refetch: () => void },
+  count: ReturnType<typeof useNeedsYouCount>,
+) {
+  const extraAt = useRef(Number.NEGATIVE_INFINITY);
+  const readAgain = useCallback((read: () => void) => {
+    if (document.hidden || Date.now() - extraAt.current < REFETCH_MS) return;
+    extraAt.current = Date.now();
+    read();
+  }, []);
+  const { loading, lastUpdated, refetch } = list;
+  const { loadedAt, refetch: refetchCount } = count;
+  useEffect(() => {
+    if (!differ || loading) return;
+    const timer = window.setTimeout(
+      () => readAgain((loadedAt ?? 0) <= (lastUpdated ?? 0) ? refetchCount : refetch),
+      COUNT_SETTLE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [differ, loading, loadedAt, lastUpdated, refetch, refetchCount, readAgain]);
+  useEffect(() => {
+    const onVisible = () => readAgain(refetch);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [readAgain, refetch]);
 }
 
 /** The count of a group heading. The one item of the alert groups counts
  *  its groups: under a page window the item states the groups of its own
  *  window in `count` (lane D2), and with no window the count is the one
- *  needs-you count; null when that is not read. Each other group counts its
+ *  count of the list; null when that is not read. Each other group counts its
  *  items. */
 function groupCount(
   group: NeedsYouGroup,
   items: number,
-  data: ReturnType<typeof useNeedsYouCount>['data'],
+  alertGroups: number | null,
   alertItem?: NeedsYouItem,
 ): number | null {
   if (group !== 'alerts') return items;
-  return typeof alertItem?.count === 'number' ? alertItem.count : needsYouPart(data, 'untriaged_groups');
+  return typeof alertItem?.count === 'number' ? alertItem.count : alertGroups;
 }
 
 /** The count of an age group: each item once, and the item of the alert
  *  groups counts its groups. Null when that count is not read. */
-function itemsCount(items: readonly NeedsYouItem[], data: ReturnType<typeof useNeedsYouCount>['data']): number | null {
+function itemsCount(items: readonly NeedsYouItem[], alertGroups: number | null): number | null {
   const others = items.filter((item) => item.type !== 'alerts').length;
   const alertItem = items.find((item) => item.type === 'alerts');
-  return alertItem ? sumCounts([others, groupCount('alerts', 1, data, alertItem)]) : others;
+  return alertItem ? sumCounts([others, groupCount('alerts', 1, alertGroups, alertItem)]) : others;
 }
 
 /** A count with the items that a put back from the fold sent back. */
@@ -1660,6 +2072,19 @@ function partCounts(data: ReturnType<typeof useNeedsYouCount>['data']): Record<N
   };
 }
 
+/** The types whose count soc-ai could not read, from the list and from the
+ *  shell count. Empty before the first read. */
+function unknownTypes(
+  list: readonly NeedsYouItemType[] | undefined,
+  parts: readonly string[] | undefined,
+): ReadonlySet<NeedsYouItemType> {
+  const partOf = (type: NeedsYouItemType) => (type === 'alerts' ? 'untriaged_groups' : (MARK_PART[type] ?? ''));
+  return new Set([
+    ...(list ?? []),
+    ...NEEDS_YOU_FILTERS.map((f) => f.type).filter((type) => (parts ?? []).includes(partOf(type))),
+  ]);
+}
+
 /** The other items of the queue on the activity of an item: the items with
  *  the same related group. One activity gave a true positive and a "needs
  *  more info" verdict in two groups of the list with no link (usability
@@ -1673,17 +2098,6 @@ export function activitySiblings(item: NeedsYouItem, all: readonly NeedsYouItem[
 
 /** One chip for each type and one for every item. Each chip is a link to
  *  the page with its filter, and the chip of the filter in force is lit. */
-/** The chip counts from the filtered list: the keys of `counts_by_type`. */
-function listCounts(counts: Partial<Record<string, number>>): Record<NeedsYouFilter, number | null> {
-  return {
-    campaign: counts.campaign ?? 0,
-    investigation: counts.investigation ?? 0,
-    lead: counts.lead ?? 0,
-    alerts: counts.alert_group ?? 0,
-    rule: counts.rule ?? 0,
-  };
-}
-
 /** The link of a type chip. It keeps the time filter of the page: a chip
  *  dropped the window of the page. It keeps the reason for every type and
  *  for Rules. A reason keeps the rule items only, so a chip of another type
@@ -1710,11 +2124,15 @@ function jumpLink(search: URLSearchParams | undefined): string {
 function FilterChips({
   filter,
   counts,
+  unknown,
   alertFloor,
   search,
 }: {
   filter: NeedsYouFilter | null;
   counts: Record<NeedsYouFilter, number | null>;
+  /** The types that soc-ai could not read. Their chip shows "?", as the menu
+   *  does (visual dogfood, NY-25). */
+  unknown: ReadonlySet<NeedsYouItemType>;
   /** The count of the alert groups is a floor: the grid stopped at its group limit. */
   alertFloor: boolean;
   /** The params of the page, so a chip keeps the time filter. */
@@ -1746,6 +2164,7 @@ function FilterChips({
                 {alertFloor && type === 'alerts' && '+'}
               </span>
             )}
+            {n === null && unknown.has(type) && <span className={filterChipCountClass(filter === type)}>?</span>}
           </Link>
         );
       })}
@@ -1809,7 +2228,16 @@ interface ClosedRow {
 
 /** The writes of the page to the rows of a close and of a mark. */
 interface CloseOps {
-  closed: (item: NeedsYouItem, line: string, undo: ClosedRow['undo'], canPutBack?: boolean, at?: string) => void;
+  /** `colleague`: another person decided first. The row shows the receipt, and
+   *  the session stores none, because this person did not decide (NY-05). */
+  closed: (
+    item: NeedsYouItem,
+    line: string,
+    undo: ClosedRow['undo'],
+    canPutBack?: boolean,
+    at?: string,
+    colleague?: boolean,
+  ) => void;
   canPutBack: (item: NeedsYouItem, canPutBack: boolean) => void;
   putBack: (item: NeedsYouItem) => void;
 }
@@ -1843,8 +2271,11 @@ interface WrittenLine {
   before: number;
   /** The line of the server: what soc-ai wrote. */
   line: string;
-  /** The time of the write, an ISO string. The receipt states it in UTC. */
-  at: string;
+  /** The person who decided. Null when the receipt can name none. */
+  by: string | null | undefined;
+  /** The time of the decision, an ISO string. The receipt states it in UTC.
+   *  Null when the press wrote nothing and no record states the time. */
+  at: string | null;
 }
 
 /** The hover of the undo of a row receipt: the row key that presses it
@@ -1975,6 +2406,18 @@ function useSessionReceipts(who: string | undefined) {
   return { stored, ...ops };
 }
 
+/** The name of a decided row for its undo. A lead has the name that its other
+ *  controls give: "lead 14". */
+function decidedRowName(item: NeedsYouItem): string {
+  return item.type === 'lead' ? `lead ${item.id}` : needsYouRowName(item);
+}
+
+/** The name of a dismissal for its undo: a row can hold two actions, so the
+ *  name says which one, as the Dismiss of the row does. */
+function dismissalName(item: NeedsYouItem, action: NeedsYouRowAction): string {
+  return rowName(actionNoun(waitingActionOf(action), item.title), needsYouRowWhich(item));
+}
+
 /** The stored receipt of one decision on a row. `action` is the action key
  *  of a Dismiss or a write. */
 function storedReceipt(
@@ -1984,12 +2427,14 @@ function storedReceipt(
   at: string,
   undo: StoredUndo | null,
   action?: string,
+  name: string = decidedRowName(item),
 ): StoredReceipt {
   return {
     key,
     row: closedKey(item),
     ...(action ? { action } : {}),
     headline: rowBottomLine(item).line || item.title,
+    name,
     href: item.href,
     sentence,
     at,
@@ -2021,11 +2466,18 @@ function closedUndo(item: NeedsYouItem, undo: ClosedRow['undo'], canPutBack: boo
  *  the item again (round 3, Q2). */
 export const FOLD_PUT_BACK_LINE = 'Put back. The item is in the list again.';
 
+/** The word before the time of a decision in a receipt. */
+const DECIDED_TIME_LABEL = 'Decided';
+
+/** The words before the time of a write to Security Onion. The line of the
+ *  server names soc-ai, which also acts with no person (NY-06). */
+const decidedLabel = (who: string | null | undefined) => (who ? `${DECIDED_TIME_LABEL} by ${who}` : DECIDED_TIME_LABEL);
+
 /** The heading of the fold of the session receipts. */
-export const DECIDED_FOLD_LABEL = 'Decided in this session';
+export const DECIDED_FOLD_LABEL = 'Decided from this list';
 export const decidedFoldWords = (n: number) => `${DECIDED_FOLD_LABEL} · ${n}`;
 /** The words of the link to the fold above the list (decide-x1). */
-export const decidedFoldLinkWords = (n: number) => `${n} decided in this session`;
+export const decidedFoldLinkWords = (n: number) => `${n} decided from this list`;
 const DECIDED_FOLD_ID = 'needs-you-decided';
 
 /** The receipts of the fold under the type filter: the stored receipts, the
@@ -2126,7 +2578,12 @@ function DecidedFold({
             ? reopenLead(Number(undo.id))
             : putBackInNeedsYou(undo.id);
     return write
-      .then(() => onPutBack(r))
+      .then(() => {
+        // The status line takes the place of the row and of its button.
+        const fold = document.getElementById(DECIDED_FOLD_ID);
+        if (hasFocus(fold)) fold?.querySelector('summary')?.focus({ preventScroll: true });
+        onPutBack(r);
+      })
       .catch((e: unknown) => {
         if (undoRefused(e)) onRefused(r);
         throw failure(e, undo.kind === 'restore' ? RESTORE_FAILED : PUT_BACK_FAILED);
@@ -2146,15 +2603,18 @@ function DecidedFold({
               key={g.row}
               role="status"
               data-testid="needs-you-decided-back"
-              className="border-t border-border-2 px-4 py-3 text-meta text-text-2 md:pl-40"
+              className="border-t border-border-2 py-3 pl-14 pr-4 text-meta text-text-2 md:pl-40"
             >
-              {FOLD_PUT_BACK_LINE}
+              <span className="block md:pl-10">{FOLD_PUT_BACK_LINE}</span>
             </li>
           ) : (
             <Row
               key={g.row}
               data-testid="needs-you-decided-item"
               to={g.href}
+              // No box, and the column of the box: the text stays in line
+              // with the rows of the list (NY-20).
+              select={<span />}
               stateWidth="wide"
               headline={g.headline}
               decided
@@ -2165,6 +2625,7 @@ function DecidedFold({
                       key={r.key}
                       testId="needs-you-decided-receipt"
                       at={/\bUTC\b/.test(r.sentence) ? null : r.at}
+                      atLabel={DECIDED_TIME_LABEL}
                       undo={
                         r.undo
                           ? {
@@ -2174,6 +2635,7 @@ function DecidedFold({
                                   : r.undo.kind === 'reopen-lead'
                                     ? REOPEN_UNDO_LABEL
                                     : PUT_BACK_ACTION,
+                              rowName: r.name ?? g.headline,
                               title: r.undo.kind === 'restore' || r.undo.kind === 'reopen-lead' ? undefined : PUT_BACK_TITLE,
                               onUndo: undoOf(r, r.undo),
                             }
@@ -2223,7 +2685,7 @@ function DismissedReceipt({
       });
   };
   return (
-    <Receipt testId="needs-you-item-dismissed" undo={{ label: 'Undo the dismissal', title: UNDO_KEY_TITLE, onUndo: undo }}>
+    <Receipt testId="needs-you-item-dismissed" undo={{ label: 'Undo the dismissal', rowName: dismissalName(item, action), title: UNDO_KEY_TITLE, onUndo: undo }}>
       {/* The time stands in the sentence, as in the line of the server
           after a mark or a close: one form for each receipt. */}
       <TimeText text={atWords(dismissedByWords(waitingActionOf(action), item.title, who), line.at)} />
@@ -2239,18 +2701,34 @@ function DismissedReceipt({
 }
 
 /** The receipt of a write to Security Onion on this page: the line of the
- *  server. A write to Security Onion has no undo. An escalate and a comment
- *  name a case: the investigation page holds the case link. */
+ *  server, then the person and the time of the decision. A press that wrote
+ *  nothing states neither, unless the stored record names them. A write to
+ *  Security Onion has no undo. An escalate and a comment name a case: the
+ *  investigation page holds the case link. */
 function WrittenReceipt({ line }: { line: WrittenLine }) {
   const onCase = line.action.type === 'escalate' || line.action.type === 'comment';
   return (
-    // The time of the write, in UTC, as the fold states it (seam X7).
-    <Receipt testId="needs-you-item-written" at={/\bUTC\b/.test(line.line) ? null : line.at}>
+    <Receipt testId="needs-you-item-written">
       {line.line}
+      {/* The person and the time of the write in UTC, as the fold states them
+          (seam X7). They follow the sentence, before the link. */}
+      {line.at && (line.by || !/\bUTC\b/.test(line.line)) && (
+        <>
+          {' '}
+          <span className="text-faint">
+            {decidedLabel(line.by)}{' '}
+            <span className="whitespace-nowrap font-mono"><UtcTime iso={line.at} seconds={false} /></span>
+          </span>
+        </>
+      )}
       {onCase && (
         <>
           {' '}
-          <NavArrow to={`/investigation/${encodeURIComponent(line.action.investigationId)}`} className="ml-1">
+          <NavArrow
+            to={`/investigation/${encodeURIComponent(line.action.investigationId)}`}
+            aria-label={`${RESULT_OPEN_INVESTIGATION}: ${decidedRowName(line.item)}`}
+            className="ml-1"
+          >
             {RESULT_OPEN_INVESTIGATION}
           </NavArrow>
         </>
@@ -2329,8 +2807,10 @@ export function withClosedRows(
  *  until the analyst leaves the page (walk 2026-11-23, Q7). The receipt of
  *  the row is the one closure: no toast (finding queue-3). */
 function useCloseResult(item: NeedsYouItem, row: ClosedRow | null, ops: CloseOps) {
-  const onClosed = (answer: string | null) => {
+  const onClosed = (answer: string | null, colleague?: { canPutBack: boolean }) => {
     const line = answer || CLOSED_NO_VERDICT_LINE;
+    // The control read the item for the line of the colleague already.
+    if (colleague) return ops.closed(item, line, 'close', colleague.canPutBack, undefined, true);
     ops.closed(item, line, 'close');
     // One read for one close: the server decides the put back.
     getInvestigation(item.id)
@@ -2370,9 +2850,9 @@ export function handledRowWhy(why: string): string {
  *  of the answer, in the receipt of the row: the page keeps the row and its
  *  result until the analyst leaves the page. No toast (finding queue-3). */
 function onHandledOf(item: NeedsYouItem, ops: CloseOps) {
-  return (answer: HandledResult) => {
+  return (answer: HandledResult, colleague = false) => {
     const line = answer.needsYouHandled || MARKED_HANDLED_LINE;
-    ops.closed(item, line, 'handled', answer.canUndoHandled === true);
+    ops.closed(item, line, 'handled', answer.canUndoHandled === true, undefined, colleague);
   };
 }
 
@@ -2414,10 +2894,12 @@ function ClosedReceipt({
       testId="needs-you-item-closed"
       // A line that names its time in UTC shows no second time (seams Y2).
       at={/\bUTC\b/.test(closed.line) ? null : closed.at}
+      atLabel={DECIDED_TIME_LABEL}
       undo={
         closed.canPutBack
           ? {
               label: lead ? REOPEN_UNDO_LABEL : PUT_BACK_ACTION,
+              rowName: decidedRowName(item),
               title: lead ? UNDO_KEY_TITLE : `${PUT_BACK_TITLE} ${UNDO_KEY_TITLE}`,
               testId: lead ? 'reopen-lead' : closed.undo === 'handled' ? 'undo-handled' : 'put-back-in-needs-you',
               onUndo: putBack,
@@ -2429,6 +2911,11 @@ function ClosedReceipt({
     </Receipt>
   );
 }
+
+/** The marks of a row: a column beside the headline, and one line that wraps
+ *  where the row is one column. Four lines of marks stood above the sentence
+ *  at 390 px (dogfood 2026-12-25, NY-26). */
+const MARKS = 'flex flex-wrap items-center gap-1.5 md:flex-col md:flex-nowrap md:items-start';
 
 /** One line of the decision of a row: an action that waits, or the receipt
  *  of an action that this tab dismissed or wrote. */
@@ -2462,7 +2949,11 @@ function NeedsYouRow({
   select,
   selected = false,
   ruleAck,
+  fold = null,
 }: {
+  /** The row is in a fold of rows with one sentence, and the fold shows it
+   *  ('open') or hides it ('closed'). Null for a row of its own. */
+  fold?: 'open' | 'closed' | null;
   /** The checkbox of the bulk selection (Row `select`). */
   select?: ReactNode;
   /** The row is in the bulk selection. */
@@ -2550,6 +3041,9 @@ function NeedsYouRow({
   const formed = item.type === 'lead' && lead ? leadFormedWords(lead.observations ?? [], lead.kinds ?? []) : null;
   const extra = item.why && (item.type === 'campaign' || item.type === 'lead') ? formed || detail || null : null;
   const { line, rest, setBy } = rowBottomLine(item);
+  // The line of the fold states the sentence one time. The rule name leads
+  // each row in it: the name tells the rows apart (panel of 1.6.2, O5).
+  const leadLine = fold ? '' : line;
   const listed = item.type === 'investigation' ? (item.actions ?? []) : [];
   const keyOf = (a: NeedsYouRowAction) => waitingKey(a.investigationId, a.index);
   const mine = new Set(dismissed.map((d) => keyOf(d.action)));
@@ -2576,9 +3070,10 @@ function NeedsYouRow({
   ].sort((x, y) => x.a.index - y.a.index);
   // The row is decided when this tab closed it, marked it, or dismissed or
   // wrote each of its actions. A decided row dims and holds its receipt in
-  // place of the decision: no verdict chip, no wait age and no sentence of
-  // the wait (finding queue-1). A Dismiss of one of two actions decides
-  // nothing: the other action still waits.
+  // place of the decision: no wait age and no sentence of the wait (finding
+  // queue-1). The verdict of an investigation stays in a calm tone, because
+  // it is a fact and no sign of a wait (D-26). A Dismiss of one of two
+  // actions decides nothing: the other action still waits.
   const decided = !!close.closed || heldOut || (lines.length > 0 && lines.every((l) => l.kind !== 'open'));
   const firstOpen = lines.find((l) => l.kind === 'open');
   // An investigation row with a write button states the action in the
@@ -2602,6 +3097,7 @@ function NeedsYouRow({
   // button here, with the confirm of a write to Security Onion. An item with
   // no such action names its step as the link to the place of that step:
   // the row never names a button that it does not hold (finding queue-4).
+  const stepName = item.action ? `${item.action.label}: ${needsYouRowName(item)}` : undefined;
   let decision: ReactNode = null;
   if (lines.length > 0) {
     decision = (
@@ -2610,25 +3106,26 @@ function NeedsYouRow({
           l.kind === 'open' ? (
             <WaitingActionLine
               key={l.a.actionId}
-              row={{ id: l.a.investigationId, name: item.title }}
+              row={{ id: l.a.investigationId, name: item.title, verdict: item.verdict, which: needsYouRowWhich(item) }}
               action={waitingActionOf(l.a)}
               onDone={onDone}
               onRestored={onRestored}
               onDismissed={() => onDismissed(item, l.a)}
               onExecuted={(res) => onWritten(item, l.a, res)}
               // The row keeps the receipt with its undo: no toast, and no
-              // confirm before a Dismiss (findings queue-3 and queue-13). The
-              // key d on a true positive asks first, as on the investigation
-              // page: it dismissed the escalation at once (review 2 B5).
+              // confirm before a Dismiss (findings queue-3 and queue-13). A
+              // true positive asks first, from the pointer and from the key d,
+              // as on the Investigations list and on the page of the
+              // investigation (review 2 B5, panel of 1.6.2, M1).
               toastOnDismiss={false}
               toastOnExecute={false}
-              confirmDismiss={false}
+              confirmDismiss={item.verdict === 'true_positive'}
               confirmKeyDismiss={item.verdict === 'true_positive'}
               primary={l === firstOpen}
               buttonsFirst
             />
           ) : (
-            receiptOf(l)
+            <HoldRow key={`receipt:${l.a.actionId}`}>{receiptOf(l)}</HoldRow>
           ),
         )}
       </span>
@@ -2639,17 +3136,21 @@ function NeedsYouRow({
     // with the receipt and "Reopen the lead".
     const leadId = Number(item.id);
     decision = (
-      <LeadQueueDecision
-        lead={lead}
-        onDismissed={(reason) => {
-          const at = new Date().toISOString();
-          closeOps.closed(item, leadDismissedWords(leadId, reason, who, at), 'lead', true, at);
-        }}
-        onClosed={() => {
-          const at = new Date().toISOString();
-          closeOps.closed(item, leadClosedWords(leadId, who, at), 'lead', true, at);
-        }}
-      />
+      <HoldRow>
+        <LeadQueueDecision
+          lead={lead}
+          // The record of the answer names the person: a colleague can have
+          // decided first (NY-06).
+          onDismissed={(reason, answer) => {
+            const d = leadDecisionFacts('dismiss', answer, who, reason);
+            closeOps.closed(item, leadDismissedWords(leadId, d.reason, d.who, d.at), 'lead', true, d.at ?? undefined, d.colleague);
+          }}
+          onClosed={(answer) => {
+            const d = leadDecisionFacts('close', answer, who);
+            closeOps.closed(item, leadClosedWords(leadId, d.who, d.at), 'lead', true, d.at ?? undefined, d.colleague);
+          }}
+        />
+      </HoldRow>
     );
   } else if (listed.length === 0 && !close.closed && item.action) {
     if (item.type === 'investigation' && item.canMarkHandled && !heldOut) {
@@ -2657,7 +3158,9 @@ function NeedsYouRow({
       // sentence states what the press writes.
       decision = (
         <span data-testid="needs-you-item-action" className="flex min-w-0 basis-full flex-wrap items-start gap-x-2 gap-y-1.5">
-          <MarkHandled invId={item.id} onDone={onHandled} testId="needs-you-item-mark-handled" />
+          <HoldRow>
+            <MarkHandled invId={item.id} onDone={onHandled} testId="needs-you-item-mark-handled" rowName={needsYouRowName(item)} />
+          </HoldRow>
           <span className="min-w-0 max-w-[80ch] flex-[1_1_16rem] break-words pt-1.5 text-meta text-dim">
             {HANDLED_ROW_WRITES}
           </span>
@@ -2669,8 +3172,8 @@ function NeedsYouRow({
       // page. The page of the rule holds the other decisions.
       decision = (
         <span className="flex flex-wrap items-start gap-2">
-          {ruleAck}
-          <ButtonLink to={item.href} variant="secondary" size="sm" title={item.action.writes} data-testid="needs-you-item-action">
+          <HoldRow>{ruleAck}</HoldRow>
+          <ButtonLink to={item.href} variant="secondary" size="sm" title={item.action.writes} aria-label={stepName} data-testid="needs-you-item-action">
             {item.action.label}
           </ButtonLink>
         </span>
@@ -2681,13 +3184,21 @@ function NeedsYouRow({
       // first and most severe row had the weakest control of the page, a
       // small text link (walk 2 2026-12-06, decide-w9).
       decision = (
-        <ButtonLink to={item.href} variant="primary" size="sm" title={item.action.writes} data-testid="needs-you-item-action">
+        <ButtonLink to={item.href} variant="primary" size="sm" title={item.action.writes} aria-label={stepName} data-testid="needs-you-item-action">
+          {item.action.label}
+        </ButtonLink>
+      );
+    } else if (item.type === 'investigation') {
+      // The step has the frame, and the close beside it is quiet. The close
+      // drew the eye first (dogfood 2026-12-25, NY-27).
+      decision = (
+        <ButtonLink to={item.href} variant="secondary" size="sm" title={item.action.writes} aria-label={stepName} data-testid="needs-you-item-action">
           {item.action.label}
         </ButtonLink>
       );
     } else {
       decision = (
-        <NavArrow to={item.href} title={item.action.writes} data-testid="needs-you-item-action">
+        <NavArrow to={item.href} title={item.action.writes} aria-label={stepName} data-testid="needs-you-item-action">
           {item.action.label}
         </NavArrow>
       );
@@ -2697,22 +3208,37 @@ function NeedsYouRow({
     decision = (
       <>
         {decision}
-        <CloseNoVerdict invId={item.id} onDone={close.onClosed} testId="needs-you-item-close" />
+        <CloseNoVerdict
+          invId={item.id}
+          onDone={close.onClosed}
+          variant="quiet"
+          // On a phone the close has a line of its own: its label starts in
+          // the column of the text.
+          className="max-sm:-ml-2.5"
+          testId="needs-you-item-close"
+          rowName={needsYouRowName(item)}
+        />
       </>
     );
   }
 
-  const receipt = close.closed ? (
-    <ClosedReceipt item={item} closed={close.closed} ops={closeOps} onRefused={onRefused} />
-  ) : (
-    <div className="flex flex-col gap-1.5">{lines.map(receiptOf)}</div>
+  const receipt = (
+    <HoldRow>
+      {close.closed ? (
+        <ClosedReceipt item={item} closed={close.closed} ops={closeOps} onRefused={onRefused} />
+      ) : (
+        <div className="flex flex-col gap-1.5">{lines.map(receiptOf)}</div>
+      )}
+    </HoldRow>
   );
 
   // A decided row keeps the height that it had before the decision. The
   // receipt is shorter than the decision line, and the row shrank by 18 to
   // 50 px: the next headline moved under the pointer, and a second press
   // opened the wrong investigation (finding rq-3). The effect runs before
-  // the paint, so the row never shows the short height.
+  // the paint, so the row never shows the short height. An open form and the
+  // open evidence are no part of that height: a row that was closed after a
+  // look at its evidence kept 140 px of empty space under its receipt.
   useLayoutEffect(() => {
     const el = document.getElementById(queueRowId(item));
     if (!el) return;
@@ -2722,7 +3248,7 @@ function NeedsYouRow({
       el.style.minHeight = h ? `${h}px` : '';
     } else {
       el.style.minHeight = '';
-      heights.set(key, el.offsetHeight);
+      if (!open && !el.querySelector(OPEN_FORM)) heights.set(key, el.offsetHeight);
     }
   });
 
@@ -2737,19 +3263,19 @@ function NeedsYouRow({
   const leadMachine = leadPrimary ? lead?.machine_names?.[leadPrimary] : undefined;
   const headline = leadPrimary ? (
     <>
-      <span className={`mr-2 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}>
-        {leadMachine ? (
+      <span className={`mr-1 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}>
+        {leadMachine && leadMachine !== leadPrimary ? (
           <>
             {leadMachine} <span className="font-normal text-faint">{leadPrimary}</span>
           </>
         ) : (
           leadPrimary
         )}
-      </span>
+      </span>{' '}
       Lead {item.id}
     </>
   ) : (
-    line || item.title
+    leadLine || item.title
   );
 
   return (
@@ -2764,15 +3290,23 @@ function NeedsYouRow({
       data-open={open}
       select={select}
       selected={selected}
-      className={`scroll-mb-12 scroll-mt-4 outline-none focus:bg-surface-3/40 ${decided ? '' : 'cursor-pointer'}`}
+      hidden={fold === 'closed'}
+      className={`scroll-mb-12 scroll-mt-4 outline-none focus:bg-surface-3/40 ${decided ? '' : 'cursor-pointer'} ${fold ? 'border-l-2 border-l-border-strong' : ''}`}
       onClick={decided ? undefined : openFromRow}
       to={item.href}
       stateWidth="wide"
       active={active}
       headline={headline}
-      headlineTestId={line ? 'needs-you-item-headline' : 'needs-you-item-title'}
+      headlineTestId={leadLine ? 'needs-you-item-headline' : 'needs-you-item-title'}
       headlineClassName={leadPrimary ? 'group text-meta font-normal text-faint' : undefined}
       decided={decided}
+      decidedState={
+        item.type === 'investigation' && item.verdict ? (
+          <StateChip tone="neutral" testId="needs-you-item-decided-verdict" className="whitespace-nowrap">
+            {verdictMeta(item.verdict as Verdict).label}
+          </StateChip>
+        ) : undefined
+      }
       receipt={receipt}
       decisionLabel={`Actions for ${item.title}`}
       decision={decision}
@@ -2794,13 +3328,13 @@ function NeedsYouRow({
           // then its severity. The row wore "True positive" and "Attack
           // attempted" while those pages read "Waits" and the stage (round
           // 3, Q4). A campaign on Needs you has no decision in force.
-          <span data-testid="needs-you-item-marks" className="flex flex-col items-start gap-1.5">
+          <span data-testid="needs-you-item-marks" className={MARKS}>
             <CampaignStateChip campaign={{ status: item.campaignStatus ?? 'open', decision: null }} waitWord />
             <CampaignStageChip stage={item.stage ?? null} />
             <SeverityTag sev={(item.severity ?? 'unknown') as Severity} />
           </span>
         ) : (
-        <span data-testid="needs-you-item-marks" className="flex flex-col items-start gap-1.5">
+        <span data-testid="needs-you-item-marks" className={MARKS}>
           {/* A rule of held alerts alone sends no verdict, and "No verdict" is
               false for alerts that inherit one. */}
           {!(item.type === 'rule' && !item.verdict) && (
@@ -2850,11 +3384,17 @@ function NeedsYouRow({
       }
       data={
         <>
-          {line && (
+          {(leadLine || setBy) && (
             <span className="basis-full break-words text-meta text-dim">
-              <span data-testid="needs-you-item-title">{item.title}</span>
+              {/* Normal text: the rule name tells apart two rows with a like
+                  sentence, and small grey text hid it (panel of 1.6.2, O5). */}
+              {leadLine && (
+                <span data-testid="needs-you-item-title" className={`text-body ${decided ? 'text-dim' : 'text-text'}`}>
+                  {item.title}
+                </span>
+              )}
               {setBy && (
-                <span data-testid="needs-you-item-set-by" className="ml-3 text-faint">
+                <span data-testid="needs-you-item-set-by" className={leadLine ? 'ml-3 text-faint' : 'text-faint'}>
                   {`Verdict set by ${setBy}.`}
                 </span>
               )}
@@ -2939,8 +3479,9 @@ function NeedsYouRow({
               title={withLocalTime(needsYouTimeWords(item), { timeZone })}
               className="whitespace-nowrap text-meta text-faint"
             >
-              {item.type === 'campaign' && item.eventAt && <span className="block">{CAMPAIGN_TIME_LABEL}</span>}
-              {item.type === 'lead' && item.eventAt && <span className="block">{LEAD_TIME_LABEL}</span>}
+              {/* The row holds a second time, the wait or the receipt, so
+                  this one has a name (decision D-29). */}
+              {item.eventAt && <span className="block">{needsYouTimeLabel(item.type)}</span>}
               {item.eventAt ? <span className="font-mono"><UtcTime iso={item.eventAt} seconds={false} /></span> : 'Event time unknown'}
             </span>
           )}
@@ -2948,18 +3489,19 @@ function NeedsYouRow({
             <Button
               variant="quiet"
               data-testid="needs-you-item-expand"
+              aria-label={`${open ? 'Hide the evidence' : 'Show the evidence'}: ${needsYouRowName(item)}`}
               aria-expanded={open}
               aria-controls={detailId}
               onClick={() => setOpen((o) => !o)}
               icon={<ChevronRight size={13} style={{ transform: open ? 'rotate(90deg)' : 'none' }} />}
-              className="-mr-2.5"
+              className="-ml-2.5 md:-mr-2.5 md:ml-0"
             >
               {/* The label holds the width of the longer label, so the
                   toggle and its focus ring do not move when it opens
                   (walk 2 2026-12-06, decide-w11). The label ends at the
                   edge of the column, under the time above it: it ended 4
                   to 9 px left of it (walk 3 2026-12-06, decide-x10). */}
-              <span data-testid="needs-you-item-expand-label" className="inline-block min-w-[6.6rem] text-right">
+              <span data-testid="needs-you-item-expand-label" className="inline-block min-w-[6.6rem] text-left md:text-right">
                 {open ? 'Hide the evidence' : 'Show the evidence'}
               </span>
             </Button>
@@ -2979,6 +3521,24 @@ function NeedsYouRow({
         />
       )}
     </Row>
+  );
+}
+
+/** The writes of a row whose controls do not move the focus themselves. A press
+ *  takes its button away or turns it off, and the browser then dropped the
+ *  focus on the body: the next Tab started at the top of the page (panel of
+ *  1.6.2, M4). The row takes the focus at the press, never another write
+ *  button. A press that opens a form or a confirm focuses that after this. */
+function HoldRow({ children }: { children: ReactNode }) {
+  return (
+    <span
+      className="contents"
+      onClick={(e) => {
+        if ((e.target as Element).closest('button')) focusContainer(e.currentTarget);
+      }}
+    >
+      {children}
+    </span>
   );
 }
 
@@ -3012,9 +3572,9 @@ function ActivitySiblings({
           {/* A lead holds no verdict. Its title names the lead (Q5). */}
           {s.type === 'investigation' && <VerdictPill verdict={(s.verdict ?? null) as Verdict} showConf={false} />}
           <span className="break-words">{s.title}</span>
-          {/* A sibling that this tab decided keeps its place in the line,
+          {/* A sibling that is decided keeps its place in the line,
               so the row does not move under the pointer (finding queue-19). */}
-          {decidedKeys.has(closedKey(s)) && <span className="text-faint">Decided on this page</span>}
+          {decidedKeys.has(closedKey(s)) && <span className="text-faint">Decided</span>}
         </a>
       ))}
     </span>
@@ -3046,7 +3606,7 @@ export function leadSentences(text: string, n: number, skip = ''): { text: strin
   while (rest && out.length < n) {
     const { headline, body } = splitHeadline(rest, null);
     if (!headline) break;
-    if (norm(headline) !== norm(skip)) out.push(headline);
+    if (!repeatsRowLine(headline, skip)) out.push(headline);
     rest = body;
   }
   return { text: out.join(' '), more: rest.length > 0 };
@@ -3057,11 +3617,13 @@ export function leadSentences(text: string, n: number, skip = ''): { text: strin
  *  result, "Hunt result: found a threat.", repeats the state chip of the
  *  row: when the lead holds a hunt answer that the sentence left out, the
  *  row drops it (walk 3 2026-12-06, decide-x5). The answer is on the lead
- *  page. A sentence with a second fact stays. */
+ *  page. A sentence with a second fact stays. A stopped hunt with no steps
+ *  and no cause on record repeats its chip "Hunt stopped" (visual dogfood,
+ *  NY-25). */
 export function leadRowWords(lead: Parameters<typeof leadRowSentence>[0] & Parameters<typeof leadHuntResult>[0]): string {
   const sentence = leadRowSentence(lead, leadHuntResult(lead));
   const answer = (lead.hunt_answer ?? '').trim();
-  return answer && CHIP_ONLY.test(sentence) ? '' : sentence;
+  return sentence === withStop(HUNT_STOPPED_ONLY) || (answer && CHIP_ONLY.test(sentence)) ? '' : sentence;
 }
 
 /** One sentence that states the hunt result and nothing more. */
@@ -3079,7 +3641,7 @@ export function citedToolWords(c: { text?: string | null; target?: string | null
   // A rest that is only a field path of the tool answer, "result.summary",
   // names where the model looked and states no fact. The row printed
   // "Rule history: result.summary" (walk 3 2026-12-06, decide-x2).
-  const result = FIELD_PATH_ONLY.test(rest) ? '' : rest;
+  const result = FIELD_PATH_ONLY.test(rest) ? '' : resultPairWords(rest);
   // The noun of the one label map, as every tool chip reads it (seam X6).
   return { words: toolLabel(id), result };
 }
@@ -3166,9 +3728,13 @@ function RowDetail({
   const cited = fields.length + events.length + checks.length;
   // The reasoning: the rest of the verdict text of the row, or the first
   // three sentences of the summary of the investigation.
-  const summary = plainText((inv.data?.summary ?? []).map((seg) => ('v' in seg ? seg.v : '')).join(' '));
-  const reasoning = rest ? { text: rest, more: false } : leadSentences(summary, 3, headline);
-  const questions = inv.data?.openQuestions ?? [];
+  // The lists of document ids leave the text: the chips under it hold them
+  // (visual dogfood, NY-10). Each other word stays, also an account name.
+  const summary = evidenceText(plainText((inv.data?.summary ?? []).map((seg) => ('v' in seg ? seg.v : '')).join(' ')));
+  const restWords = evidenceText(rest);
+  const reasoning = restWords ? { text: restWords, more: false } : leadSentences(summary, 3, headline);
+  const gap = inv.data ? gapLine(inv.data) : null;
+  const questions = gap ? [gap] : (inv.data?.openQuestions ?? []);
   const related = inv.data?.related?.items ?? [];
   return (
     <div
@@ -3177,8 +3743,9 @@ function RowDetail({
       data-row-detail
       // No divider: the divider between rows made the expand read as a new
       // row with no chip (review 2026-12-06, decide-f14). The expand follows
-      // line 3 of its row, in the column of the body.
-      className="flex flex-col gap-3 px-4 pb-3 pt-0 md:pl-40"
+      // line 3 of its row, in the column of the body: 40 px for the check box
+      // with its gap, and 160 px for the marks (NY-20).
+      className="flex flex-col gap-3 px-4 pb-3 pt-0 md:ml-10 md:pl-40"
     >
       {reasoning.text && (
         <p data-testid="needs-you-item-rest" className="max-w-[80ch] break-words text-body text-text-2">
@@ -3186,7 +3753,12 @@ function RowDetail({
           {reasoning.more && (
             <>
               {' '}
-              <NavArrow to={item.href} data-testid="needs-you-item-read-more" className="whitespace-nowrap">
+              <NavArrow
+                to={item.href}
+                aria-label={`Read the whole verdict: ${needsYouRowName(item)}`}
+                data-testid="needs-you-item-read-more"
+                className="whitespace-nowrap"
+              >
                 Read the whole verdict
               </NavArrow>
             </>

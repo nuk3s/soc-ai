@@ -27,6 +27,7 @@ the suite. No network, no app startup, no new dependencies.
 
 from __future__ import annotations
 
+import fnmatch
 import re
 import tomllib
 from pathlib import Path
@@ -890,10 +891,10 @@ def test_deployment_doc_audit_section_states_fail_closed() -> None:
     section = _section(text, "7. Audit-index role grant")
     assert "AUDIT_FAIL_CLOSED" in section
     assert "not fatal" not in section
-    # The symptom is the warning of a dropped write, in the words of the logger.
+    # The symptom is the warning of a write that waits, in the words of the logger.
     # The source is read too, so a new wording of the warning fails here until
     # the row follows it (review 2026-12-13).
-    symptom = "An audit write failed, so soc-ai drops the record."
+    symptom = "An audit write failed, so soc-ai keeps the record and writes it later."
     row = next(
         (line for line in text.splitlines() if line.startswith(f"| `{symptom}")),
         None,
@@ -1030,6 +1031,7 @@ _PULL_ONLY_TAG = re.compile(
     "rel",
     [
         "docker-compose.yml",
+        "docs/releases/1.7.0-rc1.md",
         "docs/releases/1.6.3.md",
         "docs/releases/1.6.2.md",
         "docs/releases/1.6.1.md",
@@ -1046,7 +1048,9 @@ def test_no_update_step_scopes_the_image_tag_to_the_pull_alone(rel: str) -> None
     assert not _PULL_ONLY_TAG.search(text)
 
 
-@pytest.mark.parametrize("release", ["1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"])
+@pytest.mark.parametrize(
+    "release", ["1.7.0-rc1", "1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"]
+)
 def test_a_release_page_checks_the_data_directory_before_the_update(release: str) -> None:
     """R22 of the final review: ``.env.example`` of these releases held
     ``SOC_AI_DATA_DIR=data``, and the recreate of the update deletes such a store.
@@ -1068,6 +1072,177 @@ def test_docker_md_has_the_section_that_setup_names() -> None:
     lines = (REPO_ROOT / "docs" / "DOCKER.md").read_text(encoding="utf-8").splitlines()
     assert "### Update of a prebuilt install" in lines
     assert 'section \\"Update of a prebuilt install\\"' in (REPO_ROOT / "setup.sh").read_text()
+
+
+def test_quickstart_says_how_to_update() -> None:
+    """Panel 1.6.2, I02: neither entry page named an update. The steps stay in one
+    place, so the section links them and copies no command."""
+    section = _section(QUICKSTART_DOC.read_text(encoding="utf-8"), "7. Update")
+    for page, anchor, heading in (
+        ("DOCKER.md", "update", "## Update"),
+        (
+            "DOCKER.md",
+            "update-of-a-prebuilt-install",
+            "### Update of a prebuilt install",
+        ),
+        ("DEPLOYMENT.md", "11-update", "## 11. Update"),
+    ):
+        assert f"({page}#{anchor})" in section
+        assert heading in (DOCS_DIR / page).read_text(encoding="utf-8").splitlines()
+    assert "SOC_AI_IMAGE_TAG" in section
+    assert "```" not in section
+
+
+def test_docker_guide_gives_an_offline_install() -> None:
+    """Panel 1.6.2, I06: each install route started on the internet."""
+    section = _between("DOCKER.md", "## Install on a host with no internet", "## Update")
+    steps = [
+        "docker pull --platform",
+        "docker save -o",
+        "> SHA256SUMS",
+        "sha256sum -c SHA256SUMS",
+        "docker load -i",
+        "./setup.sh --prebuilt",
+    ]
+    commands = section.split("### Files from the connected machine", 1)[1]
+    places = [commands.index(step) for step in steps]
+    assert places == sorted(places)
+    for host in ("github.com", "ghcr.io", "pkg-containers.githubusercontent.com"):
+        assert f"`{host}`" in section
+    # setup.sh of these releases always pulls, so the steps do not work with them.
+    assert "later than 1.6.3" in section
+    assert "DOCKER.md#install-on-a-host-with-no-internet" in QUICKSTART_DOC.read_text()
+
+
+def test_the_seed_example_of_the_blocklists_page_loads(tmp_path: Path) -> None:
+    """Panel 1.6.2, Medium 10: no page gave the format of internal_seed.yaml."""
+    from soc_ai.enrichment.blocklists import BlocklistDB
+
+    section = _between("BLOCKLISTS.md", "## Operator seed list", "## Systemd timer cadence")
+    example = section.split("```yaml\n", 1)[1].split("```", 1)[0]
+    (tmp_path / "internal_seed.yaml").write_text(example, encoding="utf-8")
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.load_errors == {}
+    assert db.skipped_counts == {}
+    assert db.lookup_ip("198.51.100.123")[0].tags == ("past_incident",)
+    assert db.lookup_domain("known-bad.example.org")
+    assert "SHA-256" in section
+    assert "no range" in section
+    assert "Write a note as a comment" in section
+    page = (DOCS_DIR / "BLOCKLISTS.md").read_text(encoding="utf-8")
+    assert "**Settings** does not show the number of entries" in " ".join(page.split())
+
+
+def test_the_blocklists_page_gives_the_copy_steps_for_a_closed_host() -> None:
+    """Panel 1.6.2, Medium 8: a copied feed file loads, and no page said so."""
+    from soc_ai.enrichment.blocklist_refresh import BLOCKLIST_FEEDS
+
+    section = _between("BLOCKLISTS.md", "## Host with no internet access", "## Operator seed list")
+    for feed in BLOCKLIST_FEEDS.values():
+        assert feed.url in section
+        assert f"-o {feed.filename}" in section
+    assert "docker cp" in section
+    assert "BLOCKLISTS.md#host-with-no-internet-access" in (DOCS_DIR / "DOCKER.md").read_text(
+        encoding="utf-8"
+    )
+
+
+def test_the_install_docs_name_the_time_zone() -> None:
+    """Panel 1.6.2: only HUNTING.md named the zone that goes with each acknowledge."""
+    from soc_ai.config import Settings
+
+    line = f"SO_TIMEZONE={Settings.model_fields['so_timezone'].default}"
+    assert line in (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    assert line in (DOCS_DIR / "DOCKER.md").read_text(encoding="utf-8").splitlines()
+
+
+def test_the_setup_page_names_the_index_template_privilege() -> None:
+    """Panel 1.6.2: soc-ai sends the template, and the privilege list did not say so."""
+    from soc_ai.config import Settings
+
+    text = " ".join((DOCS_DIR / "SECURITY-ONION-SETUP.md").read_text(encoding="utf-8").split())
+    assert f"`{Settings.model_fields['audit_index_alias'].default}-template`" in text
+    assert "the cluster privilege `manage_index_templates`" in text
+    # The page says that the script does not grant it. Hold the script to that.
+    script = (REPO_ROOT / "scripts" / "setup-audit-index.sh").read_text(encoding="utf-8")
+    assert "manage_index_templates" not in script
+
+
+def _between(page: str, start: str, end: str) -> str:
+    """The text of a docs page from the heading *start* to the heading *end*."""
+    text = (DOCS_DIR / page).read_text(encoding="utf-8")
+    return text.split(f"\n{start}\n", 1)[1].split(f"\n{end}\n", 1)[0]
+
+
+def test_the_backup_docs_say_that_env_is_not_in_the_archive() -> None:
+    """Panel 1.6.2, I05: the pages promised "the config" and the audit history. The
+    archive holds the settings saved in the console, and no `.env`. The audit
+    records are on the grid.
+    """
+    sections = {
+        "quickstart": _section(QUICKSTART_DOC.read_text(encoding="utf-8"), "6. Backup"),
+        # The comments of the code blocks start with #, so _section stops at the first one.
+        "docker": _between("DOCKER.md", "### Backup and restore", "### Rollback"),
+        "uninstall": _section((DOCS_DIR / "UNINSTALL.md").read_text(encoding="utf-8"), "Backup"),
+    }
+    for page, section in sections.items():
+        assert "does not hold `.env`" in _normalized_whitespace(section), page
+    quickstart = _normalized_whitespace(sections["quickstart"])
+    assert "the config" not in quickstart
+    assert "audit history" not in quickstart
+    assert "the config." not in (DOCS_DIR / "UNINSTALL.md").read_text(encoding="utf-8")
+    # The restore needs the key of the saved `.env` before it starts.
+    docker = _normalized_whitespace(sections["docker"])
+    assert docker.index("put the saved `.env` and `certs/` in place first") < docker.index(
+        "python -m soc_ai restore"
+    )
+    for page in ("DOCKER.md", "DEPLOYMENT.md"):
+        dump = _section((DOCS_DIR / page).read_text(encoding="utf-8"), "PostgreSQL store backup")
+        assert "Keep a copy of `.env`" in _normalized_whitespace(dump), page
+
+
+def test_the_backup_recipes_write_where_status_reads() -> None:
+    """Panel 1.6.2, I03: each recipe wrote `<data>/backup.tar.gz` and removed it, so
+    Status and the doctor said that no archive exists. Both read `<data>/backups`.
+    """
+    recipes = {
+        "update": _between("DOCKER.md", "## Update", "### Update of a prebuilt install"),
+        "by hand": _between(
+            "DOCKER.md", "### Backup and restore", "#### Backup schedule and retention"
+        ),
+        "nightly": _between("DOCKER.md", "#### Backup schedule and retention", "### Rollback"),
+    }
+    for name, text in recipes.items():
+        values = dict(re.findall(r"^([A-Z]+)=(\S+(?: -u \S+)?)", text, flags=re.MULTILINE))
+        outs = re.findall(r"soc_ai backup --out (\S+)", text)
+        assert outs, name
+        for out in outs:
+            path = out.strip('"')
+            path = values[path[1:]] if path.startswith("$") else path
+            folder, _, archive = path.rpartition("/")
+            assert folder == "/var/lib/soc-ai/data/backups", (name, path)
+            # The pattern of check_backups and of GET /maintenance.
+            assert fnmatch.fnmatch(archive, "soc-ai-backup-*.tar.gz"), (name, path)
+            # A second backup on the same day keeps the first one.
+            assert "$STAMP" in archive or "$(date -u" in archive, (name, path)
+        copy = re.search(r'^docker (?:cp|compose -f "\$COMPOSE" cp) ', text, flags=re.MULTILINE)
+        assert copy and copy.start() > text.index("soc_ai backup --out"), name
+        # Only the prune of the nightly script removes an archive from the volume.
+        assert "soc-ai rm " not in text.split("# Restore.", 1)[0], name
+
+
+def test_the_nightly_backup_script_prunes_the_volume_before_the_copy() -> None:
+    """Panel 1.6.2, I03: the archives stay in the data volume, so the script limits them.
+
+    The script stops at a failed copy. A prune after the copy then never ran, and
+    the volume grew by one archive each night.
+    """
+    text = _between("DOCKER.md", "#### Backup schedule and retention", "### Rollback")
+    prune = text.index("find /var/lib/soc-ai/data/backups")
+    assert text.index("soc_ai backup --out") < prune < text.index(" cp ")
+    assert "-name 'soc-ai-backup-*.tar.gz' -type f -mtime +1 -delete" in text[prune:]
+    prose = _normalized_whitespace(_between("DOCKER.md", "### Backup and restore", "### Rollback"))
+    assert "Status and Settings read the archives in `/var/lib/soc-ai/data/backups`." in prose
 
 
 def test_docker_md_sends_a_prebuilt_install_to_its_section_before_the_build() -> None:
@@ -1493,9 +1668,11 @@ def test_the_testbed_guide_states_the_time_of_the_header_status() -> None:
     keeps a result for 15 seconds."""
     from soc_ai.api.webui.routes_meta import _HEALTH_PROBE_TTL_S
 
-    topbar = (REPO_ROOT / "frontend" / "src" / "shell" / "Topbar.tsx").read_text(encoding="utf-8")
-    poll = topbar.split("refresh once on return to visible.", 1)[1]
-    found = re.search(r"\}, ([\d_]+)\);", poll)
+    src = REPO_ROOT / "frontend" / "src"
+    # The header reads the shared state, so the pace is in the reader of that state.
+    assert "useSystemState()" in (src / "shell" / "Topbar.tsx").read_text(encoding="utf-8")
+    reader = (src / "lib" / "systemState.tsx").read_text(encoding="utf-8")
+    found = re.search(r"^export const HEALTH_POLL_MS = ([\d_]+);", reader, re.MULTILINE)
     assert found
     longest = int(found.group(1)) // 1000 + int(_HEALTH_PROBE_TTL_S)
     assert f"after at most about {longest} seconds" in _testbed_fault_row("remote-skipped")

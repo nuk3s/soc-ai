@@ -5,7 +5,7 @@ import { StateChip } from '../ui/Chip';
 import { NavArrow } from '../ui/NavArrow';
 import { QualityCard } from '../QualityCard';
 import { Panel, PanelHeader } from '../Panel';
-import { lastBatchWords } from '../StatusJobsPanel';
+import { lastSweepWords } from '../StatusJobsPanel';
 import { EmptyState, Freshness, LoadingInline, LoadingState } from '../States';
 import { ackPauseWords, openAckPause } from '../../lib/ackPause';
 import { demoBlocked, useDemo } from '../../lib/demo';
@@ -27,10 +27,10 @@ import {
 } from '../../lib/api';
 import { PIPELINE_ERRORS_URL, livePipelineErrors } from '../../lib/investigationFilters';
 import { formatSkipReasons } from '../../lib/skipReasons';
-import { sweepLeftOutSentences } from '../../lib/sweepLeftOut';
+import { BATCH_PLANS, apartCounts, batchPlans, priorCoveredSentences, processedOf, sweepLeftOutSentences } from '../../lib/sweepLeftOut';
 import { emitPreflightChanged } from '../../lib/systemState';
 import { absTime, agoWords, localTitle } from '../../lib/timeRange';
-import { STATUS_DEFAULT_WINDOW, statusWindowOf, type StatusWindow } from '../../lib/statusWindow';
+import { STATUS_DEFAULT_WINDOW, statusWindowOf } from '../../lib/statusWindow';
 import type { Me, PreflightDetail, PreflightRow, PreflightSummary } from '../../lib/types';
 import { useAsync } from '../../lib/useAsync';
 import { adminRead } from '../../lib/adminRead';
@@ -89,7 +89,8 @@ function AutoTriageDegradedNote({ s }: { s: AutoTriageStatus }) {
   const n = s.grid_errors?.length ?? 0;
   // The note dates the sweep it describes. It stood with no time from 10:18
   // until a manual run at 10:41, and read as a state of now (R1-D11).
-  const when = !s.active && s.finished_at ? s.finished_at : null;
+  // A batch that still plans holds the mark and the finish of the last sweep.
+  const when = s.finished_at;
   return (
     <div data-testid="autotriage-degraded" className="mb-2">
       <StateChip tone="waits">Sweep degraded</StateChip>
@@ -129,9 +130,11 @@ function AckPauseNote({ s }: { s: AutoTriageStatus }) {
 
 function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: boolean }) {
   if (!s) return loading ? <LoadingState label="Checking" /> : <EmptyState>No investigation activity.</EmptyState>;
-  const done = s.hunted + s.skipped + s.failed;
+  const done = processedOf(s);
+  const leftOut = [...priorCoveredSentences(s), ...sweepLeftOutSentences(s)];
   const pct = s.total ? Math.round((done / s.total) * 100) : 0;
   if (s.active) {
+    const plans = batchPlans(s);
     return (
       <div className="px-4 py-3.5">
         <AckPauseNote s={s} />
@@ -143,16 +146,25 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
           {/* Each number has its label. "1/0, 0 tool calls" did not say what
               the numbers count (walk 3, 2026-12-06, shell-x6). */}
           <span data-testid="autotriage-progress" className="text-meta text-dim">
-            <span className="font-mono tabular-nums">{done}</span> of{' '}
-            <span className="font-mono tabular-nums">{s.total}</span> {s.total === 1 ? 'alert' : 'alerts'} ·{' '}
-            <span className="font-mono tabular-nums">{s.tool_calls}</span> tool{' '}
-            {s.tool_calls === 1 ? 'call' : 'calls'}
+            {plans ? (
+              BATCH_PLANS
+            ) : (
+              <>
+                <span className="font-mono tabular-nums">{done}</span> of{' '}
+                <span className="font-mono tabular-nums">{s.total}</span> {s.total === 1 ? 'alert' : 'alerts'} ·{' '}
+                {apartCounts(s).map((part) => `${part} · `)}
+                <span className="font-mono tabular-nums">{s.tool_calls}</span> tool{' '}
+                {s.tool_calls === 1 ? 'call' : 'calls'}
+              </>
+            )}
           </span>
         </div>
-        <div className="mt-2.5 h-2 w-full overflow-hidden rounded-chip bg-surface-3">
-          <div className="h-full rounded-chip bg-accent transition-[width] duration-500" style={{ width: `${pct}%` }} />
-        </div>
-        {s.current && <div className="mt-2 break-all font-mono text-micro text-faint">{s.current}</div>}
+        {!plans && (
+          <div className="mt-2.5 h-2 w-full overflow-hidden rounded-chip bg-surface-3">
+            <div className="h-full rounded-chip bg-accent transition-[width] duration-500" style={{ width: `${pct}%` }} />
+          </div>
+        )}
+        {!plans && s.current && <div className="mt-2 break-all font-mono text-micro text-faint">{s.current}</div>}
       </div>
     );
   }
@@ -175,9 +187,9 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
       {s.degraded && <AutoTriageDegradedNote s={s} />}
       {s.finished_at ? (
         <>
-          {/* The sentence of the Status row for the same batch (SH3). */}
+          {/* The sentence of the jobs row for the same sweep (SH3). */}
           <span data-testid="autotriage-last-batch">
-            {lastBatchWords(s)}
+            {lastSweepWords(s)}
             {s.failed ? ` ${s.failed} ${s.failed === 1 ? 'investigation' : 'investigations'} failed.` : ''}
           </span>{' '}
           It finished at{' '}
@@ -196,17 +208,32 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
             </div>
           )}
           {/* What the plan left out (review 3, Q11). */}
-          {sweepLeftOutSentences(s).length > 0 && (
+          {leftOut.length > 0 && (
             <div data-testid="autotriage-left-out" className="mt-1 text-meta text-faint">
-              {sweepLeftOutSentences(s).join(' ')}
+              {leftOut.join(' ')}
             </div>
           )}
         </>
       ) : (
-        'No Auto-Investigate batch has run since soc-ai started.'
+        'No sweep since soc-ai started.'
       )}
     </div>
   );
+}
+
+/** The short names of the local feeds that the server knows. */
+const FEED_NAMES: Record<string, string> = {
+  blocklists: 'blocklists',
+  maxmind: 'GeoIP',
+  cloud_prefixes: 'cloud prefixes',
+};
+
+/** "1 of 3 present. Missing: GeoIP, cloud prefixes." The count alone did not
+ *  say which feed to copy (dogfood of 1.6.2, SS-24). */
+function localFeedWords(local: DataSource[]): string {
+  const missing = local.filter((s) => !s.present).map((s) => FEED_NAMES[s.id] ?? s.name);
+  const count = `${local.length - missing.length} of ${local.length} present`;
+  return missing.length > 0 ? `${count}. Missing: ${missing.join(', ')}.` : count;
 }
 
 function EnrichmentPanel({
@@ -242,9 +269,9 @@ function EnrichmentPanel({
   // Green is healthy only, amber waits on the operator, and every other
   // value is neutral text (design system colour roles).
   const Row = ({ label, value, tone }: { label: string; value: string; tone: string }) => (
-    <div className="flex items-center justify-between border-b border-border-2 px-4 py-2.5">
-      <span className="text-body text-dim">{label}</span>
-      <span className={`text-body font-medium ${tone}`}>{value}</span>
+    <div className="flex items-baseline justify-between gap-4 border-b border-border-2 px-4 py-2.5">
+      <span className="flex-none text-body text-dim">{label}</span>
+      <span className={`min-w-0 text-right text-body font-medium ${tone}`}>{value}</span>
     </div>
   );
 
@@ -252,7 +279,7 @@ function EnrichmentPanel({
     <div>
       <Row
         label="Local feeds"
-        value={`${localPresent}/${local.length} present`}
+        value={localFeedWords(local)}
         tone={localPresent === local.length ? 'text-success' : 'text-warn'}
       />
       <Row
@@ -462,19 +489,22 @@ function checkCountLabel(failing: number, warned: number): string {
   return parts.join(', ');
 }
 
+/** The window of the failed investigations: a fixed 30 days, which the line
+ *  states. The time filter of the escalations does not change it (decision D-34
+ *  of the dogfood of 1.6.2). */
+const FAILED_WINDOW = statusWindowOf(STATUS_DEFAULT_WINDOW);
+
 /** Each read of the Status page repeats on one cadence: 5 minutes. */
 const STATUS_POLL_MS = 300_000;
 
 /**
  * The six panels, each with its own read. `Setup health` leads: a failing
- * check is the first fact an operator needs.
+ * check is the first fact an operator needs. `adminPanels` is false for a known
+ * role with no admin controls: Verdict quality and Enrichment posture held only
+ * a prompt to sign in as an admin (dogfood of 1.6.2, SS-01).
  */
-export function OperatorPanels({ window: given }: { window?: StatusWindow } = {}) {
+export function OperatorPanels({ adminPanels = true }: { adminPanels?: boolean } = {}) {
   const demo = useDemo(); // read-only demo: the eval shows a note and sends no POST
-  // The window of the Status page: 30 days by default (bulk plan, decision
-  // 45). The failed investigations read it. A mount with no page window,
-  // such as a test, reads the default.
-  const win = given ?? statusWindowOf(STATUS_DEFAULT_WINDOW);
 
   // Setup health: the doctor checks. The role read is the only source of the
   // role. A failed read leaves `me` null, and the card then shows the summary
@@ -524,32 +554,25 @@ export function OperatorPanels({ window: given }: { window?: StatusWindow } = {}
   };
 
   // Auto-Investigate. The Alerts page shows the progress of an active
-  // batch. This panel states the last batch, on the cadence of the page.
+  // sweep. This panel states the last sweep, on the cadence of the page.
   const triage = useAsync(getAutoTriageStatus, [], { refetchInterval: STATUS_POLL_MS });
-  // The failed investigations of the page window: the query of the list
+  // The failed investigations of the last 30 days: the query of the list
   // that the link opens, so the count and the list state one number
   // (dogfood 2026-09-07, D2). A failed investigation is a fact of the
   // system and no threat (usability study 2026-11-22, B9). The read takes
-  // the bounds at each call, so a poll moves a preset window with the clock.
-  // Each answer keeps the window that it read. The read keeps the last
-  // answer while the next read is in work, and the count of the old window
-  // stood beside the words of the new window (review of lane H 2026-12-15).
+  // the bounds at each call, so a poll moves the window with the clock.
   const pipeErr = useAsync(
-    async () => {
-      const asked = win;
-      const page = await listInvestigations({
+    () =>
+      listInvestigations({
         verdict: ['pipeline_error'],
         errorState: 'live',
         clock: 'investigated',
-        ...asked.query(),
+        ...FAILED_WINDOW.query(),
         limit: 500,
-      });
-      return { rows: page.rows, total: page.total, partial: page.partial === true, win: asked };
-    },
-    [win.window.key],
+      }),
+    [],
     { refetchInterval: STATUS_POLL_MS },
   );
-  const pipeWin = pipeErr.data?.win ?? win;
   const pipelineErrorRows = pipeErr.data?.rows ?? [];
   const pipelineErrors = livePipelineErrors(pipelineErrorRows).length;
   // The count is a floor when the page or the server cut the set.
@@ -612,7 +635,7 @@ export function OperatorPanels({ window: given }: { window?: StatusWindow } = {}
   // an empty half (walk 3, 2026-12-06, shell-x6). With an odd count of half
   // panels, Auto-Investigate takes the full width: its progress bar reads
   // well wide.
-  const halfPanels = 3 + ((tuning.data?.pending ?? 0) > 0 ? 1 : 0) + (dossierPending > 0 ? 1 : 0);
+  const halfPanels = (adminPanels ? 3 : 1) + ((tuning.data?.pending ?? 0) > 0 ? 1 : 0) + (dossierPending > 0 ? 1 : 0);
   const autoFull = halfPanels % 2 === 1;
 
   return (
@@ -635,7 +658,7 @@ export function OperatorPanels({ window: given }: { window?: StatusWindow } = {}
         {pipelineErrors > 0 && (
           <div data-testid="kpi-failed-investigations" className="px-4 pt-2.5 text-body text-text-2">
             <NavArrow
-              to={`${PIPELINE_ERRORS_URL}&${pipeWin.linkParams}`}
+              to={`${PIPELINE_ERRORS_URL}&${FAILED_WINDOW.linkParams}`}
               size="body"
               title={
                 pipelineErrorsTruncated
@@ -647,50 +670,54 @@ export function OperatorPanels({ window: given }: { window?: StatusWindow } = {}
               {pipelineErrorsTruncated ? '+' : ''} failed investigation
               {pipelineErrors === 1 && !pipelineErrorsTruncated ? '' : 's'}
             </NavArrow>
-            <span data-testid="kpi-failed-investigations-window" className="text-faint"> · {pipeWin.window.label}</span>
+            <span data-testid="kpi-failed-investigations-window" className="text-faint"> · {FAILED_WINDOW.window.label}</span>
           </div>
         )}
         <AutoTriagePanel s={triage.data} loading={triage.loading && !triage.data} />
       </Panel>
 
-      <Panel>
-        <PanelHeader
-          title="Verdict quality"
-          right={
-            // The eval route is admin-only, as the trend is. A failed trend
-            // read hides the control.
-            !quality.error ? (
-              <Button
-                onClick={runEvalNow}
-                loading={evalRunning}
-                title="Run the quality eval now. The eval runs real investigations. It takes several minutes."
-              >
-                Run now
-              </Button>
-            ) : undefined
-          }
-        />
-        <QualityCard
-          points={quality.data?.points ?? []}
-          freshness={quality.data?.freshness ?? null}
-          error={quality.error}
-          loading={quality.loading && !quality.data}
-          demo={demo}
-        />
-        {evalNote && (
-          <div className="px-4 pb-2.5 text-meta text-warn">{evalNote}</div>
-        )}
-      </Panel>
+      {adminPanels && (
+        <>
+          <Panel>
+            <PanelHeader
+              title="Verdict quality"
+              right={
+                // The eval route is admin-only, as the trend is. A failed trend
+                // read hides the control.
+                !quality.error ? (
+                  <Button
+                    onClick={runEvalNow}
+                    loading={evalRunning}
+                    title="Run the quality eval now. The eval runs real investigations. It takes several minutes."
+                  >
+                    Run now
+                  </Button>
+                ) : undefined
+              }
+            />
+            <QualityCard
+              points={quality.data?.points ?? []}
+              freshness={quality.data?.freshness ?? null}
+              error={quality.error}
+              loading={quality.loading && !quality.data}
+              demo={demo}
+            />
+            {evalNote && (
+              <div className="px-4 pb-2.5 text-meta text-warn">{evalNote}</div>
+            )}
+          </Panel>
 
-      <Panel>
-        <PanelHeader title="Enrichment posture" />
-        <EnrichmentPanel
-          sources={sources.data?.sources ?? []}
-          error={sources.error}
-          loading={sources.loading && !sources.data}
-          demo={demo}
-        />
-      </Panel>
+          <Panel>
+            <PanelHeader title="Enrichment posture" />
+            <EnrichmentPanel
+              sources={sources.data?.sources ?? []}
+              error={sources.error}
+              loading={sources.loading && !sources.data}
+              demo={demo}
+            />
+          </Panel>
+        </>
+      )}
 
       {/* The mute recommendations that wait. A noisy rule with no true
           positive takes investigations (dogfood 2026-07-15). */}

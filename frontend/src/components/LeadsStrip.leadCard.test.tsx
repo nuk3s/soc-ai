@@ -18,6 +18,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
 import { leadCountsOf } from '../test/leadCounts';
 import { LeadsStrip } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 
 const lead = (over: Partial<Lead>): Lead => ({
   id: 10,
@@ -92,11 +93,11 @@ describe('the lead list after the review of 2026-12-06', () => {
       .mockResolvedValue([lead({ status: 'hunting', hunt_id: 'H-1', hunt_status: 'complete', hunt_outcome: 'clean' })]);
     mount();
     const row = await screen.findByTestId('lead-10');
-    fireEvent.click(within(row).getByRole('button', { name: 'Hunt again' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Hunt again: / }));
     const sentence = within(row).getByTestId('lead-hunt-again-confirm-10');
     expect(sentence.className).toContain('text-dim');
-    const start = within(row).getByRole('button', { name: 'Start another hunt' });
-    const cancel = within(row).getByRole('button', { name: 'Cancel' });
+    const start = within(row).getByRole('button', { name: onRow('Start another hunt') });
+    const cancel = within(row).getByRole('button', { name: onRow('Cancel') });
     expect(start.parentElement).toBe(cancel.parentElement);
     expect(sentence.contains(start)).toBe(false);
   });

@@ -37,7 +37,9 @@ def test_the_fixed_card_line_stands_one_time(answer: str) -> None:
         + out.casefold().count("nothing has changed yet")
         == 1
     ), out
-    assert out.count("make the change") + out.count("make its change") == 1, out
+    # The model repeats the line of 1.6.2, and the fixed line has new words (HHC-48).
+    assert out.count("make the change") + out.count("make its change") == 0, out
+    assert out.count("press its button") == 1, out
 
 
 def test_control_the_other_sentences_and_the_list_stay() -> None:

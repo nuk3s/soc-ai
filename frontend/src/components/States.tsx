@@ -181,7 +181,7 @@ export function ObjectSkeleton({ label, back = true }: { label: string; back?: b
         }
         meta={<SkeletonBar width={280} height={8} />}
       >
-        <BriefSection label={<SkeletonBar width={96} height={8} />}>
+        <BriefSection labelTag="div" label={<SkeletonBar width={96} height={8} />}>
           <div aria-hidden className="flex flex-col gap-2.5 pt-1">
             <SkeletonBar width={620} height={10} />
             <SkeletonBar width={560} height={10} />

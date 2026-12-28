@@ -13,10 +13,13 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
+from soc_ai.config import Settings
 from soc_ai.webui import alerts_query as aq
 from soc_ai.webui import autotriage as at
+
+from tests.test_rule_decision_api import _client
 
 _RULE = "Sigma test rule"
 
@@ -117,3 +120,89 @@ def test_the_status_route_sends_the_counts() -> None:
     status.pairs_over_cap = 3
     out = _at_status(status)
     assert (out.events_not_read, out.pairs_over_cap) == (40, 3)
+
+
+def test_the_status_names_the_cap_of_one_sweep(settings_kratos: Settings) -> None:
+    """The confirm named no cap, so 25 of 60 alerts read as a fault (panel 1.6.2, M3)."""
+    for client in _client(settings_kratos.model_copy(update={"auto_triage_max_targets": 7})):
+        assert client.get("/api/v1/auto-triage").json()["max_targets"] == 7
+
+
+async def test_a_batch_that_plans_holds_the_finish_of_the_last_batch() -> None:
+    """The console reads an active batch with a finish as a batch in planning.
+
+    A plan that crashes leaves the same finish, so the console gives no result
+    (panel 1.6.2, M3). A start of the batch clears the finish.
+    """
+    from soc_ai.api.webui.routes_autotriage import _at_status
+
+    finish = "2026-12-25T09:00:00+00:00"
+    state = _state()
+    status = at.get_status(state)
+    status.total = status.hunted = 25
+    status.finished_at = finish
+    seen: list[Any] = []
+
+    async def crash(*_a: Any, **_k: Any) -> Any:
+        seen.append(_at_status(status))
+        raise RuntimeError("the plan crashed")
+
+    with (
+        patch.object(at, "plan_targets", crash),
+        patch.object(at, "config_severity_band", lambda _settings: ("high",)),
+    ):
+        assert await at.start_config_sweep(state, started_by="test") == 0
+    seen.append(_at_status(status))
+    assert [(s.active, s.finished_at, s.last_finished_at) for s in seen] == [
+        (True, finish, finish),
+        (False, finish, finish),
+    ]
+    status.reset(active=True, total=4, skipped=0)
+    started = _at_status(status)
+    assert (started.finished_at, started.last_finished_at) == (None, finish)
+
+
+async def test_the_status_names_the_batch_that_its_counts_belong_to() -> None:
+    """A later batch with an empty plan replaces the counts and the finish.
+
+    The console then gave the counts of the later batch as the result of the
+    sweep of the analyst (panel 1.6.2, M3). The id tells the batches apart.
+    """
+    from soc_ai.api.webui.routes_autotriage import _at_status
+
+    state = _state()
+    status = at.get_status(state)
+    assert _at_status(status).batch_id is None
+
+    status.reset(active=True, total=25, skipped=0)
+    own = _at_status(status).batch_id
+    assert own
+    status.hunted = 25
+    status.active = False
+    status.finished_at = "2026-12-25T09:00:00+00:00"
+    assert _at_status(status).batch_id == own
+
+    seen: list[str | None] = []
+
+    async def empty(*_a: Any, **_k: Any) -> Any:
+        # The plan reads the alerts, and the counts are still those of the last batch.
+        seen.append(_at_status(status).batch_id)
+        return [], 25, []
+
+    with (
+        patch.object(at, "plan_targets", empty),
+        patch.object(at, "plan_oracle_retries", AsyncMock(return_value=[])),
+        patch.object(at, "config_severity_band", lambda _settings: ("high",)),
+    ):
+        assert await at.start_config_sweep(state, started_by="test") == 0
+    later = _at_status(status)
+    assert seen == [own]
+    assert (later.active, later.total, later.hunted, later.skipped) == (False, 0, 0, 25)
+    assert later.finished_at
+    assert later.batch_id
+    assert later.batch_id != own
+
+    # A start of soc-ai cannot give the id of an earlier batch again.
+    restarted = at.AutoTriageStatus()
+    restarted.reset(active=True, total=25, skipped=0)
+    assert restarted.batch_id not in (own, later.batch_id)

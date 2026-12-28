@@ -11,8 +11,19 @@ export type UpstreamState = 'ok' | 'degraded' | 'down' | 'unknown';
 // ('fallback') and for an hour after a failure that a success followed
 // ('recovered'). A failing audit leg is down. The Security Onion leg is
 // degraded while soc-ai holds a record of a write that Security Onion did not
-// accept ('writes_refused'): the API answers the probe.
-const DEGRADED_KINDS = new Set(['slow', 'overloaded', 'partial', 'fallback', 'recovered', 'writes_refused']);
+// accept ('writes_refused') or did not confirm ('writes_unconfirmed'), and
+// while automatic acknowledge is paused ('writes_paused'): the API answers the
+// probe.
+const DEGRADED_KINDS = new Set([
+  'slow',
+  'overloaded',
+  'partial',
+  'fallback',
+  'recovered',
+  'writes_refused',
+  'writes_unconfirmed',
+  'writes_paused',
+]);
 
 export function upstreamState(c: { ok: boolean; kind?: string }): UpstreamState {
   if (c.ok) return 'ok';

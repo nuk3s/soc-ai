@@ -43,31 +43,50 @@ describe('the same-flow chip', () => {
       siblings: [sib({ verdict: 'untriaged' }), sib({ name: SCAN, verdict: 'untriaged' })],
       count: 2,
     });
-    expect(chip.textContent).toContain('Same flow');
+    expect(chip.textContent).toContain('Same two machines');
     expect(chip.textContent).toContain('2');
-    expect(chip.getAttribute('aria-label')).toBe('2 other detections share this flow. Show them.');
+    expect(chip.getAttribute('aria-label')).toBe('2 other alert groups are between the same two machines. Show them.');
     expect(chip.getAttribute('data-tone')).toBe('neutral');
+  });
+
+  // "6 false positives ... 8 other alert groups." read as 14 groups, and the 6
+  // are part of the 8 (AL-20).
+  it.each([
+    [false, '2 false positives are between the same two machines. 8 other alert groups in total.'],
+    [true, 'At least 2 false positives are between the same two machines. At least 8 other alert groups in total.'],
+  ])('says that the amber count holds the opposite verdicts, partial: %s', (partial, text) => {
+    const { chip } = renderChip({
+      verdict: 'true_positive',
+      siblings: [
+        sib({ verdict: 'false_positive' }),
+        sib({ name: SCAN, verdict: 'false_positive' }),
+        ...Array.from({ length: 6 }, (_, i) => sib({ name: `ET INFO ${i}`, verdict: 'untriaged' })),
+      ],
+      count: 8,
+      partial,
+    });
+    expect(chip.textContent).toBe(text);
   });
 
   it('uses the warning tone and says so when a true positive shares the flow of a false positive', () => {
     const { chip } = renderChip();
     expect(chip.getAttribute('data-tone')).toBe('warning');
-    expect(chip.textContent).toContain('A true positive shares this flow.');
+    expect(chip.textContent).toContain('A true positive is between the same two machines.');
     expect(chip.getAttribute('aria-label')).toBe(
-      'A true positive shares this flow. 1 other detection shares this flow. Show it.',
+      'A true positive is between the same two machines. 1 other alert group is between the same two machines. Show it.',
     );
   });
 
   it('says so the other way round on the true positive row', () => {
     const { chip } = renderChip({ verdict: 'true_positive', siblings: [sib({ verdict: 'false_positive' })] });
     expect(chip.getAttribute('data-tone')).toBe('warning');
-    expect(chip.textContent).toContain('A false positive shares this flow.');
+    expect(chip.textContent).toContain('A false positive is between the same two machines.');
   });
 
   it('NEGATIVE CONTROL: two verdicts that agree keep the neutral tone', () => {
     const { chip } = renderChip({ verdict: 'true_positive' });
     expect(chip.getAttribute('data-tone')).toBe('neutral');
-    expect(chip.textContent).not.toContain('shares this flow.');
+    expect(chip.textContent).not.toContain('is between the same two machines.');
   });
 
   it('NEGATIVE CONTROL: an untriaged sibling of a false positive is not an opposite verdict', () => {
@@ -87,10 +106,10 @@ describe('the same-flow chip', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain(WMI);
     expect(rows[0].textContent).toContain('True positive');
-    expect(rows[0].textContent).toContain('Same two hosts within 5 minutes');
+    expect(rows[0].textContent).toContain('Same two machines within 5 minutes');
     expect(rows[1].textContent).toContain(SCAN);
     expect(rows[1].textContent).toContain('Untriaged');
-    expect(rows[1].textContent).toContain('Same community ID within 1 hour');
+    expect(rows[1].textContent).toContain('Same connection within 1 hour');
   });
 
   it('links each sibling to its row and to its report', () => {
@@ -115,7 +134,7 @@ describe('the same-flow chip', () => {
   it('names the siblings the list leaves out', () => {
     const { chip } = renderChip({ count: 23 });
     fireEvent.click(chip);
-    expect(screen.getByTestId('same-flow-popover').textContent).toContain('22 more detections share this flow.');
+    expect(screen.getByTestId('same-flow-popover').textContent).toContain('22 more alert groups are between the same two machines.');
   });
 
   it('closes on Escape, and a click on the chip does not reach the row', () => {
@@ -135,17 +154,17 @@ describe('the same-flow chip', () => {
   it('says the count is a floor and the list can be partial when the read was cut (V3-N1)', () => {
     const { chip } = renderChip({ verdict: 'untriaged', siblings: [sib({ verdict: 'untriaged' })], count: 1, partial: true });
     expect(chip.textContent).toContain('1+');
-    expect(chip.getAttribute('aria-label')).toBe('At least 1 other detection shares this flow. Show them.');
+    expect(chip.getAttribute('aria-label')).toBe('At least 1 other alert group is between the same two machines. Show them.');
     fireEvent.click(chip);
     const pop = screen.getByTestId('same-flow-popover');
-    expect(pop.textContent).toContain('At least 1 other detection shares this flow.');
+    expect(pop.textContent).toContain('At least 1 other alert group is between the same two machines.');
     expect(within(pop).getByTestId('same-flow-note').textContent).toContain('The list can be partial.');
   });
 
   it('NEGATIVE CONTROL: a whole read states the exact count and no partial list', () => {
     const { chip } = renderChip({ verdict: 'untriaged', siblings: [sib({ verdict: 'untriaged' })], count: 1, partial: false });
     expect(chip.textContent).not.toContain('+');
-    expect(chip.getAttribute('aria-label')).toBe('1 other detection shares this flow. Show it.');
+    expect(chip.getAttribute('aria-label')).toBe('1 other alert group is between the same two machines. Show it.');
     fireEvent.click(chip);
     expect(screen.getByTestId('same-flow-popover').textContent).not.toContain('partial');
   });
@@ -176,10 +195,10 @@ describe('the same-flow chip', () => {
     fireEvent.click(chip);
     const note = screen.getByTestId('same-flow-note').textContent;
     expect(note).toContain(
-      'Two detections share a flow when an alert of each has the same community ID within 1 hour of the other.',
+      'soc-ai counts each alert group with an alert on the same connection, within 1 hour of an alert of this group.',
     );
     expect(note).toContain(
-      'They also share a flow when an alert of each runs between the same two hosts within 5 minutes of the other.',
+      'It also counts each alert group with an alert between the same two machines, within 5 minutes of an alert of this group.',
     );
   });
 

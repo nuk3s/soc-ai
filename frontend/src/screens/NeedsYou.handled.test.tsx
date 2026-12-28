@@ -22,6 +22,7 @@ vi.mock('../lib/api', async () => {
   };
 });
 import {
+  ApiError,
   emitNeedsYouChanged,
   getInvestigation,
   getNeedsYouCount,
@@ -32,8 +33,11 @@ import {
   type NeedsYouItem,
 } from '../lib/api';
 import { DEMO_ACTION_NOTE, DemoProvider } from '../lib/demo';
+import { readReceipts } from '../lib/sessionReceipts';
 import { ToastProvider } from '../lib/toast';
 import { forbiddenWords } from '../test/analystWords';
+import { flushEffects } from '../test/flushEffects';
+import { anyRow, onRow } from '../test/rowNames';
 
 const WRITES =
   'soc-ai stores your name and the time. The verdict stays true positive. Nothing goes to Security Onion.';
@@ -125,7 +129,7 @@ describe('Mark as handled on a row of Needs you', () => {
     mount();
     const row = await rowOf(TEXT_TP.title);
     const step = within(row).getByTestId('needs-you-item-action');
-    expect(within(step).getByRole('button', { name: 'Mark as handled' })).toBeEnabled();
+    expect(within(step).getByRole('button', { name: /^Mark as handled: / })).toBeEnabled();
     expect(step).toHaveTextContent(HANDLED_ROW_WRITES);
     // The label is the button: the step is not printed twice.
     expect(step.textContent?.match(/Mark as handled/g)).toHaveLength(1);
@@ -147,12 +151,12 @@ describe('Mark as handled on a row of Needs you', () => {
     vi.mocked(markHandled).mockImplementation(() => new Promise((res) => (finish = res)));
     mount();
     const row = await rowOf(TEXT_TP.title);
-    const button = within(row).getByRole('button', { name: 'Mark as handled' });
+    const button = within(row).getByRole('button', { name: /^Mark as handled: / });
     // NEGATIVE CONTROL: at rest the button is not busy.
     expect(button).not.toHaveAttribute('aria-busy');
     fireEvent.click(button);
-    await waitFor(() => expect(within(row).getByRole('button', { name: 'Mark as handled' })).toHaveAttribute('aria-busy', 'true'));
-    expect(within(row).getByRole('button', { name: 'Mark as handled' })).toBeDisabled();
+    await waitFor(() => expect(within(row).getByRole('button', { name: /^Mark as handled: / })).toHaveAttribute('aria-busy', 'true'));
+    expect(within(row).getByRole('button', { name: /^Mark as handled: / })).toBeDisabled();
     expect(row).not.toHaveTextContent('Marking');
     await act(async () => finish({ needsYouHandled: LINE, canUndoHandled: true }));
     expect(await within(row).findByTestId('needs-you-item-closed')).toHaveTextContent(LINE);
@@ -169,7 +173,7 @@ describe('Mark as handled on a row of Needs you', () => {
     dropAfterMark();
     mount();
     const row = await rowOf(TEXT_TP.title);
-    fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
     await waitFor(() => expect(markHandled).toHaveBeenCalledWith('run-text'));
     expect(markHandled).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('investigation page')).toBeNull();
@@ -179,7 +183,7 @@ describe('Mark as handled on a row of Needs you', () => {
     dropAfterMark();
     mount();
     const row = await rowOf(TEXT_TP.title);
-    fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     // The total changes at once. The part heading names the part with no
     // count: the header states it (finding system-4).
@@ -189,15 +193,17 @@ describe('Mark as handled on a row of Needs you', () => {
     expect(rows).toHaveLength(2);
     const note = within(rows[0]).getByTestId('needs-you-item-closed');
     expect(note).toHaveTextContent(LINE);
-    expect(within(note).getByRole('button', { name: 'Put back in Needs you' })).toBeEnabled();
+    expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled();
     // NEGATIVE CONTROL: the row offers no second mark and states no step.
-    expect(within(rows[0]).queryByRole('button', { name: 'Mark as handled' })).toBeNull();
+    expect(within(rows[0]).queryByRole('button', { name: /^Mark as handled\b/ })).toBeNull();
     expect(within(rows[0]).queryByTestId('needs-you-item-action')).toBeNull();
     // The receipt of the row is the one closure: no toast (finding queue-3).
-    // The decided row states no wait (finding queue-1).
+    // The decided row states no wait (finding queue-1). The verdict stays in a
+    // calm tone (NY-18, D-26).
     expect(toasts()).toBeNull();
     expect(rows[0]).toHaveAttribute('data-decided', 'true');
     expect(within(rows[0]).queryByTestId('needs-you-item-marks')).toBeNull();
+    expect(within(rows[0]).getByTestId('needs-you-item-decided-verdict')).toHaveTextContent(/^True positive$/);
     expect(within(rows[0]).queryByTestId('needs-you-item-age')).toBeNull();
     expect(within(rows[0]).queryByTestId('needs-you-item-detail')).toBeNull();
     // A later read keeps the row too.
@@ -206,8 +212,8 @@ describe('Mark as handled on a row of Needs you', () => {
     rows = screen.getAllByTestId('needs-you-item');
     expect(rows).toHaveLength(2);
     expect(within(rows[0]).getByTestId('needs-you-item-closed')).toHaveTextContent(LINE);
-    // The timeline counts the items that wait, and the marked item waits no more.
-    expect(screen.getByTestId('queue-timeline-older')).toHaveTextContent('Older · 1');
+    // The total counts the items that wait, and the marked item waits no more.
+    expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.');
     expect(getInvestigation).not.toHaveBeenCalled();
   });
 
@@ -215,26 +221,26 @@ describe('Mark as handled on a row of Needs you', () => {
     dropAfterMark();
     mount();
     const row = await rowOf(TEXT_TP.title);
-    fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     const note = await within(screen.getAllByTestId('needs-you-item')[0]).findByTestId('needs-you-item-closed');
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [TEXT_TP, ESCALATE_TP], total: 2 });
-    fireEvent.click(within(note).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(note).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(undoHandled).toHaveBeenCalledWith('run-text'));
     expect(putBackInNeedsYou).not.toHaveBeenCalled();
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('2 decisions wait on you.'));
     const rows = screen.getAllByTestId('needs-you-item');
     expect(within(rows[0]).queryByTestId('needs-you-item-closed')).toBeNull();
-    expect(within(rows[0]).getByRole('button', { name: 'Mark as handled' })).toBeInTheDocument();
+    expect(within(rows[0]).getByRole('button', { name: /^Mark as handled: / })).toBeInTheDocument();
   });
 
   it('NEGATIVE CONTROL: offers no put back when the answer says the item does not wait again', async () => {
     vi.mocked(markHandled).mockResolvedValue({ needsYouHandled: LINE, canUndoHandled: false });
     mount();
     const row = await rowOf(TEXT_TP.title);
-    fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
     const note = await within(row).findByTestId('needs-you-item-closed');
-    expect(within(note).queryByRole('button', { name: 'Put back in Needs you' })).toBeNull();
+    expect(within(note).queryByRole('button', { name: anyRow('Put back in Needs you') })).toBeNull();
     expect(note).toHaveTextContent(LINE);
     expect(toasts()).toBeNull();
     // The headline stays the link to the investigation.
@@ -242,20 +248,47 @@ describe('Mark as handled on a row of Needs you', () => {
     expect(await screen.findByText('investigation page')).toBeInTheDocument();
   });
 
+  // Dogfood 2026-12-25, NY-05: the same refusal as on a close.
+  it('shows the receipt of a colleague who marked the item first, and stores none', async () => {
+    const other = LINE.replace('casey', 'robin');
+    vi.mocked(markHandled).mockRejectedValue(new ApiError('Marked already.', 409, 'already_handled'));
+    vi.mocked(getInvestigation).mockResolvedValue({ id: 'run-text', needsYouHandled: other, canUndoHandled: true } as never);
+    sessionStorage.clear();
+    mount();
+    const row = await rowOf(TEXT_TP.title);
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
+    const note = await within(row).findByTestId('needs-you-item-closed');
+    expect(note).toHaveTextContent(other);
+    expect(within(note).getByRole('button', { name: onRow('Put back in Needs you') })).toBeEnabled();
+    expect(within(row).queryByRole('alert')).toBeNull();
+    flushEffects();
+    expect(readReceipts()).toEqual([]);
+  });
+
+  it('states the refusal when the read of the item fails', async () => {
+    vi.mocked(markHandled).mockRejectedValue(new ApiError('Marked already.', 409, 'already_handled'));
+    vi.mocked(getInvestigation).mockRejectedValue(new Error('no answer'));
+    mount();
+    const row = await rowOf(TEXT_TP.title);
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
+    expect(await within(row).findByRole('alert')).toHaveTextContent('Marked already.');
+    expect(within(row).queryByTestId('needs-you-item-closed')).toBeNull();
+  });
+
   it('NEGATIVE CONTROL: a failed mark keeps the step and states the error', async () => {
     vi.mocked(markHandled).mockRejectedValue(new Error('soc-ai could not store the change, so it changed nothing. Try again.'));
     mount();
     const row = await rowOf(TEXT_TP.title);
-    fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
     expect(await within(row).findByRole('alert')).toHaveTextContent('soc-ai could not store the change');
     expect(within(row).queryByTestId('needs-you-item-closed')).toBeNull();
-    expect(within(row).getByRole('button', { name: 'Mark as handled' })).toBeEnabled();
+    expect(within(row).getByRole('button', { name: /^Mark as handled: / })).toBeEnabled();
   });
 
   it('NEGATIVE CONTROL: the demo sends no request and states the demo note', async () => {
     mount({ demo: true });
     const row = await rowOf(TEXT_TP.title);
-    fireEvent.click(within(row).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Mark as handled: / }));
     expect(await within(row).findByTestId('demo-refusal')).toHaveTextContent(DEMO_ACTION_NOTE);
     expect(markHandled).not.toHaveBeenCalled();
   });
@@ -267,7 +300,7 @@ describe('Mark as handled on a row of Needs you', () => {
     });
     mount();
     const row = await rowOf(TEXT_TP.title);
-    expect(within(row).queryByRole('button', { name: 'Mark as handled' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: /^Mark as handled\b/ })).toBeNull();
     // The step is the link to the place of the step, as on an older server:
     // the row names no button that it does not hold (finding queue-4).
     const step = within(row).getByTestId('needs-you-item-action');
@@ -275,7 +308,7 @@ describe('Mark as handled on a row of Needs you', () => {
     expect(step).toHaveAttribute('title', WRITES);
     expect(step).toHaveAttribute('href', TEXT_TP.href);
     const other = await rowOf(ESCALATE_TP.title);
-    expect(within(other).queryByRole('button', { name: 'Mark as handled' })).toBeNull();
+    expect(within(other).queryByRole('button', { name: /^Mark as handled\b/ })).toBeNull();
   });
 });
 
@@ -309,7 +342,7 @@ describe('Mark as handled on the row of a promoted lead with a blocked escalate'
     const step = within(row).getByTestId('needs-you-item-action');
     expect(step).toHaveTextContent(HANDLED_ROW_WRITES);
     expect(step).not.toHaveTextContent('Dismiss');
-    fireEvent.click(within(step).getByRole('button', { name: 'Mark as handled' }));
+    fireEvent.click(within(step).getByRole('button', { name: /^Mark as handled: / }));
     await waitFor(() => expect(markHandled).toHaveBeenCalledWith('run-lead'));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(within(screen.getAllByTestId('needs-you-item')[0]).getByTestId('needs-you-item-closed')).toHaveTextContent(LINE);
@@ -323,7 +356,7 @@ describe('Mark as handled on the row of a promoted lead with a blocked escalate'
     });
     mount();
     const row = await rowOf(LEAD_TP.title);
-    expect(within(row).queryByRole('button', { name: 'Mark as handled' })).toBeNull();
+    expect(within(row).queryByRole('button', { name: /^Mark as handled\b/ })).toBeNull();
     const step = within(row).getByTestId('needs-you-item-action');
     expect(step).toHaveTextContent(DISMISS.label);
     expect(step).toHaveAttribute('title', DISMISS.writes);

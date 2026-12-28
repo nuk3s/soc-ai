@@ -22,6 +22,10 @@ STAGE_WORDS: dict[str, str] = {
     "movement": "Movement beyond the target",
 }
 
+# An attempt whose result soc-ai does not know. "Stage reached: Attempt." alone
+# reads as an attack that failed (tester panel 1.6.2, F8).
+RESULT_NOT_KNOWN = "soc-ai does not know if the attack worked."
+
 # The most names that one sentence lists. More read as a count.
 MAX_NAMES = 3
 
@@ -79,18 +83,58 @@ def period(first: datetime, last: datetime) -> str:
     return f"on {a}" if a == b else f"from {a} to {b}"
 
 
+def _result_not_known(draft: CampaignDraft) -> bool:
+    """True for a campaign at the stage attempt when the result of an attempt is unknown.
+
+    A stated success that the impact guard lowered to ``attempted`` counts too:
+    the report cites no record that proves it, so the result stays unknown.
+    A higher stage has its own proof, so the sentence is for ``attempt`` only.
+    """
+    return draft.stage == "attempt" and any(
+        m.stage == "attempt" and (m.run.impact == "unknown" or m.run.impact_lowered)
+        for m in draft.members
+    )
+
+
+#: The last sentence of the bottom line of a campaign with no investigation
+#: beyond the target. soc-ai counts the investigations that prove a movement.
+#: No search looked for more, so the sentence states no absence (dogfood of
+#: 1.6.2, WK-32, decision D-14). The stage ladder says "Not proven".
+NO_PROOF_BEYOND = "soc-ai has no proof of activity beyond the target."
+#: The sentence of a release up to 1.6.3. A stored bottom line can hold it.
+_OLD_NO_ACTIVITY = "No activity beyond the target."
+
+
 def bottom_line(draft: CampaignDraft) -> str:
-    """The bottom line: who acted on what and when, the stage, and the movement."""
+    """The bottom line: who acted on what and when, the stage, and the movement.
+
+    The movement stays the last sentence: the console matches it at the end
+    (shownBottomLine in frontend/src/lib/campaignWords.ts).
+    """
     actors, targets = _sides(draft)
     period_words = period(draft.first_event, draft.last_event)
     stage = stage_sentence(draft.stage)
+    if _result_not_known(draft):
+        stage = f"{stage} {RESULT_NOT_KNOWN}"
     beyond = draft.beyond_runs
     if beyond == 0:
-        moved = "No activity beyond the target."
+        moved = NO_PROOF_BEYOND
     else:
         noun = "investigation" if beyond == 1 else "investigations"
         moved = f"Activity beyond the target: {beyond} {noun}."
     return f"{actors} acted against {targets} {period_words}. {stage} {moved}"
+
+
+def with_present_words(line: str) -> str:
+    """The stored bottom line with the last sentence of this release.
+
+    A rebuild writes the new sentence. A campaign that no rebuild touches, for
+    example a withdrawn one, keeps the old text in the store. Only the end of
+    the line is replaced, because the engine writes that sentence last.
+    """
+    if not line.endswith(_OLD_NO_ACTIVITY):
+        return line
+    return line.removesuffix(_OLD_NO_ACTIVITY) + NO_PROOF_BEYOND
 
 
 def with_close(line: str, false_positive_at: datetime | None) -> str:

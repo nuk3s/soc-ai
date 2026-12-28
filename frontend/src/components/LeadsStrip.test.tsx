@@ -40,6 +40,7 @@ import {
   earlierThreat,
   leadState,
 } from './LeadsStrip';
+import { anyRow, onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -146,7 +147,7 @@ describe('LeadsStrip', () => {
     const row = await screen.findByTestId('lead-7');
     const head = within(row).getByRole('link', { name: '10.1.10.21 Lead 7' });
     expect(head.getAttribute('href')).toBe('/leads/7');
-    const hunt = within(row).getByRole('button', { name: LEAD_ACTION.hunt });
+    const hunt = within(row).getByRole('button', { name: onRow(LEAD_ACTION.hunt) });
     expect(hunt.getAttribute('data-variant')).toBe('primary');
   });
 });
@@ -221,9 +222,9 @@ describe('LeadsStrip tabs', () => {
     expect(legend.textContent).toBe(
       'Needs decision: the lead is New or Hunted, and it waits on you. ' +
         'In progress: a hunt is running. ' +
-        'Closed: an analyst dismissed the lead or opened an investigation on it. soc-ai also closes ' +
-        'a lead when its hunt finds no threat, or when every threat finding of the hunt that names an ' +
-        'entity has a verdict. ' +
+        'Closed: an analyst dismissed the lead, or closed it with an investigation. soc-ai also closes ' +
+        'a lead when its hunt finds no threat, or when every threat finding of the hunt that names a ' +
+        'machine, an address, a user or a domain has a verdict. ' +
         'Fleet condition: one departure is on more than 8 hosts at one time. It waits on no decision.',
     );
   });
@@ -299,21 +300,21 @@ describe('LeadsStrip dismissal in place', () => {
     mount();
     const row = await screen.findByTestId('lead-7');
     expect(within(row).getByRole('link', { name: '10.1.10.21 Lead 7' }).getAttribute('href')).toBe('/leads/7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     expect(within(row).getByLabelText('Reason')).toBeTruthy();
   });
 
   it('posts the reason and reads the leads again', async () => {
     mount();
     const row = await screen.findByTestId('lead-7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     fireEvent.change(within(row).getByLabelText('Reason'), {
       target: { value: 'expected_for_role' },
     });
-    fireEvent.change(within(row).getByPlaceholderText('Note, optional'), {
+    fireEvent.change(within(row).getByLabelText('Note'), {
       target: { value: 'the backup agent' },
     });
-    fireEvent.click(within(row).getByRole('button', { name: 'Confirm dismiss' }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow('Confirm dismiss') }));
     await waitFor(() =>
       expect(dismissLead).toHaveBeenCalledWith(7, 'expected_for_role', 'the backup agent'),
     );
@@ -323,8 +324,8 @@ describe('LeadsStrip dismissal in place', () => {
   it('will not post without a reason', async () => {
     mount();
     const row = await screen.findByTestId('lead-7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
-    const confirm = within(row).getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement;
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
+    const confirm = within(row).getByRole('button', { name: onRow('Confirm dismiss') }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
   });
 
@@ -333,11 +334,11 @@ describe('LeadsStrip dismissal in place', () => {
   it('holds the controls of the form on one line of 28 px', async () => {
     mount();
     const row = await screen.findByTestId('lead-7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     expect(within(row).getByTestId('dismiss-reason-select').className).toMatch(/\bh-7\b/);
     expect(within(row).getByTestId('dismiss-note-input').className).toMatch(/\bh-7\b/);
-    expect(within(row).getByRole('button', { name: 'Confirm dismiss' })).toHaveAttribute('data-size', 'sm');
-    const cancel = within(row).getByRole('button', { name: 'Cancel' });
+    expect(within(row).getByRole('button', { name: onRow('Confirm dismiss') })).toHaveAttribute('data-size', 'sm');
+    const cancel = within(row).getByRole('button', { name: onRow('Cancel') });
     expect(cancel).toHaveAttribute('data-size', 'sm');
     expect(cancel).toHaveAttribute('data-variant', 'quiet');
   });
@@ -437,7 +438,7 @@ describe('LeadsStrip state pills', () => {
     expect(pill.getAttribute('data-label')).toBe('New');
     expect(pill.getAttribute('title')).toBe(PILL_NEW);
     for (const action of [LEAD_ACTION.hunt, LEAD_ACTION.dismiss]) {
-      expect(within(row).getByRole('button', { name: action })).toBeTruthy();
+      expect(within(row).getByRole('button', { name: onRow(action) })).toBeTruthy();
     }
     expect(LEAD_ACTION.hunt).toBe('Hunt this lead');
   });
@@ -445,7 +446,7 @@ describe('LeadsStrip state pills', () => {
   it('starts the hunt from the New pill', async () => {
     mount();
     const row = await screen.findByTestId('lead-7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.hunt }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.hunt) }));
     await waitFor(() => expect(huntLead).toHaveBeenCalledWith(7));
   });
 
@@ -454,12 +455,12 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(huntLead).mockRejectedValueOnce(new ApiError(note, 403, 'demo_mode'));
     mount();
     const row = await screen.findByTestId('lead-7');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.hunt }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.hunt) }));
     expect((await within(row).findByTestId('demo-refusal')).textContent).toBe(note);
     expect(within(row).queryByRole('alert')).toBeNull();
     // NEGATIVE CONTROL: a refusal of a live deployment stays an alert.
     vi.mocked(huntLead).mockRejectedValueOnce(new ApiError('The lead changed.', 409, 'conflict'));
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.hunt }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.hunt) }));
     expect((await within(row).findByRole('alert')).textContent).toBe('The lead changed.');
     expect(within(row).queryByTestId('demo-refusal')).toBeNull();
   });
@@ -486,9 +487,9 @@ describe('LeadsStrip state pills', () => {
     const pill = within(row).getByTestId('lead-status');
     expect(pill.getAttribute('data-label')).toBe('In progress');
     expect(pill.getAttribute('title')).toBe(PILL_IN_PROGRESS);
-    expect(within(row).getByRole('link', { name: LEAD_ACTION.viewHunt }).getAttribute('href')).toBe('/hunts/H-LEAD-1');
-    expect(within(row).queryByRole('button', { name: LEAD_ACTION.hunt })).toBeNull();
-    expect(within(row).queryByRole('button', { name: LEAD_ACTION.dismiss })).toBeNull();
+    expect(within(row).getByRole('link', { name: onRow(LEAD_ACTION.viewHunt) }).getAttribute('href')).toBe('/hunts/H-LEAD-1');
+    expect(within(row).queryByRole('button', { name: anyRow(LEAD_ACTION.hunt) })).toBeNull();
+    expect(within(row).queryByRole('button', { name: anyRow(LEAD_ACTION.dismiss) })).toBeNull();
   });
 
   it('reads a finished hunt as Hunted, names the outcome and offers three actions', async () => {
@@ -498,9 +499,9 @@ describe('LeadsStrip state pills', () => {
     const pill = within(row).getByTestId('lead-status');
     expect(pill.getAttribute('data-label')).toBe('Hunted · No threat observed');
     expect(pill.getAttribute('title')).toBe(PILL_HUNTED);
-    expect(within(row).getByRole('link', { name: LEAD_ACTION.readHunt }).getAttribute('href')).toBe('/hunts/H-LEAD-4');
+    expect(within(row).getByRole('link', { name: onRow(LEAD_ACTION.readHunt) }).getAttribute('href')).toBe('/hunts/H-LEAD-4');
     for (const action of [LEAD_ACTION.dismiss, LEAD_ACTION.huntAgain]) {
-      expect(within(row).getByRole('button', { name: action })).toBeTruthy();
+      expect(within(row).getByRole('button', { name: onRow(action) })).toBeTruthy();
     }
   });
 
@@ -508,14 +509,14 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(getLeads).mockResolvedValue([HUNTED]);
     mount();
     const row = await screen.findByTestId('lead-14');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.huntAgain }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.huntAgain) }));
     // R3-I5: the confirm links the hunt on record and names the close.
     expect(within(row).getByTestId('lead-hunt-again-confirm-14').textContent).toBe(
       'This lead has a hunt. Read that hunt first. soc-ai closes the lead when the new hunt ' +
-        'finds no threat, or when every threat finding of the hunt that names an entity has a verdict.',
+        'finds no threat, or when every threat finding of the hunt that names a machine, an address, a user or a domain has a verdict.',
     );
     expect(huntLead).not.toHaveBeenCalled();
-    fireEvent.click(within(row).getByRole('button', { name: 'Start another hunt' }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow('Start another hunt') }));
     await waitFor(() => expect(huntLead).toHaveBeenCalledWith(14));
   });
 
@@ -525,7 +526,7 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(getLeads).mockResolvedValue([{ ...HUNTED, analyst_decides: true }]);
     mount();
     const row = await screen.findByTestId('lead-14');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.huntAgain }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.huntAgain) }));
     const confirm = within(row).getByTestId('lead-hunt-again-confirm-14');
     expect(confirm.textContent).toBe(
       'This lead has a hunt. Read that hunt first. After the new hunt, the lead waits on your ' +
@@ -539,15 +540,15 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(getLeads).mockResolvedValue([HUNTED]);
     mount();
     const row = await screen.findByTestId('lead-14');
-    const again = within(row).getByRole('button', { name: LEAD_ACTION.huntAgain });
+    const again = within(row).getByRole('button', { name: onRow(LEAD_ACTION.huntAgain) });
     fireEvent.click(again);
     // The keyboard lands in the confirm, on the control that starts nothing.
-    expect(document.activeElement).toBe(within(row).getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(within(row).getByRole('button', { name: onRow('Cancel') }));
     fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' });
     expect(within(row).queryByTestId('lead-hunt-again-confirm-14')).toBeNull();
     // The confirm opened in place of the buttons, so the focus goes to the
     // Hunt again button that is back on the row.
-    expect(document.activeElement).toBe(within(row).getByRole('button', { name: LEAD_ACTION.huntAgain }));
+    expect(document.activeElement).toBe(within(row).getByRole('button', { name: onRow(LEAD_ACTION.huntAgain) }));
     expect(huntLead).not.toHaveBeenCalled();
   });
 
@@ -557,11 +558,11 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(getLeads).mockResolvedValue([HUNTED]);
     mount();
     const row = await screen.findByTestId('lead-14');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     const select = within(row).getByLabelText('Reason') as HTMLSelectElement;
     expect(select.value).toBe('');
     expect(
-      (within(row).getByRole('button', { name: 'Confirm dismiss' }) as HTMLButtonElement).disabled,
+      (within(row).getByRole('button', { name: onRow('Confirm dismiss') }) as HTMLButtonElement).disabled,
     ).toBe(true);
   });
 
@@ -569,7 +570,7 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(getLeads).mockResolvedValue([HUNTED]);
     mount();
     const row = await screen.findByTestId('lead-14');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     const select = within(row).getByLabelText('Reason') as HTMLSelectElement;
     const words = Array.from(select.options).map((o) => o.textContent);
     for (const word of [
@@ -588,7 +589,7 @@ describe('LeadsStrip state pills', () => {
     vi.mocked(getLeads).mockResolvedValue([{ ...HUNTED, hunt_outcome_label: 'Threat findings' }]);
     mount();
     const row = await screen.findByTestId('lead-14');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     expect((within(row).getByLabelText('Reason') as HTMLSelectElement).value).toBe('');
   });
 
@@ -600,8 +601,8 @@ describe('LeadsStrip state pills', () => {
     expect(pill.getAttribute('data-label')).toBe('Dismissed');
     expect(pill.getAttribute('title')).toBe(PILL_DISMISSED);
     expect(within(row).getByText(/reason: Expected for this role/)).toBeTruthy();
-    expect(within(row).queryByRole('button', { name: LEAD_ACTION.dismiss })).toBeNull();
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.reopen }));
+    expect(within(row).queryByRole('button', { name: anyRow(LEAD_ACTION.dismiss) })).toBeNull();
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(9));
   });
 
@@ -628,10 +629,10 @@ describe('LeadsStrip state pills', () => {
     const pill = within(row).getByTestId('lead-status');
     expect(pill.getAttribute('data-label')).toBe('Promoted');
     expect(pill.getAttribute('title')).toBe(PILL_PROMOTED);
-    expect(within(row).getByRole('link', { name: LEAD_ACTION.viewInvestigation }).getAttribute('href')).toBe(
+    expect(within(row).getByRole('link', { name: onRow(LEAD_ACTION.viewInvestigation) }).getAttribute('href')).toBe(
       '/investigation/INV-7',
     );
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.reopen })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) })).toBeTruthy();
   });
 
   // A lead kept the id of an investigation the store no longer holds. The link
@@ -643,7 +644,7 @@ describe('LeadsStrip state pills', () => {
     const row = await screen.findByTestId('lead-11');
     expect(within(row).getByText('The investigation no longer exists')).toBeTruthy();
     expect(within(row).queryByText(LEAD_ACTION.viewInvestigation)).toBeNull();
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.reopen })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) })).toBeTruthy();
   });
 
   it('keeps the link when the server says nothing about the investigation', async () => {
@@ -659,7 +660,7 @@ describe('LeadsStrip state pills', () => {
     mount();
     const row = await screen.findByTestId('lead-9');
     expect(
-      within(row).getByRole('button', { name: LEAD_ACTION.reopen }).getAttribute('title'),
+      within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) }).getAttribute('title'),
     ).toBe(ACTION_REOPEN);
   });
 
@@ -783,9 +784,9 @@ describe('a lead the hunt closed', () => {
     expect(within(row).getByTestId('lead-closed-by-21').textContent).toBe('closed by soc-ai: no threat');
     expect(within(row).queryByText(/reason:/)).toBeNull();
     expect(within(row).queryByText(/hunt_clean/)).toBeNull();
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.reopen })).toBeTruthy();
-    expect(within(row).queryByRole('button', { name: LEAD_ACTION.dismiss })).toBeNull();
-    expect(within(row).queryByRole('button', { name: LEAD_ACTION.huntAgain })).toBeNull();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) })).toBeTruthy();
+    expect(within(row).queryByRole('button', { name: anyRow(LEAD_ACTION.dismiss) })).toBeNull();
+    expect(within(row).queryByRole('button', { name: anyRow(LEAD_ACTION.huntAgain) })).toBeNull();
   });
 
   // An earlier build closed a lead on a hunt that now reads "No answer"
@@ -803,7 +804,7 @@ describe('a lead the hunt closed', () => {
     expect(HUNT_CLOSED_NO_ANSWER_LABEL).toBe('Closed. The lead hunt gave no answer.');
     expect(pill.getAttribute('data-label')).toBe(HUNT_CLOSED_NO_ANSWER_LABEL);
     expect(pill.getAttribute('title')).toBe(PILL_CLOSED_BY_HUNT_NO_ANSWER);
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.reopen })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) })).toBeTruthy();
     const clean = within(screen.getByTestId('lead-22')).getByTestId('lead-status');
     expect(clean.getAttribute('data-label')).toBe(HUNT_CLOSED_LABEL);
     expect(clean.getAttribute('title')).toBe(PILL_CLOSED_BY_HUNT);
@@ -910,17 +911,18 @@ describe('the Dismiss form of a lead row', () => {
   it('closes on Escape', async () => {
     vi.mocked(getLeads).mockResolvedValue([hunted]);
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(await screen.findByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     const select = await screen.findByLabelText('Reason');
     expect(document.activeElement).toBe(select);
     fireEvent.keyDown(select, { key: 'Escape' });
     await waitFor(() => expect(screen.queryByLabelText('Reason')).toBeNull());
+    expect(screen.getByRole('button', { name: onRow(LEAD_ACTION.dismiss) })).toHaveFocus();
   });
 
   it('names the threat the hunt found before the analyst dismisses', async () => {
     vi.mocked(getLeads).mockResolvedValue([hunted]);
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(await screen.findByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     const warning = await screen.findByTestId('dismiss-threat-warning');
     expect(warning.textContent).toBe(
       'The hunt of this lead found a threat. Dismiss closes the lead. The threat finding stays ' +
@@ -937,7 +939,7 @@ describe('the Dismiss form of a lead row', () => {
       { ...hunted, hunt_outcome: 'clean', hunt_outcome_label: 'No threat found', hunt_threat_count: 0 },
     ]);
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(await screen.findByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     await screen.findByLabelText('Reason');
     expect(screen.queryByTestId('dismiss-threat-warning')).toBeNull();
   });

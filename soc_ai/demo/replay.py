@@ -160,7 +160,8 @@ async def replay_recorded_run(
     error stream is emitted directly, with no leading ``investigation_created``.
 
     *cancel_token* tells the Cancel of a visitor from a stream that broke. The row then
-    ends as ``cancelled``, as an investigation of the product does.
+    ends as ``cancelled``, or as ``complete`` when the recorder holds the report, as an
+    investigation of the product does.
     """
     if replay is None:
         session_id = uuid.uuid4().hex[:12]
@@ -211,7 +212,8 @@ async def replay_recorded_run(
         # 30-min reaper. asyncio.shield runs the finalize in a task the cancellation
         # can't reach, so the terminal write commits before the unwind completes.
         asked = cancel_token is not None and cancel_token.requested
-        await asyncio.shield(recorder.finish("cancelled" if asked else "error"))
+        stopped = "complete" if recorder.has_report else "cancelled"
+        await asyncio.shield(recorder.finish(stopped if asked else "error"))
         raise
     except Exception as exc:
         _LOGGER.exception("demo replay stream crashed")

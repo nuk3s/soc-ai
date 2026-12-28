@@ -24,10 +24,12 @@ import {
   type AnalyticDetail,
   type AnalyticRow,
 } from '../lib/api';
+import { BLIND_NO_DATA } from '../lib/analyticRuns';
 import { DemoProvider } from '../lib/demo';
 import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticsPanel } from './AnalyticsPanel';
+import { anyRow, onRow } from '../test/rowNames';
 
 const base = {
   level: 'high',
@@ -217,7 +219,7 @@ describe('AnalyticsPanel when the sweeps do not run', () => {
   it('says "1 lead", never "1 leads"', async () => {
     mount();
     const live = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(live.textContent).toContain('1 lead ·');
+    expect(live.textContent).toContain('1 lead,');
     expect(live.textContent).not.toContain('1 leads');
   });
 
@@ -244,7 +246,7 @@ describe('AnalyticsPanel when the sweeps do not run', () => {
     } as never);
     mount();
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(row).getByText('11 measured · 489 blind · capped at 500')).toBeTruthy();
+    expect(within(row).getByText('11 measured · 489 blind hosts · capped at 500')).toBeTruthy();
   });
 });
 
@@ -267,10 +269,10 @@ describe('AnalyticsPanel', () => {
     // Lab round 2026-11-22, AN2: the two words of a run that read no
     // document, each with one meaning.
     expect(legend.textContent).toContain(
-      'blind on the last run: the grid holds no event of the type that this analytic reads.',
+      `blind on the last sweep: ${BLIND_NO_DATA} The grid holds no event of the type that this analytic reads.`,
     );
     expect(legend.textContent).toContain(
-      'last run failed: the grid refused the query, or it did not answer.',
+      'last sweep failed: the grid refused the query, or it did not answer.',
     );
   });
 
@@ -286,7 +288,7 @@ describe('AnalyticsPanel', () => {
   it('keeps the action buttons on one line and widens the column at lg', async () => {
     mount();
     const row = await screen.findByTestId(`analytic-${LOCAL_SHADOW.id}`);
-    expect(within(row).getByRole('button', { name: 'Approve' }).className).toContain(
+    expect(within(row).getByRole('button', { name: onRow('Approve') }).className).toContain(
       'whitespace-nowrap',
     );
     const actions = screen.getByText('Actions');
@@ -354,9 +356,9 @@ describe('AnalyticsPanel', () => {
     });
     mount();
     const live = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(live).getByText(/12 new · 30 seen again · 1 lead/)).toBeTruthy();
+    expect(live.textContent).toContain('12 new, 30 seen again, 1 lead,');
     const shadow = screen.getByTestId(`analytic-${LOCAL_SHADOW.id}`);
-    expect(within(shadow).getByText(/15 new · 82 seen again/)).toBeTruthy();
+    expect(shadow.textContent).toContain('15 new, 82 seen again,');
     expect(within(shadow).getByText('56 unread at any age')).toBeTruthy();
     // The old count with no window of its own is gone.
     expect(within(shadow).queryByText(/shadow hit/)).toBeNull();
@@ -366,17 +368,17 @@ describe('AnalyticsPanel', () => {
   it('offers the actions the status allows and no others', async () => {
     mount();
     const shadow = await screen.findByTestId(`analytic-${LOCAL_SHADOW.id}`);
-    expect(within(shadow).getByRole('button', { name: 'Approve' })).toBeTruthy();
-    expect(within(shadow).getByRole('button', { name: 'Reject' })).toBeTruthy();
-    expect(within(shadow).queryByRole('button', { name: 'Run in shadow' })).toBeNull();
+    expect(within(shadow).getByRole('button', { name: onRow('Approve') })).toBeTruthy();
+    expect(within(shadow).getByRole('button', { name: onRow('Reject') })).toBeTruthy();
+    expect(within(shadow).queryByRole('button', { name: anyRow('Run in shadow') })).toBeNull();
 
     const candidate = screen.getByTestId(`analytic-${LOCAL_CANDIDATE.id}`);
-    expect(within(candidate).getByRole('button', { name: 'Run in shadow' })).toBeTruthy();
-    expect(within(candidate).queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(within(candidate).getByRole('button', { name: onRow('Run in shadow') })).toBeTruthy();
+    expect(within(candidate).queryByRole('button', { name: anyRow('Approve') })).toBeNull();
 
     const live = screen.getByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(live).getByRole('button', { name: 'Hunt with this' })).toBeTruthy();
-    expect(within(live).getByRole('button', { name: 'Retire' })).toBeTruthy();
+    expect(within(live).getByRole('button', { name: onRow('Hunt with this') })).toBeTruthy();
+    expect(within(live).getByRole('button', { name: onRow('Retire') })).toBeTruthy();
   });
 
   // `t_run_analytic` runs a `match` analytic only. "Hunt with this" on a
@@ -407,16 +409,16 @@ describe('AnalyticsPanel', () => {
     mount();
     for (const row of [model, ...profiles]) {
       const tr = await screen.findByTestId(`analytic-${row.id}`);
-      expect(within(tr).queryByRole('button', { name: 'Hunt with this' })).toBeNull();
+      expect(within(tr).queryByRole('button', { name: anyRow('Hunt with this') })).toBeNull();
       expect(within(tr).getByTestId('analytic-no-hunt').textContent).toBe(
         'A hunt cannot run this analytic. The profile sweep runs it every hour.',
       );
       // The other live action stays.
-      expect(within(tr).getByRole('button', { name: 'Retire' })).toBeTruthy();
+      expect(within(tr).getByRole('button', { name: onRow('Retire') })).toBeTruthy();
     }
     // Negative control: the match analytic keeps the control and no line.
     const live = screen.getByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(live).getByRole('button', { name: 'Hunt with this' })).toBeTruthy();
+    expect(within(live).getByRole('button', { name: onRow('Hunt with this') })).toBeTruthy();
     expect(within(live).queryByTestId('analytic-no-hunt')).toBeNull();
   });
 
@@ -538,7 +540,7 @@ describe('AnalyticsPanel sweep', () => {
     );
     mount();
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(row).getByText('6 measured · 38 blind · profiles built 26 h ago, stale')).toBeTruthy();
+    expect(within(row).getByText('6 measured · 38 blind hosts · profiles built 26 h ago, stale')).toBeTruthy();
   });
 
   // N2 of the 2026-10-05 verification. The sweep now opens every reason with
@@ -595,7 +597,7 @@ describe('AnalyticsPanel sweep', () => {
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
     expect(
       within(row).getByText(
-        '6 measured · 38 blind · baseline unmeasurable: active_hours: Trying to create too many buckets',
+        '6 measured · 38 blind hosts · baseline unmeasurable: active_hours: Trying to create too many buckets',
       ),
     ).toBeTruthy();
   });
@@ -634,18 +636,18 @@ describe('AnalyticsPanel sweep', () => {
     } as never);
     mount();
     const modelRow = await screen.findByTestId(`analytic-${model.id}`);
-    await waitFor(() => expect(within(modelRow).getByText('6 measured · 38 blind')).toBeTruthy());
+    await waitFor(() => expect(within(modelRow).getByText('6 measured · 38 blind hosts')).toBeTruthy());
     expect(modelRow.textContent).not.toContain('profiles built 13 h ago');
     // Negative control: the profile analytic reads the same coverage with its age.
     const profileRow = screen.getByTestId(`analytic-${profile.id}`);
-    expect(within(profileRow).getByText('6 measured · 38 blind · profiles built 13 h ago')).toBeTruthy();
+    expect(within(profileRow).getByText('6 measured · 38 blind hosts · profiles built 13 h ago')).toBeTruthy();
   });
 
   it('reads an older backend without baseline fields unchanged', async () => {
     vi.mocked(getHuntCatalog).mockResolvedValue(SWEPT as never);
     mount();
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    expect(within(row).getByText('6 measured · 38 blind')).toBeTruthy();
+    expect(within(row).getByText('6 measured · 38 blind hosts')).toBeTruthy();
   });
 
   it('names a rejection in the legend', async () => {
@@ -707,7 +709,7 @@ describe('AnalyticsPanel filters', () => {
     expect(screen.getByRole('option', { name: 'Level: any' })).toBeTruthy();
     expect(screen.getByRole('option', { name: 'Level: critical' })).toBeTruthy();
     expect(screen.queryByRole('option', { name: /^level:/ })).toBeNull();
-    const retire = within(row).getByRole('button', { name: 'Retire' });
+    const retire = within(row).getByRole('button', { name: onRow('Retire') });
     expect(retire.closest('td')?.firstElementChild?.className).toContain('justify-end');
   });
 
@@ -824,11 +826,11 @@ describe('AnalyticsPanel, a failed sweep', () => {
     vi.mocked(getHuntCatalog).mockResolvedValue(FAILED);
     mount();
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    await waitFor(() => expect(within(row).getByText('live, last run failed')).toBeTruthy());
+    await waitFor(() => expect(within(row).getByText('live, last sweep failed')).toBeTruthy());
     const dot = within(row).getByTestId('status-dot');
     expect(dot.getAttribute('data-run')).toBe('failed');
     const why = within(row).getByTestId(`analytic-failed-${SHIPPED_LIVE.id}`);
-    expect(why.textContent).toBe('The last run failed 13m ago. soc-ai could not connect to the grid.');
+    expect(why.textContent).toBe('The last sweep failed 13m ago. soc-ai could not connect to the grid.');
     expect(row.textContent).not.toContain('ConnectionError');
   });
 
@@ -838,7 +840,7 @@ describe('AnalyticsPanel, a failed sweep', () => {
     const line = await screen.findByTestId('analytics-sweep-result-match');
     expect(line.textContent).toBe(
       'Analytic sweep: Last sweep failed 13m ago. soc-ai could not connect to the grid. ' +
-        '25 of 25 runs failed in 24 h. First failure 4d ago.',
+        '25 of 25 sweeps failed in 24 h. First failure 4d ago.',
     );
     expect(screen.getByTestId('analytics-sweep').textContent).toContain('last sweep failed 13m ago');
   });
@@ -970,7 +972,7 @@ describe('a refusal of the demo in the table', () => {
       </MemoryRouter>,
     );
     const row = await screen.findByTestId(`analytic-${SHIPPED_LIVE.id}`);
-    fireEvent.click(within(row).getByRole('button', { name: 'Hunt with this' }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow('Hunt with this') }));
     const refusal = await screen.findByTestId('demo-refusal');
     expect(row).not.toContainElement(refusal);
     expect(row.nextElementSibling).toContainElement(refusal);

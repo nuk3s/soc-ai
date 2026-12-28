@@ -16,54 +16,68 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.api.webui import routes_alert_actions as raa
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.store import escalations as esc_svc
 from soc_ai.webui.alerts_query import AlertEvent
+from sqlalchemy.ext.asyncio import AsyncSession
 
 _RULE = "Execution via Interactive Secondary Logon"
 _ALERT = "alert-filesrv-0001"
 _PRESS = {"rule_name": _RULE, "range": "7d"}
+# A test that waits for an event fails after this time. No result depends on it.
+_GUARD_S = 60.0
 
 
 class _FakeGrid:
     """Security Onion as the escalate tool and the case-link read see it.
 
-    ``create_delay`` holds the case create open, so a second press can land
-    inside it. ``links_delay`` holds the case-link read open, so two presses
-    can both read the store before either one claims.
+    The answer to a case create waits for ``answer_create``, which :func:`_overlap`
+    clears, so a second press can land inside the create. The case-link read
+    waits until ``readers`` presses read, so two presses can both read the
+    store before either one claims.
     """
 
-    def __init__(self, *, create_delay: float = 0.0, links_delay: float = 0.0) -> None:
-        self.create_delay = create_delay
-        self.links_delay = links_delay
+    def __init__(self) -> None:
+        self.create_came = threading.Event()
+        self.answer_create = threading.Event()
+        self.answer_create.set()
+        self.readers = 1
+        self._reads = 0
+        self._all_read = asyncio.Event()
         self.creates = 0
         self.fail_creates = 0
-        # A refused create waits for ``create_delay`` too, so a second press
-        # can land inside it.
-        self.slow_refusal = False
         self.links: dict[str, str] = {}
         self.alerts = [_ALERT]
-        # The loop time of each create call, to order the creates and the wait.
-        self.create_times: list[float] = []
+        # The machine of an alert, when it is not "filesrv". One case holds the
+        # alerts of one machine.
+        self.hosts: dict[str, str] = {}
+
+    async def hold_create(self) -> None:
+        """Tell the test that a create came, and wait until the test lets it go."""
+        self.create_came.set()
+        assert await asyncio.to_thread(self.answer_create.wait, _GUARD_S), (
+            "no test let the create go"
+        )
 
     async def request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         body = kwargs.get("json") or {}
         if url == "/api/case/":
-            self.create_times.append(time.monotonic())
+            await self.hold_create()
             if self.fail_creates:
                 self.fail_creates -= 1
-                if self.slow_refusal:
-                    await asyncio.sleep(self.create_delay)
                 return httpx.Response(400, json={"error": "refused"})
-            await asyncio.sleep(self.create_delay)
             self.creates += 1
             return httpx.Response(200, json={"id": f"case-{self.creates}"})
         if url == "/api/case/events":
@@ -72,7 +86,10 @@ class _FakeGrid:
         return httpx.Response(200, json={})
 
     async def case_links(self, _es: Any, _settings: Any, alert_ids: list[str]) -> dict[str, str]:
-        await asyncio.sleep(self.links_delay)
+        self._reads += 1
+        if self._reads >= self.readers:
+            self._all_read.set()
+        await asyncio.wait_for(self._all_read.wait(), _GUARD_S)
         return {a: self.links[a] for a in alert_ids if a in self.links}
 
     async def fetch(self, *_args: Any, **kwargs: Any) -> list[AlertEvent]:
@@ -85,7 +102,7 @@ class _FakeGrid:
                 src="192.0.2.10",
                 dst="192.0.2.20",
                 severity="high",
-                host="filesrv",
+                host=self.hosts.get(alert_id, "filesrv"),
             )
             for alert_id in self.alerts
         ]
@@ -117,29 +134,112 @@ def client(settings_kratos: Settings, grid: _FakeGrid) -> Iterator[TestClient]:
             yield c
 
 
-def _press(client: TestClient) -> dict[str, Any]:
-    resp = client.post("/api/v1/alerts/escalate-group", json=_PRESS)
+def _press(client: TestClient, **more: Any) -> dict[str, Any]:
+    resp = client.post("/api/v1/alerts/escalate-group", json={**_PRESS, **more})
     assert resp.status_code == 200, resp.text
     return dict(resp.json())
 
 
-def _overlap(*presses: tuple[float, Any]) -> list[Any]:
-    """Run each press on its own thread after its delay. Returns the answers in order."""
-    out: list[Any] = [None] * len(presses)
+@contextmanager
+def _hold_the_first_read(of: str, until: Callable[[], Awaitable[None]]) -> Iterator[None]:
+    """Hold the answer of the first ledger read in the route function ``of``.
 
-    def go(i: int, delay: float, press: Any) -> None:
-        time.sleep(delay)
-        out[i] = press()
+    The read has its rows, and ``until`` runs before the function gets them.
+    So the store changes after that read and before each later one.
+    """
+    inside: ContextVar[bool] = ContextVar("inside", default=False)
+    held: list[str] = []
+    real, real_scalars = getattr(raa, of), AsyncSession.scalars
 
-    threads = [
-        threading.Thread(target=go, args=(i, delay, press))
-        for i, (delay, press) in enumerate(presses)
-    ]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    return out
+    async def function(*args: Any, **kwargs: Any) -> Any:
+        token = inside.set(True)
+        try:
+            return await real(*args, **kwargs)
+        finally:
+            inside.reset(token)
+
+    async def scalars(self: AsyncSession, *args: Any, **kwargs: Any) -> Any:
+        rows = await real_scalars(self, *args, **kwargs)
+        if inside.get() and not held:
+            held.append(of)
+            await until()
+        return rows
+
+    with patch.object(raa, of, function), patch.object(AsyncSession, "scalars", scalars):
+        yield
+    assert held == [of], f"{of} read no ledger row"
+
+
+def _wait_for(event: threading.Event, missing: str, *presses: Future[Any]) -> None:
+    """Wait for ``event``. A press that ends before it fails the test with its own error."""
+    end = time.monotonic() + _GUARD_S
+    while not event.wait(0.05):
+        ended = [press for press in presses if press.done()]
+        if ended and not event.is_set():
+            answers = [press.result() for press in ended]
+            raise AssertionError(f"{missing}, and a press ended with {answers}")
+        assert time.monotonic() < end, missing
+
+
+def _overlap(
+    grid: _FakeGrid,
+    first: Callable[[], Any],
+    second: Callable[[], Any],
+    *,
+    let_go_after: str = "wait",
+    read_together: bool = False,
+) -> tuple[Any, Any]:
+    """Send ``second`` while Security Onion holds the case create of ``first``.
+
+    The create gets its answer when one press waits on the claim of the other,
+    or, with ``let_go_after="answer"``, when ``second`` has its own answer. The
+    delays that stood here let a busy machine send ``second`` after the end of
+    ``first``. With ``let_go_after="read"`` the wait has read the ledger, and
+    its read is held until the case id of ``first`` is on the ledger. With
+    ``read_together`` both presses start at one time and read the store before
+    either one claims.
+    """
+    waits = threading.Event()
+    landed = asyncio.Event()
+    real_wait, real_record = raa._wait_for_cases, esc_svc.record_case
+
+    async def wait_for_cases(*args: Any, **kwargs: Any) -> Any:
+        if let_go_after != "read":
+            waits.set()
+        return await real_wait(*args, **kwargs)
+
+    async def record_case(*args: Any, **kwargs: Any) -> None:
+        await real_record(*args, **kwargs)
+        landed.set()
+
+    async def case_lands() -> None:
+        waits.set()
+        await asyncio.wait_for(landed.wait(), _GUARD_S)
+
+    grid.create_came.clear()
+    grid.answer_create.clear()
+    if read_together:
+        grid.readers = 2
+    with (
+        patch.object(raa, "_wait_for_cases", wait_for_cases),
+        patch.object(esc_svc, "record_case", record_case),
+        _hold_the_first_read("_wait_for_cases", case_lands)
+        if let_go_after == "read"
+        else nullcontext(),
+        ThreadPoolExecutor(2) as pool,
+    ):
+        try:
+            one = pool.submit(first)
+            if not read_together:
+                _wait_for(grid.create_came, "the first press sent no create", one)
+            two = pool.submit(second)
+            if let_go_after == "answer":
+                two.result(_GUARD_S)
+            else:
+                _wait_for(waits, "no press waited on the claim of the other", one, two)
+        finally:
+            grid.answer_create.set()
+        return one.result(_GUARD_S), two.result(_GUARD_S)
 
 
 def _db(client: TestClient, fn: Any) -> Any:
@@ -175,9 +275,7 @@ def test_a_press_inside_the_case_create_of_another_opens_no_second_case(
     """The defect of the review. The second press starts while Security Onion
     still creates the case of the first press. It gets the case of the first
     press, and Security Onion gets one create."""
-    grid.create_delay = 0.6
-
-    first, second = _overlap((0.0, lambda: _press(client)), (0.2, lambda: _press(client)))
+    first, second = _overlap(grid, lambda: _press(client), lambda: _press(client))
 
     assert grid.creates == 1, "two presses opened two cases for one alert"
     assert first["escalated"] == 1
@@ -189,15 +287,31 @@ def test_a_press_inside_the_case_create_of_another_opens_no_second_case(
     assert _ledger(client) == {_ALERT: "case-1"}
 
 
+def test_a_case_that_lands_beside_the_read_of_the_wait_is_named(
+    client: TestClient, grid: _FakeGrid
+) -> None:
+    """The case id lands right after the wait read the ledger. The wait made two
+    reads, so the first had no case id and the second had no open claim. The
+    press then said that the other escalate ended with no case."""
+    first, second = _overlap(
+        grid, lambda: _press(client), lambda: _press(client), let_go_after="read"
+    )
+
+    assert grid.creates == 1
+    assert first["escalated"] == 1
+    assert second["retry_now"] == 0, "the press asks for a new press over a case that opened"
+    assert second["already_escalated"] == 1
+    assert [c["id"] for c in second["existing_cases"]] == ["case-1"]
+
+
 def test_two_presses_that_read_the_store_together_open_one_case(
     client: TestClient, grid: _FakeGrid
 ) -> None:
     """Both presses read the store before either one claims. The unique claim
     picks one winner, and the other press waits for the case of the winner."""
-    grid.links_delay = 0.3
-    grid.create_delay = 0.3
-
-    first, second = _overlap((0.0, lambda: _press(client)), (0.0, lambda: _press(client)))
+    first, second = _overlap(
+        grid, lambda: _press(client), lambda: _press(client), read_together=True
+    )
 
     assert grid.creates == 1
     answers = sorted([first, second], key=lambda a: a["escalated"])
@@ -261,8 +375,6 @@ def test_a_claim_left_by_a_process_that_died_blocks_only_the_settling_window(
     """A process died between the claim and the case. Inside the settling
     window the claim counts as in flight. After it, the grid shows no case
     link, so the claim is released and the press opens the case."""
-    from soc_ai.api.webui import routes_alert_actions as raa
-
     monkeypatch.setattr(raa, "_IN_FLIGHT_WAIT_S", 0.3)
     _db(client, lambda db: esc_svc.claim(db, [_ALERT], actor="died"))
 
@@ -289,10 +401,8 @@ def test_two_presses_on_a_settled_claim_open_one_case(
         _backdate(client, minutes=16)
     else:
         _db(client, lambda db: esc_svc.end_press(db, [_ALERT]))
-    grid.links_delay = 0.3
-    grid.create_delay = 0.3
 
-    answers = _overlap((0.0, lambda: _press(client)), (0.0, lambda: _press(client)))
+    answers = _overlap(grid, lambda: _press(client), lambda: _press(client), read_together=True)
 
     assert grid.creates == 1
     assert sorted(a["escalated"] for a in answers) == [0, 1]
@@ -305,18 +415,35 @@ def test_a_case_that_does_not_land_in_the_wait_opens_no_second_case(
 ) -> None:
     """The case create of the first press outlasts the wait of the second
     press. The second press opens nothing and names the alert as unresolved."""
-    from soc_ai.api.webui import routes_alert_actions as raa
-
     monkeypatch.setattr(raa, "_IN_FLIGHT_WAIT_S", 0.2)
-    grid.create_delay = 1.0
 
-    first, second = _overlap((0.0, lambda: _press(client)), (0.2, lambda: _press(client)))
+    first, second = _overlap(
+        grid, lambda: _press(client), lambda: _press(client), let_go_after="answer"
+    )
 
     assert grid.creates == 1
     assert first["escalated"] == 1
     assert second["escalated"] == 0
     assert second["unresolved"] == 1
     assert second["already_escalated"] == 0
+
+
+def test_the_overlap_helper_shows_the_error_of_a_press_that_ends_early(grid: _FakeGrid) -> None:
+    """The helper waited for its guard time and then hid the error of the press."""
+
+    def fails() -> None:
+        raise RuntimeError("the store is closed")
+
+    def creates() -> None:
+        grid.create_came.set()
+        assert grid.answer_create.wait(_GUARD_S)
+
+    with pytest.raises(RuntimeError, match="the store is closed"):
+        _overlap(grid, fails, creates)
+    with pytest.raises(RuntimeError, match="the store is closed"):
+        _overlap(grid, creates, fails)
+    with pytest.raises(AssertionError, match="sent no create, and a press ended with"):
+        _overlap(grid, lambda: {"escalated": 0}, creates)
 
 
 # ---------------------------------------------------------------------------
@@ -354,13 +481,28 @@ def test_an_investigation_escalate_inside_a_group_press_names_the_case_of_the_gr
     """A group press and the escalate of one investigation overlap. One case
     opens, and the investigation press states that case in a plain sentence."""
     inv_id = _seed_investigation(client)
-    grid.create_delay = 0.6
 
-    group, single = _overlap((0.0, lambda: _press(client)), (0.2, lambda: _execute(client, inv_id)))
+    group, single = _overlap(grid, lambda: _press(client), lambda: _execute(client, inv_id))
 
     assert grid.creates == 1
     assert group["escalated"] == 1
     assert single["status"] == "executed"
+    assert single["detail"].startswith("This alert is already on Security Onion case case-1.")
+
+
+def test_an_investigation_escalate_names_a_case_that_lands_beside_the_read_of_the_wait(
+    client: TestClient, grid: _FakeGrid
+) -> None:
+    """The press answered that soc-ai opened no case, while the group press opened one."""
+    inv_id = _seed_investigation(client)
+
+    group, single = _overlap(
+        grid, lambda: _press(client), lambda: _execute(client, inv_id), let_go_after="read"
+    )
+
+    assert grid.creates == 1
+    assert group["escalated"] == 1
+    assert single["status"] == "executed", single["error"]
     assert single["detail"].startswith("This alert is already on Security Onion case case-1.")
 
 
@@ -369,8 +511,6 @@ def test_an_investigation_escalate_over_a_case_that_did_not_land_says_so(
 ) -> None:
     """The case of the other press does not land in the wait. The press opens
     no case and says that the other escalate has no result yet."""
-    from soc_ai.api.webui import routes_alert_actions as raa
-
     monkeypatch.setattr(raa, "_IN_FLIGHT_WAIT_S", 0.2)
     inv_id = _seed_investigation(client)
     _db(client, lambda db: esc_svc.claim(db, [_ALERT], actor="group"))
@@ -405,7 +545,7 @@ def test_a_group_press_does_not_end_a_claim_that_another_press_took_after_a_refu
     that claim. Another press claims the alert before the group press ends.
     The end of the group press must not end the claim of the other press:
     a third press then took it over and opened a second case."""
-    grid.alerts = [_ALERT, _OTHER]
+    grid.alerts, grid.hosts = [_ALERT, _OTHER], {_OTHER: "websrv"}
     grid.fail_creates = 1
     real_record = esc_svc.record_case
     taken: list[str] = []
@@ -434,23 +574,21 @@ def test_a_store_error_in_the_wait_leaves_the_own_cases_open(
     """The wait for the claim of another press reads the store. A store error
     there failed the press with 500 and left its own new claims in flight with
     no press behind them."""
-    from soc_ai.api.webui import routes_alert_actions as raa
-
     monkeypatch.setattr(raa, "_IN_FLIGHT_WAIT_S", 0.3)
     grid.alerts = [_ALERT, _OTHER]
     _db(client, lambda db: esc_svc.claim(db, [_ALERT], actor="other"))
-    real_open = esc_svc.open_claims
+    real_read = esc_svc.read_claims
     calls = {"n": 0}
 
-    async def open_claims_fails_after_the_first(*args: Any, **kwargs: Any) -> Any:
+    async def read_claims_fails_after_the_first(*args: Any, **kwargs: Any) -> Any:
         calls["n"] += 1
         if calls["n"] > 1:
             raise RuntimeError("database is locked")
-        return await real_open(*args, **kwargs)
+        return await real_read(*args, **kwargs)
 
-    monkeypatch.setattr(esc_svc, "open_claims", open_claims_fails_after_the_first)
+    monkeypatch.setattr(esc_svc, "read_claims", read_claims_fails_after_the_first)
     out = _press(client)
-    monkeypatch.setattr(esc_svc, "open_claims", real_open)
+    monkeypatch.setattr(esc_svc, "read_claims", real_read)
 
     assert out["escalated"] == 1
     assert out["unresolved"] == 1
@@ -485,18 +623,23 @@ def test_a_claim_of_another_press_does_not_hold_back_the_own_cases(
     """A claim in flight on one alert of the group made the press wait before
     it opened any case. A dead claim held back every case of the group for
     the whole wait."""
-    from soc_ai.api.webui import routes_alert_actions as raa
-
-    monkeypatch.setattr(raa, "_IN_FLIGHT_WAIT_S", 1.5)
+    monkeypatch.setattr(raa, "_IN_FLIGHT_WAIT_S", 0.2)
     grid.alerts = [_ALERT, _OTHER]
     _db(client, lambda db: esc_svc.claim(db, [_ALERT], actor="died"))
 
-    started = time.monotonic()
+    created_before_the_wait: list[bool] = []
+    real_wait = raa._wait_for_cases
+
+    async def wait_for_cases(*args: Any, **kwargs: Any) -> Any:
+        created_before_the_wait.append(grid.creates == 1)
+        return await real_wait(*args, **kwargs)
+
+    monkeypatch.setattr(raa, "_wait_for_cases", wait_for_cases)
     out = _press(client)
 
     assert out["escalated"] == 1
     assert out["unresolved"] == 1
-    assert grid.create_times[0] - started < 0.75, "the press waited before its own case"
+    assert created_before_the_wait == [True], "the press waited before its own case"
 
 
 def test_a_claim_freed_during_the_wait_asks_for_a_new_press(
@@ -506,10 +649,8 @@ def test_a_claim_freed_during_the_wait_asks_for_a_new_press(
     claim. The second press waited on that claim. It must not say that the
     other escalate has no result: a new press works at once."""
     grid.fail_creates = 1
-    grid.slow_refusal = True
-    grid.create_delay = 0.5
 
-    first, second = _overlap((0.0, lambda: _press(client)), (0.2, lambda: _press(client)))
+    first, second = _overlap(grid, lambda: _press(client), lambda: _press(client))
 
     assert first["failed"] == 1
     assert second["escalated"] == 0
@@ -526,12 +667,8 @@ def test_an_investigation_escalate_over_a_freed_claim_asks_for_a_new_press(
 ) -> None:
     inv_id = _seed_investigation(client)
     grid.fail_creates = 1
-    grid.slow_refusal = True
-    grid.create_delay = 0.5
 
-    _group, single = _overlap(
-        (0.0, lambda: _press(client)), (0.2, lambda: _execute(client, inv_id))
-    )
+    _group, single = _overlap(grid, lambda: _press(client), lambda: _execute(client, inv_id))
 
     assert single["status"] == "error"
     assert single["error"] == (

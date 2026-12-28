@@ -32,6 +32,7 @@ import { approveLimitLine } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticActions, limitPrefill, limitToSend } from './AnalyticDrawer';
 import { AnalyticHits } from './AnalyticHits';
+import { onRow } from '../test/rowNames';
 
 const ID = 'profile-connection-rate-spiked';
 const HOLD = 'The analytic wrote 6 hits in 2 hours since its approval to live. Its daily hit limit is 3.';
@@ -84,10 +85,10 @@ beforeEach(() => {
 describe('the words of the limit', () => {
   it('states the count against the limit in the form of the contract', () => {
     expect(approveLimitLine(6, 3)).toBe(
-      'The analytic wrote or refreshed 6 observations in the last 24 hours. The daily limit is 3. ' +
+      'The analytic recorded 6 hits in the last 24 hours. The daily hit limit is 3. ' +
         'soc-ai moves the analytic back to shadow above the limit.',
     );
-    expect(approveLimitLine(1, 3)).toContain('refreshed 1 observation in');
+    expect(approveLimitLine(1, 3)).toContain('recorded 1 hit in');
   });
 
   it('prefills the largest day only when it is above the limit in force', () => {
@@ -145,7 +146,7 @@ describe('the Approve control of the Analytics tab and the drawer', () => {
     fireEvent.change(screen.getByPlaceholderText('Why it goes live'), {
       target: { value: 'the hits are real work' },
     });
-    expect(screen.getByRole('alert').textContent).toBe('Type the new daily limit as a whole number.');
+    expect(screen.getByRole('alert').textContent).toBe('Type the new daily hit limit as a whole number.');
     expect((screen.getByRole('button', { name: 'Confirm' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
@@ -153,8 +154,8 @@ describe('the Approve control of the Analytics tab and the drawer', () => {
     mountActions(row({ daily_limit: { ...LIMIT, limit: 9, set_by: 'analyst2', largest_day_7d: 9 } }));
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
     const box = screen.getByTestId('approve-daily-limit').textContent ?? '';
-    expect(box).toContain('The analyst analyst2 set this limit. The limit of the file is 3.');
-    expect(box).toContain('The daily limit is 9.');
+    expect(box).toContain('The analyst analyst2 set this limit. The definition of the analytic sets a limit of 3.');
+    expect(box).toContain('The daily hit limit is 9.');
     expect((screen.getByTestId('approve-daily-limit-input') as HTMLInputElement).value).toBe('');
   });
 
@@ -249,7 +250,7 @@ describe('the hits view', () => {
   it('states the count against the limit at Approve and sends the new limit', async () => {
     mountHits(group());
     const block = await screen.findByTestId(`analytic-group-${ID}`);
-    fireEvent.click(within(block).getByRole('button', { name: 'Approve analytic' }));
+    fireEvent.click(within(block).getByRole('button', { name: onRow('Approve analytic') }));
     expect((await within(block).findByTestId('approve-daily-limit-line')).textContent).toBe(
       approveLimitLine(6, 3),
     );
@@ -259,7 +260,7 @@ describe('the hits view', () => {
     fireEvent.change(within(block).getByPlaceholderText('Why it goes live'), {
       target: { value: 'the hits are real work' },
     });
-    fireEvent.click(within(block).getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(within(block).getByRole('button', { name: onRow('Confirm') }));
     await waitFor(() =>
       expect(setAnalyticStatus).toHaveBeenCalledWith(ID, 'live', 'the hits are real work', 12),
     );

@@ -34,7 +34,7 @@ CAST = Path(__file__).parent / "install-walkthrough.cast"
 _PYPROJECT = Path(__file__).resolve().parents[2] / "pyproject.toml"
 VERSION = tomllib.loads(_PYPROJECT.read_text(encoding="utf-8"))["project"]["version"]
 # The one gateway: the operator types it, and the doctor reads it back.
-GATEWAY = "http://litellm.internal:4000"
+GATEWAY = "https://litellm.internal:4000"
 # The body of GET /healthz (soc_ai/api/schemas.py, LivenessResponse).
 HEALTHZ = {
     "status": "alive",
@@ -310,8 +310,14 @@ out(
 )
 out(
     "      • Back up before every upgrade:  docker compose exec soc-ai "
-    "python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz",
+    "python -m soc_ai backup --out /var/lib/soc-ai/data/backups/"
+    "soc-ai-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz",
     0.25,
+)
+out(
+    "          Then copy the archive off this host. See docs/DOCKER.md, "
+    "section Backup and restore.",
+    0.2,
 )
 out(HR, 0.2)
 beat()

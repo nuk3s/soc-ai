@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../lib/api';
 import type { BulkPlan, BulkPress, BulkPreview } from '../lib/bulkApi';
-import { ToastProvider } from '../lib/toast';
+import { ToastProvider, ToastReserve } from '../lib/toast';
 import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { BulkBar, PREVIEW_DEBOUNCE_MS } from './BulkBar';
 
@@ -194,7 +194,7 @@ describe('BulkBar', () => {
     await screen.findByTestId('bulk-stop');
   });
 
-  it('presses with no dialog and offers Undo in a toast that stays', async () => {
+  it('presses with no dialog and offers Undo in a toast', async () => {
     api.previewBulk.mockResolvedValue(preview([plan('archive', 21)]));
     api.executeBulk.mockResolvedValue(press());
     api.undoBulkPress.mockResolvedValue(press({ press_id: 8, undo_of: 7, verb: 'restore', can_undo: false }));
@@ -214,6 +214,45 @@ describe('BulkBar', () => {
     fireEvent.click(screen.getByText('Undo'));
     await waitFor(() => expect(api.undoBulkPress).toHaveBeenCalledWith(7));
     expect(await screen.findByText('Restored 21 items.')).toBeInTheDocument();
+  });
+
+  // Panel 1.6.2, O12: the result of a bulk press stayed until a person closed
+  // it, on each page, and took a strip off the page.
+  describe('the time of the result', () => {
+    const go = async () => {
+      vi.useFakeTimers();
+      api.previewBulk.mockResolvedValue(preview([plan('archive', 21)]));
+      render(
+        <ToastProvider>
+          <BulkBar scope="investigations" targets={TARGETS} allMatching={null} matchingTotal={0} verbs={['archive']} />
+          <ToastReserve />
+        </ToastProvider>,
+      );
+      await act(() => vi.advanceTimersByTimeAsync(PREVIEW_DEBOUNCE_MS + 10));
+      fireEvent.click(screen.getByText('Archive 21 investigations'));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    };
+
+    it('closes after 10 s and takes no strip off the page', async () => {
+      api.executeBulk.mockResolvedValue(press());
+      await go();
+      expect(screen.getByText('Archived 21 items.')).toBeInTheDocument();
+      expect(screen.getByTestId('toast-reserve')).not.toHaveAttribute('data-reserved');
+      act(() => vi.advanceTimersByTime(9_000));
+      expect(screen.getByText('Undo')).toBeInTheDocument();
+      act(() => vi.advanceTimersByTime(1_000));
+      expect(screen.queryByText('Archived 21 items.')).toBeNull();
+    });
+
+    it.each([
+      ['a press that stopped', { state: 'partial' as const, done: 20, held_back: 1 }],
+      ['a press that left a record', { done: 20, skipped: [{ type: 'investigation' as const, id: 'inv-1', reason: 'changed' }] }],
+    ])('NEGATIVE CONTROL: %s stays', async (_name, extra) => {
+      api.executeBulk.mockResolvedValue(press(extra));
+      await go();
+      act(() => vi.advanceTimersByTime(60_000));
+      expect(screen.getByRole('status')).toHaveTextContent('Archived 20 items.');
+    });
   });
 
   it('reads an undo that works in the background to its end', async () => {
@@ -276,6 +315,57 @@ describe('BulkBar', () => {
     expect(button).toHaveAttribute('title', 'Pick a reason to dismiss.');
     fireEvent.change(screen.getByTestId('bulk-dismiss-reason'), { target: { value: 'duplicate' } });
     expect(button).not.toBeDisabled();
+  });
+
+  // Panel 1.6.2, M1: "Dismiss 19 investigations" wrote on one press with no
+  // reason. All 19 needed more info, and the row asks for a reason there.
+  it('keeps Dismiss off until a reason is picked for investigations that need more info', async () => {
+    api.previewBulk.mockResolvedValue(
+      preview([plan('dismiss', 19, { by_type: { investigation: 19 } })], { count: 19, total: 19 }),
+    );
+    api.executeBulk.mockResolvedValue(press({ verb: 'dismiss', done: 19, count: 19 }));
+    renderBar({ verbs: ['dismiss'] });
+    await screen.findByText('Dismiss 19 investigations');
+    const button = screen.getByTestId('bulk-dismiss');
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Pick a reason to dismiss.');
+    fireEvent.change(screen.getByTestId('bulk-dismiss-reason'), { target: { value: 'benign' } });
+    expect(button).toBeEnabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(api.executeBulk).toHaveBeenCalledTimes(1));
+    expect(api.executeBulk.mock.calls[0][0]).toMatchObject({ verb: 'dismiss', expected: 19, reason: 'benign' });
+  });
+
+  it('keeps Dismiss off for investigations while the reason is Other with no words', async () => {
+    api.previewBulk.mockResolvedValue(preview([plan('dismiss', 21)]));
+    renderBar({ verbs: ['dismiss'] });
+    await screen.findByText('Dismiss 21 investigations');
+    const button = screen.getByTestId('bulk-dismiss');
+    fireEvent.change(screen.getByTestId('bulk-dismiss-reason'), { target: { value: 'other' } });
+    expect(button).toBeDisabled();
+    expect(button).toHaveAttribute('title', 'Write the reason.');
+    fireEvent.change(screen.getByTestId('bulk-note'), { target: { value: '  ' } });
+    expect(button).toBeDisabled();
+    fireEvent.change(screen.getByTestId('bulk-note'), { target: { value: 'Lab noise' } });
+    expect(button).toBeEnabled();
+  });
+
+  it('NEGATIVE CONTROL: a Dismiss of rules takes one press and no reason', async () => {
+    // The selection holds an investigation that the Dismiss leaves.
+    api.previewBulk.mockResolvedValue(
+      preview([plan('dismiss', 3, { by_type: { rule: 3 } })], {
+        count: 4,
+        total: 4,
+        by_type: { rule: 3, investigation: 1 },
+      }),
+    );
+    api.executeBulk.mockResolvedValue(press({ verb: 'dismiss', done: 3, count: 3 }));
+    renderBar({ scope: 'needs_you', verbs: ['dismiss'] });
+    await screen.findByText('Dismiss 3 items');
+    expect(screen.queryByTestId('bulk-dismiss-reason')).toBeNull();
+    fireEvent.click(screen.getByTestId('bulk-dismiss'));
+    await waitFor(() => expect(api.executeBulk).toHaveBeenCalledTimes(1));
+    expect(api.executeBulk.mock.calls[0][0]).toMatchObject({ verb: 'dismiss', reason: '' });
   });
 
   it('shows the buttons disabled on the demo', async () => {

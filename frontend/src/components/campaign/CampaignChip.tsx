@@ -21,7 +21,8 @@ import { stageColor } from '../../lib/campaignViz';
  *  chip breaks at one place only, between the name and the dot. The dot and
  *  the state go to a second line together, so the chip stays in a narrow
  *  cell and does not reach under the row actions (review 2026-12-06,
- *  hunt-x7, hunt-x14).
+ *  hunt-x7, hunt-x14). On a phone the chip is 28 px high, for a finger
+ *  (WK-35).
  *
  *  The rows that hold the chip open on a click and on Enter, so the chip keeps
  *  both events to itself. No campaign renders nothing. */
@@ -48,7 +49,7 @@ export function CampaignChip({
       data-differs={campaign.differs}
       onClick={(e) => e.stopPropagation()}
       onKeyDown={(e) => e.stopPropagation()}
-      className={`inline-flex ${fit ? 'flex-wrap' : 'flex-none whitespace-nowrap'} items-center gap-x-1 rounded-chip bg-surface-3 px-1.5 text-meta text-text-2 transition-colors duration-120 ease-out hover:text-accent`}
+      className={`inline-flex ${fit ? 'flex-wrap' : 'flex-none whitespace-nowrap'} items-center gap-x-1 rounded-chip bg-surface-3 px-1.5 max-sm:min-h-7 text-meta text-text-2 transition-colors duration-120 ease-out hover:text-accent`}
     >
       <span data-testid={`${testId}-name`} className="inline-flex items-center gap-x-1 whitespace-nowrap">
         <Network size={11} aria-hidden className="flex-none text-faint" />

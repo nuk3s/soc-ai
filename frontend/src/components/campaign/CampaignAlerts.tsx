@@ -7,6 +7,7 @@ import {
   machineKeyWords,
   outsideMachines,
   outsideWords,
+  unlistedRulesWords,
 } from '../../lib/campaignWords';
 import { fromCampaignState, machineHref } from '../../lib/hostsList';
 import { plural } from '../../lib/plural';
@@ -15,6 +16,7 @@ import { localInput } from '../../lib/timeRange';
 import { VerdictPill } from '../Badges';
 import { selectionHoldsPair, type CampaignSelection } from './selection';
 import { PartyLink } from './shared';
+import { SidewaysScroll } from '../ui/SidewaysScroll';
 import { UtcTime } from '../UtcTime';
 import { Button } from '../ui/Button';
 
@@ -75,6 +77,20 @@ export function distinctRules(pairs: readonly CampaignPairEvents[]): number {
   return new Set(pairs.flatMap((p) => (p.rules ?? []).map((r) => r.name))).size;
 }
 
+const nameKey = (name: string) => name.trim().split(/\s+/).join(' ');
+
+/** The distinct rules with a verdict whose investigation is in no list of the
+ *  page. `listed` holds the names of the listed investigations. The
+ *  investigation of a confirmed rule is always one of them, and a finding has
+ *  a name of its own, so a confirmed rule does not count. */
+export function unlistedRules(pairs: readonly CampaignPairEvents[], listed: readonly string[]): number {
+  const known = new Set(listed.map(nameKey));
+  const rules = pairs.flatMap((p) => p.rules ?? []);
+  for (const r of rules) if (r.verdict === 'true_positive') known.add(nameKey(r.name));
+  const judged = rules.filter((r) => r.verdict === 'false_positive' || r.verdict === 'needs_more_info');
+  return new Set(judged.map((r) => nameKey(r.name)).filter((n) => !known.has(n))).size;
+}
+
 /** The alert events between the machines of the campaign, one row for each
  *  rule of each pair: the rules that soc-ai confirmed, then the rules that it
  *  judged otherwise or did not judge. The verdict cell states which.
@@ -89,6 +105,7 @@ export function CampaignAlerts({
   onClearSelection,
   period,
   readAt = null,
+  listed,
 }: {
   pairs: CampaignPairEvents[];
   parties: CampaignParty[];
@@ -99,6 +116,9 @@ export function CampaignAlerts({
   /** The time of the grid read: the note on a machine that is no party
    *  states it. */
   readAt?: string | null;
+  /** The names of the investigations in the lists of the page. With none, the
+   *  table states no rule whose investigation is in no list. */
+  listed?: readonly string[];
 }) {
   const location = useLocation();
   const rows = alertRows(pairs);
@@ -134,6 +154,7 @@ export function CampaignAlerts({
       </span>
     );
   };
+  const unlisted = listed ? unlistedRulesWords(unlistedRules(pairs, listed)) : '';
   const outside = outsideWords(outsideMachines(pairs, partyOf.keys()), readAt);
 
   return (
@@ -145,6 +166,11 @@ export function CampaignAlerts({
         >
           {outside}
         </p>
+      )}
+      {unlisted && (
+        <div data-testid="alerts-unlisted" className="border-b border-border-faint px-4 py-2 text-body text-dim">
+          <p className="max-w-[80ch] break-words">{unlisted}</p>
+        </div>
       )}
       {filter && (
         <div
@@ -159,7 +185,7 @@ export function CampaignAlerts({
           )}
         </div>
       )}
-      <div className="overflow-x-auto">
+      <SidewaysScroll label="Alerts">
         <table data-testid="campaign-alerts" className="w-full text-body">
           <thead className="label-caps border-b border-border bg-surface-2">
             <tr>
@@ -182,7 +208,7 @@ export function CampaignAlerts({
                 First and last
               </th>
               <th scope="col" className="px-4 py-2 text-left font-semibold">
-                soc-ai verdict
+                Verdict
               </th>
             </tr>
           </thead>
@@ -214,7 +240,7 @@ export function CampaignAlerts({
             ))}
           </tbody>
         </table>
-      </div>
+      </SidewaysScroll>
     </>
   );
 }

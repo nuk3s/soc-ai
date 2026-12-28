@@ -1,7 +1,7 @@
 import { Link } from 'react-router-dom';
 import type { CampaignLadderStep } from '../../lib/api';
 import {
-  NOT_SEEN,
+  NOT_PROVEN,
   NO_OWN_PROOF,
   STAGE_ORDER,
   VIEW_EVIDENCE,
@@ -19,7 +19,7 @@ import { TimeText } from '../TimeText';
 /** The five stages as one row of steps, lowest first. A reached step wears
  *  the color of its stage and states what happened, its first time, the
  *  record that proves it and a link to the investigation that holds that
- *  record. A stage the server did not send reads as not seen, so the row
+ *  record. A stage the server did not send reads "Not proven", so the row
  *  always has five steps. The two charts below use the same colors.
  *
  *  A later stage can prove a stage earlier than its own first proof: an
@@ -68,7 +68,7 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
                     reached
                       ? {
                           background: STAGE_COLOR[stage],
-                          color: stageRank(stage) >= 2 ? 'rgb(var(--surface-1))' : 'rgb(var(--text))',
+                          color: stageRank(stage) >= 1 ? 'rgb(var(--surface-1))' : 'rgb(var(--text))',
                           boxShadow: '0 0 0 3px rgb(var(--surface-1))',
                         }
                       : implied
@@ -134,7 +134,7 @@ export function StageLadder({ ladder }: { ladder: CampaignLadderStep[] }) {
                       </p>
                     </div>
                   ) : (
-                    <div className="mt-1 text-micro text-faint">{NOT_SEEN}</div>
+                    <div className="mt-1 text-micro text-faint">{NOT_PROVEN}</div>
                   )}
                 </div>
               </li>

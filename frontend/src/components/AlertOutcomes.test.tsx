@@ -1,9 +1,10 @@
-// The picture that leads the Alerts page (design refresh 2026-11-22). The
+// The picture of the window on the Alerts page: the volume on a time axis, and
+// the alert groups by verdict and by severity (design refresh 2026-11-22). The
 // outcome chart was a panel of the Dashboard. The chart counts the alert
 // groups that the page read, so the page time filter scopes each number, and
 // a press sets the filter of the list.
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AlertGroup } from '../lib/types';
 import { AlertOutcomes, OUTCOMES_OPEN_KEY, VOLUME_BUCKETS, volumeBuckets } from './AlertOutcomes';
 
@@ -56,6 +57,10 @@ describe('volumeBuckets', () => {
 });
 
 describe('AlertOutcomes', () => {
+  // The panel starts folded (panel of 1.6.2, O1). These tests read the open
+  // charts, so each one starts from the kept open state.
+  beforeEach(() => localStorage.setItem(OUTCOMES_OPEN_KEY, 'true'));
+  afterEach(() => localStorage.removeItem(OUTCOMES_OPEN_KEY));
   const mount = (groups = GROUPS, onVerdict = vi.fn(), onSeverity = vi.fn(), truncated = false) => {
     render(
       <AlertOutcomes
@@ -125,6 +130,12 @@ describe('AlertOutcomes', () => {
     expect(screen.getByTestId('outcome-true_positive')).toHaveTextContent('1+');
     expect(screen.getByTestId('outcome-needs_more_info')).toHaveTextContent('0+');
     expect(within(screen.getByTestId('severity-high')).getByText('1+')).toBeInTheDocument();
+    // The hovers of the share bar and of the volume bars stated a total.
+    for (const id of ['outcome-share-part', 'alert-volume-part']) {
+      const parts = screen.getAllByTestId(id);
+      expect(parts).toHaveLength(3);
+      for (const part of parts) expect(part.getAttribute('title')).toMatch(/: 1\+/);
+    }
   });
 
   it('NEGATIVE CONTROL: states each count with no mark when the grid returned every group', () => {
@@ -189,10 +200,10 @@ describe('AlertOutcomes', () => {
 // the list took 430 px, and the first screen held two rows.
 describe('the fold of the panel', () => {
   it('folds the charts to the title and the share bar, and keeps the state', () => {
-    localStorage.removeItem(OUTCOMES_OPEN_KEY);
+    localStorage.setItem(OUTCOMES_OPEN_KEY, 'true');
     const props = { groups: GROUPS, from: FROM, to: TO, windowLabel: 'last 24 hours', onVerdict: vi.fn(), onSeverity: vi.fn() };
     render(<AlertOutcomes {...props} />);
-    // NEGATIVE CONTROL: open by default, with the charts and no lone bar.
+    // NEGATIVE CONTROL: a kept open state shows the charts and no lone bar.
     expect(screen.getByTestId('outcome-verdicts')).toBeTruthy();
     expect(screen.queryByTestId('alert-outcomes-bar')).toBeNull();
     fireEvent.click(screen.getByTestId('alert-outcomes-fold'));
@@ -203,6 +214,45 @@ describe('the fold of the panel', () => {
     cleanup();
     render(<AlertOutcomes {...props} />);
     expect(screen.queryByTestId('outcome-verdicts')).toBeNull();
+    localStorage.removeItem(OUTCOMES_OPEN_KEY);
+  });
+
+  // Panel of 1.6.2, O1: 8 of 11 testers asked for the fold, because the open
+  // charts left five rows of the list on a 1440 by 900 window.
+  it('starts folded with no kept state, and keeps the open state of a press', () => {
+    localStorage.removeItem(OUTCOMES_OPEN_KEY);
+    const props = { groups: GROUPS, from: FROM, to: TO, windowLabel: 'last 24 hours', onVerdict: vi.fn(), onSeverity: vi.fn() };
+    render(<AlertOutcomes {...props} />);
+    expect(screen.queryByTestId('outcome-verdicts')).toBeNull();
+    expect(screen.getByTestId('alert-outcomes-title')).toBeTruthy();
+    expect(screen.getByTestId('alert-outcomes-bar')).toBeTruthy();
+    expect(screen.getByTestId('alert-outcomes-fold')).toHaveAttribute('aria-expanded', 'false');
+    // The frame of the closed panel is the line under its head.
+    const head = () => screen.getByTestId('alert-outcomes').querySelector('[data-section-head]')!.className;
+    expect(head()).not.toContain('border-b');
+    fireEvent.click(screen.getByTestId('alert-outcomes-fold'));
+    expect(screen.getByTestId('outcome-verdicts')).toBeTruthy();
+    expect(head()).toContain('border-b');
+    expect(localStorage.getItem(OUTCOMES_OPEN_KEY)).toBe('true');
+    cleanup();
+    render(<AlertOutcomes {...props} />);
+    expect(screen.getByTestId('outcome-verdicts')).toBeTruthy();
+    localStorage.removeItem(OUTCOMES_OPEN_KEY);
+  });
+
+  it('names the counts of the closed bar, with "+" only when the grid stopped at its limit', () => {
+    localStorage.setItem(OUTCOMES_OPEN_KEY, 'false');
+    const props = { groups: GROUPS, from: FROM, to: TO, windowLabel: 'last 24 hours', onVerdict: vi.fn(), onSeverity: vi.fn() };
+    const titles = () => [...screen.getByTestId('alert-outcomes-bar').children].map((p) => p.getAttribute('title'));
+    render(<AlertOutcomes {...props} truncated />);
+    expect(titles()).toEqual(['True positive: 1+', 'False positive: 1+', 'Untriaged: 1+']);
+    expect(screen.getByRole('img')).toHaveAccessibleName(
+      'Alert groups by verdict. True positive: 1+. False positive: 1+. Untriaged: 1+.',
+    );
+    cleanup();
+    // NEGATIVE CONTROL: the grid returned every group.
+    render(<AlertOutcomes {...props} />);
+    expect(titles()).toEqual(['True positive: 1', 'False positive: 1', 'Untriaged: 1']);
     localStorage.removeItem(OUTCOMES_OPEN_KEY);
   });
 });

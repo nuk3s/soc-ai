@@ -1695,6 +1695,7 @@ def _backup(args: argparse.Namespace) -> int:
             f"  caches:   excluded {_C['dim']}(`soc-ai blocklists refresh` re-seeds "
             f"them. --full includes them.){_C['reset']}"
         )
+    print("  .env:     not in the archive. Keep a copy of .env in another place.")
     print(f"{_C['bold']}archive: {result.archive}{_C['reset']}")
     return 0
 

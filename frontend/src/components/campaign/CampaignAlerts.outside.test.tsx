@@ -46,7 +46,7 @@ describe('the alerts of a machine that is no party', () => {
     expect(PAIR.alerts + PAIR.otherAlerts).toBe(TABLE_SUM);
     expect(outsideWords(out, '2026-11-22T20:39:48Z')).toBe(
       `${PAIR.alerts} alerts of the confirmed rules and ${PAIR.otherAlerts} alerts of other rules go to 198.51.100.50. ` +
-        '198.51.100.50 is not a party of this campaign. The grid read is from 2026-11-22 20:39 UTC.',
+        '198.51.100.50 is not a party of this campaign. soc-ai counted the alerts at 2026-11-22 20:39 UTC.',
     );
   });
 
@@ -77,8 +77,8 @@ describe('the alerts of a machine that is no party', () => {
     // The note names the grid read once: the line "Confirmed alerts" states
     // a read that is behind, so the note then does not.
     const current = { ...EVENTS, pairs: [TO_OUTSIDE], readAt: '2026-11-22T20:39:48Z', behind: false };
-    expect(outsideFacts(current, PARTY_KEYS)).toMatch(/The grid read is from 2026-11-22 20:39 UTC\.$/);
-    expect(outsideFacts({ ...current, behind: true }, PARTY_KEYS)).not.toContain('grid read');
+    expect(outsideFacts(current, PARTY_KEYS)).toMatch(/soc-ai counted the alerts at 2026-11-22 20:39 UTC\.$/);
+    expect(outsideFacts({ ...current, behind: true }, PARTY_KEYS)).not.toContain('counted the alerts');
   });
 
   it('links the machine that is no party and states the note above the table', () => {

@@ -200,6 +200,54 @@ async def test_a_run_that_links_two_campaigns_merges_them_into_the_older_one(
         assert await _members(db, merged.id) == {}
 
 
+async def test_a_merge_moves_the_investigations_that_left_to_the_campaign_that_stays(
+    maker: async_sessionmaker[AsyncSession],
+) -> None:
+    """The page of a merged campaign lists no act, so the older one keeps the ids (F6)."""
+
+    async def to_false_positive(db: AsyncSession, run_id: str) -> None:
+        await inv_svc.resolve(
+            db,
+            run_id,
+            verdict="false_positive",
+            confidence=1.0,
+            rationale=None,
+            recommended_actions=[],
+            resolved_by="analyst-2",
+            resolved_via="manual",
+        )
+
+    other = {"src": ACTOR_2, "dst": TARGET_2, "rule": RULE_B}
+    async with maker() as db:
+        await seed_hosts(db)
+        first = await seed_run(db, "alert-a", event_hours_ago=10)
+        first_left = await seed_run(db, "alert-a2", event_hours_ago=9)
+        second = await seed_run(db, "alert-b", event_hours_ago=8, **other)
+        earlier = await seed_run(db, "alert-b2", event_hours_ago=7, **other)
+        at_merge = await seed_run(db, "alert-b3", event_hours_ago=6, **other)
+        await service.rebuild(db)
+        # One override in the older campaign and one in the newer one, before the merge.
+        await to_false_positive(db, first_left)
+        await to_false_positive(db, earlier)
+        await service.rebuild(db)
+    async with maker() as db:
+        older, newer = await _campaigns(db)
+        assert service.left_runs(older) == {first_left}
+        assert service.left_runs(newer) == {earlier}
+
+    # The rebuild that merges the two also takes out one more investigation.
+    async with maker() as db:
+        await to_false_positive(db, at_merge)
+        link = await seed_run(db, "alert-c", dst=TARGET_2, rule=RULE_B, event_hours_ago=1)
+        result = await service.rebuild(db)
+    assert result.merged == 1
+    async with maker() as db:
+        kept, merged = await _campaigns(db)
+        assert (merged.status, merged.merged_into_id) == ("merged", kept.id)
+        assert set(await _members(db, kept.id)) == {first, second, link}
+        assert service.left_runs(kept) == {first_left, earlier, at_merge}
+
+
 async def test_an_override_of_the_only_true_positive_withdraws_the_campaign(
     maker: async_sessionmaker[AsyncSession],
 ) -> None:

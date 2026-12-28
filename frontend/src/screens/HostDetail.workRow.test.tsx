@@ -143,21 +143,6 @@ const investigations = (total: number, truePositives: number) => ({
   offset: 0,
 });
 
-const alertVerdict = (id: number, verdict: string) => ({
-  id,
-  kind: 'alert',
-  spec_id: 'alert',
-  source: 'alert',
-  shadow: false,
-  summary: `Rule ${id}`,
-  weight_now: 0.5,
-  lead_id: null,
-  born_at: ago(2 * HOUR),
-  occurrences: 1,
-  read: true,
-  verdict,
-});
-
 const never = () => new Promise<never>(() => {});
 
 beforeEach(() => {
@@ -213,23 +198,20 @@ describe('HostDetail: the blocks of the page', () => {
 });
 
 describe('HostDetail: the Work row states what the reads answered', () => {
-  it('counts the investigations and the verdicts that do not wait', async () => {
-    // Four false-positive investigations, two dismissed leads and two
-    // false-positive alert verdicts in the window. Nothing of it waits.
+  it('claims no missing verdict above false-positive investigations', async () => {
+    // Four false-positive investigations. The server records no observation
+    // for a false positive (observe_alert_verdict in soc_ai/hunting/sources.py),
+    // so the read of the observations is empty. The row read "hold no alert
+    // verdict" above the four (F8).
     vi.mocked(listInvestigations).mockResolvedValue(investigations(4, 0));
-    vi.mocked(getObservations).mockResolvedValue({
-      entity: PRIMARY,
-      days: 1,
-      observations: [alertVerdict(1, 'false_positive'), alertVerdict(2, 'false_positive')] as never,
-    });
     const row = await work();
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
-        'This machine has no open lead. 4 investigations of all time name this machine. None reached a true-positive verdict. ' +
-          'The last 24 hours hold 2 alert verdicts on this machine. None is a true positive, and none needs more information.',
+        'This machine has no open lead. 4 investigations at any age name this machine. None reached a true positive verdict. ' +
+          'The last 24 hours hold no true positive alert and no alert that needs more information on this machine.',
       ),
     );
-    expect(row.textContent).not.toMatch(/no investigation|no verdict|on record/);
+    expect(row.textContent).not.toMatch(/no investigation|no verdict|no alert verdict|on record/);
   });
 
   // Review V5: the count covers all time, and the 24h page window lists none
@@ -240,7 +222,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await work();
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
-        '1 investigation of all time names this machine. None reached a true-positive verdict. The last 24 hours hold',
+        '1 investigation at any age names this machine. None reached a true positive verdict. The last 24 hours hold',
       ),
     );
   });
@@ -261,7 +243,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await work();
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
-        '5 investigations of all time name this machine. 3 reached a true-positive verdict, and none of them waits.',
+        '5 investigations at any age name this machine. 3 reached a true positive verdict, and none of them waits.',
       ),
     );
   });
@@ -286,7 +268,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await waitFor(() => expect(screen.getByTestId('host-no-work')).toHaveAttribute('data-state', 'failed'));
     expect(screen.getByTestId('host-no-work')).toHaveTextContent(
       'soc-ai could not read the open leads and the investigations of this machine. ' +
-        'The last 24 hours hold no alert verdict on this machine.',
+        'The last 24 hours hold no true positive alert and no alert that needs more information on this machine.',
     );
     expect(row.textContent).not.toMatch(/no open lead|no investigation/);
   });
@@ -297,7 +279,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await work('/hosts/agent%3Aea2d?range=7d');
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
-        'This machine has no open lead and no investigation. The last 7 days hold no alert verdict on this machine.',
+        'This machine has no open lead and no investigation. The last 7 days hold no true positive alert and no alert that needs more information on this machine.',
       ),
     );
     expect(screen.getByTestId('host-no-work')).toHaveAttribute('data-state', 'read');
@@ -309,7 +291,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await work();
     await waitFor(() =>
       expect(screen.getByTestId('host-situation')).toHaveTextContent(
-        '2 investigations of this host reached a true-positive verdict.',
+        '2 investigations of this host reached a true positive verdict.',
       ),
     );
     expect(screen.queryByTestId('host-no-work')).toBeNull();
@@ -327,7 +309,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
       ),
     );
     expect(screen.getByTestId('host-situation')).toHaveTextContent(
-      '2 investigations of this host reached a true-positive verdict.',
+      '2 investigations of this host reached a true positive verdict.',
     );
   });
 
@@ -337,7 +319,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await work();
     await waitFor(() =>
       expect(screen.getByTestId('host-situation')).toHaveTextContent(
-        '2 investigations of this host reached a true-positive verdict.',
+        '2 investigations of this host reached a true positive verdict.',
       ),
     );
     expect(screen.getByTestId('host-situation').textContent).not.toMatch(/not known/);
@@ -383,12 +365,12 @@ describe('HostDetail: the Work row with a lead line', () => {
     const lines = await screen.findByTestId('host-situation');
     await waitFor(() =>
       expect(lines).toHaveTextContent(
-        '2 investigations name this machine. 2 reached a true-positive verdict, and none of them waits.',
+        '2 investigations name this machine. 2 reached a true positive verdict, and none of them waits.',
       ),
     );
     const items = lines.querySelectorAll('li');
     expect(items[0]).toHaveTextContent('Lead 9 waits on a decision. Its hunt found a threat.');
-    expect(items[items.length - 1]).toHaveTextContent('all time');
+    expect(items[items.length - 1]).toHaveTextContent('at any age');
   });
 
   // NEGATIVE CONTROL: a true positive that waits keeps its alarm line, and

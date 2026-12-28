@@ -7,7 +7,7 @@ import { rehuntSkipReason } from './Investigations';
 describe('the bulk re-investigate names the analyst skip', () => {
   it('says an analyst verdict stands and where to re-run it', () => {
     expect(rehuntSkipReason('analyst_verdict')).toBe(
-      'an analyst verdict stands on the alert. Re-run it from its page',
+      'an analyst verdict stands on the alert. Use Investigate again on its page',
     );
   });
 
@@ -23,7 +23,7 @@ describe('the bulk re-investigate names the analyst skip', () => {
     // A finding run has Re-run on its page. A lead run has none, and Resolve
     // in chat on its page settles the verdict (2026-10-30).
     expect(rehuntSkipReason('hunt_kind')).toBe(
-      'promoted finding. Use Re-run on the investigation of the finding',
+      'promoted finding. Use Investigate again on the investigation of the finding',
     );
     expect(rehuntSkipReason('lead_kind')).toBe(
       'promoted lead. Use Resolve in chat on the investigation of the lead',

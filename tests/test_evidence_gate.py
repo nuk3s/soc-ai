@@ -22,10 +22,18 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from pydantic_ai.messages import (
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from soc_ai.agent.evidence import (
     NON_EVIDENTIAL_TOOLS,
     _loop_evidence_marker,
     count_successful_tool_calls,
+    recorded_run_retrieved_evidence,
 )
 from soc_ai.agent.gates import _downgrade_unevidenced_verdict
 from soc_ai.so_client.models import SoAlert
@@ -139,6 +147,62 @@ def test_dossier_plus_a_real_tool_still_counts_the_real_tool() -> None:
         ("t_query_zeek_logs", {"total": 2, "hits": [{"_id": "z1"}, {"_id": "z2"}]}),
     )
     assert count_successful_tool_calls(msgs) == 1
+
+
+# The two texts that pydantic-ai writes as a tool return when no tool ran: the
+# answer to the output tool, and the answer to a tool call that came in the same
+# response as the report.
+_REPORT_PROCESSED = "Final result processed."
+_NOT_EXECUTED = "Tool not executed - a final result was already processed."
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "content"),
+    [
+        ("final_result", _REPORT_PROCESSED),
+        ("final_result_TriageReport", _REPORT_PROCESSED),
+        # The output tool is no evidence whatever its content is.
+        ("final_result", {"verdict": "false_positive"}),
+        ("t_query_zeek_logs", _NOT_EXECUTED),
+    ],
+)
+def test_a_return_that_no_read_tool_made_is_not_gathered_evidence(
+    tool_name: str, content: Any
+) -> None:
+    """F2 of the 1.6.2 panel. The loop writes its own report, so its history
+    always ends with the return of the output tool. That return counted as an
+    investigation, and an uncited 0.98 false positive stood."""
+    msgs = _returns((tool_name, content))
+    assert count_successful_tool_calls(msgs) == 0
+    assert _loop_evidence_marker(True, msgs) is None
+    recorded = [("tool_result", {"tool_name": tool_name, "result": content})]
+    assert recorded_run_retrieved_evidence(recorded) is False
+
+
+def test_control_a_real_return_beside_the_report_counts_once() -> None:
+    real = {"total": 1, "hits": [{"_id": "z1"}]}
+    named = (("t_query_zeek_logs", real), ("final_result", _REPORT_PROCESSED))
+    msgs = _returns(*named)
+    assert count_successful_tool_calls(msgs) == 1
+    assert _loop_evidence_marker(True, msgs) == "investigation_loop"
+    recorded = [("tool_result", {"tool_name": n, "result": c}) for n, c in named]
+    assert recorded_run_retrieved_evidence(recorded) is True
+
+
+def test_a_loop_that_only_wrote_its_report_is_lowered() -> None:
+    from soc_ai.agent.gates import _synth_first_post_validate
+
+    msgs = _returns(("final_result", _REPORT_PROCESSED))
+    report = TriageReport(verdict="false_positive", confidence=0.98, summary="x", citations=[])
+    out, audit = _synth_first_post_validate(
+        report,
+        _benign_enriched(),
+        None,
+        targeted_messages=msgs,
+        targeted_tool_called=_loop_evidence_marker(True, msgs),
+    )
+    assert (out.verdict, out.confidence) == ("needs_more_info", 0.4)
+    assert audit["evidence_gate_downgrade"]["successful_tool_calls"] == 0
 
 
 def test_loop_marker_is_not_earned_by_a_dossier_call() -> None:
@@ -408,8 +472,7 @@ def test_grounds_are_not_adopted_over_the_model_s_own_citations() -> None:
 
 
 class _FakeToolCallPart:
-    """Stand-in for ``pydantic_ai.messages.ToolCallPart`` — carries ``args``,
-    which is what ``_tool_was_invoked`` discriminates on."""
+    """Stand-in for ``pydantic_ai.messages.ToolCallPart``."""
 
     def __init__(self, tool_name: str, args: Any = None) -> None:
         self.tool_name = tool_name
@@ -418,8 +481,11 @@ class _FakeToolCallPart:
 
 
 def _loop_history(*tool_names: str) -> list[Any]:
-    """A message history in which each named tool was really called."""
-    return [_FakeMessage([_FakeToolCallPart(n) for n in tool_names])]
+    """A message history in which each named tool was called and answered."""
+    return [
+        _FakeMessage([_FakeToolCallPart(n) for n in tool_names]),
+        *_returns(*((n, {"total": 1, "hits": [{"_id": "h1"}]}) for n in tool_names)),
+    ]
 
 
 # What the investigator writes: a fact plus the thing that supports it. These
@@ -578,3 +644,183 @@ def test_grounds_are_not_adopted_when_the_synth_overrode_the_template() -> None:
 
     assert out.citations == []
     assert "template_grounds_adopted" not in audit
+
+
+# ---------------------------------------------------------------------------
+# F3 of the 1.6.2 panel: a tool citation needs an answer of the tool
+# ---------------------------------------------------------------------------
+
+_ZEEK = "t_query_zeek_logs"
+_REFUSED = object()
+_ERROR = {"error": True, "type": "ConnectionTimeout", "message": "x"}
+_DUPLICATE = {"duplicate_call": True, "tool_name": _ZEEK, "args": {}, "hint": "x"}
+
+
+def _calls(*answers: Any) -> list[Any]:
+    """The real pydantic-ai history of one Zeek call for each answer."""
+    history: list[Any] = []
+    for i, answer in enumerate(answers):
+        call = ToolCallPart(_ZEEK, {"n": i}, tool_call_id=f"c{i}")
+        back: Any = (
+            RetryPromptPart("bad arguments", tool_name=_ZEEK, tool_call_id=f"c{i}")
+            if answer is _REFUSED
+            else ToolReturnPart(_ZEEK, answer, tool_call_id=f"c{i}")
+        )
+        history += [ModelResponse(parts=[call]), ModelRequest(parts=[back])]
+    return history
+
+
+def _resolves(citation: str, history: list[Any]) -> bool:
+    from soc_ai.agent.gates import _resolve_citations
+
+    out = _resolve_citations([citation], _benign_enriched(), [], messages=history)
+    return bool(out["counts"]["valid"])
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param([], id="never called"),
+        pytest.param([_REFUSED], id="refused"),
+        pytest.param([_ERROR], id="error"),
+        pytest.param([{"ok": False, "error": "empty query"}], id="error text"),
+        pytest.param([_ERROR, _DUPLICATE], id="error, then the duplicate stub"),
+        pytest.param([{"available": False, "reason": "not_configured"}], id="skipped"),
+        pytest.param([_NOT_EXECUTED], id="not executed"),
+    ],
+)
+@pytest.mark.parametrize(
+    "citation",
+    [
+        f"tool {_ZEEK} returned 3 hits",
+        f"(tool {_ZEEK})",
+        # An address and a word of the alert do not resolve a call that never answered.
+        f"tool {_ZEEK} source.ip 192.168.10.202",
+        f"tool {_ZEEK} saw Unreachable",
+        # The name counts in each form, with and without the word "tool" in front.
+        f"{_ZEEK} source.ip 192.168.10.202",
+        f"{_ZEEK}(source.ip=192.168.10.202) returned 3 hits",
+        f"{_ZEEK} returned Unreachable",
+        f"{_ZEEK}.source.ip=192.168.10.202",
+        f"tool: {_ZEEK} 192.168.10.202",
+        f"tool result {_ZEEK} source.ip 192.168.10.202",
+        f"Zeek saw 192.168.10.202, from {_ZEEK}",
+        "tool query_zeek_logs source.ip 192.168.10.202",
+        "tool: query_zeek_logs 192.168.10.202",
+        "query_zeek_logs source.ip 192.168.10.202",
+    ],
+)
+def test_a_tool_with_no_answer_resolves_no_citation(citation: str, answers: list[Any]) -> None:
+    assert _resolves(citation, _calls(*answers)) is False
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        pytest.param([{"total": 0, "hits": []}], id="zero hits"),
+        pytest.param([[]], id="empty list"),
+        pytest.param([_REFUSED, {"total": 3, "hits": [{"_id": "z"}]}], id="refused, then good"),
+        pytest.param([{"total": 1, "hits": [{"_id": "z"}]}, _DUPLICATE], id="good, then the stub"),
+        pytest.param([{"prefetch_already_has_this": True}], id="in the prefetch"),
+    ],
+)
+def test_control_a_tool_that_answered_resolves_its_citation(answers: list[Any]) -> None:
+    assert _resolves(f"tool {_ZEEK} returned 3 hits", _calls(*answers)) is True
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        f"{_ZEEK} source.ip 192.168.10.202",
+        f"{_ZEEK}(source.ip=192.168.10.202) returned 3 hits",
+        f"{_ZEEK} returned Unreachable",
+        f"{_ZEEK}.source.ip=192.168.10.202",
+        f"tool: {_ZEEK} 192.168.10.202",
+        f"tool {_ZEEK}.hits.0 192.168.10.202",
+        f"tool result {_ZEEK} source.ip 192.168.10.202",
+        f"tool output of {_ZEEK} for 192.168.10.202",
+        "tool query_zeek_logs source.ip 192.168.10.202",
+    ],
+)
+def test_control_each_form_of_a_tool_name_resolves_on_an_answer(citation: str) -> None:
+    assert _resolves(citation, _calls({"total": 3, "hits": [{"_id": "z"}]})) is True
+
+
+@pytest.mark.parametrize(
+    "citation",
+    [
+        "scanning tool traffic from 192.168.10.202",
+        "the tool output shows 192.168.10.202",
+        # A value of the data can look like a tool name.
+        "user t_smith on 192.168.10.202",
+        "scanning tool python_requests from 192.168.10.202",
+        "tool zgrab_scanner seen on 192.168.10.202",
+        # A name of a tool that is also a plain word or a field of the data.
+        "the prevalence of 192.168.10.202",
+        "first_seen 192.168.10.202",
+    ],
+)
+@pytest.mark.parametrize("answers", [[_REFUSED], [{"total": 3, "hits": [{"_id": "z"}]}]])
+def test_control_a_citation_that_names_no_tool_keeps_the_semantic_step(
+    citation: str, answers: list[Any]
+) -> None:
+    assert _resolves(citation, _calls(*answers)) is True
+
+
+def test_a_citation_of_two_tools_needs_an_answer_of_each() -> None:
+    history = [*_calls(_REFUSED), *_returns(("t_enrich_ip", {"asn": 64500}))]
+    assert _resolves("tool t_enrich_ip returned asn 64500", history) is True
+    assert _resolves(f"tool t_enrich_ip and {_ZEEK} saw 192.168.10.202", history) is False
+
+
+def test_an_answered_tool_does_not_resolve_a_path_that_is_not_there() -> None:
+    history = _calls({"total": 3, "hits": [{"_id": "z"}]})
+    assert _resolves(f"path alert.invented_field from {_ZEEK}", history) is False
+
+
+def test_a_tool_that_does_not_exist_resolves_no_citation() -> None:
+    history = _calls({"total": 3, "hits": [{"_id": "z"}]})
+    for citation in ("t_made_up 192.168.10.202", "tool output of t_made_up: 192.168.10.202"):
+        assert _resolves(citation, history) is False
+
+
+def test_the_known_tool_names_are_the_registered_read_tools() -> None:
+    """Drift guard: a new tool in the toolset must join ``READ_TOOL_NAMES``."""
+    import ast
+    from pathlib import Path
+
+    from soc_ai.agent import toolset
+    from soc_ai.agent.evidence import READ_TOOL_NAMES
+
+    tree = ast.parse(Path(toolset.__file__).read_text(encoding="utf-8"))
+    defined = {
+        node.name
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef) and node.name.startswith("t_")
+    }
+    assert defined == READ_TOOL_NAMES
+
+
+def test_a_refused_call_shaves_the_confidence_of_the_verdict() -> None:
+    """The reported case: one refused lookup and one good path, at 0.80."""
+    from soc_ai.agent.gates import _synth_first_post_validate
+
+    history = [
+        *_calls(_REFUSED),
+        *_returns(("t_enrich_ip", {"asn": 64500})),
+    ]
+    report = TriageReport(
+        verdict="false_positive",
+        confidence=0.80,
+        summary="x",
+        citations=[f"tool {_ZEEK} returned 3 hits", "alert.rule_name"],
+    )
+    out, audit = _synth_first_post_validate(
+        report,
+        _benign_enriched(),
+        None,
+        targeted_messages=history,
+        targeted_tool_called="investigation_loop",
+    )
+    assert audit["citation_validation"]["coverage_ratio"] == 0.5
+    assert (out.verdict, round(out.confidence, 2)) == ("false_positive", 0.72)

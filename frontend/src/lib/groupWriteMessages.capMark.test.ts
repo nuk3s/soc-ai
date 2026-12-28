@@ -25,7 +25,7 @@ describe('the mark of a capped acknowledge', () => {
     const words = ackMarkWords('partial', { acked: 199, tried: 199, left: 31 });
     expect(words.text).toBe('Acknowledged 199. 31 left.');
     expect(words.title).toBe(
-      'Security Onion acknowledged 199 alerts of this group. 31 alerts are left. Press Acknowledge again to continue.',
+      'Security Onion acknowledged 199 alerts of this alert group. 31 alerts are left. Press Acknowledge again to continue.',
     );
     expect(words.tone).toBe('warn');
   });

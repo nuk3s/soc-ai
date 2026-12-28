@@ -81,6 +81,12 @@ def test_the_chat_header_keeps_the_name_of_the_product_whole(
     assert box and box["height"] <= line * 1.5, (box, line)
 
 
+# The panel slides in over 24 px for 240 ms. A box that the check read during the
+# slide ended past the edge at 430 px, because Close ends 16 px inside the panel
+# (L-12: the test failed one time under load).
+_SLIDE_ENDED = "e => Promise.all(e.getAnimations().map(a => a.finished)).then(() => true)"
+
+
 @pytest.mark.parametrize("width", [360, 390, 430])
 def test_the_chat_header_fits_with_a_thread(page: Page, demo_mode_stack: dict, width: int) -> None:
     """The empty panel has no message count and no Clear button, so the check above
@@ -95,6 +101,7 @@ def test_the_chat_header_fits_with_a_thread(page: Page, demo_mode_stack: dict, w
     box.press("Enter")
     clear = page.get_by_role("button", name="Clear conversation")
     expect(clear).to_be_visible(timeout=_WAIT_MS)
+    assert page.locator("[data-ask-panel]").evaluate(_SLIDE_ENDED)
     close = page.get_by_role("button", name="Close Ask soc-ai").bounding_box()
     assert close and close["x"] + close["width"] <= width, close
     title = page.get_by_test_id("ask-panel-title")

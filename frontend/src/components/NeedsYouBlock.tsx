@@ -4,6 +4,7 @@ import {
   NEEDS_YOU_PAGE,
   REVIEW_APART,
   type NeedsYouState,
+  alertCountLow,
   needsYouLines,
   needsYouReviewLine,
   threatDecisionCount,
@@ -12,24 +13,25 @@ import {
 import { LoadingInline } from './States';
 
 /**
- * The Needs-you block of the bell panel and the Notifications screen.
+ * The Needs-you block of the bell panel. The Notifications page had it too, and
+ * no line of it obeyed the time filter of that page (decision D-31).
  *
  * One line per decision part of the needs-you count that is not zero: the
  * count, a plain noun and the scope of the count in words, with a link to the
- * list that holds the part. The lines add up to the bell badge. The badge read
- * 309 over a panel of 12 shadow hits, and nothing on the panel said what the
- * other 297 were (production 2026-10-14).
+ * list that holds the part. A number of 309 stood over a panel of 12 shadow
+ * hits, and nothing on the panel said what the other 297 were (production
+ * 2026-10-14).
  *
  * The unread shadow hits are review work. They have their own line under the
  * decisions, in a neutral color, with their own link. They are not in the
- * badge (production review 2026-11-12, ui-core 4).
+ * number (production review 2026-11-12, ui-core 4).
  *
- * A part the server could not read keeps its line and says so, as the badge's
- * "+" does. `onFollow` runs when a link is followed, so the bell can close.
+ * A part the server could not read keeps its line and says so, as the "+" of
+ * the number does. `onFollow` runs when a link is followed, so the bell can close.
  *
  * The heading links to the Needs you page, the one list of every decision,
- * and states the number of the bell badge: the threat decisions (campaigns,
- * investigations and leads, bulk plan decision 41). The lines under it name
+ * and states the number of the Needs you entry of the menu: the threat
+ * decisions (campaigns, investigations and leads, bulk plan decision 41). The lines under it name
  * each threat part. The rules and the alert groups stand under the heading
  * "Housekeeping" with their own count.
  */
@@ -79,15 +81,10 @@ export function NeedsYouBlock({
   state,
   onFollow,
   className = '',
-  showTotal = true,
 }: {
   state: NeedsYouState;
   onFollow?: () => void;
   className?: string;
-  /** State the decision count beside the heading. A page whose sidebar and
-   *  bell state the count already leaves it out: the Notifications page
-   *  stated it three times in one screen (spec rule 3). */
-  showTotal?: boolean;
 }) {
   const { data, failed } = state;
   const lines = needsYouLines(data);
@@ -96,6 +93,10 @@ export function NeedsYouBlock({
   // own heading, as the Needs you page states the two parts.
   const threatLines = lines.filter((line) => !HOUSEKEEPING_KEYS.includes(line.key));
   const houseLines = lines.filter((line) => HOUSEKEEPING_KEYS.includes(line.key));
+  // The number holds the alert groups, so it is a minimum when their count is
+  // one, and when a part of it is unknown. "Housekeeping 23" stood over "12+
+  // alert groups" (dogfood 2026-12-25, AL-34).
+  const houseLow = alertCountLow(data) || houseLines.some((line) => line.count === null);
   const review = needsYouReviewLine(data);
   return (
     <div data-testid="needs-you-block" className={className}>
@@ -107,7 +108,7 @@ export function NeedsYouBlock({
         className="inline-flex items-baseline gap-1.5 text-meta text-dim hover:text-accent"
       >
         Needs you
-        {data && showTotal && (
+        {data && (
           <span className="font-mono normal-case tracking-normal text-text-2">
             {`${threatDecisionCount(data).toLocaleString()}${threatDecisionFloor(data) ? '+' : ''}`}
           </span>
@@ -137,9 +138,9 @@ export function NeedsYouBlock({
               <div data-testid="needs-you-housekeeping" className={threatLines.length > 0 ? 'mt-1.5' : undefined}>
                 <div data-testid="needs-you-housekeeping-heading" className="inline-flex items-baseline gap-1.5">
                   Housekeeping
-                  {showTotal && data && (
+                  {data && (
                     <span className="font-mono text-text-2">
-                      {(data.housekeeping_decisions ?? houseLines.reduce((n, line) => n + (line.count ?? 0), 0)).toLocaleString()}
+                      {`${(data.housekeeping_decisions ?? houseLines.reduce((n, line) => n + (line.count ?? 0), 0)).toLocaleString()}${houseLow ? '+' : ''}`}
                     </span>
                   )}
                 </div>

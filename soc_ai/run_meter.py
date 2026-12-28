@@ -17,7 +17,8 @@ Two halves:
   object. Never reset: a run that ends leaves a stale meter on its task, and
   the next run on that task replaces it before its first read.
 * :class:`RunMeter` reads the run's own event stream. The recorder feeds it
-  every event it persists, so the counters and the trail cannot disagree.
+  every event it persists, so the counters and the trail cannot disagree. It also
+  counts the reads of the grid that failed (:func:`grid_read_failures`).
 
 Dependency-free on purpose: :mod:`soc_ai.so_client.elastic` imports it, and
 the agent package imports the client.
@@ -25,9 +26,11 @@ the agent package imports the client.
 
 from __future__ import annotations
 
+import re
 import time
+from collections.abc import Iterable
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 # The pydantic-ai output tool. A ``tool_call`` event with this name is the model
@@ -40,6 +43,11 @@ class SearchMeter:
     """Elasticsearch reads made by one run."""
 
     searches: int = 0
+    # What each incomplete read of the run left out, in the words of the client:
+    # "1 of 2 clusters did not answer in full (sensor-b skipped)". The client
+    # logged it and dropped it, and the verdict stood on a part of the grid
+    # with no word (panel 1.6.2, F4).
+    partial: set[str] = field(default_factory=set)
 
 
 _SEARCH_METER: ContextVar[SearchMeter | None] = ContextVar("soc_ai_search_meter", default=None)
@@ -50,6 +58,13 @@ def count_search() -> None:
     meter = _SEARCH_METER.get()
     if meter is not None:
         meter.searches += 1
+
+
+def note_partial_read(text: str) -> None:
+    """Keep what an incomplete read left out, if the current run is metered."""
+    meter = _SEARCH_METER.get()
+    if meter is not None:
+        meter.partial.add(text)
 
 
 def start_search_meter() -> SearchMeter:
@@ -116,6 +131,85 @@ def _as_int(value: Any) -> int:
         return 0
 
 
+# How many texts of incomplete reads one report keeps. A shard that is always red
+# gives one text for each index pattern, and two of them already name the fault.
+_PARTIAL_TEXTS_MAX = 3
+
+# The value of a ``prefetch_gaps`` entry whose read answered with a cluster or a
+# shard missing. The other values are an exception class, a ``skipped_*`` reason
+# and the tokens of the endpoint coverage.
+INCOMPLETE_READ = "incomplete_read"
+
+_COVERAGE_GAP_KEY = "endpoint.coverage"
+
+# The class names of the transport failures of the client. A follow-up check
+# stores its exception as text, so the name is all that a stored event has. A
+# query that the grid rejected (``GridQueryRejectedError``) is no failed read. A
+# test compares the names with the client library.
+TRANSPORT_ERROR_NAMES = frozenset(
+    {
+        "ConnectionError",
+        "ConnectionTimeout",
+        "GridPartialResultsError",
+        "SerializationError",
+        "SniffingError",
+        "TlsError",
+        "TransportError",
+    }
+)
+
+_DISPATCH_ERROR = re.compile(r"targeted dispatch error: (\w+): (.*)", re.DOTALL)
+_API_STATUS = re.compile(r"ApiError\((\d{3})\b")
+
+
+def _is_grid_fault(name: str, message: str) -> bool:
+    """Whether an exception, by its class name and its text, is the fault of the grid."""
+    if name == "ApiError":
+        status = _API_STATUS.match(message)
+        return status is None or int(status[1]) >= 500 or status[1] in ("408", "429")
+    return name in TRANSPORT_ERROR_NAMES
+
+
+def _tool_read_failed(payload: dict[str, Any]) -> bool:
+    """Whether the grid did not answer the read behind one stored tool result.
+
+    The same split as ``soc_ai.agent.toolset._is_grid_unavailable``: a query
+    that the grid refused is the query's fault, and the grid was up.
+    """
+    result = payload.get("result")
+    if isinstance(result, dict):
+        # A tool that catches its own exception stores its class and no reason.
+        return bool(result.get("error")) and (
+            result.get("reason") == "grid_unavailable"
+            or _is_grid_fault(str(result.get("type")), str(result.get("message")))
+        )
+    match = _DISPATCH_ERROR.match(result) if isinstance(result, str) else None
+    return match is not None and _is_grid_fault(match[1], match[2])
+
+
+def _failed_pivots(payload: dict[str, Any]) -> int:
+    """How many reads of the prefetch failed. They land in ``prefetch_gaps`` only."""
+    gaps = payload.get("prefetch_gaps")
+    if not isinstance(gaps, dict):
+        return 0
+    return sum(
+        1
+        for key, value in gaps.items()
+        if key != _COVERAGE_GAP_KEY
+        and isinstance(value, str)
+        and value != INCOMPLETE_READ
+        and not value.startswith("skipped_")
+    )
+
+
+def grid_read_failures(events: Iterable[tuple[str, Any]]) -> int:
+    """How many reads of the grid failed in the ``(kind, payload)`` events of a run."""
+    meter = RunMeter()
+    for kind, payload in events:
+        meter.observe(kind, payload)
+    return meter.failed_reads
+
+
 class RunMeter:
     """Accumulate one run's counters from the events the recorder persists.
 
@@ -136,6 +230,8 @@ class RunMeter:
         self._started = time.monotonic()
         self._search: SearchMeter | None = None
         self._counters = RunCounters()
+        self._failed_tools = 0
+        self._failed_pivots = 0
 
     def attach_search_meter(self, meter: SearchMeter) -> None:
         self._search = meter
@@ -152,9 +248,26 @@ class RunMeter:
                 c.tool_calls += 1
         elif kind == "targeted_dispatch":
             c.tool_calls += 1
+        elif kind in ("tool_result", "targeted_tool_result"):
+            self._failed_tools += _tool_read_failed(p)
+        elif kind in ("alert_context", "enriched_alert_context"):
+            # Both events can hold the same gaps, so the pivots count once.
+            self._failed_pivots = max(self._failed_pivots, _failed_pivots(p))
         run_class = p.get("run_class")
         if isinstance(run_class, str) and run_class:
             c.run_class = run_class
+
+    @property
+    def failed_reads(self) -> int:
+        """The reads of the grid that failed, of the prefetch and of the tools."""
+        return self._failed_tools + self._failed_pivots
+
+    def grid_reads(self) -> dict[str, Any] | None:
+        """``{"failed": n, "partial": [text]}``, or None when each read was whole."""
+        partial = sorted(self._search.partial)[:_PARTIAL_TEXTS_MAX] if self._search else []
+        if not self.failed_reads and not partial:
+            return None
+        return {"failed": self.failed_reads, "partial": partial}
 
     def finish(self) -> RunCounters:
         """The counters as of now. Safe to call more than once."""
@@ -166,11 +279,14 @@ class RunMeter:
 
 __all__ = [
     "COUNTER_COLUMNS",
+    "INCOMPLETE_READ",
     "OUTPUT_TOOL_NAME",
     "RunCounters",
     "RunMeter",
     "SearchMeter",
     "apply_counters",
     "count_search",
+    "grid_read_failures",
+    "note_partial_read",
     "start_search_meter",
 ]

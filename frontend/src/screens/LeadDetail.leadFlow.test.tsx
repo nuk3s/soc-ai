@@ -396,6 +396,16 @@ describe('related leads', () => {
     expect(within(screen.getByTestId('related-lead-32')).getAllByRole('link')[0].textContent).toBe('10.1.2.44');
   });
 
+  it('names a lead on a host name once', async () => {
+    const [first] = RELATED.related;
+    vi.mocked(getLead).mockResolvedValue({
+      ...LEAD,
+      related: [{ ...first, entities: [['host', 'dc-02']], machine_names: { 'dc-02': 'dc-02' } }],
+    } as never);
+    mount();
+    expect(within(await screen.findByTestId('related-lead-31')).getAllByRole('link')[0].textContent).toBe('dc-02');
+  });
+
   // The same lead reads the same on every surface. The panel read the stored
   // status alone, so a lead whose hunt had finished 47 minutes before read
   // "In progress" here and "Hunted" everywhere else.

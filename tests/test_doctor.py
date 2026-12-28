@@ -1192,6 +1192,54 @@ def test_blocklist_hint_ignores_a_missing_feed_that_needs_no_key(tmp_path: Path)
     assert "ABUSE_CH_AUTH_KEY is not set" not in hint
 
 
+@pytest.mark.parametrize("sources", [["tor"], ["urlhaus", "tor"], ["internal_seed", "tor"]])
+def test_blocklist_hint_gives_a_step_for_a_host_with_no_internet(
+    tmp_path: Path, sources: list[str]
+) -> None:
+    """Each step of the hint needed the internet (panel 1.6.2, Medium 8)."""
+    settings = _settings(tmp_path, blocklist_sources=sources)
+    step = (
+        "On a host with no internet access, copy the feed files to "
+        f"`{settings.blocklist_data_dir}`. A running soc-ai loads them within about one minute."
+    )
+    hint = _by_name(doctor.check_blocklists(settings), "blocklists").hint
+    assert hint.count(step) == 1
+    assert hint.endswith("See docs/BLOCKLISTS.md.")
+
+
+def test_the_hint_for_a_malware_feed_gives_a_step_with_no_internet(tmp_path: Path) -> None:
+    settings = _settings(tmp_path, blocklist_sources=["tor"])
+    _touch_fresh_feeds(settings)
+    hint = _by_name(doctor.check_blocklists(settings), "blocklists").hint
+    assert hint.startswith("Add a malware feed.")
+    assert hint.count("On a host with no internet access, copy the feed files to ") == 1
+    assert hint.endswith("See docs/BLOCKLISTS.md.")
+
+
+# ── the time zone ────────────────────────────────────────────────────────────
+
+
+def test_a_known_time_zone_passes(tmp_path: Path) -> None:
+    """No doctor row named the zone of each acknowledge (panel 1.6.2, Low)."""
+    row = doctor.check_time_zone(_settings(tmp_path, so_timezone="Europe/Berlin"))
+    assert (row.name, row.status) == ("time zone", "PASS")
+    assert row.detail == "soc-ai uses the time zone Europe/Berlin."
+
+
+@pytest.mark.parametrize("zone", ["Mars/Base", "../UTC", "Europe"])
+def test_an_unknown_time_zone_warns(tmp_path: Path, zone: str) -> None:
+    row = doctor.check_time_zone(_settings(tmp_path, so_timezone=zone))
+    assert row.status == "WARN"
+    assert row.detail == f"The time zone {zone} is not known, so soc-ai uses UTC."
+    assert "Set SO_TIMEZONE in .env to an IANA name, for example Europe/Berlin." in row.hint
+
+
+def test_an_empty_time_zone_warns(tmp_path: Path) -> None:
+    row = doctor.check_time_zone(_settings(tmp_path, so_timezone=""))
+    assert row.status == "WARN"
+    assert row.detail == "SO_TIMEZONE is empty, so soc-ai uses UTC."
+
+
 # ── check 8: prompt assets ───────────────────────────────────────────────────
 
 
@@ -1443,6 +1491,7 @@ async def test_run_doctor_all_green(tmp_path: Path) -> None:
         "egress: web_search",
         "gateway redaction",
         "authentication",
+        "time zone",
         "blocklists",
         "backups",
         "prompt assets",

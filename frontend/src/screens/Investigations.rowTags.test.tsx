@@ -192,7 +192,7 @@ describe('the campaign tag', () => {
     expect(within(screen.getByTestId('inv-tags-A')).getByRole('link')).toBe(chip);
     expect(chip).toHaveAccessibleName('Campaign 7 · Open: actor-a against web-1. Stage reached: Action on the target, 4 of 5.');
     expect(screen.getByTestId('inv-campaign-B').getAttribute('title')).toContain(
-      'Same session as this campaign. The verdict differs.',
+      'Listed in this campaign. The verdict differs.',
     );
     expect(forbiddenWords(screen.getByTestId('inv-tags-A'))).toEqual([]);
     // NEGATIVE CONTROL.

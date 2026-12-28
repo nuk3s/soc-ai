@@ -41,12 +41,15 @@ export function leadColumns(rows: NonNullable<TimelineStep['rows']>): string[] {
 }
 
 /** The sentences of the bounds that apply to the rows of a step, or none. */
-export function stepRowsBounds(step: Pick<TimelineStep, 'rows' | 'rowsSeen' | 'rowsFound' | 'rowsBound'>): string[] {
+export function stepRowsBounds(
+  step: Pick<TimelineStep, 'rows' | 'rowsSeen' | 'rowsFound' | 'rowsFoundAtLeast' | 'rowsBound'>,
+): string[] {
   const shown = step.rows?.length ?? 0;
   const seen = step.rowsSeen ?? shown;
   const out: string[] = [];
   if (step.rowsFound != null && step.rowsFound > seen) {
-    out.push(`The tool found ${plural(step.rowsFound, 'record')}. The model saw ${seen} of them.`);
+    const bound = step.rowsFoundAtLeast ? 'at least ' : '';
+    out.push(`The tool found ${bound}${plural(step.rowsFound, 'record')}. The model saw ${seen} of them.`);
   }
   if (step.rowsBound != null && seen > shown) {
     out.push(`This page shows the first ${shown} of the ${seen} rows that the model saw.`);

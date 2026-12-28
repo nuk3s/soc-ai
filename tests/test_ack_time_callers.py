@@ -350,3 +350,5 @@ def test_the_close_scope_of_a_campaign_keeps_the_time_of_each_alert() -> None:
     )
     assert scope.alert_ids == ("ca-1", "ca-2")
     assert dict(scope.alert_times) == {"ca-1": "2026-12-11T10:00:00Z"}
+    # The rule of each alert gives the name on its Alerts row (F6).
+    assert dict(scope.alert_rules) == {"ca-1": "R", "ca-2": "R"}

@@ -448,7 +448,7 @@ describe('Investigations bulk re-investigate excludes promoted findings', () => 
     expect(boxes[2]).toBeDisabled();
     expect(boxes[2]).toHaveAttribute(
       'title',
-      'A bulk re-investigation skips a promoted finding. Use Re-run on the investigation of the finding.',
+      'A bulk press skips a promoted finding. Use Investigate again on the investigation of the finding.',
     );
 
     fireEvent.click(boxes[2]);
@@ -465,7 +465,7 @@ describe('Investigations bulk re-investigate excludes promoted findings', () => 
     await screen.findByText('Alpha');
     fireEvent.click(screen.getAllByRole('checkbox')[0]); // header select-all
 
-    expect(await screen.findByText(/Re-investigate \(1\)/i)).toBeTruthy();
+    expect(await screen.findByText(/Investigate again \(1\)/i)).toBeTruthy();
   });
 
   it('disables the header select-all when every visible row is a promoted finding', async () => {
@@ -480,7 +480,7 @@ describe('Investigations bulk re-investigate excludes promoted findings', () => 
     expect(headerBox).toBeDisabled();
     expect(headerBox).toHaveAttribute(
       'title',
-      'A bulk re-investigation skips a promoted finding. Use Re-run on the investigation of the finding.',
+      'A bulk press skips a promoted finding. Use Investigate again on the investigation of the finding.',
     );
 
     fireEvent.click(headerBox);
@@ -606,7 +606,7 @@ describe('Investigations rows open without a mouse', () => {
     );
     mount('/investigations');
     await screen.findByText('Beta detection');
-    const header = screen.getByRole('button', { name: 'Sort by Detection' });
+    const header = screen.getByRole('button', { name: /^Sort by Detection/ });
     fireEvent.click(header);
     // A new column starts ascending on this screen: Alpha before Beta, and the
     // header carries the caret.
@@ -615,7 +615,12 @@ describe('Investigations rows open without a mouse', () => {
     expect(header.textContent).toContain('↑');
     // The caret is visual. aria-sort tells a screen reader the same (P13).
     expect(header.closest('[role="columnheader"]')).toHaveAttribute('aria-sort', 'ascending');
+    // The header row stands in no table, so a browser can drop aria-sort. The
+    // name of the button says the direction (panel of 1.6.2, L15).
+    expect(header).toHaveAccessibleName('Sort by Detection, ascending');
     const verdict = screen.getByRole('button', { name: 'Sort by Verdict' });
     expect(verdict.closest('[role="columnheader"]')).toHaveAttribute('aria-sort', 'none');
+    fireEvent.click(header);
+    expect(header).toHaveAccessibleName('Sort by Detection, descending');
   });
 });

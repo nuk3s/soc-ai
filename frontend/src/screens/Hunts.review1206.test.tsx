@@ -33,7 +33,7 @@ vi.mock('../shell/Session', async (importOriginal) => ({
 
 import { ListToolbar } from '../components/ListToolbar';
 import { ShellProvider } from '../shell/ShellContext';
-import { Hunts, splitVerdictsShort } from './Hunts';
+import { Hunts } from './Hunts';
 
 const row = (over: Partial<HuntRow>): HuntRow =>
   ({
@@ -97,14 +97,16 @@ describe('the status cell of a hunt whose verdicts oppose its answer (N2, round 
     expect((await screen.findByTestId('hunt-status')).textContent).toBe('1 threat finding confirmed');
   });
 
-  it('NEGATIVE CONTROL: verdicts that found no threat under a "Malicious" answer keep the grey answer', async () => {
+  // Decision D-39 of 2026-12-25 reversed the rule that left the chip to the
+  // answer: a hunt whose verdicts found no threat read "Malicious".
+  it('states the verdicts that found no threat under a "Malicious" answer', async () => {
     renderHunts([
       { ...SPLIT, outcome: 'no_threat_confirmed', outcome_label: 'No threat confirmed', assessment: 'malicious' },
     ]);
     const status = await screen.findByTestId('hunt-status');
-    expect(status.getAttribute('data-tone')).toBe('neutral');
-    expect(status.getAttribute('data-split')).toBe('true');
-    expect(status.textContent).toBe('MaliciousVerdicts: no threat');
+    expect(status.getAttribute('data-tone')).toBe('ok');
+    expect(status.getAttribute('data-split')).toBeNull();
+    expect(status.textContent).toBe('No threat confirmed');
   });
 
   it('NEGATIVE CONTROL: a hunt whose answer agrees keeps the red of the verdicts and the server words', async () => {
@@ -116,12 +118,6 @@ describe('the status cell of a hunt whose verdicts oppose its answer (N2, round 
     expect(status.textContent).toBe('1 confirmed · 0 need more info · of 1 threat finding');
   });
 
-  it('counts the confirmed threats from the server label', () => {
-    expect(splitVerdictsShort('threats_confirmed', '2 confirmed · 1 needs more info · of 3 threat findings')).toBe(
-      '2 threats confirmed',
-    );
-    expect(splitVerdictsShort('no_threat_confirmed')).toBe('Verdicts: no threat');
-  });
 });
 
 describe('the catalog hunts that could not run (hunt-13)', () => {

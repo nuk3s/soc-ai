@@ -18,6 +18,7 @@ from typing import Any
 from soc_ai.config import Settings
 from soc_ai.errors import OqlValidationError, TimeBoundError, TimeRangeError
 from soc_ai.so_client import fields as so_fields
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import ENVELOPE_FIELD, detection_kind, envelope
 from soc_ai.so_client.oql import filter_to_dsl, parse_oql, validate_oql
@@ -228,6 +229,9 @@ class AlertGroup:
     # :data:`ESCALATED_IDS_PER_GROUP`. Read only when the caller asks. The row
     # names the case of each from them (dogfood 2026-10-19, R2-I2).
     escalated_ids: list[str] = field(default_factory=list)
+    # How many alerts of the group hold an escalate that Security Onion did not
+    # answer. Read only when the caller names the alerts (panel 1.6.2, F10).
+    unconfirmed_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -253,6 +257,11 @@ class GroupPage:
     ``truncated`` true is a real state and not a contradiction: the merged
     re-cut drops whole rows the grid DID return, and their documents are
     already inside ``total``, so nothing was lost from the denominator.
+
+    ``incomplete`` is the other cause of a floor: a cluster or a shard did not
+    answer (:attr:`EsSearchResult.incomplete`). Then ``total`` is a floor too,
+    and no narrower filter gives the rest. The two causes keep two fields,
+    because each one has its own words on the page (panel 1.6.2, F4).
     """
 
     groups: list[AlertGroup]
@@ -261,6 +270,7 @@ class GroupPage:
     total: int
     truncated: bool = False
     other_docs: int = 0
+    incomplete: str | None = None
 
 
 @dataclass
@@ -652,12 +662,16 @@ def _other_docs(terms_agg: dict[str, Any]) -> int:
     return int(terms_agg.get("sum_other_doc_count") or 0)
 
 
-def _bucket_aggs(*, escalated_ids: bool = False) -> dict[str, Any]:
+def _bucket_aggs(*, escalated_ids: bool = False, claimed_ids: Sequence[str] = ()) -> dict[str, Any]:
     """Per-group sub-aggregations: the latest event, and the handled counts.
 
     ``escalated_ids`` adds the ids of the newest escalated alerts under the
     escalated count, so the row can name the case each one is on. Off by
     default: only the Alerts page shows a case.
+
+    ``claimed_ids`` adds the count of those alerts in the bucket: the alerts
+    with an escalate that got no answer. With none, the request holds no such
+    filter.
 
     ``datasets`` is not displayed anywhere. It exists so the two filter
     aggregations below can be read honestly: they can only speak for documents
@@ -678,7 +692,11 @@ def _bucket_aggs(*, escalated_ids: bool = False) -> dict[str, Any]:
                 }
             }
         }
+    claimed: dict[str, Any] = (
+        {"unconfirmed": {"filter": {"ids": {"values": list(claimed_ids)}}}} if claimed_ids else {}
+    )
     return {
+        **claimed,
         "latest_ts": {"max": {"field": "@timestamp"}},
         "latest": {
             "top_hits": {
@@ -712,6 +730,12 @@ def _bucket_aggs(*, escalated_ids: bool = False) -> dict[str, Any]:
         },
         "acked": {"filter": {"term": {"event.acknowledged": True}}},
         "escalated": escalated,
+        # Which labels the alerts carry, for the worst one (:func:`_worst_severity`).
+        # One term clause for each label, as the severity filter asks. A terms
+        # aggregation fails the whole list on an index that maps the label as text.
+        "severities": {
+            "filters": {"filters": {s: {"term": {"event.severity_label": s}} for s in SEVERITIES}}
+        },
     }
 
 
@@ -743,6 +767,7 @@ def _group_aggs(
     *,
     include_unnamed: bool = False,
     escalated_ids: bool = False,
+    claimed_ids: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Terms buckets over ``field``, optionally plus the documents that lack it.
 
@@ -769,7 +794,7 @@ def _group_aggs(
     aggs: dict[str, Any] = {
         "rules": {
             "terms": {"field": field, "size": MAX_GROUPS, "order": order},
-            "aggs": _bucket_aggs(escalated_ids=escalated_ids),
+            "aggs": _bucket_aggs(escalated_ids=escalated_ids, claimed_ids=claimed_ids),
         }
     }
     if include_unnamed:
@@ -783,7 +808,7 @@ def _group_aggs(
                         "order": order,
                         "missing": UNKNOWN_DATASET,
                     },
-                    "aggs": _bucket_aggs(escalated_ids=escalated_ids),
+                    "aggs": _bucket_aggs(escalated_ids=escalated_ids, claimed_ids=claimed_ids),
                 }
             },
         }
@@ -823,6 +848,20 @@ def _own_address(v: Any) -> str | None:
     return _first_ip(v)
 
 
+def _worst_severity(bucket: dict[str, Any]) -> str | None:
+    """The worst known severity label under a bucket, or None when it names none.
+
+    The label of the newest alert named the group, so a Low alert hid an older
+    High alert from the sort and the severity filter (panel 1.6.2, F9). An older
+    cache or a test double sends no aggregation, and the caller then keeps the
+    label of the newest alert.
+    """
+    counts = (bucket.get("severities") or {}).get("buckets")
+    if not isinstance(counts, dict):
+        return None
+    return next((s for s in SEVERITIES if (counts.get(s) or {}).get("doc_count")), None)
+
+
 def _group_from_bucket(bucket: dict[str, Any], *, kind: str | None = None) -> AlertGroup:
     top = bucket.get("latest", {}).get("hits", {}).get("hits", [])
     src = top[0].get("_source", {}) if top else {}
@@ -834,7 +873,8 @@ def _group_from_bucket(bucket: dict[str, Any], *, kind: str | None = None) -> Al
     return AlertGroup(
         rule_name=str(bucket.get("key", "")),
         count=int(bucket.get("doc_count", 0)),
-        severity=str(_dig(src, "event.severity_label") or "unknown").lower(),
+        severity=_worst_severity(bucket)
+        or str(_dig(src, "event.severity_label") or "unknown").lower(),
         latest_ts=str(_dig(src, "@timestamp") or ""),
         latest_id=str(top[0].get("_id", "")) if top else "",
         kind=kind or _kind_for(_dig(src, "event.dataset"), _dig(src, "event.module")),
@@ -847,6 +887,7 @@ def _group_from_bucket(bucket: dict[str, Any], *, kind: str | None = None) -> Al
         host=_group_host(src, env),
         source_count=_source_count(bucket),
         escalated_ids=_escalated_ids(bucket),
+        unconfirmed_count=int((bucket.get("unconfirmed") or {}).get("doc_count") or 0),
     )
 
 
@@ -937,11 +978,13 @@ async def fetch_groups(
     time_zone: str | None = None,
     hide_acked: bool = False,
     escalated_ids: bool = False,
+    claimed_ids: Sequence[str] = (),
 ) -> GroupPage:
     """Grouped view. Returns the rows, the matched total, and what was cut.
 
     ``escalated_ids`` asks each row for the ids of its newest escalated
-    alerts, for the case links of the Alerts page.
+    alerts, for the case links of the Alerts page. ``claimed_ids`` names the
+    alerts with an escalate that got no answer, and each row counts its own.
 
     Suricata + Sigma group by ``rule.name`` (one aggregation); Zeek ATTACK
     notices group by ``notice.note`` (a second aggregation) since they carry no
@@ -976,7 +1019,9 @@ async def fetch_groups(
         idx,
         qa,
         size=0,
-        aggs=_group_aggs(sort, include_unnamed=True, escalated_ids=escalated_ids),
+        aggs=_group_aggs(
+            sort, include_unnamed=True, escalated_ids=escalated_ids, claimed_ids=claimed_ids
+        ),
         track_total_hits=True,
     )
     a_aggs = ra.aggregations or {}
@@ -990,6 +1035,7 @@ async def fetch_groups(
     unnamed_buckets = a_unnamed.get("buckets", [])
     groups += [_group_from_bucket(b, kind=UNNAMED_KIND) for b in unnamed_buckets]
     total = ra.total
+    incomplete = ra.incomplete
     # What the grid could not return, from its own count. Read here rather than
     # inferred from the bucket lengths, so an aggregation that happens to fill
     # its ceiling exactly is not reported as cut, and the number survives the
@@ -1014,13 +1060,16 @@ async def fetch_groups(
             idx,
             qb,
             size=0,
-            aggs=_group_aggs(sort, field="notice.note", escalated_ids=escalated_ids),
+            aggs=_group_aggs(
+                sort, field="notice.note", escalated_ids=escalated_ids, claimed_ids=claimed_ids
+            ),
             track_total_hits=True,
         )
         b_rules = (rb.aggregations or {}).get("rules") or {}
         b_buckets = b_rules.get("buckets", [])
         groups += [_group_from_bucket(b, kind="notice") for b in b_buckets]
         total += rb.total
+        incomplete = incomplete or rb.incomplete
         other_docs += _other_docs(b_rules)
 
     # Merge-sort the two source sets the same way the page asked for.
@@ -1040,6 +1089,7 @@ async def fetch_groups(
         total=total,
         truncated=bool(other_docs) or merge_cut,
         other_docs=other_docs,
+        incomplete=incomplete,
     )
 
 
@@ -1170,12 +1220,10 @@ def _group_query(
     everything else filters ``rule.name`` within the Suricata/Sigma sources."""
     if kind == "notice":
         dataset_oqls = [NOTICE_SOURCE_OQL]
-        name_field = "notice.note"
     else:
         dataset_oqls = [settings.webui_alerts_query]
         if settings.webui_extra_detections:
             dataset_oqls.append(SIGMA_SOURCE_OQL)
-        name_field = "rule.name"
     query = build_filter(
         settings,
         time_range=time_range,
@@ -1187,6 +1235,11 @@ def _group_query(
         time_zone=time_zone,
         hide_acked=hide_acked,
     )
+    return _of_group(query, rule_name=rule_name, kind=kind)
+
+
+def _of_group(query: dict[str, Any], *, rule_name: str, kind: str) -> dict[str, Any]:
+    """``query``, a bool query of the feed, and only the documents of one group."""
     if kind == UNNAMED_KIND:
         # Resolve the row the way its bucket was built: no rule name, and the
         # dataset the row is named after. Filtering rule.name for a dataset
@@ -1198,8 +1251,36 @@ def _group_query(
         else:
             query["bool"]["filter"].append({"term": {"event.dataset": rule_name}})
     else:
+        name_field = "notice.note" if kind == "notice" else "rule.name"
         query["bool"]["filter"].append({"term": {name_field: rule_name}})
     return query
+
+
+async def fetch_group_events_by_id(
+    elastic: ElasticClient,
+    settings: Settings,
+    *,
+    rule_name: str,
+    kind: str,
+    times: Mapping[str, datetime],
+) -> list[AlertEvent]:
+    """The alerts of one group among the document ids of ``times``.
+
+    ``times`` maps each id to a time near its alert. An alert more than 30 days
+    from its time is not found. One search asks for all the ids: most of them are
+    alerts of other rules, and a near window then costs a search and saves none.
+    Raises for a partial read.
+    """
+    result = await id_lookup.find_ids(
+        elastic,
+        settings.events_index_pattern,
+        list(times),
+        times=times,
+        query=lambda ids: _of_group(feed_ids_query(settings, ids), rule_name=rule_name, kind=kind),
+        margins=(id_lookup.FAR,),
+        require_complete=True,
+    )
+    return [event_of_hit(hit) for hit in result.hits]
 
 
 async def fetch_group_events(

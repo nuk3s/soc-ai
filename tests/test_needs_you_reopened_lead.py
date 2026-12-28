@@ -25,6 +25,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import needs_you_facts as ny_facts
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 from soc_ai.config import Settings
 from soc_ai.hunting.leads import content_fingerprint, form_leads, record_observation
 from soc_ai.hunting.weight import Kind
@@ -110,7 +111,7 @@ def _reopened_by_soc_ai(
 def _item(client: TestClient, lead_id: int) -> dict[str, Any]:
     with (
         patch(_NO_GROUPS, AsyncMock(return_value=GroupPage([], 0))),
-        patch(_GROUPS, AsyncMock(return_value=(0, False))),
+        patch(_GROUPS, AsyncMock(return_value=UntriagedGroups(0))),
     ):
         res = client.get("/api/v1/needs-you/items")
     assert res.status_code == 200, res.text

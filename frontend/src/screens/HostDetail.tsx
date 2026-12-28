@@ -63,8 +63,10 @@ import {
   investigationLines,
   leadLines,
   noWorkLine,
+  openLeads,
   verdictLines,
   windowEventsOf,
+  workIsClear,
   type ReadState,
   type SituationLine,
 } from '../lib/hostSituation';
@@ -402,7 +404,8 @@ export function HostDetail() {
   // The recorded grid gaps of the window. The Connections rate leaves out
   // their hours (dogfood round 2, V2-1). A failed read leaves the rate as is.
   // The gap strip of the page shows the same read, and it polls at the pace
-  // of the strip (host page speed, 2026-11-24).
+  // of the strip (host page speed, 2026-11-24). While a gap is open the strip
+  // polls this read faster.
   const windowGaps = useAsync(
     () => getGridGaps(shownWin.query()),
     [shownWin.key],
@@ -517,18 +520,8 @@ export function HostDetail() {
   // A window with an alert verdict on this host is not empty, even when the
   // grid read holds nothing (system-19).
   const quiet = quietWindow(shown, state) && verdictCount === 0;
-  // Whether the machine behaves as usual in the window of the page. The line
-  // states no result while the read of the observations is in work. The live
-  // read of another window does not count (walk O3).
+  // The live read of another window does not count (walk O3).
   const windowActivity = activity.data && activity.data.win.key === win.key ? activity.data.payload : null;
-  const behavior = behaviorOf(
-    hostObservations,
-    dossier?.profile,
-    verdictScope.scope,
-    observationsOfWindow,
-    observationsRead.error !== null,
-    windowEventsOf(windowActivity, activity.error === null),
-  );
 
   // The chat panel's scope line prefers the name a human uses: the SAME
   // derivation HostHero applies, so the header and the panel cannot disagree
@@ -621,15 +614,34 @@ export function HostDetail() {
   const readState = (settled: boolean, error: Error | null): ReadState =>
     settled ? 'read' : error ? 'failed' : 'loading';
   const observationsSettled = observationsOfWindow;
+  const leadsState = readState(leadsRead.data?.key === situationKey, leadsRead.error);
+  const investigationsState = readState(investigationList !== null, investigations.error);
   const noWork = noWorkLine({
-    leads: readState(leadsRead.data?.key === situationKey, leadsRead.error),
-    investigations: readState(investigationList !== null, investigations.error),
+    leads: leadsState,
+    investigations: investigationsState,
     verdicts: readState(observationsSettled, observationsRead.error),
     investigationCount: investigationList?.total ?? 0,
     truePositives: investigationList?.truePositives ?? 0,
-    verdictCount: observationsSettled ? verdictCount : 0,
     verdictScope: verdictScope.scope,
   });
+  // Whether the machine behaves as usual in the window of the page. The line
+  // states no result while the read of the observations is in work.
+  const behavior = behaviorOf(
+    hostObservations,
+    dossier?.profile,
+    verdictScope.scope,
+    observationsOfWindow,
+    observationsRead.error !== null,
+    windowEventsOf(windowActivity, activity.error === null),
+    workIsClear({
+      leads: leadsState,
+      investigations: investigationsState,
+      openLeads: Math.max(openLeads(hostLeads).length, hostLeadTotal ?? 0),
+      truePositives: investigationList?.truePositives ?? 0,
+      campaigns: machine?.campaigns?.length ?? 0,
+      observations: hostObservations,
+    }),
+  );
   // A field named in the URL describes the primary address unless the link
   // also named another address. That address opens in the Addresses section
   // with the field marked there.
@@ -1376,6 +1388,7 @@ export function HostDetail() {
                 onRetry={activity.refetch}
                 departures={behavior.departures}
                 noAgent={machine ? !machine.agent : false}
+                name={hostname}
               />
             )}
 

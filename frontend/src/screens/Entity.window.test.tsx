@@ -83,9 +83,13 @@ describe('Entity: the wait of every age under an empty window', () => {
     mount();
     const line = await screen.findByTestId('entity-wait-line');
     expect(line).toHaveTextContent(
-      '1 true positive investigation that names this user waits on you. The count reads every age.',
+      '1 investigation that names this user waits on you. The count reads investigations at any age.',
     );
-    expect(within(line).getByRole('link', { name: 'Open the investigation' })).toBeTruthy();
+    // Dogfood 2026-12-25, HHC-45: an investigation that needs more info waits
+    // too, and the filter of the true positives hid it from the list.
+    expect(within(line).getByRole('link', { name: 'Open the investigation' }).getAttribute('href')).toBe(
+      '/investigations?entity=svc_sql&range=all&view=needs_you',
+    );
     expect(screen.getByTestId('entity-waits')).toHaveTextContent('What waits on you');
     expect(screen.getByTestId('entity-header').getAttribute('data-tone')).toBe('waits');
     // The line of the window stays: no record of the window names the value.
@@ -113,7 +117,9 @@ describe('Entity: the latest verdict names the window', () => {
     } as never);
     mount();
     const seen = await screen.findByTestId('entity-latest-verdict');
-    expect(seen.textContent).toContain('latest verdict of the last 24 hours');
+    expect(seen.textContent).toContain('latest verdict');
+    // The window stands one time, at the start of the line (decision D-18).
+    expect(screen.getByTestId('entity-seen').textContent).toMatch(/^In the last 24 hours:/);
   });
 });
 
@@ -125,13 +131,15 @@ describe('Entity: the counts keep the window of their answer', () => {
       .mockResolvedValueOnce(USER as never)
       .mockImplementation(() => new Promise(() => {}));
     mount();
-    await screen.findByText('4 investigations of the last 24 hours');
+    await screen.findByText('4 investigations');
+    expect(screen.getByTestId('entity-seen').textContent).toMatch(/^In the last 24 hours:/);
     fireEvent.click(screen.getByRole('button', { name: '30d' }));
     await waitFor(() => expect(getEntity).toHaveBeenCalledTimes(2));
     const seen = screen.getByTestId('entity-seen').textContent ?? '';
-    expect(seen).not.toContain('of the last 30 days');
-    expect(seen).toContain('4 investigations of the last 24 hours');
-    expect(seen).toContain('1 lead of the last 24 hours');
-    expect(seen).toContain('2 observations of the last 24 hours');
+    expect(seen).not.toContain('last 30 days');
+    expect(seen).toMatch(/^In the last 24 hours:/);
+    expect(seen).toContain('4 investigations');
+    expect(seen).toContain('1 lead');
+    expect(seen).toContain('2 observations');
   });
 });

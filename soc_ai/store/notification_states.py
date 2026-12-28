@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import delete, select
+from sqlalchemy import String, delete, exists, literal, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -122,4 +122,19 @@ async def dismissed_ids(
     return set((await db.scalars(stmt)).all())
 
 
-__all__ = ["NOTIFICATION_ID_MAX", "dismiss", "dismissed_ids", "restore"]
+def dismissed_sql(username: str, prefix: Any, row_id: Any) -> Any:
+    """The SQL for "this operator dismissed the notification of this record".
+
+    ``prefix`` is the start of the notification id with its colon, a text or an
+    expression, and ``row_id`` the text id of the record. A reader that puts it
+    in its WHERE needs no records past its limit to fill the places of the
+    dismissed ones. The unique pair (operator, id) serves the lookup.
+    """
+    start = literal(prefix, String) if isinstance(prefix, str) else prefix
+    return exists().where(
+        NotificationState.username == username[:64],
+        NotificationState.notification_id == start.concat(row_id),
+    )
+
+
+__all__ = ["NOTIFICATION_ID_MAX", "dismiss", "dismissed_ids", "dismissed_sql", "restore"]

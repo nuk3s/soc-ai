@@ -19,9 +19,11 @@ import { getEntity, getHostActivity, isNotFound, resolveMachine } from '../lib/a
 import { cn } from '../lib/cn';
 import {
   ENTITY_TYPE_LABEL,
+  answerLeads,
   countWindowWords,
   entityType,
   entityWaitLine,
+  entityWaitLinks,
   factsStatedAbove,
   identityLine,
   identityRestatesType,
@@ -35,6 +37,7 @@ import { activityState } from '../lib/hostActivity';
 import { machineHref } from '../lib/hostsList';
 import { isIpKey } from '../lib/ip';
 import { plural } from '../lib/plural';
+import { TimeText } from '../components/TimeText';
 import { UtcTime } from '../components/UtcTime';
 import { ENTITY_ADDRESS, ENTITY_NAME } from '../lib/tooltips';
 import type { HostWindow } from '../lib/hostWindow';
@@ -403,17 +406,17 @@ function EntityBody({
   const type = entityType(data);
   const empty = nothingKnown(data);
   const worry = worryLines(data, win.label);
-  // An external address leads with the answer: what soc-ai found on it. The
-  // lead sentence said "external address", which the chip and the top bar
-  // say too, and the finding stood in small text (walk 3, objects-x13).
-  const answerLeads = type === 'external_address' && !empty && worry.length > 0;
-  // When the answer leads, the sentence of a plain external address says
-  // the type a third time after the top bar and the chip (walk 4,
-  // objects-y7). The page then drops it. A loopback and a link-local
-  // address keep it: it names another class.
+  // An external address, a user and a domain lead with the answer: what
+  // soc-ai found on it. The lead sentence gave the type, which the chip and
+  // the top bar say too, and the finding stood in small text (walk 3,
+  // objects-x13; dogfood 2026-12-25, HHC-20).
+  const answerFirst = answerLeads(data);
+  // When the answer leads, a sentence that says no more than the type is out
+  // (walk 4, objects-y7). A loopback and a link-local address keep it: it
+  // names another class. A domain keeps it when it counts joined addresses.
   const identity =
-    answerLeads && identityRestatesType(data) ? null : (
-      <p data-testid="entity-identity" className={answerLeads ? 'text-body text-text-2' : 'text-lead text-text'}>
+    answerFirst && identityRestatesType(data) ? null : (
+      <p data-testid="entity-identity" className={answerFirst ? 'text-body text-text-2' : 'text-lead text-text'}>
         {identityLine(data)}
       </p>
     );
@@ -421,13 +424,18 @@ function EntityBody({
   const s = data.summary;
   const noun = ENTITY_NOUN[type];
   // What waits on the analyst for this value (walk 2026-12-06, objects-w6).
-  // A true positive that names the value was an item of Needs you, and the
+  // An investigation that names the value was an item of Needs you, and the
   // page could not say so. The count reads every age, so a window with no
   // record still states a wait (review of lane H 2026-12-15). A value with
   // no record in the window and no wait keeps the one line of the window.
   const waiting = s.waitingCount ?? null;
   const waitLine = !empty || (waiting ?? 0) > 0 ? entityWaitLine(waiting, noun, { anyAge: true }) : null;
+  const waitLinks = entityWaitLinks(s, `${investigationsHref(data.value)}&view=needs_you`);
   const stated = factsStatedAbove(s);
+  const facts = countWindowWords(s, win.label).filter(
+    (c) => !((c.key === 'investigations' || c.key === 'observations') && stated[c.key]),
+  );
+  const showsVerdict = !!s.latestVerdict && !stated.latestVerdict;
   return (
     <>
       {/* Header: the value, what it is, and the answer to "should I worry",
@@ -451,17 +459,24 @@ function EntityBody({
               className={cn('text-body', (waiting ?? 0) > 0 ? 'font-medium text-text' : 'text-text-2')}
             >
               {waitLine}
-              {(waiting ?? 0) > 0 && (
+              {waitLinks.length === 1 && (
                 <>
                   {' '}
-                  <Link
-                    to={`${investigationsHref(data.value)}&view=needs_you&verdict=true_positive`}
-                    className="font-normal text-accent hover:underline"
-                  >
-                    {waiting === 1 ? 'Open the investigation' : 'Open the investigations'}
+                  <Link to={waitLinks[0].to} className="font-normal text-accent hover:underline">
+                    {waitLinks[0].text}
                   </Link>
                 </>
               )}
+              {waitLinks.length > 1 &&
+                waitLinks.map((link) => (
+                  <Link
+                    key={link.to}
+                    to={link.to}
+                    className="mt-1 block font-normal text-accent [overflow-wrap:anywhere] hover:underline"
+                  >
+                    {link.text}
+                  </Link>
+                ))}
             </p>
           ) : undefined
         }
@@ -499,59 +514,48 @@ function EntityBody({
               data-tour="entity-seen"
               className="flex flex-wrap items-center gap-x-4 gap-y-1 text-meta text-dim"
             >
-              {/* The source of each time is named: soc-ai records here, grid
-                  events on the host page. Both said "last seen" (dogfood round 2,
-                  V2-7). The time is when soc-ai wrote the record. The chart below
-                  puts an investigation at the time of its event, and the two read
-                  as one contradiction (walk O10). Sentences in sans, the counts
-                  in mono (review 2026-12-05, objects-13). */}
-              {data.first_seen || data.last_seen ? (
+              {/* The line names the window of the page one time, at its start.
+                  The counts, the verdict and the times all read it. A count
+                  of 0 and a count that the lines above state stay out
+                  (walk P8, lane D2, objects-w6, decision D-18). */}
+              {facts.length > 0 || showsVerdict || data.first_seen || data.last_seen ? (
                 <>
-                  {/* Every time is in UTC, with the age in the hover (walk
-                      2026-12-06, objects-w9). */}
-                  <span data-testid="entity-first-record">
-                    first soc-ai record of the window written{' '}
-                    {data.first_seen ? (
+                  <span>In the {win.label}:</span>
+                  {facts.map((c) => (
+                    <span
+                      key={c.key}
+                      data-count={c.key}
+                      title={c.key === 'observations' ? 'Observations from every source.' : undefined}
+                    >
+                      {c.text}
+                    </span>
+                  ))}
+                  {showsVerdict && (
+                    <span data-testid="entity-latest-verdict" className="flex items-center gap-1.5">
+                      latest verdict
+                      <VerdictPill verdict={s.latestVerdict as Verdict} showConf={false} />
+                    </span>
+                  )}
+                  {/* The time is when soc-ai wrote the record. The chart below
+                      puts an investigation at the time of its event, and the
+                      two read as one contradiction (walk O10). Every time is
+                      in UTC, with the age in the hover (walk 2026-12-06,
+                      objects-w9). */}
+                  {data.first_seen && (
+                    <span data-testid="entity-first-record">
+                      first record written{' '}
                       <UtcTime iso={data.first_seen} seconds={false} age className="font-mono text-text-2" />
-                    ) : (
-                      'never'
-                    )}
-                  </span>
-                  <span data-testid="entity-last-record">
-                    last soc-ai record of the window written{' '}
-                    {data.last_seen ? (
+                    </span>
+                  )}
+                  {data.last_seen && (
+                    <span data-testid="entity-last-record">
+                      last record written{' '}
                       <UtcTime iso={data.last_seen} seconds={false} age className="font-mono text-text-2" />
-                    ) : (
-                      'never'
-                    )}
-                  </span>
+                    </span>
+                  )}
                 </>
               ) : (
-                <span>no soc-ai record in the window</span>
-              )}
-              {/* Each count states its window beside it. The page time filter
-                  scopes the counts, the traffic and the alert count (walk P8,
-                  lane D2). */}
-              {/* A count that the worry line states shows once (objects-w6). */}
-              {countWindowWords(s, win.label)
-                .filter((c) => !(c.key === 'investigations' && stated.investigations))
-                .map((c) => (
-                  <span
-                    key={c.key}
-                    data-count={c.key}
-                    title={c.key === 'observations' ? 'Observations from every source.' : undefined}
-                  >
-                    {c.text}
-                  </span>
-                ))}
-              {/* The server takes the latest verdict from the
-                  investigations of the window, so the words name the window
-                  (review of lane H 2026-12-15). */}
-              {s.latestVerdict && !stated.latestVerdict && (
-                <span data-testid="entity-latest-verdict" className="flex items-center gap-1.5">
-                  latest verdict of the {win.label}
-                  <VerdictPill verdict={s.latestVerdict as Verdict} showConf={false} />
-                </span>
+                <span>No record in the {win.label}.</span>
               )}
             </div>
             {/* The counts read every key of the machine. The address and the
@@ -566,19 +570,29 @@ function EntityBody({
         }
       >
         <div className="flex max-w-[80ch] flex-col gap-1">
-          {!answerLeads && identity}
+          {!answerFirst && identity}
+          {/* The feed that lists the value leads the records of soc-ai. An
+              unlisted value gets no line: a miss needs the scope of the
+              feeds (panel 1.6.2, I08). */}
+          {data.feed_line && (
+            <p data-testid="entity-feed" className={answerFirst ? 'text-lead text-text' : 'text-body text-text'}>
+              {data.feed_line}
+            </p>
+          )}
           {empty ? (
             <p data-testid="entity-nothing-known" className="text-body text-dim">
               {nothingKnownLine(data.value, win.label)}
             </p>
           ) : (
-            <ul data-testid="entity-worry" className={answerLeads ? 'text-lead text-text' : 'text-body text-text-2'}>
+            <ul data-testid="entity-worry" className={answerFirst ? 'text-lead text-text' : 'text-body text-text-2'}>
               {worry.map((line) => (
-                <li key={line}>{line}</li>
+                <li key={line}>
+                  <TimeText text={line} />
+                </li>
               ))}
             </ul>
           )}
-          {answerLeads && identity}
+          {answerFirst && identity}
           {traffic && <AlertsLine value={data.value} traffic={traffic} />}
         </div>
       </Brief>
@@ -621,7 +635,7 @@ function EntityBody({
           // 2026-12-05, system-19). A value that soc-ai knows nothing about
           // says so in the header, so the line does not say it again.
           <p data-testid="entity-records-empty" className="break-words text-body text-dim">
-            No investigation or hunt finding of the {win.label} names{' '}
+            No hunt finding and no investigated alert of the {win.label} names{' '}
             <span className="font-mono text-text-2">{data.value}</span>.
             {hostLink && (
               <>

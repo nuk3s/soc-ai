@@ -309,3 +309,49 @@ describe('the rail of the entity brief', () => {
     await waitFor(() => expect(header).toHaveAttribute('data-tone', 'waits'));
   });
 });
+
+describe('Entity: the feed that lists the value', () => {
+  const LINE = 'The feed abuse.ch URLhaus lists this address now. The feed file is 45 days old.';
+
+  it('shows the feed line above the records of a known address', async () => {
+    // Panel 1.6.2, I08: the page of a listed address did not name the feed.
+    vi.mocked(getEntity).mockResolvedValue(entity({ feed_line: LINE }));
+    mount();
+    const line = await screen.findByTestId('entity-feed');
+    expect(line.textContent).toBe(LINE);
+    const worry = screen.getByTestId('entity-worry');
+    expect(line.compareDocumentPosition(worry) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('shows the feed line of an address that no record names', async () => {
+    vi.mocked(getEntity).mockResolvedValue(
+      entity({
+        feed_line: LINE,
+        timeline: [],
+        first_seen: null,
+        last_seen: null,
+        summary: {
+          investigationCount: 0,
+          huntFindingCount: 0,
+          latestVerdict: null,
+          truePositiveCount: 0,
+          leadCount: 0,
+          openLeadCount: 0,
+          observationCount: 0,
+        },
+      }),
+    );
+    mount();
+    const line = await screen.findByTestId('entity-feed');
+    const nothing = screen.getByTestId('entity-nothing-known');
+    expect(line.compareDocumentPosition(nothing) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([null, undefined])('shows no line for a value that no feed lists (%s)', async (feed_line) => {
+    // NEGATIVE CONTROL: a miss adds no text.
+    vi.mocked(getEntity).mockResolvedValue(entity({ feed_line }));
+    mount();
+    await screen.findByTestId('entity-worry');
+    expect(screen.queryByTestId('entity-feed')).toBeNull();
+  });
+});

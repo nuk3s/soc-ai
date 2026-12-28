@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import inspect
 import logging
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
@@ -24,7 +25,7 @@ from soc_ai.config import Settings
 from soc_ai.errors import SoApiError, SoAuthError
 from soc_ai.so_client.auth import ReadOnlyAuth, SoAuthClient
 from soc_ai.tools._registry import get_tool
-from soc_ai.tools.escalate_to_case import refused_before_a_case
+from soc_ai.tools.escalate_to_case import never_sent, refused_before_a_case
 
 if TYPE_CHECKING:
     from soc_ai.audit.logger import AuditLogger
@@ -49,8 +50,20 @@ FINDING_CASE_TOOL: Final = "open_finding_case"
 # are a write target that must come from the store.
 CAMPAIGN_CASE_TOOL: Final = "open_campaign_case"
 
+# The two writes of a group escalate: one case for the alerts of one rule and
+# machine pair, and the attach of more alerts to that case while it is open
+# (soc_ai.tools.escalate_to_case). Not in WRITE_TOOLS for the same reason: the
+# alerts and the case must come from the scan and from the ledger.
+GROUP_CASE_TOOL: Final = "open_group_case"
+ATTACH_TOOL: Final = "attach_to_case"
+
 # Everything execute_write_tool will run.
-_EXECUTABLE_TOOLS = WRITE_TOOLS | {FINDING_CASE_TOOL, CAMPAIGN_CASE_TOOL}
+_EXECUTABLE_TOOLS = WRITE_TOOLS | {
+    FINDING_CASE_TOOL,
+    CAMPAIGN_CASE_TOOL,
+    GROUP_CASE_TOOL,
+    ATTACH_TOOL,
+}
 
 # The head of an error string of execute_write_tool. A write that the audit
 # trail stopped has a text of its own (audit_stopped_text), and its cause
@@ -73,6 +86,11 @@ _UNAUTHORIZED: Final = 401
 _FORBIDDEN: Final = 403
 _TOO_MANY_REQUESTS: Final = 429
 _SERVER_ERROR: Final = 500
+
+# The answers of the proxy in front of Security Onion that can follow an
+# acknowledge that landed. The attach of a case reads them the same way
+# (soc_ai.tools.escalate_to_case).
+_PROXY_LOST: Final = frozenset({502, 504})
 
 # The errors that say no answer came from the grid: a transport error of the
 # Security Onion client (httpx), a connection error of the Elasticsearch
@@ -99,9 +117,11 @@ class WriteError(str):
     answered the write with an error, or did not answer it: the text is then
     the raw answer, for the log, and :func:`refused_text` gives the analyst
     the sentence. ``answered`` is False when no answer came: a transport
-    error, a timeout or an error of the socket. ``sent`` is False when the
-    write never left: the login failed, or no connection opened. Such a
-    write changed nothing in Security Onion.
+    error, a timeout or an error of the socket. A 502 or a 504 of the proxy to
+    an acknowledge that left soc-ai is no answer of Security Onion either,
+    because the write can have landed. ``sent`` is False when the write never
+    left: the login failed, or no connection opened. Such a write changed
+    nothing in Security Onion.
     """
 
     cause: str | None
@@ -150,26 +170,56 @@ _WRITE_WORD: Final = {
     "add_case_comment": "comment",
 }
 
-# The two case writes make one case each. A case is a thing and not an
+# The three case writes make one case each. A case is a thing and not an
 # action, so their sentence states the case: "Security Onion did not accept
 # the case." and "Try the case again." were weak English (review 2026-12-12,
 # round 4).
-_CASE_TOOLS: Final = frozenset({FINDING_CASE_TOOL, CAMPAIGN_CASE_TOOL})
+_CASE_TOOLS: Final = frozenset({FINDING_CASE_TOOL, CAMPAIGN_CASE_TOOL, GROUP_CASE_TOOL})
 
 # The word of each write in the sentence of the GridWriteRecord. For the same
 # reason, the record names the write of a case and not the case: "Security
 # Onion did not accept a case write at ...".
-_RECORD_WORD: Final = {**_WRITE_WORD, **dict.fromkeys(_CASE_TOOLS, "case write")}
+_RECORD_WORD: Final = {
+    **_WRITE_WORD,
+    **dict.fromkeys(_CASE_TOOLS, "case write"),
+    GROUP_CASE_TOOL: "escalation",
+    ATTACH_TOOL: "escalation",
+}
+
+# The writes that put an alert on a case for its escalate. A read that finds the
+# case of the alert settles each of them (GridWriteRecord.settle).
+_ESCALATE_TOOLS: Final = frozenset({"escalate_to_case", GROUP_CASE_TOOL, ATTACH_TOOL})
 
 
-def _unconfirmed(tool_name: str, error: str) -> bool:
+def _unconfirmed(tool_name: str, error: WriteError) -> bool:
     """Whether a failed write of ``tool_name`` can have taken effect.
 
     True for a case write that got a 5xx or no answer: the case can exist
     (:func:`refused_before_a_case`). The card and the record then say "did not
-    confirm" (review 2026-12-13). Each other refused write says "did not accept".
+    confirm" (review 2026-12-13). True for an escalate by the same rule, and
+    for an acknowledge or a comment that got no answer, when the write left
+    soc-ai. The record said "did not accept 2 writes" for an acknowledge and
+    an escalate that both landed (panel of 1.6.2, F10). Each other failed
+    write says "did not accept".
     """
-    return tool_name in _CASE_TOOLS and not refused_before_a_case(error)
+    if tool_name in _CASE_TOOLS:
+        return not refused_before_a_case(error)
+    if not error.sent:
+        return False
+    if tool_name == "escalate_to_case":
+        return not refused_before_a_case(error)
+    return not error.answered
+
+
+def _result_unconfirmed(result: Any) -> bool:
+    """Whether a case write came back with no error and with a part that got no answer.
+
+    The create or an attach can still take effect. Such a result closed the
+    record as a landed write does (panel of 1.6.2, F10).
+    """
+    return isinstance(result, dict) and any(
+        result.get(key) for key in ("create_unknown", "attach_unknown", "alerts_attach_unknown")
+    )
 
 
 def _case_refused_text(error: WriteError) -> str:
@@ -224,6 +274,18 @@ def _utc_minute(at: datetime) -> str:
 GRID_RECORD_ATTR: Final = "grid_write_record"
 
 
+@dataclass(frozen=True)
+class _FailedWrite:
+    """One write of the :class:`GridWriteRecord`."""
+
+    at: datetime
+    tool: str
+    # The alerts of the write, for GridWriteRecord.settle. Empty for a write of no alert.
+    targets: frozenset[str]
+    # Whether the write can have taken effect (_unconfirmed).
+    unconfirmed: bool
+
+
 @dataclass
 class GridWriteRecord:
     """The writes that Security Onion did not accept or did not answer. Every time is aware UTC.
@@ -240,70 +302,120 @@ class GridWriteRecord:
     Each write path passes the record of app.state to
     :func:`execute_write_tool`, which notes the result of each write. A
     refused write with :data:`SYSTEMIC_GRID` opens the record or counts in
-    it. A write that got no answer counts the same, because the console
-    states both with one sentence. The next write that Security Onion takes
-    closes it. Any other failure leaves it: a 400 or a 404 for one alert, an
-    audit stop with no request to Security Onion, and an argument that the
-    tool refused say nothing of the grid. A process keeps the record in
-    memory, so a restart closes it.
+    it. So does a write that got no answer, and a case write whose create or
+    attach got none (:meth:`note_unconfirmed`). The next write that Security
+    Onion takes closes it. Any other failure leaves it: a 400 or a 404 for one
+    alert, an audit stop with no request to Security Onion, and an argument
+    that the tool refused say nothing of the grid. A process keeps the record
+    in memory, so a restart closes it.
 
-    A case write that got a 5xx or no answer can have opened the case. Its
-    card says "did not confirm", so the record counts it apart and states it
-    with the same verb (:func:`_unconfirmed`). Review 2026-12-13: the row said
-    "did not accept a case write" beside such a card.
+    A write that can have taken effect counts apart, with the verb of its card:
+    "did not confirm" (:func:`_unconfirmed`). A later read that finds the
+    result of such a write removes that one write (:meth:`settle`). The other
+    writes stay, because the read says nothing of them.
     """
 
-    # The first refused write since the record opened. None while it is closed.
-    first_at: datetime | None = None
-    # The last refused write.
-    last_at: datetime | None = None
-    # The refused writes since the record opened.
-    count: int = 0
-    # The word of the last refused write (_RECORD_WORD).
-    word: str = ""
-    # The writes of ``count`` that can have taken effect (_unconfirmed).
-    unconfirmed: int = 0
-    # Whether the last refused write can have taken effect.
-    last_unconfirmed: bool = False
+    # The open writes, the oldest first. Empty while the record is closed.
+    writes: list[_FailedWrite] = field(default_factory=list)
 
     @property
     def open(self) -> bool:
-        return self.last_at is not None
+        return bool(self.writes)
 
-    def note(self, tool_name: str, error: str | None, *, at: datetime | None = None) -> None:
-        """Record the result of one write of ``tool_name``.
+    @property
+    def first_at(self) -> datetime | None:
+        """The first write since the record opened. None while it is closed."""
+        return self.writes[0].at if self.writes else None
+
+    @property
+    def last_at(self) -> datetime | None:
+        return self.writes[-1].at if self.writes else None
+
+    @property
+    def count(self) -> int:
+        return len(self.writes)
+
+    @property
+    def word(self) -> str:
+        """The word of the last write (_RECORD_WORD)."""
+        return _RECORD_WORD.get(self.writes[-1].tool, "write") if self.writes else ""
+
+    @property
+    def unconfirmed(self) -> int:
+        """The writes of ``count`` that can have taken effect."""
+        return sum(w.unconfirmed for w in self.writes)
+
+    @property
+    def refused(self) -> int:
+        """The writes of ``count`` that changed nothing."""
+        return self.count - self.unconfirmed
+
+    def note(
+        self,
+        tool_name: str,
+        error: str | None,
+        *,
+        at: datetime | None = None,
+        target: str | Iterable[str] = "",
+    ) -> None:
+        """Record the result of one write of ``tool_name`` on the alert or alerts ``target``.
 
         ``error`` is None for a write that landed.
         """
         if error is None:
-            self.first_at = self.last_at = None
-            self.count = self.unconfirmed = 0
-            self.word = ""
-            self.last_unconfirmed = False
+            self.writes.clear()
             return
         if not (isinstance(error, WriteError) and error.refused and error.cause == SYSTEMIC_GRID):
             return
-        at = at or datetime.now(UTC)
-        if self.first_at is None:
-            self.first_at = at
-        self.last_at = at
-        self.count += 1
-        self.word = _RECORD_WORD.get(tool_name, "write")
-        self.last_unconfirmed = _unconfirmed(tool_name, error)
-        self.unconfirmed += int(self.last_unconfirmed)
+        self._add(tool_name, target, at, unconfirmed=_unconfirmed(tool_name, error))
+
+    def note_unconfirmed(
+        self,
+        tool_name: str,
+        *,
+        at: datetime | None = None,
+        target: str | Iterable[str] = "",
+    ) -> None:
+        """Record a write with no error that Security Onion did not confirm in full."""
+        self._add(tool_name, target, at, unconfirmed=True)
+
+    def _add(
+        self, tool: str, target: str | Iterable[str], at: datetime | None, *, unconfirmed: bool
+    ) -> None:
+        targets = frozenset(t for t in ([target] if isinstance(target, str) else target) if t)
+        self.writes.append(_FailedWrite(at or datetime.now(UTC), tool, targets, unconfirmed))
+
+    def settle(self, tool_name: str, target: str) -> None:
+        """Remove the unconfirmed writes of ``tool_name`` on the alert ``target``.
+
+        A read of Security Onion found their result. A refused write stays:
+        it is a fact of the grid that the read does not change. A settled
+        escalate settles the write that opened the case of its group too: that
+        case exists. An attach to a case that was open before stays for its
+        other alerts, because the read says nothing of them.
+        """
+        if not target:
+            return
+        tools = _ESCALATE_TOOLS if tool_name == "escalate_to_case" else {tool_name}
+        left: list[_FailedWrite] = []
+        for w in self.writes:
+            if not (w.unconfirmed and w.tool in tools and target in w.targets):
+                left.append(w)
+            elif w.tool == ATTACH_TOOL and len(w.targets) > 1:
+                left.append(replace(w, targets=w.targets - {target}))
+        self.writes = left
 
     def sentence(self) -> str:
         """The open record as the Status page states it, in the past tense. Empty when closed."""
-        if self.last_at is None:
+        if self.first_at is None or self.last_at is None:
             return ""
         last = f"{_article(self.word)} {self.word} at {_utc_minute(self.last_at)}"
-        if self.count <= 1 or self.first_at is None:
-            verb = "confirm" if self.last_unconfirmed else "accept"
+        if self.count == 1:
+            verb = "confirm" if self.unconfirmed else "accept"
             return f"Security Onion did not {verb} {last}."
-        refused = self.count - self.unconfirmed
         parts = [
             f"did not {verb} {n} {'write' if n == 1 else 'writes'}"
-            for verb, n in (("accept", refused), ("confirm", self.unconfirmed))
+            for verb, n in (("accept", self.refused), ("confirm", self.unconfirmed))
             if n > 0
         ]
         return (
@@ -360,17 +472,6 @@ def _no_answer(exc: BaseException) -> bool:
             return True
         link = link.__cause__
     return False
-
-
-def _never_sent(exc: BaseException) -> bool:
-    """Whether the failure ``exc`` proves that the write never reached Security Onion.
-
-    A login that fails sends no write after it. A connection that did not
-    open carried no request. A read timeout proves nothing.
-    """
-    return isinstance(
-        exc, SoAuthError | httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout
-    )
 
 
 def _create_unknown(tool_name: str, text: str, *, sent: bool) -> bool:
@@ -445,7 +546,15 @@ async def execute_write_tool(
         user=user,
     )
     if grid_record is not None:
-        grid_record.note(tool_name, error)
+        target = (
+            [str(a) for a in tool_args.get("alert_ids") or []]
+            if tool_name in (GROUP_CASE_TOOL, ATTACH_TOOL)
+            else str(tool_args.get("alert_id") or "")
+        )
+        if error is None and _result_unconfirmed(result):
+            grid_record.note_unconfirmed(tool_name, target=target)
+        else:
+            grid_record.note(tool_name, error, target=target)
     return result, error
 
 
@@ -473,7 +582,8 @@ def _case_record(tool_name: str, result: Any) -> dict[str, Any]:
     The case number goes in, so the audit trail keeps it when the store write
     after it fails (cloud review 3, Q16c). ``ok`` of an escalate is False when
     the alert is on no confirmed case: the case can exist, and ``case_id``
-    names it. ``attach_unknown`` and ``create_unknown`` say that the request
+    names it. The same holds for a group write with none of its alerts on the
+    case. ``attach_unknown`` and ``create_unknown`` say that the request
     got no answer, so a False is no proof that it did not land. The case of a
     finding or a campaign is complete with no alert on it, so its ``ok`` stays
     True and its lists name each alert.
@@ -484,6 +594,8 @@ def _case_record(tool_name: str, result: Any) -> dict[str, Any]:
     if result.get("case_id"):
         record["case_id"] = str(result["case_id"])
     if tool_name == "escalate_to_case" and not result.get("alert_linked"):
+        record["ok"] = False
+    if tool_name in (GROUP_CASE_TOOL, ATTACH_TOOL) and not result.get("alerts_attached"):
         record["ok"] = False
     return record
 
@@ -503,8 +615,9 @@ async def _execute_write_tool(
     Filters ``tool_args`` to the tool's real signature (models invent extra
     kwargs), injects ``auth``/``settings`` when declared, and returns
     ``(result, error)`` — ``error`` is a string on a tool failure, never a raise.
-    Refuses anything outside :data:`WRITE_TOOLS`, :data:`FINDING_CASE_TOOL`
-    and :data:`CAMPAIGN_CASE_TOOL`. Refuses every tool when ``auth`` is a
+    Refuses anything outside :data:`WRITE_TOOLS`, :data:`FINDING_CASE_TOOL`,
+    :data:`CAMPAIGN_CASE_TOOL`, :data:`GROUP_CASE_TOOL` and :data:`ATTACH_TOOL`.
+    Refuses every tool when ``auth`` is a
     :class:`~soc_ai.so_client.auth.ReadOnlyAuth` (an eval context).
 
     Audit/fail-closed: when ``audit`` is provided, a *mutating* audit record is
@@ -553,11 +666,8 @@ async def _execute_write_tool(
     filtered_args = {k: v for k, v in tool_args.items() if k in allowed}
     dropped = set(tool_args) - set(filtered_args)
 
-    infra_kwargs: dict[str, Any] = {}
-    if "auth" in sig.parameters:
-        infra_kwargs["auth"] = auth
-    if "settings" in sig.parameters:
-        infra_kwargs["settings"] = settings
+    infra: dict[str, Any] = {"auth": auth, "settings": settings}
+    infra_kwargs = {k: v for k, v in infra.items() if k in sig.parameters}
 
     async def record_refusal(text: str, status_code: int | None, *, sent: bool) -> None:
         # The raw text goes to the audit record. The record is not mutating,
@@ -589,14 +699,24 @@ async def _execute_write_tool(
         # The raw answer of Security Onion, with its status code and body,
         # goes to the log and the audit record. The analyst reads
         # refused_text.
-        answered = not _no_answer(e)
+        # A login that got a 502 or a 504 sent no write after it, so nothing
+        # can have landed.
+        sent = not never_sent(e)
+        answered = not _no_answer(e) and not (
+            sent and tool_name == "ack_alert" and e.status_code in _PROXY_LOST
+        )
         verb = "accept" if answered else "answer"
         _LOGGER.warning("Security Onion did not %s the write %s: %s", verb, tool_name, text)
-        sent = not _never_sent(e)
         await record_refusal(text, e.status_code, sent=sent)
         return None, WriteError(text, _grid_cause(e), refused=True, answered=answered, sent=sent)
     except (TypeError, ValueError) as e:
-        return None, f"{_INVOCATION_FAILED}{e}; dropped_args={sorted(dropped)}"
+        # The intent is in the audit trail, so its result goes there too. The
+        # trail held an intent and no result for an id of 5 characters (panel
+        # of 1.6.2, F5). The record does not say that the write never left:
+        # an answer that soc-ai cannot decode raises a ValueError too.
+        text = f"{_INVOCATION_FAILED}{e}; dropped_args={sorted(dropped)}"
+        await record_refusal(text, None, sent=False)
+        return None, text
     except Exception as e:
         # Everything else the tool can throw is still a tool failure the caller
         # must see as ``error``: an SO that is unreachable (httpx transport
@@ -607,12 +727,11 @@ async def _execute_write_tool(
         # and abort an unattended ack batch on its first failure.
         text = f"{_INVOCATION_FAILED}{type(e).__name__}: {e}; dropped_args={sorted(dropped)}"
         cause = _grid_cause(e)
-        sent = not _never_sent(e)
+        sent = not never_sent(e)
         if cause != SYSTEMIC_GRID:
-            if _create_unknown(tool_name, text, sent=sent):
-                # For example an answer that the client cannot decode. The
-                # case can exist, so the audit trail states the result.
-                await record_refusal(text, None, sent=sent)
+            # For example an answer that the client cannot decode. Each intent
+            # gets its result, and a case write states if the case can exist.
+            await record_refusal(text, None, sent=sent)
             return None, WriteError(text, cause)
         # No answer came from Security Onion (review 2026-12-12, round 4).
         # The raw text goes to the log and the audit record. The analyst
@@ -630,7 +749,7 @@ async def _execute_write_tool(
             "phase": "result",
             "ok": True,
         }
-        if tool_name in _CASE_TOOLS or tool_name == "escalate_to_case":
+        if tool_name in _CASE_TOOLS or tool_name in _ESCALATE_TOOLS:
             done.update(_case_record(tool_name, result))
         await audit.log_kind(
             session_id,
@@ -644,10 +763,12 @@ async def _execute_write_tool(
 
 
 __all__ = [
+    "ATTACH_TOOL",
     "CAMPAIGN_CASE_TOOL",
     "FINDING_CASE_TOOL",
     "GRID_CHECK",
     "GRID_RECORD_ATTR",
+    "GROUP_CASE_TOOL",
     "NO_SECOND_CASE",
     "READ_ONLY_CONTEXT",
     "SYSTEMIC_AUDIT",

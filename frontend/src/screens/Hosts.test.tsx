@@ -54,6 +54,7 @@ import {
   startDossierRefresh,
 } from '../lib/api';
 import { listUrlToReturnTo } from '../lib/hostsList';
+import { TABLE_SCROLL_CUE } from '../components/ui/SidewaysScroll';
 import { Hosts } from './Hosts';
 import { withLocalTime } from '../lib/timeRange';
 
@@ -385,7 +386,7 @@ describe('Hosts table: one row per machine', () => {
     expect((address.parentElement as HTMLElement).className).toMatch(/\bflex-wrap\b/);
     // The agent name equals the host name, so the cell does not repeat it
     // (review 2026-12-06, objects-f9).
-    expect(within(row).getByTestId('agent-same-agent:long')).toHaveTextContent('same name');
+    expect(within(row).getByTestId('agent-same-agent:long')).toHaveTextContent(/^installed$/);
     expect(within(row).queryByText('fleetserver-securityonion', { selector: 'span' })).toBeNull();
     expect(within(row).getByTestId('agent-same-agent:long').closest('[title]')?.getAttribute('title')).toMatch(
       /^Agent fleetserver-securityonion\. /,
@@ -409,6 +410,44 @@ describe('Hosts table: one row per machine', () => {
     expect(minTable * (1 - shares / 100)).toBeGreaterThanOrEqual(38);
   });
 
+  // Panel of 1.6.2, M22: at 200% zoom three columns ran past the panel, and
+  // nothing said that the table scrolls.
+  it('says that the table scrolls sideways when the panel is narrower than the table', async () => {
+    const sw = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(830);
+    const cw = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(640);
+    try {
+      mount();
+      await screen.findByTestId('hosts-table');
+      expect(await screen.findByTestId('hosts-table-scroll-cue')).toHaveTextContent(TABLE_SCROLL_CUE);
+      const box = screen.getByRole('region', { name: /^Hosts\. / });
+      expect(box).toBe(screen.getByTestId('hosts-table-scroll'));
+      expect(box).toHaveAttribute('tabindex', '0');
+      expect(box).toContainElement(screen.getByTestId('hosts-table'));
+      // A size container can hold a fixed child in its own box. The filter
+      // menus of the head are fixed to the window.
+      expect(box.className).not.toContain('container-type');
+    } finally {
+      sw.mockRestore();
+      cw.mockRestore();
+    }
+  });
+
+  it('NEGATIVE CONTROL: a table that fits shows no cue and adds no tab stop', async () => {
+    const sw = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(1100);
+    const cw = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1100);
+    try {
+      mount();
+      await screen.findByTestId('hosts-table');
+      const box = screen.getByTestId('hosts-table-scroll');
+      expect(screen.queryByTestId('hosts-table-scroll-cue')).toBeNull();
+      expect(box).not.toHaveAttribute('role');
+      expect(box).not.toHaveAttribute('tabindex');
+    } finally {
+      sw.mockRestore();
+      cw.mockRestore();
+    }
+  });
+
   it('breaks an agent name that differs from the host name only after a hyphen', async () => {
     const OTHER = machine('agent:other', {
       name: 'fleet',
@@ -424,7 +463,7 @@ describe('Hosts table: one row per machine', () => {
     expect(agent.innerHTML).toContain('-<wbr>');
     expect(agent.className).toContain('[overflow-wrap:normal]');
     expect(agent.className).not.toMatch(/\bbreak-(words|all)\b/);
-    // NEGATIVE CONTROL: a name that differs is shown, with no "same name".
+    // NEGATIVE CONTROL: a name that differs is shown, with no "installed".
     expect(within(row).queryByTestId('agent-same-agent:other')).toBeNull();
   });
 
@@ -519,7 +558,8 @@ describe('Hosts table: one row per machine', () => {
     // (review 2026-12-06, objects-f9).
     expect(chip.className).toContain('[overflow-wrap:normal]');
     expect(chip.className).not.toMatch(/\bbreak-(words|all)\b/);
-    expect(cell.className).toContain('flex-wrap');
+    // The state words are always on the second line (HHC-42).
+    expect(cell.className).toContain('flex-col');
     // The hover still says why the role is withheld.
     expect(cell.getAttribute('title')).toContain('The evidence is too weak to assert it.');
   });
@@ -832,7 +872,7 @@ describe('Hosts stale agent marker', () => {
     const marker = await screen.findByTestId('agent-stale-agent:old');
     expect(marker.textContent).toBe('stale');
     // "stale" is a second fact: its own neutral chip, not a word that reads
-    // on with "same name" (review 2026-12-06, round 3, O4).
+    // on with "installed" (review 2026-12-06, round 3, O4).
     expect(marker.getAttribute('data-tone')).toBe('neutral');
     await waitFor(() => expect(marker.getAttribute('title')).toContain('Automatic sweeps are off.'));
     expect(marker.getAttribute('title')).toContain('The last sweep ran 61 h ago.');
@@ -1889,5 +1929,91 @@ describe('Hosts: the window of the page in each text of the list', () => {
       .getAllByRole('menuitemradio')
       .map((i) => (i.textContent ?? '').replace(/\s+/g, ' ').trim());
     expect(items).toEqual(['any time', 'in the last 30 days9']);
+  });
+});
+
+// HHC-42, HHC-13 and HHC-50 of the dogfood of 1.6.2.
+describe('Hosts list: the role, the window of Events and the Work column on a phone', () => {
+  const SERVER_GUESS = machine('ip:192.0.2.60', {
+    primary_ip: '192.0.2.60',
+    addresses: ['192.0.2.60'],
+    role: { value: null, label: null, confidence: 0.4, state: 'low_confidence', guess: 'server', stale_hours: null },
+  });
+
+  it('puts the detail of each role on a second line', async () => {
+    vi.mocked(listMachines).mockResolvedValue(page([PROXY, SERVER_GUESS]));
+    mount();
+    const words = await screen.findByTestId('role-words');
+    for (const [role, detail] of [
+      [words, 'inferred'],
+      [screen.getByTestId('role-guess'), 'low confidence'],
+    ] as const) {
+      expect(role).toHaveTextContent(/^server$/);
+      expect(role.nextElementSibling).toHaveTextContent(detail);
+      expect((role.parentElement as HTMLElement).className).toMatch(/\bflex-col\b/);
+    }
+  });
+
+  it('names the window of Events beside the time filter', async () => {
+    vi.mocked(getMachineSummary).mockResolvedValue({ ...SUMMARY, lookback_days: 14 });
+    mount();
+    const note = await screen.findByTestId('hosts-window');
+    await waitFor(() =>
+      expect(note.textContent).toContain(
+        'Findings, departures and new machines: last 7 days. Waits and open leads: at any age. Events: the 14 days before the last sweep.',
+      ),
+    );
+  });
+
+  it('names the last sweep when the server sends no days', async () => {
+    vi.mocked(getMachineSummary).mockResolvedValue({ ...SUMMARY, lookback_days: undefined });
+    mount();
+    await ready();
+    expect(screen.getByTestId('hosts-window').textContent).toContain('Events: the window of the last sweep.');
+  });
+
+  const windowIs = (wide: boolean) =>
+    vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({ matches: wide, media: query, addEventListener: () => {}, removeEventListener: () => {} }) as never,
+    );
+  const ROWS = [
+    { ...PROXY, findings: { confirmed: 0, open_leads: 2, days: 7 } },
+    { ...UNNAMED, findings: { confirmed: 0, open_leads: 0, days: 7 } },
+  ];
+
+  it('prints the work under the host name in a narrow window', async () => {
+    const spy = windowIs(false);
+    try {
+      vi.mocked(listMachines).mockResolvedValue(page(ROWS));
+      mount();
+      const work = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+      expect(work.closest('td')).toBe(screen.getByTestId(`machine-link-${PROXY.key}`).closest('td'));
+      expect(screen.queryByRole('columnheader', { name: /Work/ })).toBeNull();
+      // Each row has one cell for each head.
+      const row = screen.getByTestId(`machine-row-${PROXY.key}`);
+      expect(row.querySelectorAll('td')).toHaveLength(screen.getAllByRole('columnheader').length);
+      // A machine with no work prints no word for it under its name.
+      const quiet = screen.getByTestId(`machine-link-${UNNAMED.key}`).closest('td') as HTMLElement;
+      expect(quiet.textContent).not.toContain('none');
+      // The order that the column sorted stays in reach.
+      expect(screen.getByRole('button', { name: 'Attention order' })).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the Work column in a wide window', async () => {
+    // NEGATIVE CONTROL.
+    const spy = windowIs(true);
+    try {
+      vi.mocked(listMachines).mockResolvedValue(page(ROWS));
+      mount();
+      const work = await screen.findByTestId(`machine-findings-${PROXY.key}`);
+      expect(work.closest('td')).not.toBe(screen.getByTestId(`machine-link-${PROXY.key}`).closest('td'));
+      expect(screen.getByRole('columnheader', { name: /Work/ })).toBeInTheDocument();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

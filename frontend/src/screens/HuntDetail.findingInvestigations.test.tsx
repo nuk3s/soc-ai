@@ -30,7 +30,6 @@ import { getAbout, getHunt } from '../lib/api';
 import {
   HuntDetail,
   findingInvestigationStatus,
-  findingsProgressLine,
   pendingActionsText,
   sharedInvestigationText,
 } from './HuntDetail';
@@ -172,7 +171,7 @@ describe('HuntDetail findings, investigated by the hunt', () => {
 
     const failedCard = card(failed.title);
     expect(within(failedCard).getByTestId('finding-investigation').textContent).toBe(
-      'Investigation failed, re-run.',
+      'The investigation failed. Open an investigation to investigate again.',
     );
     expect(within(failedCard).getByRole('button', { name: MANUAL })).toBeTruthy();
 
@@ -184,7 +183,7 @@ describe('HuntDetail findings, investigated by the hunt', () => {
     expect(within(capCard).queryByTestId('finding-verdict')).toBeNull();
   });
 
-  it('counts the investigations above the list while the phase runs', async () => {
+  it('counts the investigations in the brief, and not above the list, while the phase runs', async () => {
     vi.mocked(getHunt).mockResolvedValue(
       hunt({
         status: 'investigating',
@@ -195,11 +194,11 @@ describe('HuntDetail findings, investigated by the hunt', () => {
       }),
     );
     mount();
-    expect((await screen.findByTestId('findings-progress')).textContent).toBe(
-      'Investigating 1 of 3 findings',
-    );
+    // The brief states the count. The line over the cards said it again (HHC-31).
+    expect((await screen.findByTestId('hunt-found-progress')).textContent).toBe('Investigating 1 of 3 findings');
+    expect(screen.getByTestId('hunt-findings-section').textContent).not.toContain('Investigating 1 of 3 findings');
     expect(within(card(running.title)).getByTestId('finding-investigation').textContent).toContain(
-      'The investigation runs.',
+      'Investigation in progress.',
     );
     expect(within(card(queued.title)).getByTestId('finding-investigation').textContent).toBe(
       'The investigation waits for a free slot.',
@@ -212,7 +211,7 @@ describe('HuntDetail findings, investigated by the hunt', () => {
     );
     mount();
     await screen.findAllByText(confirmed.title);
-    expect(screen.queryByTestId('findings-progress')).toBeNull();
+    expect(screen.queryByTestId('hunt-found-progress')).toBeNull();
     expect(within(card(gap.title)).queryByTestId('finding-investigation')).toBeNull();
   });
 });
@@ -281,15 +280,6 @@ describe('the finding investigation words', () => {
     expect(pendingActionsText(1)).toBe('1 action waits');
     expect(pendingActionsText(3)).toBe('3 actions wait');
   });
-
-  it('writes the progress line', () => {
-    expect(findingsProgressLine({ findingsInvestigated: 2, findingsTotal: 3 })).toBe(
-      'Investigating 2 of 3 findings',
-    );
-    expect(findingsProgressLine({ findingsInvestigated: 0, findingsTotal: 1 })).toBe(
-      'Investigating 0 of 1 finding',
-    );
-  });
 });
 
 // The campaign is the unit of work (owner, 2026-11-14). A finding card names
@@ -328,6 +318,45 @@ describe('HuntDetail findings, part of a campaign', () => {
     mount();
     await screen.findAllByText(differs.title);
     const chip = within(card(differs.title)).getByTestId('finding-campaign');
-    expect(chip.getAttribute('title')).toContain('Same session as this campaign. The verdict differs.');
+    expect(chip.getAttribute('title')).toContain('Listed in this campaign. The verdict differs.');
+  });
+});
+
+// CI-36: an investigation that failed or was cancelled can hold a verdict, and
+// its own page shows it. The card read only the status and hid the verdict.
+describe('HuntDetail: the verdict of an investigation that did not complete', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.mocked(getAbout).mockResolvedValue(about);
+  });
+
+  it.each([
+    ['failed', 'error', 'false_positive', 'The investigation failed. Its verdict is false positive.'],
+    ['cancelled', 'cancelled', 'needs_more_info', 'The investigation was cancelled. Its verdict is needs more info.'],
+  ] as const)('states the verdict of a %s investigation, with its link', async (investigationStatus, status, verdict, line) => {
+    const f = finding(3, {
+      investigationId: 'inv-err',
+      investigation: { id: 'inv-err', status, verdict, conf: 0.6 },
+      investigationStatus,
+      verdict,
+      confidence: 0.6,
+    });
+    vi.mocked(getHunt).mockResolvedValue(hunt({ findings: [f] }));
+    mount();
+    await screen.findAllByText(f.title);
+    const row = within(card(f.title)).getByTestId('finding-investigation');
+    expect(row.textContent).toContain(line);
+    expect(within(row).getByRole('link', { name: 'Open the investigation' })).toHaveAttribute('href', '/investigation/inv-err');
+    // The control stays: the finding has no completed investigation.
+    expect(within(card(f.title)).getByRole('button', { name: MANUAL })).toBeEnabled();
+  });
+
+  it('NEGATIVE CONTROL: a failed investigation with no verdict keeps its sentence and shows no link', async () => {
+    vi.mocked(getHunt).mockResolvedValue(hunt({ findings: [failed] }));
+    mount();
+    await screen.findAllByText(failed.title);
+    const row = within(card(failed.title)).getByTestId('finding-investigation');
+    expect(row.textContent).toBe('The investigation failed. Open an investigation to investigate again.');
+    expect(within(row).queryByRole('link')).toBeNull();
   });
 });

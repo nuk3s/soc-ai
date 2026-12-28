@@ -355,6 +355,10 @@ def test_the_refusals_of_the_close_and_the_put_back(client: TestClient) -> None:
     assert _close(client, nmi).status_code == 200
     again = _close(client, nmi)
     assert (again.status_code, again.json()["detail"]["reason"]) == (409, "already_cleared")
+    # The analyst wanted to close the item, so the text asks for no put back (NY-05).
+    assert again.json()["detail"]["hint"] == (
+        "This item is closed already. Open the investigation to see who closed it."
+    )
 
 
 def test_the_put_back_refuses_the_clear_of_a_true_positive(client: TestClient) -> None:

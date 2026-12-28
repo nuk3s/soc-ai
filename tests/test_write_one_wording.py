@@ -111,22 +111,49 @@ def test_the_toast_states_the_no_second_case_sentence_of_the_server() -> None:
     assert f"'{NO_SECOND_CASE}'" not in messages
 
 
-def test_a_pause_alone_states_the_sentence_of_a_record_of_one_acknowledge() -> None:
-    """The row of a pause and the row of a refused acknowledge give one first sentence."""
+def _console_pause_cause() -> str:
+    text = (_LIB / "ackPause.ts").read_text(encoding="utf-8")
+    match = re.search(r"ACK_PAUSE_CAUSE[^=]*=\s*\{[^}]*?grid: '([^']*)'", text)
+    assert match, "ackPause.ts has no cause sentence for the grid"
+    return match.group(1)
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_the_cause_of_the_pause_is_true_for_a_refusal_and_for_a_lost_answer(answered: bool) -> None:
+    """The row of the record and the cause of the pause never disagree.
+
+    The cause ``grid`` covers both, and the pause does not hold which one it
+    met. "did not confirm" says that the write can have landed, and that is
+    false after a refusal (panel of 1.6.2, F10).
+    """
+    cause = _console_pause_cause()
+    first, second = cause.removesuffix(".").split(" or ")
+    assert second == "did not answer it"
     record = GridWriteRecord()
-    record.note("ack_alert", _refused(), at=_T0)
-    paused = _leg(_state(pause_cause=WRITE_CAUSE_GRID))["detail"]
-    assert paused.startswith(f"{record.sentence()} ")
-    assert paused.endswith(" The API answers the health check.")
+    record.note("ack_alert", _refused(answered=answered), at=_T0)
+    leg = _leg(_state(record=record, pause_cause=WRITE_CAUSE_GRID))
+    assert leg["detail"].startswith(f"{record.sentence()} soc-ai paused automatic acknowledge.")
+    if answered:
+        assert record.sentence() == f"{first} at 2026-12-13 01:01 UTC."
+        assert leg["kind"] == "writes_refused"
+    else:
+        assert leg["kind"] == "writes_unconfirmed"
+
+
+@pytest.mark.parametrize("answered", [True, False])
+def test_a_pause_whose_record_a_landed_write_closed_claims_neither_cause(answered: bool) -> None:
+    """The kind and the sentence of a refusal do not change to "did not confirm"."""
+    record = GridWriteRecord()
+    record.note("ack_alert", _refused(answered=answered), at=_T0)
+    record.note("ack_alert", None)
+    leg = _leg(_state(record=record, pause_cause=WRITE_CAUSE_GRID))
+    assert leg["kind"] == "writes_paused"
+    assert leg["detail"] == (
+        f"{_console_pause_cause().removesuffix('.')} at 2026-12-13 01:01 UTC. "
+        "soc-ai paused automatic acknowledge. The API answers the health check."
+    )
 
 
 def test_the_console_states_the_cause_of_the_pause_in_the_words_of_the_server() -> None:
     """ackPause.ts, the log line of the pause and the row state one sentence."""
-    text = (_LIB / "ackPause.ts").read_text(encoding="utf-8")
-    match = re.search(r"ACK_PAUSE_CAUSE[^=]*=\s*\{[^}]*?grid: '([^']*)'", text)
-    assert match, "ackPause.ts has no cause sentence for the grid"
-    console = match.group(1)
-    assert console == f"{_WRITE_CAUSE_WORDS[WRITE_CAUSE_GRID]}."
-    record = GridWriteRecord()
-    record.note("ack_alert", _refused(), at=_T0)
-    assert record.sentence() == f"{console.removesuffix('.')} at 2026-12-13 01:01 UTC."
+    assert _console_pause_cause() == f"{_WRITE_CAUSE_WORDS[WRITE_CAUSE_GRID]}."

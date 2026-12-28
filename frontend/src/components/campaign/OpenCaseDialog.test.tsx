@@ -1,4 +1,4 @@
-// The dialog "Open one case". It shows the case as Security Onion holds it
+// The dialog "Open one case". It shows the case that soc-ai sends
 // before the press: the title, the bottom line, the stage meter, the
 // machines, the alerts with the skipped counts in words, the note, and what
 // the press writes. The negative controls: no press before the count, no
@@ -25,7 +25,7 @@ import {
   type CampaignCaseScope,
 } from '../../lib/api';
 import { DEMO_ACTION_NOTE, DemoProvider } from '../../lib/demo';
-import { CASE_HELD_HEADING, CASE_INTRO } from '../../lib/campaignWords';
+import { CASE_NEW_HEADING, CASE_INTRO } from '../../lib/campaignWords';
 import { NO_COPY, setDemoCopy } from '../../lib/demoCopy';
 import { DEMO_CASE_HEADING, DEMO_CASE_INTRO, DEMO_CASE_INTRO_EXISTING, demoCaseExisting } from '../../lib/demoWords';
 import { forbiddenWords } from '../../test/analystWords';
@@ -75,7 +75,7 @@ beforeEach(() => {
 });
 
 describe('OpenCaseDialog', () => {
-  it('shows the case as Security Onion holds it, in order, before the press', async () => {
+  it('shows the case that soc-ai sends, in order, before the press', async () => {
     const { dialog } = mount();
     expect(within(dialog).getByText('Open one case', { selector: '[id]' })).toBeInTheDocument();
     const preview = await within(dialog).findByTestId('case-preview');
@@ -107,7 +107,9 @@ describe('OpenCaseDialog', () => {
       expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     const writes = within(dialog).getByTestId('case-writes');
-    expect(writes).toHaveTextContent('The press writes to Security Onion.');
+    // The intro names Security Onion, so no line repeats it (CI-48).
+    expect(dialog).toHaveTextContent('The press writes one case to Security Onion.');
+    expect(writes).not.toHaveTextContent('The press writes');
     expect(writes).toHaveTextContent('soc-ai writes one case, 21 alerts acknowledged and escalated, and one audit record.');
     expect(openCampaignCase).not.toHaveBeenCalled();
     expect(banned(dialog)).toEqual([]);
@@ -281,10 +283,10 @@ describe('OpenCaseDialog', () => {
     expect(dialog.textContent!.includes(DEMO_CASE_INTRO)).toBe(copies);
     expect(dialog.textContent!.includes(CASE_INTRO)).toBe(!copies);
     const box = screen.getByTestId('case-preview');
-    const heading = copies ? DEMO_CASE_HEADING : CASE_HELD_HEADING;
+    const heading = copies ? DEMO_CASE_HEADING : CASE_NEW_HEADING;
     expect(box.getAttribute('aria-label')).toBe(heading);
     expect(box.textContent!.startsWith(heading)).toBe(true);
-    expect(dialog.textContent!.includes('The press writes to Security Onion.')).toBe(!copies);
+    expect(dialog.textContent!.includes('The press writes one case to Security Onion.')).toBe(!copies);
     setDemoCopy(NO_COPY);
   });
 

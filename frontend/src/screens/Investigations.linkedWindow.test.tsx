@@ -1,7 +1,7 @@
 // A link into the Investigations list opens on the window it names (dogfood
 // 2026-10-19, R1-D7): the 24h "Open them" on the Dashboard opened a 30-day
 // list, because a ?verdict= link forced 30 days. The Needs-you line "N
-// recommended actions wait for you" opens the runs with a pending action
+// recommended actions wait on you" opens the runs with a pending action
 // (R1-I1). It opened every true positive.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -79,7 +79,7 @@ describe('the runs with a pending action', () => {
     const chip = await screen.findByTestId('pending-actions-filter');
     // The accent border states the on state, so the label holds no check
     // mark (review 2026-12-06, triage-y4).
-    expect(chip.textContent).toBe('Action waits for you');
+    expect(chip.textContent).toBe('Action waits on you');
     // The chip clears the filter.
     fireEvent.click(chip);
     await waitFor(() => expect(lastQuery().pendingAction).toBeUndefined());

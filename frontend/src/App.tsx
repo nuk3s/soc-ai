@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState, type ComponentType } from 'react';
 import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RouteFallback } from './components/States';
@@ -7,7 +7,7 @@ import { pageFrame } from './components/ui/PageFrame';
 import { PageHeader } from './components/ui/PageHeader';
 import { getMe } from './lib/api';
 import { useConsoleTimeZone } from './lib/clock';
-import { lazyWithReload } from './lib/lazyWithReload';
+import { lazyWithReload, PageFailed } from './lib/lazyWithReload';
 import { AppShell } from './shell/AppShell';
 
 // Route screens are code-split: each loads on first navigation (chunked by
@@ -17,27 +17,28 @@ import { AppShell } from './shell/AppShell';
 // boundary here covers the routes outside the shell (login).
 // lazyWithReload (not bare lazy): a deploy replaces the hashed chunks, so an
 // open tab's first navigation to a stale filename 404s — the wrapper reloads
-// once to pick up the fresh build, and only a repeat failure surfaces the
-// ErrorBoundary card.
-const Alerts = lazyWithReload(() => import('./screens/Alerts').then((m) => ({ default: m.Alerts })));
-const Backtest = lazyWithReload(() => import('./screens/Backtest').then((m) => ({ default: m.Backtest })));
-const CampaignDetail = lazyWithReload(() => import('./screens/CampaignDetail').then((m) => ({ default: m.CampaignDetail })));
-const Campaigns = lazyWithReload(() => import('./screens/Campaigns').then((m) => ({ default: m.Campaigns })));
-const NeedsYou = lazyWithReload(() => import('./screens/NeedsYou').then((m) => ({ default: m.NeedsYou })));
-const Config = lazyWithReload(() => import('./screens/Config').then((m) => ({ default: m.Config })));
-const Entity = lazyWithReload(() => import('./screens/Entity').then((m) => ({ default: m.Entity })));
-const HostDetail = lazyWithReload(() => import('./screens/HostDetail').then((m) => ({ default: m.HostDetail })));
-const Hosts = lazyWithReload(() => import('./screens/Hosts').then((m) => ({ default: m.Hosts })));
-const HuntDetail = lazyWithReload(() => import('./screens/HuntDetail').then((m) => ({ default: m.HuntDetail })));
-const Hunts = lazyWithReload(() => import('./screens/Hunts').then((m) => ({ default: m.Hunts })));
-const Investigations = lazyWithReload(() => import('./screens/Investigations').then((m) => ({ default: m.Investigations })));
-const InvestigationPage = lazyWithReload(() => import('./screens/InvestigationPage').then((m) => ({ default: m.InvestigationPage })));
-const LeadDetail = lazyWithReload(() => import('./screens/LeadDetail').then((m) => ({ default: m.LeadDetail })));
-const Login = lazyWithReload(() => import('./screens/Login').then((m) => ({ default: m.Login })));
-const Notifications = lazyWithReload(() => import('./screens/Notifications').then((m) => ({ default: m.Notifications })));
-const Operate = lazyWithReload(() => import('./screens/Operate').then((m) => ({ default: m.Operate })));
-const Runbooks = lazyWithReload(() => import('./screens/Runbooks').then((m) => ({ default: m.Runbooks })));
-const RuleDecision = lazyWithReload(() => import('./screens/RuleDecision').then((m) => ({ default: m.RuleDecision })));
+// once to pick up the fresh build, and only a repeat failure shows the page form
+// of a failed load (PageFailed).
+const lazyScreen = (importer: () => Promise<{ default: ComponentType }>) => lazyWithReload(importer, PageFailed);
+const Alerts = lazyScreen(() => import('./screens/Alerts').then((m) => ({ default: m.Alerts })));
+const Backtest = lazyScreen(() => import('./screens/Backtest').then((m) => ({ default: m.Backtest })));
+const CampaignDetail = lazyScreen(() => import('./screens/CampaignDetail').then((m) => ({ default: m.CampaignDetail })));
+const Campaigns = lazyScreen(() => import('./screens/Campaigns').then((m) => ({ default: m.Campaigns })));
+const NeedsYou = lazyScreen(() => import('./screens/NeedsYou').then((m) => ({ default: m.NeedsYou })));
+const Config = lazyScreen(() => import('./screens/Config').then((m) => ({ default: m.Config })));
+const Entity = lazyScreen(() => import('./screens/Entity').then((m) => ({ default: m.Entity })));
+const HostDetail = lazyScreen(() => import('./screens/HostDetail').then((m) => ({ default: m.HostDetail })));
+const Hosts = lazyScreen(() => import('./screens/Hosts').then((m) => ({ default: m.Hosts })));
+const HuntDetail = lazyScreen(() => import('./screens/HuntDetail').then((m) => ({ default: m.HuntDetail })));
+const Hunts = lazyScreen(() => import('./screens/Hunts').then((m) => ({ default: m.Hunts })));
+const Investigations = lazyScreen(() => import('./screens/Investigations').then((m) => ({ default: m.Investigations })));
+const InvestigationPage = lazyScreen(() => import('./screens/InvestigationPage').then((m) => ({ default: m.InvestigationPage })));
+const LeadDetail = lazyScreen(() => import('./screens/LeadDetail').then((m) => ({ default: m.LeadDetail })));
+const Login = lazyScreen(() => import('./screens/Login').then((m) => ({ default: m.Login })));
+const Notifications = lazyScreen(() => import('./screens/Notifications').then((m) => ({ default: m.Notifications })));
+const Operate = lazyScreen(() => import('./screens/Operate').then((m) => ({ default: m.Operate })));
+const Runbooks = lazyScreen(() => import('./screens/Runbooks').then((m) => ({ default: m.Runbooks })));
+const RuleDecision = lazyScreen(() => import('./screens/RuleDecision').then((m) => ({ default: m.RuleDecision })));
 
 /**
  * The /entity/:value route.

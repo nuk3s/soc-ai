@@ -122,6 +122,9 @@ function BeforeAfter({
   replacements: RedactionReplacement[];
   right: string;
 }) {
+  // A full name and its short form are two values with one label, and the
+  // chips above count the labels (SS-27 of the 1.6.2 dogfood).
+  const identifiers = new Set(replacements.map((r) => r.label)).size;
   return (
     <>
       {replacements.length > 0 && (
@@ -129,9 +132,9 @@ function BeforeAfter({
           <mark className={MARK_VALUE}>internal value</mark>
           {' → '}
           <mark className={MARK_LABEL}>opaque label</mark>
-          {`. soc-ai redacts ${replacements.length} value${
-            replacements.length === 1 ? '' : 's'
-          }. Hover over a highlight to see its counterpart.`}
+          {`. soc-ai redacts ${identifiers} identifier${
+            identifiers === 1 ? '' : 's'
+          }. One identifier can have more than one highlight. Hover over a highlight to see its counterpart.`}
         </div>
       )}
       <div className="grid gap-3 md:grid-cols-2">
@@ -286,7 +289,7 @@ export function RedactionPreviewPanel({
           </span>
         }
       >
-        Pre-egress redaction preview
+        Redaction preview
       </SectionTitle>
       {!collapsed && (
       <div className="overflow-hidden rounded-panel border border-border bg-surface-1 p-4">

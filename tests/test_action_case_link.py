@@ -53,7 +53,8 @@ def test_a_done_escalate_carries_its_case_with_the_link(client: TestClient) -> N
     assert card["applied"] is True
     assert card["case"] == _CASE
     assert card["appliedDetail"] == (
-        "soc-ai created case case-77. The alert is attached to it and marked escalated."
+        "soc-ai opened the case case-77. The alert is attached to it and marked escalated "
+        "and acknowledged."
     )
     # The comment beside the escalate now has the case of the escalate.
     comment = _comment_card(client, runs["alone"])

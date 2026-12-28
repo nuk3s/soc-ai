@@ -75,8 +75,8 @@ describe('Status auto-investigate tile — blind sweep vs quiet queue', () => {
     await mount({ ...BASE, total: 25, hunted: 25, events_not_read: 40, pairs_over_cap: 2 });
     const line = await screen.findByTestId('autotriage-left-out');
     expect(line.textContent).toBe(
-      'The plan did not read 40 alerts of these rules. It reads the newest 20 alerts of each rule. ' +
-        'The cap of one sweep left out 2 alert pairs. The next sweep can take them.',
+      'This sweep left out 40 older alerts of these rules. A sweep reads the newest 20 alerts of each rule. ' +
+        'The limit of one sweep left out 2 alerts, one for each rule and pair of machines. The next sweep can take them.',
     );
   });
 
@@ -104,7 +104,7 @@ describe('Status auto-investigate tile — blind sweep vs quiet queue', () => {
     expect(screen.getByTestId('autotriage-summary')).toBeTruthy();
     // SH3: the sentence of the Status row for the same batch.
     expect(screen.getByTestId('autotriage-last-batch').textContent).toBe(
-      'The last batch checked 8 alerts. It investigated 5.',
+      'The last sweep checked 8 alerts. It investigated 5.',
     );
   });
 
@@ -115,7 +115,7 @@ describe('Status auto-investigate tile — blind sweep vs quiet queue', () => {
     await mount({ ...BASE, skipped: 139, skipped_reasons: { inherited: 94, already_triaged: 45 } });
     const summary = await screen.findByTestId('autotriage-summary');
     expect(screen.getByTestId('autotriage-last-batch').textContent).toBe(
-      'The last batch checked 139 alerts. It investigated 0.',
+      'The last sweep checked 139 alerts. It investigated 0.',
     );
     expect(summary.textContent).toContain('It finished at 2026-08-13 02:00');
     expect(summary.textContent).not.toMatch(/\d+ skipped/);
@@ -124,7 +124,7 @@ describe('Status auto-investigate tile — blind sweep vs quiet queue', () => {
   it('counts the failed investigations after the sentence', async () => {
     await mount({ ...BASE, total: 3, hunted: 1, failed: 2 });
     expect((await screen.findByTestId('autotriage-last-batch')).textContent).toBe(
-      'The last batch checked 3 alerts. It investigated 1. 2 investigations failed.',
+      'The last sweep checked 3 alerts. It investigated 1. 2 investigations failed.',
     );
   });
 
@@ -168,9 +168,9 @@ describe('Status Auto-Investigate times', () => {
     expect(t.getAttribute('title')).toBe(`23 minutes ago. ${localTitle(at)}`);
   });
 
-  it('says that no batch has run', async () => {
+  it('says that no sweep is on record', async () => {
     await mount({ ...BASE, finished_at: null });
-    expect(await screen.findByText('No Auto-Investigate batch has run since soc-ai started.')).toBeTruthy();
+    expect(await screen.findByText('No sweep since soc-ai started.')).toBeTruthy();
     // NEGATIVE CONTROL. No batch time shows with no batch.
     expect(screen.queryByTestId('autotriage-last-batch-time')).toBeNull();
   });
@@ -199,6 +199,50 @@ describe('Status Auto-Investigate progress', () => {
   it('labels each number of a running batch', async () => {
     await mount({ ...BASE, active: true, total: 4, hunted: 1, finished_at: null, tool_calls: 1 });
     expect((await screen.findByTestId('autotriage-progress')).textContent).toBe('1 of 4 alerts · 1 tool call');
+  });
+
+  // Panel 1.6.2, M3: a skipped alert is in no total, and the panel read "49 of
+  // 25". A covered alert is in the total.
+  it('counts the skipped alerts apart from the total', async () => {
+    await mount({
+      ...BASE,
+      active: true,
+      total: 25,
+      hunted: 20,
+      prior_covered: 4,
+      skipped: 25,
+      finished_at: null,
+      tool_calls: 2,
+    });
+    expect((await screen.findByTestId('autotriage-progress')).textContent).toBe(
+      '24 of 25 alerts · 4 from earlier verdicts · 25 skipped · 2 tool calls',
+    );
+  });
+
+  // Panel 1.6.2, review 2 of M3: a batch that still plans holds the counts and
+  // the finish of the batch before it, and the panel read "25 of 25 alerts".
+  it.each([
+    ['after another batch', { total: 25, hunted: 25, tool_calls: 40, current: 'Old rule' }],
+    ['after a start of soc-ai', { finished_at: null }],
+  ])('gives no count while a batch reads the alerts, %s', async (_name, over) => {
+    await mount({ ...BASE, active: true, ...over });
+    const line = await screen.findByTestId('autotriage-progress');
+    expect(line.textContent).toBe('It reads the alerts.');
+    expect(line.closest('.rounded-panel')!.textContent).not.toMatch(/of 25|0 of 0|tool call|Old rule/);
+  });
+
+  it('gives the grid fault to the last sweep while the next one plans', async () => {
+    await mount({ ...BASE, active: true, degraded: true, grid_errors: ['severity high'] });
+    const note = await screen.findByTestId('autotriage-degraded');
+    expect(note.textContent).not.toContain('This sweep');
+    expect(within(note).getByTestId('autotriage-degraded-time').getAttribute('dateTime')).toBe(BASE.finished_at);
+  });
+
+  it('states the alerts of earlier verdicts in the last batch', async () => {
+    await mount({ ...BASE, total: 25, hunted: 21, prior_covered: 4 });
+    expect((await screen.findByTestId('autotriage-left-out')).textContent).toBe(
+      'Earlier verdicts of their rule gave 4 alerts a verdict with no model.',
+    );
   });
 });
 

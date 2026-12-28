@@ -276,7 +276,7 @@
     display: none;
   }
 }
-/* A long health label, "soc-ai API unreachable" or "2 down, 1 degraded",
+/* A long health label, "soc-ai does not answer" or "2 down, 1 degraded",
    takes the room of the second clock. Then the second clock shows in its
    panel only, and the UTC clock stays in the bar. */
 @container topbar (max-width: 1061px) {
@@ -367,7 +367,7 @@
    at 1652 px, so the column is 1000 px. With the sidebar collapsed (64 px)
    it starts at 1440 px, so the column is 936 px. At 1440 px with the sidebar
    open the column was 788 px, and Alerts and the investigation header broke
-   up. Below these widths the panel lies over the page with a dim. The
+   up. Below these widths the panel lies over the page. The
    numbers are ASK_DOCK_MIN_PX and ASK_DOCK_MIN_COLLAPSED_PX. */
 @media (min-width: 1652px) {
   .shell-column[data-ask-docked] {
@@ -378,6 +378,59 @@
   .shell-column[data-ask-docked][data-nav-collapsed] {
     margin-right: 440px;
   }
+}
+
+/* A page with the class `beside-ask` on its root can stand beside the panel in
+   a narrower column, so it takes the margin earlier (panel of 1.6.2, U5): the
+   panel lay over the right third of Needs you and cut the Dismiss form of a
+   lead row. The top bar keeps its width, and the panel starts under it. A row
+   of the page has 340 px of fixed columns (components/ui/Row.tsx). The limits
+   leave its text about 306 px: 1380 px with the sidebar open, 1232 px with it
+   collapsed. Each range ends where the whole column docks. */
+.shell-column > main:has(> .beside-ask) {
+  transition: margin 240ms ease-out;
+}
+@media (min-width: 1380px) and (max-width: 1651.98px) {
+  .shell-column[data-ask-docked]:not([data-nav-collapsed]) > main:has(> .beside-ask) {
+    margin-right: 440px;
+  }
+}
+@media (min-width: 1232px) and (max-width: 1439.98px) {
+  .shell-column[data-ask-docked][data-nav-collapsed] > main:has(> .beside-ask) {
+    margin-right: 440px;
+  }
+}
+
+/* A word of a sentence or a heading that is a button (components/Term.tsx):
+   the box of the button goes away, and a dotted line marks the word. The
+   -link form is the button of a page header and reads as the link beside it. */
+.word-button {
+  display: inline;
+  height: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: inherit;
+  white-space: inherit;
+  text-decoration: underline dotted rgb(var(--dim));
+  text-underline-offset: 4px;
+}
+.word-button > span {
+  display: inline;
+}
+.word-button:hover {
+  background: none;
+  color: inherit;
+  text-decoration: underline;
+}
+.word-button-link,
+.word-button-link:hover {
+  color: rgb(var(--accent));
+}
+.word-button-link:not(:hover) {
+  text-decoration: none;
 }
 
 /* A label that keeps the width of its longest form, so a control beside it
@@ -520,8 +573,9 @@
 /* A text field of the console sets `outline-none` and turns its border
    accent on focus, so it showed no ring. The field recipe keeps its
    border and takes the one ring. The selector outranks `outline-none`
-   and `focus:outline-none`. A bare field with no border, such as the
-   search of the command palette, keeps no ring: the dialog is its frame.
+   and `focus:outline-none`. A field with no border, such as the
+   search of the command palette, sets no `outline-none` and shows the ring
+   of the base layer.
    The rule stands outside the Tailwind layers: in a layer, Tailwind drops a
    rule whose class it reads as a variant of a utility. */
 :is(input, textarea, select):is(.input-base, .focus\:border-accent):focus-visible {

@@ -2,10 +2,11 @@
 # setup-audit-index.sh: grant soc-ai's analyst-class user the privileges
 # needed to write to the monthly soc-ai-audit-YYYY.MM indices.
 #
-# Without this grant the orchestrator's audit logger drops every event with
-# a 403 (action [indices:admin/auto_create] is unauthorized for ... [analyst]
-# on indices [soc-ai-audit-YYYY.MM]). Audit failures are non-fatal so
-# investigations still complete; this script just unlocks the forensic trail.
+# Without this grant each audit write fails with a 403 (action
+# [indices:admin/auto_create] is unauthorized for ... [analyst] on indices
+# [soc-ai-audit-YYYY.MM]). The records wait in the store of soc-ai, and soc-ai
+# sends them after the grant. An investigation still completes. With
+# AUDIT_FAIL_CLOSED=true, the default, each write to Security Onion stops.
 #
 # soc-ai before 2026-12 wrote one index per UTC day. To merge those daily
 # indices into monthly ones, run scripts/consolidate-audit-indices.sh.
@@ -91,6 +92,6 @@ cat <<'EOF'
 
 Done. Start a soc-ai investigation again. Then read the output of
 journalctl -u soc-ai. It must show no new warning line that starts with
-"An audit write failed, so soc-ai drops the record."
+"An audit write failed, so soc-ai keeps the record and writes it later."
 
 EOF

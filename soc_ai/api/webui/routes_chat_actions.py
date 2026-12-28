@@ -41,15 +41,17 @@ from soc_ai.api.bounds import StoreInt
 from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import router
 from soc_ai.audit.origin import CHAT_ORIGIN
+from soc_ai.audit.write_health import AUDIT_FAILING
 from soc_ai.demo.guard import DEMO_READ_ONLY_HINT, is_demo
 from soc_ai.store import action_proposals
 from soc_ai.store.identity import store_key
 from soc_ai.store.models import ActionProposal, BulkPress
 from soc_ai.webui import bulk_verbs
 from soc_ai.webui.bulk_handlers.campaign import CAMPAIGN_REASONS_OPTION
+from soc_ai.webui.bulk_handlers.investigation import DISMISS_REASONS, TRUE_POSITIVES_OPTION
 from soc_ai.webui.bulk_handlers.lead import LEAD_REASONS_OPTION
 from soc_ai.webui.bulk_writes import INNER_CALL_CAP
-from soc_ai.webui.chat_actions import catalog_bulk, done_lines, views
+from soc_ai.webui.chat_actions import catalog_bulk, catalog_leads, done_lines, views
 from soc_ai.webui.chat_actions.catalog_common import SEP
 from soc_ai.webui.chat_actions.escalate_result import (
     EscalateOutcome,
@@ -57,7 +59,13 @@ from soc_ai.webui.chat_actions.escalate_result import (
     is_escalate_answer,
 )
 from soc_ai.webui.chat_actions.propose import TurnCtx, audit_record, may_press, resolve_targets
-from soc_ai.webui.chat_actions.registry import REGISTRY, ChatAction, FrozenAction, InnerCall
+from soc_ai.webui.chat_actions.registry import (
+    REGISTRY,
+    ChatAction,
+    FrozenAction,
+    InnerCall,
+    Reread,
+)
 from soc_ai.webui.inproc import REPLAY_TIMEOUT_S, Caller, call_route, caller_of
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,13 +76,6 @@ ARCHIVE_REASONS: tuple[tuple[str, str], ...] = (
     ("old_no_action", "Old, no action"),
     ("duplicate", "Duplicate"),
     ("test_activity", "Test activity"),
-    ("other", "Other"),
-)
-# The dismiss reasons of a lead or a campaign when the plan names none.
-DISMISS_REASONS: tuple[tuple[str, str], ...] = (
-    ("benign", "Benign activity"),
-    ("expected", "Expected activity"),
-    ("duplicate", "Duplicate"),
     ("other", "Other"),
 )
 # The words of a skip of a plan, for a line of the card.
@@ -102,6 +103,7 @@ _HINT_NOT_YOURS = (
 )
 _HINT_BAD_TOKEN = "soc-ai does not know this card. Ask again."  # noqa: S105 - a sentence
 _HINT_USED = "This card was pressed once. Ask again."
+_HINT_REPLACED = "A newer card replaced this card. Use the newer card."
 _HINT_DISCARDED = "This card was discarded. Ask again."
 _HINT_EXPIRED = "This proposal is 15 minutes old. Ask again."
 _HINT_COUNT = (
@@ -111,9 +113,14 @@ _HINT_GREW = (
     "The selection holds {now:,} records now, and the card holds {then:,}. "
     "soc-ai changed nothing. Ask again."
 )
-_HINT_AUDIT = (
-    "The audit trail did not take the intent record, so soc-ai changed nothing. "
-    "Press again when the audit trail answers."
+_HINT_VERDICT = "{alerts} the verdict true positive now. soc-ai changed nothing. Ask again."
+_HINT_READ_AGAIN = "soc-ai could not read the records again. Press again."
+# The refusal named the "intent record", a term of the mechanism (visual
+# dogfood, HHC-51). The route does not know why the write failed, so the
+# sentence names no cause.
+_HINT_AUDIT = f"{AUDIT_FAILING} The press changed nothing. Press again when the audit trail works."
+_HINT_AUDIT_UNDO = (
+    f"{AUDIT_FAILING} The press changed nothing. Press Undo again when the audit trail works."
 )
 _HINT_GONE = "soc-ai no longer offers this action. Ask again."
 _HINT_NO_UNDO = "This action has no undo."
@@ -245,7 +252,8 @@ class ChatActionOut(BaseModel):
 
     ``label`` is the button. ``window`` states the window, ``note`` the
     effect, and ``lines`` the records that the press leaves. ``warning`` is
-    set for a write to Security Onion. ``result`` is the result of the press:
+    set for a write to Security Onion, and for a bulk card whose investigations
+    changed after it. ``result`` is the result of the press:
     ``{"press": BulkPressOut}`` for a bulk action, else ``{"results": [...]}``.
     """
 
@@ -281,12 +289,22 @@ class ChatActionOut(BaseModel):
     # The reason that the request named, when it is one of ``reasons`` or
     # ``leadReasons``. The card shows it chosen (dogfood 2026-12-16).
     reasonPick: str | None = None
+    # True when a card of leads holds the reason "other" in its parameters. The
+    # console then asks for words, and the press sends them as its note (L-07).
+    needsNote: bool = False
     result: dict[str, Any] | None = None
     resultLine: str | None = None
     pressId: int | None = None
+    # Who pressed a card that is not bulk, and when. A bulk card reads them
+    # from its press (``result.press``), so they are null for it.
+    claimed_by: str | None = None
+    claimed_at: datetime | None = None
     # True when the setting chat_actions_enabled is off. The console draws an
     # open card with no button and with the sentence of the switch.
     actionsOff: bool = False
+    # The true positives that a bulk card takes, from the option of its plan.
+    # An Archive card with a count starts with no reason (decision D-16).
+    truePositives: int | None = None
 
 
 class ConfirmItemOut(BaseModel):
@@ -357,6 +375,10 @@ def _refuse_closed(state: str) -> None:
         raise api_error(410, "expired", _HINT_EXPIRED)
     if state == "discarded":
         raise api_error(409, "discarded", _HINT_DISCARDED)
+    if state == "superseded":
+        # The refusal said that the card was pressed, and nobody pressed it
+        # (visual dogfood, obs-4 of the chat).
+        raise api_error(409, "already_used", _HINT_REPLACED)
     raise api_error(409, "already_used", _HINT_USED)
 
 
@@ -923,12 +945,16 @@ def _reasons_of(
     the reasons of the leads apart, as the bulk bar does. The card offered
     the reasons of the campaigns only, and each lead of the press failed
     with ``no_reason`` (integrated review 2026-12-15).
+
+    A Dismiss that takes an investigation needs a reason too. The form of the
+    row asks for one, and the bulk press asked for none (panel 1.6.2, M1).
     """
     if verb == "archive":
         return list(ARCHIVE_REASONS), False, []
     if verb != "dismiss":
         return [], False, []
-    needs = bool(by_type.get("lead") or by_type.get("campaign"))
+    taken = plan.get("by_type") or by_type
+    needs = bool(by_type.get("lead") or by_type.get("campaign") or taken.get("investigation"))
     named = _named_reasons(plan, "reasons")
     if not needs and not named:
         # A Dismiss of notifications takes no reason. The card offered the
@@ -977,13 +1003,19 @@ def _card_warning(stored: dict[str, Any], plan: dict[str, Any]) -> tuple[str, in
     The sentence names both, so it states no more than the count holds. A
     count that the plan does not know gives a sentence with no number. An
     Acknowledge of rules that writes no alert states only that no undo exists.
+    An acknowledge by id also counts its alerts with the verdict true
+    positive, because the write closes them with no undo.
     """
     if not isinstance(plan.get("high_alerts"), int):
-        high = stored.get("high_alerts")
-        if not isinstance(high, int) or high <= 0:
-            return _WARNING, high if isinstance(high, int) else None
-        noun = "alert is" if high == 1 else "alerts are"
-        return f"{_WARNING} {high:,} {noun} high or critical.", high
+        parts = [_WARNING]
+        tps, high = stored.get("true_positives"), stored.get("high_alerts")
+        if isinstance(tps, int) and tps > 0:
+            noun = "alert has" if tps == 1 else "alerts have"
+            parts.append(f"{tps:,} {noun} the verdict true positive.")
+        if isinstance(high, int) and high > 0:
+            noun = "alert is" if high == 1 else "alerts are"
+            parts.append(f"{high:,} {noun} high or critical.")
+        return " ".join(parts), high if isinstance(high, int) else None
     count, known = catalog_bulk.plan_high(plan, stored.get("options") or {})
     if count <= 0:
         by_type = stored.get("by_type")
@@ -1005,6 +1037,39 @@ def _card_warning(stored: dict[str, Any], plan: dict[str, Any]) -> tuple[str, in
     return f"{_WARNING} {words}", count
 
 
+def _true_positives(plan: dict[str, Any]) -> int | None:
+    """The true positives of a bulk plan, or None when the plan counts none."""
+    options = plan.get("options")
+    count = options.get(TRUE_POSITIVES_OPTION) if isinstance(options, dict) else None
+    return count if isinstance(count, int) and count > 0 else None
+
+
+async def _reread(
+    request: Request, row: ActionProposal, action: ChatAction | None
+) -> Reread | None:
+    """What the store says now about the targets of a card that nobody pressed, or None.
+
+    A pressed, discarded or replaced card keeps its own words: it records what
+    the operator read.
+    """
+    spec = action.target if action is not None else None
+    if row.state != "open" or spec is None or spec.reread is None:
+        return None
+    return await spec.reread(
+        request.app.state,
+        [t for t in row.targets or [] if isinstance(t, dict)],
+        [s for s in row.sample or [] if isinstance(s, dict)],
+        _stored(row).get("facts") or {},
+    )
+
+
+def _newer_words(count: int) -> str:
+    """The sentence of an open card whose alerts became true positives after it."""
+    if count == 1:
+        return "The verdict of 1 alert is newer than this card. Ask again."
+    return f"The verdicts of {count:,} alerts are newer than this card. Ask again."
+
+
 async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatActionOut:
     action = REGISTRY.get(row.action or "")
     # A bulk card freezes a selection. bulk.undo names one press by id, so its
@@ -1023,7 +1088,14 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
     else:
         row = await _settle_calls(request, row)
     stored = _stored(row)
+    rows = list(row.sample or [])
+    now = await _reread(request, row, action)
+    if now is not None:
+        if now.true_positives is not None:
+            stored["true_positives"] = now.true_positives
+        rows = list(now.sample)
     result = _result(row) or None
+    claimed_by, claimed_at = (None, None) if bulk else _claim_of(row, result or {})
     if press is not None:
         result = {"press": _jsonable(press)}
         if undo_press is not None:
@@ -1031,6 +1103,9 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
     plan = next((p for p in row.plans or [] if isinstance(p, dict)), {}) if bulk else {}
     stakes = action.stakes if action is not None else "store"
     warning, high = _card_warning(stored, plan)
+    if now is not None and now.new_true_positives:
+        warning = f"{warning} {_newer_words(now.new_true_positives)}"
+    changed = catalog_bulk.changed_words(now.changed) if now is not None and now.changed else None
     if press is not None:
         can_undo = (
             mine
@@ -1068,11 +1143,15 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
             href=views.record_href(str(s.get("type") or ""), str(s.get("id") or "")),
             eventAt=str(s.get("event_at")) if s.get("event_at") else None,
         )
-        for s in (row.sample or [])[:5]
+        for s in rows[:5]
         if isinstance(s, dict) and s.get("id") is not None
     ]
     params = stored.get("params") if isinstance(stored.get("params"), dict) else {}
     note = str(stored.get("effect") or (action.note if action is not None else ""))
+    if changed and note:
+        # The effect keeps the counts of the card, because the press compares
+        # them. The samples state the verdicts of now (HHC-24).
+        note = f"At the time of this card: {note}"
     hide = _hides_values(action, mine, caller)
     return ChatActionOut(
         id=row.id,
@@ -1098,7 +1177,8 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
         else None,
         stakes=stakes,
         writesSo=stakes == "grid_write",
-        warning=warning if stakes == "grid_write" else None,
+        warning=" ".join(w for w in (warning if stakes == "grid_write" else None, changed) if w)
+        or None,
         highAlerts=high,
         canUndo=can_undo,
         expiresAt=row.expires_at.replace(tzinfo=UTC),
@@ -1108,6 +1188,7 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
         reasons=[ChatActionReasonOut(value=v, label=lbl) for v, lbl in reasons],
         leadReasons=[ChatActionReasonOut(value=v, label=lbl) for v, lbl in lead_reasons],
         reasonPick=_reason_pick(stored, reasons, lead_reasons),
+        needsNote=catalog_leads.needs_note(row.action or "", params or {}),
         result=None if hide else result,
         resultLine=None
         if hide or press is not None
@@ -1120,8 +1201,27 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
             ),
         ),
         pressId=press.get("press_id") if press is not None else row.press_id,
+        claimed_by=claimed_by,
+        claimed_at=claimed_at,
         actionsOff=not _enabled(request),
+        truePositives=_true_positives(plan),
     )
+
+
+def _claim_of(row: ActionProposal, result: dict[str, Any]) -> tuple[str | None, datetime | None]:
+    """Who pressed a card that is not bulk, and when, as aware UTC.
+
+    An Undo claims the row again, so ``claimed_at`` of the row is then the
+    time of the Undo. The result keeps the time of the press in ``at``. A
+    result of an older server has no such time until an Undo stores it. When
+    the older server made the Undo too, the time of the press is not known.
+    """
+    if not row.claimed_by:
+        return None, None
+    at = _time(result.get("at"))
+    if at is None and not (result.get("undo") or result.get("undo_tries")):
+        at = row.claimed_at
+    return row.claimed_by, at.replace(tzinfo=UTC) if at is not None else None
 
 
 def _jsonable(press: dict[str, Any]) -> dict[str, Any]:
@@ -1200,7 +1300,7 @@ def _count_words(count: int, one: str, many: str) -> str:
 # states it (frontend/src/lib/bulkWords.ts causeSentence).
 _ACK_CAUSE: dict[str, str] = {
     "grid": "Security Onion did not answer.",
-    "audit": "The audit trail did not take the record.",
+    "audit": AUDIT_FAILING,
 }
 
 
@@ -1261,6 +1361,13 @@ def _ack_line(calls: list[dict[str, Any]]) -> str:
     cause = next((r.get("cause") for r in calls if r.get("cause")), None)
     if isinstance(cause, str) and cause in _ACK_CAUSE:
         parts.append(_ACK_CAUSE[cause])
+    elif other and not refused:
+        # The route gives no cause for one alert that failed alone. The line
+        # ended at "1 alert failed." (visual dogfood, HHC-26).
+        noun = "alert" if other == 1 else "alerts"
+        parts.append(
+            f"soc-ai does not know the cause. Read the state of the {noun} in Security Onion."
+        )
     remaining = total("remaining")
     if remaining:
         parts.append(_remaining_sentence(remaining))
@@ -1289,8 +1396,8 @@ async def confirm_chat_action(request: Request, proposal_id: StoreInt, body: Con
     """Press a card. One press, one operator, one time.
 
     Refusals: 403 ``session_required``, ``not_your_proposal``, ``bad_token``
-    or ``demo_mode``; 409 ``already_used``, ``discarded``, ``count_changed``
-    or ``chat_actions_off``; 410 ``expired``; 503 ``audit_stopped`` (nothing
+    or ``demo_mode``; 409 ``already_used``, ``discarded``, ``count_changed``,
+    ``verdict_changed`` or ``chat_actions_off``; 410 ``expired``; 503 ``audit_stopped`` (nothing
     changed, and the card stays open). An inner route that refuses gives its
     own status and reason on the card. A bulk press that works in the
     background answers 202: read the card for the progress.
@@ -1321,7 +1428,17 @@ async def confirm_chat_action(request: Request, proposal_id: StoreInt, body: Con
 async def _confirm_bulk(
     request: Request, caller: Caller, row: ActionProposal, action: ChatAction, body: ConfirmIn
 ) -> Any:
-    """A bulk card: the intent record, then the replay of ``POST /bulk/execute``, which claims."""
+    """A bulk card: the intent record, then the replay of ``POST /bulk/execute``, which claims.
+
+    The press leaves an investigation that changed after the card, so a new
+    verdict holds no press here.
+    """
+    try:
+        now = await _reread(request, row, action)
+        if now is not None:
+            await _keep_words(request, row, now)
+    except Exception:  # the titles are words: the press reads the state of each record itself
+        _LOGGER.exception("chat action %s: the second read of the sample raised", row.id)
     try:
         await _intent(request, caller, row, action)
     except Exception:  # fail closed: no claim was made, the card stays open
@@ -1365,19 +1482,67 @@ async def _confirm_calls(
         window = (frozen.since, frozen.until)
         now = await resolve_targets(_ctx(request, caller, row), action, frozen.params, window)
         if isinstance(now, str):
-            raise api_error(503, now, "soc-ai could not read the records again. Press again.")
+            raise api_error(503, now, _HINT_READ_AGAIN)
         if now.count > int(row.target_count or 0):
             raise api_error(
                 409,
                 "count_changed",
                 _HINT_GREW.format(now=now.count, then=int(row.target_count or 0)),
             )
+    await _refuse_new_true_positives(request, row, action)
     key = await _run_key(request, row.id)
     _hold(key)
     try:
         return await _claim_and_press(request, caller, row, action, body, frozen)
     finally:
         _release(key)
+
+
+async def _refuse_new_true_positives(
+    request: Request, row: ActionProposal, action: ChatAction
+) -> None:
+    """Refuse the press of a card whose target became a true positive after it.
+
+    The write has no undo, and the operator read another verdict. Another
+    change of a verdict holds no press: the open row takes the words of now,
+    so the pressed card says what the store held at the press.
+    """
+    try:
+        now = await _reread(request, row, action)
+    except Exception:  # fail closed: a verdict that is not known holds the press
+        _LOGGER.exception("chat action %s: the second read of the verdicts raised", row.id)
+        raise api_error(503, "resolve_failed", _HINT_READ_AGAIN) from None
+    if now is None:
+        return
+    if now.new_true_positives:
+        raise api_error(
+            409,
+            "verdict_changed",
+            _HINT_VERDICT.format(
+                alerts="1 alert has"
+                if now.new_true_positives == 1
+                else f"{now.new_true_positives:,} alerts have"
+            ),
+        )
+    await _keep_words(request, row, now)
+
+
+async def _keep_words(request: Request, row: ActionProposal, now: Reread) -> None:
+    """Write the words of now on the open row, so the pressed card keeps what the press read."""
+    sample = [dict(s) for s in now.sample]
+    stored = _stored(row)
+    if now.true_positives is not None:
+        stored = {**stored, "true_positives": now.true_positives}
+    if sample == list(row.sample or []) and stored == _stored(row):
+        return
+    async with request.app.state.db_sessionmaker() as db:
+        await db.execute(
+            update(ActionProposal)
+            .where(ActionProposal.id == row.id, ActionProposal.state == "open")
+            .values(sample=sample, params=stored)
+            .execution_options(synchronize_session=False)
+        )
+        await db.commit()
 
 
 async def _claim_and_press(
@@ -1392,14 +1557,18 @@ async def _claim_and_press(
     state = request.app.state
     async with state.db_sessionmaker() as db:
         claimed = await action_proposals.claim(db, row.id, body.token, by=caller.username)
+    if claimed == "already_used":
+        # The state of the row after the claim: a newer card, a press or a
+        # discard of another tab can land between the read and the claim.
+        _refuse_closed(_state_of(await _row(request, row.id)))
     if claimed != "ok":
         status, hint = {
             "bad_token": (403, _HINT_BAD_TOKEN),
             "not_yours": (403, _HINT_NOT_YOURS),
             "expired": (410, _HINT_EXPIRED),
-            "already_used": (409, _HINT_USED),
         }[claimed]
         raise api_error(status, "not_your_proposal" if claimed == "not_yours" else claimed, hint)
+    pressed_at = datetime.now(UTC)
     try:
         await _intent(request, caller, row, action)
     except Exception:  # fail closed: give the claim back, nothing changed
@@ -1428,6 +1597,7 @@ async def _claim_and_press(
                 "landed": landed,
                 "cause": stop,
                 "by": caller.username,
+                "at": pressed_at.isoformat(),
             },
             press_id=None,
         )
@@ -1461,7 +1631,7 @@ async def undo_chat_action(request: Request, proposal_id: StoreInt) -> Any:
         try:
             await _intent(request, caller, row, action, undo=True, ids=[])
         except Exception:  # fail closed
-            raise api_error(503, "audit_stopped", _HINT_AUDIT) from None
+            raise api_error(503, "audit_stopped", _HINT_AUDIT_UNDO) from None
         frozen = FrozenAction(
             proposal_id=row.id,
             params=catalog_bulk.BulkUndoParams(press_id=int(row.press_id)),
@@ -1516,6 +1686,9 @@ async def _undo_landed(
         raise api_error(409, "nothing_to_undo", _HINT_NOTHING)
     if result.get("undo"):
         raise api_error(409, "already_undone", _HINT_UNDONE)
+    if row.claimed_at is not None and not result.get("at") and not result.get("undo_tries"):
+        # A press of an older server: the claim below takes the time of its row.
+        result = {**result, "at": row.claimed_at.replace(tzinfo=UTC).isoformat()}
     # One claim on the undo: the row moves to claimed for the work, and the
     # compare holds claimed_at of the press, so a second undo claims nothing.
     async with state.db_sessionmaker() as db:
@@ -1526,7 +1699,7 @@ async def _undo_landed(
                 ActionProposal.state == row.state,
                 ActionProposal.claimed_at == row.claimed_at,
             )
-            .values(state="claimed", claimed_at=_utcnow())
+            .values(state="claimed", claimed_at=_utcnow(), result=result)
             .execution_options(synchronize_session=False)
         )
         await db.commit()
@@ -1547,7 +1720,7 @@ async def _undo_landed(
         await _intent(request, caller, row, action, undo=True, ids=landed)
     except Exception:  # fail closed: the press stays as it was
         await give_back(result)
-        raise api_error(503, "audit_stopped", _HINT_AUDIT) from None
+        raise api_error(503, "audit_stopped", _HINT_AUDIT_UNDO) from None
     base = _frozen(row, action, None)
     frozen = FrozenAction(
         proposal_id=row.id,
@@ -1574,7 +1747,8 @@ async def _undo_landed(
         "results": [r.model_dump() for r in results],
         "cause": stop,
         "by": caller.username,
-        "at": _utcnow().isoformat(),
+        # The time names its zone: a browser reads a time with no zone as local.
+        "at": datetime.now(UTC).isoformat(),
     }
     if out.state == "done":
         await give_back({**result, "undo": attempt})

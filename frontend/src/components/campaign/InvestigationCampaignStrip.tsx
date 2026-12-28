@@ -6,6 +6,8 @@ import {
   STRIP_BEYOND,
   STRIP_BEYOND_TITLE,
   STRIP_CLOSED,
+  STRIP_LEFT,
+  STRIP_LEFT_VERDICT,
   beyondReasonWords,
   campaignStripWords,
   stageReachedWords,
@@ -82,6 +84,37 @@ export function InvestigationCampaignStrip({
       </span>
       {/* A place in the console: the arrow of NavArrow. The external-link
           icon is for another host only (review 2026-12-05, triage-f13). */}
+      <NavArrow to={`/campaigns/${campaign.id}`} className="flex-none">
+        {OPEN_CAMPAIGN}
+      </NavArrow>
+    </section>
+  );
+}
+
+/** The slot of the strip after a write took the investigation out of its
+ *  campaign. The strip goes away with its stage, and one sentence keeps
+ *  the place, so the brief does not move under the pointer (CI-09). */
+export function InvestigationCampaignLeft({
+  campaign,
+  verdictChanged,
+  className = '',
+}: {
+  campaign: Pick<InvestigationCampaign, 'id' | 'title'>;
+  verdictChanged: boolean;
+  className?: string;
+}) {
+  return (
+    <section
+      data-testid="investigation-campaign-left"
+      aria-label="Campaign"
+      className={`flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 ${className}`}
+    >
+      <span role="status" className="min-w-0 flex-[1_1_20rem] break-words text-body text-text">
+        {STRIP_LEFT.before}
+        <span className="font-semibold">{campaign.title.trim()}</span>
+        {STRIP_LEFT.after}
+        {verdictChanged && STRIP_LEFT_VERDICT}
+      </span>
       <NavArrow to={`/campaigns/${campaign.id}`} className="flex-none">
         {OPEN_CAMPAIGN}
       </NavArrow>

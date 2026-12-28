@@ -23,7 +23,7 @@ vi.mock('./RedactionPreviewPanel', () => ({ RedactionPreviewPanel: () => null })
 vi.mock('./DetectionTuningPanel', () => ({ DetectionTuningPanel: () => null }));
 vi.mock('./MaintenancePanel', () => ({ MaintenancePanel: () => null }));
 vi.mock('./RunbooksPanel', () => ({ RunbooksPanel: () => null }));
-vi.mock('./AboutPanel', () => ({ AboutPanel: () => null }));
+vi.mock('./AboutPanel', () => ({ AboutPanel: () => <div data-testid="about-panel" /> }));
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -40,9 +40,9 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { ApiError, getConfig } from '../lib/api';
 import { Config } from './Config';
 
-const mount = () =>
+const mount = (at = '/config') =>
   render(
-    <MemoryRouter initialEntries={['/config']}>
+    <MemoryRouter initialEntries={[at]}>
       <Config />
     </MemoryRouter>,
   );
@@ -63,13 +63,40 @@ describe('Config under the demo read lock', () => {
   });
 
   it('keeps the alarm card for a real failed load', async () => {
-    // The control: a plain outage (or any non-demo error) must never wear the
-    // friendly demo copy. Note it is a 403 too — the discriminator is the
-    // REASON, not the status, per the ApiError contract.
-    vi.mocked(getConfig).mockRejectedValue(new ApiError('admin required', 403, 'admin_required'));
-    mount();
+    // The control: a plain outage must never wear the friendly copy of a
+    // refusal. A 403 with another reason is an alarm too: the discriminator is
+    // the REASON, not the status, per the ApiError contract.
+    for (const e of [new ApiError('The server failed.', 500), new ApiError('Forbidden.', 403, 'other_reason')]) {
+      vi.mocked(getConfig).mockRejectedValue(e);
+      const { unmount } = mount();
+      expect(await screen.findByText(/Could not load this view/)).toBeTruthy();
+      expect(screen.queryByText('Read-only demo')).toBeNull();
+      expect(screen.queryByText('Only an admin can open Settings.')).toBeNull();
+      unmount();
+    }
+  });
+});
 
-    expect(await screen.findByText(/Could not load this view/)).toBeTruthy();
-    expect(screen.queryByText('Read-only demo')).toBeNull();
+// Item O11 of the panel on 1.6.2: an analyst got "Could not load this view",
+// with the reason behind "Details". A role refusal is a policy, too.
+describe('Config for a role that is not admin', () => {
+  beforeEach(() => {
+    vi.mocked(getConfig).mockRejectedValue(new ApiError('Only an admin can read this.', 403, 'admin_required'));
+  });
+
+  it('says who can open Settings, and shows About below', async () => {
+    mount();
+    expect(await screen.findByText('Only an admin can open Settings.')).toBeTruthy();
+    expect(screen.getByText('Ask an admin to read or change a setting.')).toBeTruthy();
+    expect(screen.getByTestId('about-panel')).toBeTruthy();
+    expect(screen.queryByText(/Could not load this view/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /Retry|Details/ })).toBeNull();
+  });
+
+  it('shows only About at the address of the version line', async () => {
+    mount('/config#about');
+    expect(await screen.findByTestId('about-panel')).toBeTruthy();
+    expect(screen.queryByText('Only an admin can open Settings.')).toBeNull();
+    expect(screen.queryByText(/Could not load this view/)).toBeNull();
   });
 });

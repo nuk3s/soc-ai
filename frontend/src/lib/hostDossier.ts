@@ -24,6 +24,9 @@ import type {
   MachineRoleState,
 } from './types';
 
+// The check of a machine key is in lib/machineKey.ts, because the shell reads it.
+export { isMachineKey } from './machineKey';
+
 // ---- field labels -----------------------------------------------------------
 
 /** What each of the twelve fields is called on screen. Never the schema key:
@@ -705,12 +708,6 @@ export function selfReportedFields(fields: DossierField[]): DossierFieldName[] {
 // A machine is a set of addresses soc-ai holds to be one device. The server
 // resolves its name, its role and the state of that role; these helpers only
 // put the answer into words.
-
-/** A machine key as the API spells it: `agent:<id>`, `mac:<mac>`, `ip:<address>`.
- *  No address and no host name starts with one of these prefixes. */
-export function isMachineKey(value: string): boolean {
-  return /^(agent|mac|ip):./.test(value.trim());
-}
 
 const NAME_SOURCE_LABELS: Record<MachineNameSource, string> = {
   declared: 'declared',

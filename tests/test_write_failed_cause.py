@@ -56,7 +56,7 @@ def _writer(errors: dict[str, str | None]) -> Any:
     async def fake_write(
         _tool: str, tool_args: dict[str, Any], **_kwargs: Any
     ) -> tuple[dict[str, Any] | None, str | None]:
-        error = errors.get(tool_args["alert_id"])
+        error = errors.get(tool_args.get("alert_id") or tool_args["alert_ids"][0])
         return (None, error) if error is not None else ({"ok": True, "alert_linked": True}, None)
 
     return fake_write

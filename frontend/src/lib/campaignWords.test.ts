@@ -10,6 +10,7 @@ import {
   STAGE_ORDER,
   STATUS_LABEL,
   TIER_LABEL,
+  acknowledgedSentence,
   alertsOfRules,
   authorizationSentence,
   beyondReasonWords,
@@ -261,16 +262,16 @@ describe('the section sentences', () => {
 
   it('states a session after the two names', () => {
     const s = { port: 22, documents: 14, firstAt: '2026-10-23T03:10:00Z', lastAt: '2026-10-23T03:40:00Z' };
-    expect(sessionTail(s)).toBe(' port 22: 14 documents, 2026-10-23 03:10 to 03:40 UTC.');
+    expect(sessionTail(s)).toBe(' port 22: 14 events, 2026-10-23 03:10 to 03:40 UTC.');
     // NEGATIVE CONTROL: no port states no port.
     expect(sessionTail({ ...s, port: null, documents: 1 })).toBe(
-      ': 1 document, 2026-10-23 03:10 to 03:40 UTC.',
+      ': 1 event, 2026-10-23 03:10 to 03:40 UTC.',
     );
   });
 
   it('states a named host', () => {
     expect(namedSentence({ value: 'cdn.example.test', documents: 3, documentIds: [] })).toBe(
-      'cdn.example.test: named in 3 documents of the campaign. No stored document shows a target in a connection to it.',
+      'cdn.example.test: named in 3 events of the campaign. No stored event shows a target in a connection to it.',
     );
   });
 
@@ -332,10 +333,10 @@ describe('the event words', () => {
 
   it('states the line above the timeline for each source', () => {
     expect(timelineNote('grid')).toBe(
-      'The marks count the alert events of the grid. Times are in UTC. Drag across the chart to zoom in.',
+      'The marks count the alerts of the grid. Times are in UTC. Drag across the chart to zoom in.',
     );
     expect(timelineNote('stored')).toBe(
-      'soc-ai could not read the grid. The marks count the alert events that its investigations hold. ' +
+      'soc-ai could not read the grid. The marks count the alerts that its investigations hold. ' +
         'Times are in UTC. Drag across the chart to zoom in.',
     );
     expect(timelineNote('none')).toBe('');
@@ -450,7 +451,7 @@ describe('the words of the review of 2026-12-05 (objects-6, objects-16)', () => 
       events: { lastAlertAt: '2026-09-02T00:43:46Z' },
     };
     expect(lateActivityWords(c)).toBe(
-      'Last alert: 2026-09-02 13:19 UTC. The grid read of this page does not hold this alert.',
+      'Last alert: 2026-09-02 13:19 UTC. The alert count of this page does not include this alert.',
     );
     // NEGATIVE CONTROL: a last activity that the grid read holds, a server
     // with no last activity, and a page with no events name nothing.
@@ -522,5 +523,15 @@ describe('campaignAlertsWords', () => {
     // NEGATIVE CONTROLS: an earlier server, and no alert at all.
     expect(campaignAlertsWords(903, null)).toBe('903 alerts');
     expect(campaignAlertsWords(0, 0)).toBe('0 alerts');
+  });
+});
+
+describe('the sentence of an acknowledge', () => {
+  it('gives the person the alerts of the press only', () => {
+    expect(acknowledgedSentence({ alerts: 6, already: 4, failed: 1, by: 'admin' })).toBe(
+      'admin acknowledged 2 alerts in Security Onion. Another press acknowledged 4 alerts. soc-ai could not acknowledge 1 alert.',
+    );
+    // NEGATIVE CONTROL: a change with no such part.
+    expect(acknowledgedSentence({ alerts: 6, failed: 0, by: 'admin' })).toBe('admin acknowledged 6 alerts in Security Onion.');
   });
 });

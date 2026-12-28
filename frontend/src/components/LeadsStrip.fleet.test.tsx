@@ -22,6 +22,7 @@ import {
   leadState,
   leadsOutsideTabs,
 } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 
 // ---------------------------------------------------------------------------
 // F1 (production review 2026-11-12). 47 of 70 leads had the stored status
@@ -123,9 +124,9 @@ describe('the state of a fleet condition lead', () => {
   it('offers a hunt and a dismissal, and the hunt is no primary act', async () => {
     mountBound('/hunts?leads=all');
     const row = await screen.findByTestId('lead-69');
-    const hunt = within(row).getByRole('button', { name: LEAD_ACTION.hunt });
+    const hunt = within(row).getByRole('button', { name: onRow(LEAD_ACTION.hunt) });
     expect(hunt.className).not.toContain('bg-accent');
-    expect(within(row).getByRole('button', { name: LEAD_ACTION.dismiss })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) })).toBeTruthy();
     fireEvent.click(hunt);
     await waitFor(() => expect(huntLead).toHaveBeenCalledWith(69));
   });
@@ -154,7 +155,7 @@ describe('the Fleet condition tab', () => {
     expect(tab.getAttribute('aria-pressed')).toBe('true');
     expect(tab.getAttribute('title')).toBe(TAB_FLEET_CONDITION);
     await waitFor(() =>
-      expect(screen.getByTestId('leads-heading').textContent).toContain('47 fleet conditions · all time'),
+      expect(screen.getByTestId('leads-heading').textContent).toContain('47 fleet conditions · at any age'),
     );
   });
 

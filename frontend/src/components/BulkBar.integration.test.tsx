@@ -6,7 +6,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { onNeedsYouChanged } from '../lib/api';
 import type { BulkPlan, BulkPress, BulkPreview } from '../lib/bulkApi';
-import { bulkEffectLine, bulkLabel, RULE_ACK_CAP_LINE } from '../lib/bulkWords';
+import { bulkEffectLine, bulkLabel, RULE_ACK_CAP_LINE, RULE_ACK_CAP_UNKNOWN_LINE } from '../lib/bulkWords';
 import { ToastProvider } from '../lib/toast';
 import { BulkBar, LEAD_REASON_LABEL, planCount } from './BulkBar';
 
@@ -287,6 +287,17 @@ describe('the cap of the inherited alerts', () => {
   it('states the cap for an Acknowledge of rules', () => {
     const p = plan('acknowledge', 2, { alerts: 40 });
     expect(bulkEffectLine('acknowledge', p, { rule: 2 })).toContain(RULE_ACK_CAP_LINE);
+    // The rows of the rules add up to less than the count (panel 1.6.2, L17).
+    expect(RULE_ACK_CAP_LINE).toBe(
+      'The count includes the alerts that inherit the verdict of a rule, up to 2,000 alerts.',
+    );
+  });
+
+  it('makes no claim on the count when the grid did not answer', () => {
+    const p = plan('acknowledge', 2, { alerts: 40, alerts_known: false });
+    const line = bulkEffectLine('acknowledge', p, { rule: 2 });
+    expect(line).toContain(`The alert count is not known. ${RULE_ACK_CAP_UNKNOWN_LINE}`);
+    expect(line).not.toContain(RULE_ACK_CAP_LINE);
   });
 
   // NEGATIVE CONTROL: an Acknowledge of campaigns has no inherited alerts.

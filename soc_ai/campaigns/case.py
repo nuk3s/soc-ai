@@ -223,6 +223,30 @@ async def case_of(db: AsyncSession, campaign_id: int | None) -> CaseRecord | Non
     return (await cases_of(db, [campaign_id])).get(int(campaign_id))
 
 
+async def records_of_cases(
+    db: AsyncSession, case_ids: Iterable[str]
+) -> dict[str, tuple[str, CaseRecord]]:
+    """The campaign title and the case record of each case of ``case_ids``.
+
+    The reverse of :func:`cases_of`, for an alert that is on a case. The
+    status of the campaign does not count: an override can empty the
+    campaign, and the case stays in Security Onion (CI-10). A case id that no
+    ``case`` change of its campaign holds has no entry.
+    """
+    from soc_ai.campaigns.facts import chunked  # noqa: PLC0415 - light import
+
+    out: dict[str, tuple[str, CaseRecord]] = {}
+    for ids in chunked(sorted({c for c in case_ids if c})):
+        rows = await db.scalars(
+            select(Campaign).where(Campaign.case_id.in_(ids)).order_by(Campaign.id)
+        )
+        for row in rows.all():
+            record = (await state_of(db, row)).record
+            if record is not None:
+                out.setdefault(record.case_id, (row.title, record))
+    return out
+
+
 async def opened_at(db: AsyncSession, rows: Sequence[Campaign]) -> dict[int, datetime]:
     """The time of the press that opened the case of each row that holds a case id.
 
@@ -380,6 +404,7 @@ __all__ = [
     "change_detail",
     "failure_of",
     "opened_at",
+    "records_of_cases",
     "session_id",
     "stamp",
     "state_from",

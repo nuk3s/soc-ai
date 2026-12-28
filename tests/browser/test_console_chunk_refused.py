@@ -23,7 +23,13 @@ from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
 
-SENTENCE = "The console could not load this part. The server is busy or has a new version."
+SENTENCE = (
+    "The console could not load this part. soc-ai does not answer, is busy or has a new version."
+)
+# A whole screen has the page form, with a heading.
+PAGE_HEADING = "This page did not load"
+PAGE_SENTENCE = "soc-ai does not answer, is busy or has a new version."
+NO_ANSWER = "soc-ai did not answer. Try again in a minute."
 BUTTON = "Load the page again"
 WATCH_MS = 30_000
 SCREEN = re.compile(r"/app/assets/Alerts-[^/]+\.js$")
@@ -95,8 +101,9 @@ def test_a_busy_server_starts_no_reload(
     page.goto(f"{base}/app/alerts")
     page.wait_for_timeout(WATCH_MS)
     assert (tab.loads, tab.refused) == (1, 1)
-    state = page.locator("main").get_by_test_id("part-not-loaded")
-    expect(state).to_contain_text(SENTENCE)
+    state = page.locator("main").get_by_test_id("page-not-loaded")
+    expect(state.get_by_role("heading", name=PAGE_HEADING)).to_be_visible()
+    expect(state).to_contain_text(PAGE_SENTENCE)
     expect(page.get_by_role("link", name=re.compile("^Investigations")).first).to_be_visible()
     tab.picture(f"screen-{server}-{status}")
 
@@ -104,7 +111,7 @@ def test_a_busy_server_starts_no_reload(
     page.unroute(SCREEN)
     state.get_by_role("button", name=BUTTON).click()
     expect(page.locator("main")).to_contain_text("Alerts")
-    expect(page.get_by_test_id("part-not-loaded")).to_have_count(0)
+    expect(page.get_by_test_id("page-not-loaded")).to_have_count(0)
     assert tab.loads == 2
 
 
@@ -136,7 +143,7 @@ def test_a_browser_with_no_status_reloads_once(
     page.goto(f"{base}/app/alerts")
     page.wait_for_timeout(WATCH_MS)
     assert (tab.loads, tab.refused) == (2, 2)
-    expect(page.locator("main").get_by_test_id("part-not-loaded")).to_be_visible()
+    expect(page.locator("main").get_by_test_id("page-not-loaded")).to_be_visible()
 
 
 @pytest.mark.parametrize("gone", [200, 404])
@@ -151,5 +158,36 @@ def test_one_reload_repairs_the_page_after_a_deploy(
     expect(page.locator("main").get_by_role("heading", name="Alerts").first).to_be_visible()
     page.wait_for_timeout(5_000)
     assert (tab.loads, tab.refused) == (2, 1)
-    expect(page.get_by_test_id("part-not-loaded")).to_have_count(0)
+    expect(page.get_by_test_id("page-not-loaded")).to_have_count(0)
     tab.picture(f"deploy-{server}-{gone}")
+
+
+@pytest.mark.parametrize("server", OPENERS)
+def test_a_press_keeps_the_console_while_soc_ai_is_down(
+    console: Callable[[str], tuple[Watch, str]], server: str
+) -> None:
+    """Panel of 1.6.2, M12: the reload put the error page of the browser over the console."""
+    tab, base = console(server)
+    page = tab.page
+    page.goto(f"{base}/app/investigations")
+    menu = page.get_by_role("link", name=re.compile("^Alerts")).first
+    expect(menu).to_be_visible()
+    loads = tab.loads
+    # soc-ai refuses each connection from here.
+    page.route("**/*", lambda route: route.abort("connectionrefused"))
+    menu.click()
+    state = page.locator("main").get_by_test_id("page-not-loaded")
+    expect(state.get_by_role("heading", name=PAGE_HEADING)).to_be_visible()
+    expect(state).to_contain_text(PAGE_SENTENCE)
+    expect(page.get_by_text("soc-ai does not answer", exact=True)).to_be_visible(timeout=30_000)
+    state.get_by_role("button", name=BUTTON).click()
+    expect(state).to_contain_text(NO_ANSWER)
+    expect(menu).to_be_visible()
+    assert tab.loads == loads
+    tab.picture(f"down-{server}")
+
+    # soc-ai is back: the press loads the page.
+    page.unroute("**/*")
+    state.get_by_role("button", name=BUTTON).click()
+    expect(page.locator("main").get_by_role("heading", name="Alerts").first).to_be_visible()
+    assert tab.loads == loads + 1

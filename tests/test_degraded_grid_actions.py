@@ -269,6 +269,8 @@ def test_bulk_rehunt_keeps_the_runs_it_already_started(client: TestClient) -> No
                 db, alert_es_id="ev-e1-named", started_by="tester", rule_name=_RULE
             )
             nameless = await inv_svc.create(db, alert_es_id="ev-e1-nameless-2", started_by="tester")
+            # A source that ended: a running one takes no second start (L-08).
+            await inv_svc.finalize(db, named.id, status="error")
             return named.id, nameless.id
 
     named_id, nameless_id = asyncio.run(_seed())
@@ -307,6 +309,8 @@ def test_bulk_rehunt_skip_reason_matches_what_the_same_error_would_be_raised_as(
                 db, alert_es_id="ev-e1-named-3", started_by="tester", rule_name=_RULE
             )
             nameless = await inv_svc.create(db, alert_es_id="ev-e1-nameless-3", started_by="tester")
+            # A source that ended: a running one takes no second start (L-08).
+            await inv_svc.finalize(db, named.id, status="error")
             return named.id, nameless.id
 
     named_id, nameless_id = asyncio.run(_seed())
@@ -454,6 +458,7 @@ def test_stalled_grid_costs_a_rehunt_batch_one_budget_not_one_per_row(
                     ).id
                     for i in range(4)
                 ]
+                await inv_svc.finalize(db, named.id, status="error")
                 return named.id, nameless
 
         named_id, nameless_ids = asyncio.run(_seed())

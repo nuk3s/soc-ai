@@ -604,7 +604,7 @@ describe('HuntDetail — the labels on a finding', () => {
       expect.arrayContaining(['/investigation/inv-9', '/investigation/inv-10']),
     );
     expect(screen.queryByRole('link', { name: 'View investigation' })).toBeNull();
-    expect(screen.queryByRole('link', { name: 'Investigation running' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Investigation in progress' })).toBeNull();
   });
 
   it('reads "Starting the investigation" while the request runs, with no ellipsis', async () => {

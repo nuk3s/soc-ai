@@ -1,4 +1,5 @@
 import type { AckGroupResult, EscalateGroupResult } from './api';
+import { utcClock } from './clock';
 import { plural } from './plural';
 import { GRID_CHECK, NO_SECOND_CASE, failedCauseWords } from './writeWords';
 
@@ -100,14 +101,15 @@ export interface AckMarkWrote {
 export function ackMarkWords(
   state: 'pending' | 'done' | 'partial',
   wrote: AckMarkWrote | undefined,
-): { text: string; title: string; tone: 'success' | 'warn' } {
+): { text: string; title: string; tone: 'pending' | 'success' | 'warn' } {
   if (state === 'pending') {
-    return { text: 'Acknowledging', title: 'Security Onion has not answered the acknowledge yet.', tone: 'success' };
+    // Neutral: green said that the write landed before Security Onion answered (AL-32).
+    return { text: 'Acknowledging', title: 'Security Onion has not answered the acknowledge yet.', tone: 'pending' };
   }
   if (state !== 'partial' || !wrote) {
     return {
       text: 'Acknowledged',
-      title: 'Security Onion acknowledged the alerts of this group. The list shows the change at its next read.',
+      title: 'Security Onion acknowledged the alerts of this alert group. The list shows the change at its next read.',
       tone: 'success',
     };
   }
@@ -119,7 +121,7 @@ export function ackMarkWords(
   const title = [
     failed
       ? `Security Onion acknowledged ${wrote.acked.toLocaleString()} of the ${plural(wrote.tried, 'alert')} of this press. The acknowledge of the others failed.`
-      : `Security Onion acknowledged ${plural(wrote.acked, 'alert')} of this group.`,
+      : `Security Onion acknowledged ${plural(wrote.acked, 'alert')} of this alert group.`,
     wrote.left > 0
       ? `${plural(wrote.left, 'alert')} ${wrote.left === 1 ? 'is' : 'are'} left. Press Acknowledge again to continue.`
       : '',
@@ -202,8 +204,8 @@ export function ackMessage(
     if (already > 0 && opts.unhidable) {
       sentences.push(
         already === 1
-          ? 'The index of this detection cannot hide it. It stays listed.'
-          : 'The index of this detection cannot hide them. They stay listed.',
+          ? 'The index of this alert cannot hide it. It stays listed.'
+          : 'The index of these alerts cannot hide them. They stay listed.',
       );
     }
     if (remaining > 0) sentences.push(leftSentence(remaining));
@@ -215,8 +217,10 @@ export function ackMessage(
 
 /** The sentences of the alerts that a press skipped: the alerts already on a
  *  case, the alerts already acknowledged and the alerts of an earlier escalate
- *  with an unknown outcome. Each skip is its own sentence, and the ledger's
- *  case ids are named (dogfood 2026-10-19, R2-D15, R2-I2). `opened` is true
+ *  with an unknown outcome. Each skip is its own sentence, and the case ids of
+ *  the answer are named (dogfood 2026-10-19, R2-D15, R2-I2). An id comes from
+ *  the ledger or from the case links of Security Onion, and an alert can have a
+ *  case with no id here, so the text claims neither. `opened` is true
  *  when the same press opened a case: the reader then learns that the skipped
  *  alerts got no second case. */
 function skipSentences(r: EscalateGroupResult, groupName: string, whole: boolean, opened: boolean): string[] {
@@ -231,18 +235,29 @@ function skipSentences(r: EscalateGroupResult, groupName: string, whole: boolean
       sentences.push(`${subject(1, groupName, whole)} already on case ${ids[0]}.`);
     } else {
       sentences.push(`${subject(onCase, groupName, whole)} already on a case.`);
-      if (ids.length === 1) sentences.push(`The soc-ai record names case ${ids[0]}.`);
-      if (ids.length > 1) sentences.push(`The soc-ai record names cases ${ids.join(', ')}.`);
+      if (ids.length === 1) sentences.push(`soc-ai found case ${ids[0]}.`);
+      if (ids.length > 1) sentences.push(`soc-ai found cases ${ids.join(', ')}.`);
     }
     if (opened) sentences.push(NO_SECOND_CASE);
   }
   if (acked > 0) sentences.push(`${subject(acked, groupName, whole)} already acknowledged.`);
+  // The campaign opens the one case. The note of the server names the campaign
+  // and the next step (panel 1.6.2, M8).
+  const campaign = r.campaign_held ?? 0;
+  if (campaign > 0) {
+    sentences.push(`${subject(campaign, groupName, whole)} in a campaign.`, ...(r.campaigns ?? []).map((c) => c.note));
+  }
   if (unresolved > 0) {
     sentences.push(
       `${plural(unresolved, 'alert')} of ${groupName} ${unresolved === 1 ? 'has' : 'have'} an earlier escalate with an unknown outcome. soc-ai left ${unresolved === 1 ? 'it' : 'them'} alone.`,
     );
   }
   if (held > 0) sentences.push(...heldSentences(r, held, groupName));
+  sentences.push(
+    ...unreadCaseSentences(r, groupName),
+    ...caseWaitSentences(r, groupName),
+    ...unsureCaseSentences(r, groupName),
+  );
   // The press waited on the claim of another press, and that press freed
   // the claim or ended with no case id (cloud review 3, Q6). A new press
   // escalates these alerts at once.
@@ -253,6 +268,70 @@ function skipSentences(r: EscalateGroupResult, groupName: string, whole: boolean
     );
   }
   return sentences;
+}
+
+/** The sentences of the alerts whose earlier case soc-ai could not read. The case
+ *  can be open, so the press opened no second one. */
+function unreadCaseSentences(r: EscalateGroupResult, groupName: string): string[] {
+  const n = r.case_unread ?? 0;
+  if (n === 0) return [];
+  const ids = r.unread_cases ?? [];
+  const cases = `${ids.length === 1 ? 'case' : 'cases'} ${ids.join(', ')}`;
+  const them = n === 1 ? 'it' : 'them';
+  return [
+    `soc-ai could not read ${ids.length ? cases : 'the earlier cases of the same machines'}. It opened no new case for ${plural(n, 'alert')} of ${groupName}.`,
+    ids.length
+      ? `Press Escalate again, or attach ${them} to ${cases} in Security Onion.`
+      : `Press Escalate again for ${them}.`,
+  ];
+}
+
+/** The sentences of the alerts that wait for an earlier escalate on the same
+ *  machines. No read failed, and a press before the end of the hold gives the
+ *  same answer, so the text states the time. */
+function caseWaitSentences(r: EscalateGroupResult, groupName: string): string[] {
+  const n = r.case_waits ?? 0;
+  if (n === 0) return [];
+  const none = `soc-ai opened no new case for ${plural(n, 'alert')} of ${groupName}.`;
+  if (!r.case_wait_until) {
+    return [
+      `An earlier escalate on the same machines has no result yet. ${none}`,
+      `Press Escalate again for ${n === 1 ? 'it' : 'them'}.`,
+    ];
+  }
+  return [
+    `Security Onion did not confirm the case of an earlier escalate on the same machines. ${none}`,
+    ...(r.case_wait_titles?.length ? [lookFor(r.case_wait_titles)] : []),
+    `${n === 1 ? 'Attach the alert to that case' : 'Attach each alert to the case of its machines'}, or press Escalate again after ${utcClock(new Date(r.case_wait_until))}.`,
+  ];
+}
+
+/** The sentences of the cases that soc-ai matched by their title only, and of
+ *  the alerts with no new case for that. Such a case can be for other machines,
+ *  so the text gives no plain order to attach an alert to it. The chat card
+ *  states the same words (soc_ai/webui/chat_actions/escalate_result.py). */
+function unsureCaseSentences(r: EscalateGroupResult, groupName: string): string[] {
+  const n = r.case_unsure ?? 0;
+  const ids = r.unsure_cases ?? [];
+  const none = n > 0 ? [`soc-ai opened no new case for ${plural(n, 'alert')} of ${groupName}.`] : [];
+  if (ids.length === 0) return none;
+  if (ids.length > 1) {
+    return [
+      ...none,
+      `soc-ai matched cases ${ids.join(', ')} to earlier escalates by their titles only.`,
+      'Attach each alert to the case of its machines in Security Onion.',
+      'If no case is for its machines, open one in Security Onion.',
+      'soc-ai opens none while the matched cases are open.',
+    ];
+  }
+  const one = n + (r.held ?? 0) === 1;
+  return [
+    ...none,
+    `soc-ai matched case ${ids[0]} to an earlier escalate by its title only.`,
+    `If the case is for the same machines, attach the ${one ? 'alert' : 'alerts'} to it in Security Onion.`,
+    `If it is not, open a case for ${one ? 'it' : 'them'} in Security Onion.`,
+    `soc-ai opens none while case ${ids[0]} is open.`,
+  ];
 }
 
 /** Where the reader looks for a case that soc-ai cannot name by its id. The
@@ -270,14 +349,14 @@ function heldSentences(r: EscalateGroupResult, held: number, groupName: string):
     `An earlier escalate of ${plural(held, 'alert')} of ${groupName} got no answer from Security Onion. soc-ai opened no second case for ${held === 1 ? 'it' : 'them'}.`,
   ];
   if (cases.length === 1) {
-    sentences.push(`Open case ${cases[0]} in Security Onion to check for the alert.`);
+    sentences.push(`Open case ${cases[0]} in Security Onion to check for the ${held === 1 ? 'alert' : 'alerts'}.`);
   } else if (cases.length > 1) {
     sentences.push(`Open the cases ${cases.join(', ')} in Security Onion to check for the alerts.`);
   }
   // The open case that soc-ai found after the hold does not hold the alert, and
   // only the analyst can settle it (S-escalate-6).
-  for (const id of r.found_cases ?? []) {
-    sentences.push(`Attach the alert to case ${id} in Security Onion, or close that case. Then escalate again.`);
+  for (const id of (r.found_cases ?? []).filter((f) => !r.unsure_cases?.includes(f))) {
+    sentences.push(`Attach ${held > (r.found_cases?.length ?? 0) ? 'its alerts' : 'the alert'} to case ${id} in Security Onion, or close that case. Then escalate again.`);
   }
   if (r.held_titles?.length) sentences.push('A case can exist.', lookFor(r.held_titles));
   return sentences;
@@ -299,16 +378,25 @@ function escalateNothingMessage(r: EscalateGroupResult, groupName: string): stri
   const remaining = r.remaining ?? 0;
   // A count is the whole group only when it is the one skip and no press is
   // left to make.
-  const kinds = [r.already_escalated ?? 0, r.already_acked ?? 0, r.unresolved ?? 0, r.retry_now ?? 0].filter(
-    (n) => n > 0,
-  ).length;
+  const kinds = [
+    r.already_escalated ?? 0,
+    r.already_acked ?? 0,
+    r.unresolved ?? 0,
+    r.retry_now ?? 0,
+    r.case_unread ?? 0,
+    r.case_waits ?? 0,
+    r.case_unsure ?? 0,
+    r.campaign_held ?? 0,
+  ].filter((n) => n > 0).length;
   const whole = kinds === 1 && remaining === 0;
   const sentences = skipSentences(r, groupName, whole, false);
   if (!sentences.length) sentences.push(`No alert of ${groupName} waits for a case.`);
-  // The sentence of the held alerts states "soc-ai opened no second case", so
-  // a press with held alerts only does not state the result again.
-  const heldOnly = kinds === 1 && (r.held ?? 0) > 0 && (r.held ?? 0) >= (r.unresolved ?? 0);
-  if (!heldOnly) sentences.push('soc-ai opened no case.');
+  // The sentence of the held alerts states "soc-ai opened no second case", and
+  // the sentences of a pair with an earlier case state "no new case". A press
+  // with one of these kinds only does not state the result again.
+  const heldOnly = (r.held ?? 0) > 0 && (r.held ?? 0) >= (r.unresolved ?? 0);
+  const pairOnly = (r.case_unread ?? 0) + (r.case_waits ?? 0) + (r.case_unsure ?? 0) > 0;
+  if (kinds !== 1 || !(heldOnly || pairOnly)) sentences.push('soc-ai opened no case.');
   if (remaining > 0) sentences.push(leftSentence(remaining));
   return sentences.join(' ');
 }
@@ -320,26 +408,66 @@ function escalateNothingMessage(r: EscalateGroupResult, groupName: string): stri
 function emptyCaseSentences(empty: readonly string[]): string[] {
   if (!empty.length) return [];
   if (empty.length === 1) {
-    return [`Security Onion created case ${empty[0]} with no alert on it. The empty case stays in Security Onion.`];
+    return [`Security Onion opened the case ${empty[0]} with no alert on it. The empty case stays in Security Onion.`];
   }
   return [
-    `Security Onion created ${empty.length} cases with no alert on them: ${empty.join(', ')}. The empty cases stay in Security Onion.`,
+    `Security Onion opened ${empty.length} cases with no alert on them: ${empty.join(', ')}. The empty cases stay in Security Onion.`,
   ];
 }
 
 /** The sentences of the cases where the attach of the alert got no answer
  *  (cloud review 3, Q16c). The attach can still land, so the case is not
  *  called empty and gets no order to close it. The reader checks it. */
-function unconfirmedCaseSentences(cases: readonly string[]): string[] {
+function unconfirmedCaseSentences(cases: readonly string[], alerts: number): string[] {
   if (!cases.length) return [];
+  if (cases.length === 1 && alerts > 1) {
+    return [
+      `Security Onion opened the case ${cases[0]}, and the attach of ${plural(alerts, 'alert')} got no answer. Open case ${cases[0]} in Security Onion to check for the alerts.`,
+    ];
+  }
   if (cases.length === 1) {
     return [
-      `Security Onion created case ${cases[0]}, and the attach of the alert got no answer. Open case ${cases[0]} in Security Onion to check for the alert.`,
+      `Security Onion opened the case ${cases[0]}, and the attach of the alert got no answer. Open case ${cases[0]} in Security Onion to check for the alert.`,
     ];
   }
   return [
-    `Security Onion created ${cases.length} cases, and the attach of each alert got no answer: ${cases.join(', ')}. Open each case in Security Onion to check for its alert.`,
+    `Security Onion opened ${cases.length} cases, and the attach of each alert got no answer: ${cases.join(', ')}. Open each case in Security Onion to check for its ${alerts > cases.length ? 'alerts' : 'alert'}.`,
   ];
+}
+
+/** The cases that a press opened. An older server opened one for each alert. */
+function openedCases(r: EscalateGroupResult): number {
+  return r.escalated > (r.joined ?? 0) ? r.cases?.length || r.escalated : 0;
+}
+
+/** The sentences of the alerts that a press put on a case. One case holds the
+ *  alerts of one rule and machine pair (panel 1.6.2, M8). `links` is true for a
+ *  toast that shows {@link escalateLinks}: those name the cases, so the sentence
+ *  names an id only when one case has no link (visual dogfood, AL-36). The
+ *  investigation page makes a link of each id in the sentence and needs them. */
+function doneSentences(r: EscalateGroupResult, groupName: string, links: boolean): string[] {
+  const idsToName = (cases: ReadonlyArray<{ id: string; url: string | null }>): string =>
+    links && cases.every((c) => !!c.url) ? '' : cases.map((c) => c.id).join(', ');
+  const ids = idsToName(r.cases ?? []);
+  const joined = r.joined ?? 0;
+  const opened = openedCases(r);
+  const held = r.escalated - joined;
+  const sentences: string[] = [];
+  if (opened > 0) {
+    sentences.push(`soc-ai opened ${plural(opened, 'case')} for ${groupName}${ids ? `: ${ids}` : ''}.`);
+    if (held > opened) sentences.push(`${opened === 1 ? 'The case holds' : 'The cases hold'} ${plural(held, 'alert')}.`);
+  }
+  if (joined > 0) {
+    const on = r.joined_cases ?? [];
+    const onIds = idsToName(on);
+    const where = onIds
+      ? `open ${on.length === 1 ? 'case' : 'cases'} ${onIds}`
+      : on.length
+        ? plural(on.length, 'open case')
+        : 'an open case';
+    sentences.push(`soc-ai added ${plural(joined, 'alert')} of ${groupName} to ${where}.`);
+  }
+  return sentences;
 }
 
 /** What to say after escalating ONE group, wherever the button lives.
@@ -358,9 +486,8 @@ function unconfirmedCaseSentences(cases: readonly string[]): string[] {
  * 5 alerts failed. soc-ai cannot write the audit trail." It started with the
  * done word in an error and joined fragments with a middle dot (walk
  * 2026-12-12, round 4, state C). */
-export function escalateMessage(r: EscalateGroupResult, groupName: string): string {
+export function escalateMessage(r: EscalateGroupResult, groupName: string, opts: { links?: boolean } = {}): string {
   if (escalateWroteNothing(r)) return escalateNothingMessage(r, groupName);
-  const ids = (r.cases ?? []).map((c) => c.id);
   const remaining = r.remaining ?? 0;
   // Security Onion can hold a case for a create with no answer. The toast
   // states no failure and no "no case" for its alert (sem-writes-2).
@@ -368,23 +495,20 @@ export function escalateMessage(r: EscalateGroupResult, groupName: string): stri
   const failed = r.failed - creates;
   const sentences: string[] = [];
   if (r.escalated > 0) {
-    sentences.push(
-      `soc-ai opened ${plural(r.escalated, 'case')} for ${groupName}${ids.length ? `: ${ids.join(', ')}` : ''}.`,
-    );
+    sentences.push(...doneSentences(r, groupName, !!opts.links));
   } else if (creates === 0) {
     sentences.push(`soc-ai opened no case for ${groupName}.`);
   }
   if (creates > 0) sentences.push(...unconfirmedCreateSentences(r, creates, groupName));
   if (failed > 0) sentences.push(`The escalation of ${plural(failed, 'alert')} failed.`);
   sentences.push(...emptyCaseSentences(r.empty_cases ?? []));
-  sentences.push(...unconfirmedCaseSentences(r.unconfirmed_cases ?? []));
+  sentences.push(...unconfirmedCaseSentences(r.unconfirmed_cases ?? [], r.unconfirmed_attaches ?? 0));
   // A failed write states its reason and the next step (walk 2026-12-12).
   // An alert whose attach got no answer keeps its claim for 15 minutes, so a
-  // new press opens no case for it. Each such alert has its own case, so the
-  // toast asks for no press when the unconfirmed cases cover each failed
-  // alert (review 2026-12-22, ESC-2).
+  // new press opens no case for it. The toast asks for no press when such
+  // alerts are all the failed ones (review 2026-12-22, ESC-2).
   // A create with no answer holds its alert for the same time (sem-writes-2).
-  const toRetry = failed - (r.unconfirmed_cases ?? []).length;
+  const toRetry = failed - (r.unconfirmed_attaches ?? r.unconfirmed_cases?.length ?? 0);
   if (toRetry > 0) {
     sentences.push(failedNextWords(r.failed_cause, 'escalation', 'Escalate'));
   } else if (r.failed_cause === 'grid') {
@@ -402,7 +526,7 @@ export function escalateMessage(r: EscalateGroupResult, groupName: string): stri
  *  message and gets no link. */
 export function escalateLinks(r: EscalateGroupResult): Array<{ label: string; href: string }> {
   const seen = new Set<string>();
-  return [...(r.cases ?? []), ...(r.existing_cases ?? [])]
+  return [...(r.cases ?? []), ...(r.joined_cases ?? []), ...(r.existing_cases ?? [])]
     .filter((c): c is { id: string; url: string } => !!c.url)
     .filter((c) => !seen.has(c.id) && !!seen.add(c.id))
     .map((c) => ({ label: `Open case ${c.id}`, href: c.url }));
@@ -413,13 +537,17 @@ export function escalateLinks(r: EscalateGroupResult): Array<{ label: string; hr
 export function escalateNamesCase(r: EscalateGroupResult): boolean {
   return (
     (r.cases?.length ?? 0) > 0 ||
+    (r.joined_cases?.length ?? 0) > 0 ||
     (r.existing_cases?.length ?? 0) > 0 ||
     (r.unconfirmed_cases?.length ?? 0) > 0 ||
     (r.held_cases?.length ?? 0) > 0 ||
     (r.found_cases?.length ?? 0) > 0 ||
+    (r.unread_cases?.length ?? 0) > 0 ||
+    (r.unsure_cases?.length ?? 0) > 0 ||
     // The title of a case to look for is something to copy too.
     (r.unconfirmed_creates ?? 0) > 0 ||
-    (r.held_titles?.length ?? 0) > 0
+    (r.held_titles?.length ?? 0) > 0 ||
+    (r.case_wait_titles?.length ?? 0) > 0
   );
 }
 
@@ -433,7 +561,7 @@ export type EscalateOutcome =
 /** The one toast of an escalate press on more than one group. Each group sent
  *  its own toast, and the console shows one toast at a time: after "Open 3
  *  cases" the page named 1 case, and a failure hid a case that opened (walk
- *  2026-12-22). The message states the total first, then each detection with
+ *  2026-12-22). The message states the total first, then each alert group with
  *  a failure, a skip or alerts left, with the words of the press on one
  *  group. A case with no console URL has no link, so the message names it. */
 export function escalateManyToast(outcomes: readonly EscalateOutcome[]): {
@@ -445,13 +573,14 @@ export function escalateManyToast(outcomes: readonly EscalateOutcome[]): {
   stays: boolean;
 } {
   const results = outcomes.flatMap((o) => ('result' in o ? [o] : []));
-  const opened = results.reduce((n, o) => n + o.result.escalated, 0);
-  const withCase = results.filter((o) => o.result.escalated > 0);
+  const opened = results.reduce((n, o) => n + openedCases(o.result), 0);
+  const onCase = results.some((o) => o.result.escalated > 0);
+  const withCase = results.filter((o) => openedCases(o.result) > 0);
   const pending = outcomes.some((o) => 'pending' in o);
   const failed = outcomes.some((o) => 'error' in o || ('result' in o && o.result.failed > 0));
   const sentences: string[] = [];
   if (opened > 0) {
-    sentences.push(`soc-ai opened ${plural(opened, 'case')} for ${plural(withCase.length, 'detection')}.`);
+    sentences.push(`soc-ai opened ${plural(opened, 'case')} for ${plural(withCase.length, 'alert group')}.`);
   }
   const unlinked = withCase.flatMap((o) => (o.result.cases ?? []).filter((c) => !c.url).map((c) => c.id));
   if (unlinked.length > 0) {
@@ -473,14 +602,19 @@ export function escalateManyToast(outcomes: readonly EscalateOutcome[]): {
       (r.already_escalated ?? 0) +
       (r.already_acked ?? 0) +
       (r.unresolved ?? 0) +
-      (r.retry_now ?? 0);
+      (r.retry_now ?? 0) +
+      (r.case_unread ?? 0) +
+      (r.case_waits ?? 0) +
+      (r.case_unsure ?? 0) +
+      (r.campaign_held ?? 0) +
+      (r.joined ?? 0);
     // A detection with no case, or with a part that got no case. The words of
     // the press on one group name its failure, its skips and its alerts left.
-    if (r.escalated === 0 || rest > 0) sentences.push(escalateMessage(r, o.name));
+    if (r.escalated === 0 || rest > 0) sentences.push(escalateMessage(r, o.name, { links: true }));
   }
   return {
     message: sentences.join(' '),
-    tone: failed ? 'danger' : opened > 0 && !pending ? 'success' : 'info',
+    tone: failed ? 'danger' : onCase && !pending ? 'success' : 'info',
     links: results.flatMap((o) => escalateLinks(o.result)),
     failedCause: results.some((o) => o.result.failed > 0 && !!o.result.failed_cause),
     stays: pending || results.some((o) => escalateNamesCase(o.result)),

@@ -27,6 +27,20 @@ describe('the time segments', () => {
     expect(segments[1].className).not.toContain('rounded-r-control');
   });
 
+  // The ring follows the radius of its element, so the ring of a middle
+  // segment had square corners (visual dogfood 2026-12-25, WK-16).
+  // tests/browser/test_p162_ret_needs_you.py measures it.
+  it('round the inner corners of a segment with the keyboard focus only', () => {
+    const segments = Array.from(mount().querySelectorAll('button'));
+    segments.forEach((b, i) => {
+      const own = b.className.split(' ');
+      expect(own).not.toContain('rounded-chip');
+      const last = i === segments.length - 1;
+      expect(own.includes('focus-visible:rounded-r-chip')).toBe(!last);
+      expect(own.some((c) => c.endsWith('focus-visible:rounded-l-chip'))).toBe(true);
+    });
+  });
+
   it('raise a focused segment over its neighbours, so the ring shows on four sides', () => {
     for (const b of Array.from(mount().querySelectorAll('button'))) {
       expect(b.className).toContain('relative');

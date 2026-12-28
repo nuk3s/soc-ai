@@ -78,8 +78,28 @@ describe('BulkPressFold', () => {
       expect.stringContaining('2026-12-16 01:20 UTC · casey · Acknowledged 12 alerts.'),
     ]);
     // Undo only while the press can be undone. An Acknowledge has none.
-    expect(within(lines[0]).getByRole('button', { name: 'Undo' })).toBeTruthy();
-    expect(within(lines[1]).queryByRole('button', { name: 'Undo' })).toBeNull();
+    expect(within(lines[0]).getByRole('button', { name: /^Undo: 2026-12-16 01:20 UTC · admin · / })).toBeTruthy();
+    expect(within(lines[1]).queryByRole('button', { name: /^Undo/ })).toBeNull();
+  });
+
+  it('states the alerts of each rule of an Acknowledge in a closed fold', async () => {
+    const ack = press({
+      press_id: 3, verb: 'acknowledge', can_undo: false, alerts: 1051, done: 2, count: 2,
+      rule_alerts: [{ id: 'ET SCAN rule-a', alerts: 1050 }, { id: 'ET SCAN rule-b', alerts: 1 }],
+    });
+    api.listBulkPresses.mockResolvedValue({ rows: [press(), ack] });
+    mount();
+    const fold = await screen.findByTestId('needs-you-presses');
+    const [plain, rules] = within(fold).getAllByTestId('needs-you-press');
+    // NEGATIVE CONTROL: a press with no count for each rule has no fold.
+    expect(within(plain).queryByTestId('press-rule-alerts')).toBeNull();
+    const list = within(rules).getByTestId('press-rule-alerts') as HTMLDetailsElement;
+    expect(list.open).toBe(false);
+    expect(within(list).getByText('Alerts of each rule')).toBeTruthy();
+    expect(within(list).getAllByRole('listitem', { hidden: true }).map((l) => l.textContent)).toEqual([
+      'ET SCAN rule-a · 1,050 alerts',
+      'ET SCAN rule-b · 1 alert',
+    ]);
   });
 
   it('undoes a press from the fold and reads the list again', async () => {
@@ -88,7 +108,7 @@ describe('BulkPressFold', () => {
     const onDone = mount();
     const fold = await screen.findByTestId('needs-you-presses');
     api.listBulkPresses.mockResolvedValue({ rows: [press({ press_id: 5, undo_of: 4, can_undo: false }), press({ can_undo: false })] });
-    fireEvent.click(within(fold).getByRole('button', { name: 'Undo' }));
+    fireEvent.click(within(fold).getByRole('button', { name: /^Undo: 2026-12-16 01:20 UTC · admin · / }));
     await waitFor(() => expect(api.undoBulkPress).toHaveBeenCalledWith(4));
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/^Restored 1 item\.$/, { selector: '[data-tone] *' })).toBeTruthy();

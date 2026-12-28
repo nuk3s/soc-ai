@@ -57,7 +57,7 @@ export function VolumeChart({
   /** What the chart counts for: a host, or an address that no machine holds. */
   noun?: 'host' | 'address';
   /** The departures from the baseline in the window. Each one with a time
-   *  inside the chart is a mark on it. */
+   *  inside the chart is a mark on it. The key counts the others. */
   departures?: readonly Departure[];
 }) {
   const timeZone = useConsoleTimeZone();
@@ -103,15 +103,18 @@ export function VolumeChart({
   const starts = volume.map((p) => new Date(p.ts).getTime());
   const PAD = 2;
   const markX = (t: number): number => {
-    if (starts.length <= 1) return PAD + ((t - t0) / (t1 - t0)) * (W - 2 * PAD);
+    if (starts.length <= 1) return PAD + ((t - t0) / Math.max(t1 - t0, 1)) * (W - 2 * PAD);
     let i = 0;
     for (let k = 0; k < starts.length; k += 1) if (starts[k] <= t) i = k;
     return PAD + (i * (W - 2 * PAD)) / (starts.length - 1);
   };
-  const marks = departures
-    .map((d) => ({ ...d, t: d.at ? new Date(d.at).getTime() : Number.NaN }))
-    .filter((d) => Number.isFinite(d.t) && d.t >= t0 && d.t <= t1 && t1 > t0)
-    .map((d) => ({ ...d, x: markX(d.t) }));
+  const placed = departures.map((d) => {
+    const t = d.at ? new Date(d.at).getTime() : Number.NaN;
+    // A departure that started before the chart and ended inside it sits at
+    // the left edge. Its title states the true start.
+    return { ...d, t: t < t0 && d.end && new Date(d.end).getTime() > t0 ? t0 : t };
+  });
+  const marks = placed.filter((d) => d.t >= t0 && d.t <= t1).map((d) => ({ ...d, x: markX(d.t) }));
   // The departures of one bucket share one x. Their lines lay on top of each
   // other: the key counted two, the chart showed one, and only the top line
   // had a title to hover (review V3). One line stands for each x, and its
@@ -123,6 +126,17 @@ export function VolumeChart({
     else groups.push({ x: m.x, items: [m] });
   }
   for (const g of groups) g.items.sort((a, b) => a.t - b.t);
+  // The server puts a departure in the window by the time of its sweep, and
+  // the events can end before the chart starts. No point of the chart has
+  // that time, so the key states it. The key counted the marks only, and the
+  // header of the page then had another count (HHC-43).
+  const key = departureKey({
+    marked: marks.length,
+    before: placed.filter((d) => d.t < t0).length,
+    after: placed.filter((d) => d.t > t1).length,
+    untimed: placed.filter((d) => Number.isNaN(d.t)).length,
+    grouped: groups.length < marks.length ? interval : null,
+  });
 
   return (
     <div className="px-4 py-3.5">
@@ -178,12 +192,18 @@ export function VolumeChart({
         </span>
         <UtcTime testId="volume-end" iso={end} />
       </div>
-      {/* The key of the departure marks, only when the chart draws one. */}
-      {marks.length > 0 && (
+      {/* The key of the departures. The sample of the mark stands only beside
+          a chart that draws one. */}
+      {key !== '' && (
         <div data-testid="volume-departure-key" className="mt-1.5 flex items-center gap-1.5 text-micro text-dim">
-          <span aria-hidden className="h-3 w-0 flex-none border-l border-dashed border-warn" />
-          {marks.length === 1 ? '1 departure from the baseline' : `${marks.length} departures from the baseline`}
-          {groups.length < marks.length && `. Each mark holds the departures of one ${interval}.`}
+          {marks.length > 0 && (
+            <span
+              aria-hidden
+              data-testid="volume-departure-swatch"
+              className="h-3 w-0 flex-none border-l border-dashed border-warn"
+            />
+          )}
+          {key}
         </div>
       )}
       {/* The flow datasets behind the counts. The page never named them
@@ -195,6 +215,37 @@ export function VolumeChart({
       )}
     </div>
   );
+}
+
+/** The key of the departures: the marked ones first, then each group that the
+ *  chart cannot mark. The counts add up to the count of the page header. */
+function departureKey({
+  marked,
+  before,
+  after,
+  untimed,
+  grouped,
+}: {
+  marked: number;
+  before: number;
+  after: number;
+  untimed: number;
+  /** The interval of the chart, when one mark holds two or more departures. */
+  grouped: VolumeInterval | null;
+}): string {
+  const sentences: string[] = [];
+  const add = (n: number, rest: string) => {
+    if (n === 0) return;
+    const noun = n === 1 ? 'departure' : 'departures';
+    sentences.push(`${n} ${sentences.length === 0 ? `${noun} from the baseline` : 'more'}${rest}`);
+  };
+  add(marked, '');
+  if (grouped) sentences.push(`Each mark holds the departures of one ${grouped}`);
+  add(before, ' ended before the start of this chart');
+  add(after, ' started after the end of this chart');
+  add(untimed, untimed === 1 ? ' has no time' : ' have no time');
+  // One count alone is a label. A sentence ends in a period.
+  return sentences.length === 1 && marked > 0 ? sentences[0] : sentences.map((s) => `${s}.`).join(' ');
 }
 
 /** "a", "a and b", "a, b and c". */
@@ -319,6 +370,8 @@ export interface HostActivityRowProps {
   departures?: readonly Departure[];
   /** The machine has no agent. The users card then states it in one line. */
   noAgent?: boolean;
+  /** The name of the machine, for the center of the peer graph. */
+  name?: string | null;
 }
 
 export function HostActivityRow({
@@ -331,6 +384,7 @@ export function HostActivityRow({
   onRetry,
   departures,
   noAgent = false,
+  name,
 }: HostActivityRowProps) {
   // A read that failed with nothing to fall back on. The grid's own words, and
   // NOT the page-level ErrorState: the dossier answered, and the twelve cards
@@ -391,7 +445,7 @@ export function HostActivityRow({
         >
           <AlertTriangle size={13} className="flex-none" />
           <span className="min-w-0 flex-1">
-            Could not re-read the grid. The activity below is the last good read.
+            Could not re-read the grid. The activity below is from the last read.
             {error?.message && <span className="text-dim"> · {error.message}</span>}
           </span>
           <Button onClick={onRetry} loading={loading} icon={<RotateCw size={11} aria-hidden />}>
@@ -427,7 +481,7 @@ export function HostActivityRow({
             <div data-testid="host-peer-graph">
               {/* Who this host talks to, how much, and which peers an alert
                   names. lib/peerGraph.ts shapes the diagram. */}
-              <PeerGraph ip={ip} peers={activity.peers} />
+              <PeerGraph ip={ip} name={name} peers={activity.peers} />
               {/* The server ranks by traffic and cuts the list, and the wire
                   says when it did — so this footnote appears exactly when
                   peers fell off the end, not whenever the list happens to be

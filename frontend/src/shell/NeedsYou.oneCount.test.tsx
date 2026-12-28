@@ -27,8 +27,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
     so: { ok: true, detail: 'ok' },
     pcap: null,
   }),
-  // The queue page and its situation strip.
-  getAlerts: vi.fn().mockResolvedValue({ groups: [], truncated: false, other_docs: 0 }),
+  // The queue page and its line of a system fault.
   getPreflight: vi.fn().mockResolvedValue({ status: 'green', failing: 0, warned: 0, checked_at: '2026-10-06T00:00:00+00:00' }),
   getGridGaps: vi.fn().mockResolvedValue({ gaps: [] }),
   getNeedsYouItems: vi.fn(),
@@ -96,11 +95,8 @@ describe('One needs-you count on the home page, the badges and the bell', () => 
     vi.mocked(getNeedsYouCount).mockResolvedValue(ONE_OF_EACH);
     mount();
 
-    // The home page: the two parts of the count add up to the decisions.
+    // The home page: the sentence states the decisions.
     await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('4 decisions wait on you.'));
-    const threat = Number(screen.getByTestId('needs-you-count-threat').textContent!.match(/^\d+/)![0]);
-    const housekeeping = Number(screen.getByTestId('needs-you-count-housekeeping').textContent!.match(/^\d+/)![0]);
-    expect(threat + housekeeping).toBe(4);
 
     // The badges: the threat decisions on Needs you (bulk plan, decision
     // 41), Alerts 1, Investigations 2 and Hunts 1 lead. The hit shows no
@@ -111,13 +107,17 @@ describe('One needs-you count on the home page, the badges and the bell', () => 
     expect(badge('sidebar-needs-you-investigations')).toBe(2);
     expect(badge('sidebar-needs-you')).toBe(1);
     expect(screen.queryByTestId('sidebar-review-hits')).toBeNull();
-    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. 1 shadow hit to review.');
+    expect(screen.getByText('Hunts').closest('a')!.getAttribute('title')).toBe('Hunts. Leads that wait on a decision. 1 shadow hit to review.');
 
-    // The bell: the badge states the threat decisions, as the sidebar does.
+    // The bell: its name states the threat decisions, as the sidebar does,
+    // and no number is on it (decision D-30, 2026-12-25).
     // The heading of the panel states the same number. The block of the
     // parts names each part, the housekeeping too. The header states the
     // other rows (walk 2 2026-12-06, shell-w7; integration 2026-12-15).
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('3'));
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Notifications, 3 need you. 1 shadow hit to review' })).toBeTruthy(),
+    );
+    expect(screen.queryByTestId('notif-badge')).toBeNull();
     act(() => screen.getByRole('button', { name: /^Notifications/ }).click());
     expect(screen.getByTestId('needs-you-page-link').textContent).toBe('Needs you3');
     expect(screen.getByTestId('notif-summary').textContent).toBe('1 notification');
@@ -149,10 +149,8 @@ describe('One needs-you count on the home page, the badges and the bell', () => 
     mount();
     await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toBe('0 decisions wait on you.'));
     expect(await screen.findByText('Nothing needs you.')).toBeTruthy();
-    // No red on a zero: red is a threat that waits. The part counts hide
-    // when no part holds items: the sentence states the 0 (seams
-    // 2026-12-06, S7).
-    expect(screen.queryByTestId('needs-you-parts')).toBeNull();
+    // No red on a zero: red is a threat that waits. The sentence states the
+    // 0 (seams 2026-12-06, S7).
     expect(screen.getByTestId('needs-you-total').innerHTML).not.toContain('text-danger');
     expect(screen.queryByTestId('sidebar-needs-you-total')).toBeNull();
     expect(screen.queryByTestId('sidebar-needs-you')).toBeNull();

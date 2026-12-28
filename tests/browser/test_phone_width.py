@@ -369,4 +369,7 @@ def test_the_campaign_timeline_keeps_the_lane_names_and_names_its_scroll(
     # NEGATIVE CONTROL: a chart that fits has no cue and no scroll.
     page.set_viewport_size({"width": 1440, "height": 900})
     expect(page.get_by_test_id("timeline-scroll-cue")).to_have_count(0)
-    assert box.evaluate("e => e.scrollWidth - e.clientWidth") <= 1
+    # The sidebar slides in after the change of the width, so the box narrows for a moment.
+    page.wait_for_function(
+        "e => e.scrollWidth - e.clientWidth <= 1", arg=box.element_handle(), timeout=_WAIT_MS
+    )

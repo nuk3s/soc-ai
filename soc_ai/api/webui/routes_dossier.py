@@ -449,7 +449,7 @@ class DossierRefreshOut(BaseModel):
 class DossierSweepHealthOut(BaseModel):
     """The sweep-health projection any authenticated caller may read.
 
-    A CLOSED, four-field set — see :func:`dossier_sweep_health` for what each
+    A CLOSED, six-field set — see :func:`dossier_sweep_health` for what each
     field is allowed to say and why nothing else crosses this boundary.
     ``extra="forbid"`` so a refactor that splats a richer object in here fails
     loudly instead of quietly widening the projection.
@@ -461,6 +461,8 @@ class DossierSweepHealthOut(BaseModel):
     degraded: bool
     last_run: str | None = None
     error_count: int = 0
+    schedule_enabled: bool
+    schedule_interval_hours: int
 
 
 # The activity models are built by splatting the query layer's dataclasses
@@ -1254,7 +1256,9 @@ def _summary_error_count(last_summary: dict[str, Any] | None) -> int:
 
 
 @router.get("/dossiers/sweep-health", response_model=DossierSweepHealthOut)
-async def dossier_sweep_health(request: Request) -> DossierSweepHealthOut:
+async def dossier_sweep_health(
+    request: Request, settings: Settings = Depends(get_settings_dep)
+) -> DossierSweepHealthOut:
     """The sweep's health, projected down to what ANY authenticated caller may learn.
 
     ACCESS-CONTROL BOUNDARY — read this before adding a field.
@@ -1267,8 +1271,9 @@ async def dossier_sweep_health(request: Request) -> DossierSweepHealthOut:
     and died — a false all-clear, served precisely to the role least able to
     check. A blind sensor reported as calm outranks any loud error.
 
-    So this route answers with a closed projection, each field something those
-    screens already imply to any reader:
+    So this route answers with a closed projection. The first four fields are
+    something those screens already imply to any reader. The last two are not,
+    and the written decision below admits them:
 
     * ``running``     — the Rebuild button's disabled state says this anyway.
     * ``degraded``    — the last completed run recorded errors. Keyed to the
@@ -1278,6 +1283,17 @@ async def dossier_sweep_health(request: Request) -> DossierSweepHealthOut:
     * ``last_run``    — when it finished; the summary bar dates the data itself.
     * ``error_count`` — how many ways it failed. The COUNT only, never the
       strings.
+    * ``schedule_enabled`` and ``schedule_interval_hours`` — the switch and the
+      interval of the scheduled sweep.
+
+    The written decision on the last two (D-35, 2026-12-25): an analyst may
+    learn if the scheduled sweep is on and how often it starts. The Status page
+    showed "Unknown" beside the fresh result of a sweep, because the switch came
+    from ``GET /config``, which is for an admin. The switch and the interval are
+    no secret: they name no host, no index and no failure. The switch is on only
+    when ``dossier_enabled`` and ``dossier_schedule_enabled`` are both on, as in
+    the schedule loop. The route does not say which of the two is off, and it
+    states no other setting.
 
     Deliberately excluded, and to stay excluded: the error strings and the
     ``notes`` (the reason the full route is gated), and the run's counters
@@ -1303,6 +1319,8 @@ async def dossier_sweep_health(request: Request) -> DossierSweepHealthOut:
         degraded=error_count > 0,
         last_run=last_run,
         error_count=error_count,
+        schedule_enabled=settings.dossier_enabled and settings.dossier_schedule_enabled,
+        schedule_interval_hours=settings.dossier_schedule_interval_hours,
     )
 
 

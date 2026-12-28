@@ -1,4 +1,5 @@
 import type { HuntCatalog, HuntCatalogSpec, LoopHealth, PriorCoverage } from './api';
+import { plural } from './plural';
 import { ago } from './timeRange';
 
 // ---------------------------------------------------------------------------
@@ -146,12 +147,12 @@ export function specRunState(
 
 /** The failed run of an analytic in one sentence for its row. Null when the
  *  newest run did not fail. An older backend sends no sentence, and the row
- *  then says that the run failed. */
+ *  then says that the sweep failed. */
 export function failureLine(spec: HuntCatalogSpec | null | undefined, at: string | null | undefined): string | null {
   if (!spec || !(spec.last_error_text || spec.last_error)) return null;
   const when = at ? ` ${ago(at)}` : '';
   const why = spec.last_error_text ?? 'The application log holds the reason.';
-  return `The last run failed${when}. ${why}`;
+  return `The last sweep failed${when}. ${why}`;
 }
 
 /** The window a loop's counts cover: "in 24 h", or "in the last 3 h" after
@@ -177,7 +178,7 @@ export function loopResultLine(health: LoopHealth | null | undefined, now = Date
   const failing = health.last_outcome !== 'ok';
   if (failing && health.last_error_text) parts.push(health.last_error_text);
   const runs = health.runs_24h;
-  const noun = runs === 1 ? 'run' : 'runs';
+  const noun = runs === 1 ? 'sweep' : 'sweeps';
   const window = countWindow(health.counted_since, now);
   if (health.failed_24h > 0) {
     const verb = health.last_outcome === 'skipped' ? 'did not complete' : 'failed';
@@ -231,6 +232,14 @@ export const sourceWord = (tier: string | undefined): string => word(SOURCE_WORD
 export const methodWord = (evaluator: string | undefined): string => word(METHOD_WORD, evaluator);
 export const appliesWord = (scope: string | undefined): string => word(APPLIES_WORD, scope);
 
+/** "25 blind hosts", "1 blind host": the entities that a sweep could not
+ *  measure, with their unit (SS-14). A server that sends no scope means hosts,
+ *  because the profile sweep reads hosts. */
+export function blindWords(n: number, scope: string | undefined): string {
+  const one = `blind ${appliesWord(scope) || 'host'}`;
+  return plural(n, one, /(?:s|x)$/.test(one) ? `${one}es` : `${one}s`);
+}
+
 /** "every hour", "every 2 h", "every 30 min", "every day". */
 export function intervalWords(minutes: number | null | undefined): string {
   if (!minutes || minutes <= 0) return '';
@@ -258,8 +267,8 @@ export function statusLabel(status: string, running: RunState, every = 'every ho
       return `${shown}, waits for the next sweep${every ? `, ${every}` : ''}`;
     }
     if (running === false) return `${shown}, not running`;
-    if (running === 'failed') return `${shown}, last run failed`;
-    if (running === 'blind') return `${shown}, blind on the last run`;
+    if (running === 'failed') return `${shown}, last sweep failed`;
+    if (running === 'blind') return `${shown}, blind on the last sweep`;
     if (running === 'unmeasured') return `${shown}, measured no host`;
   }
   return shown;
@@ -272,7 +281,7 @@ export const WAITING_TITLE =
   'The sweep that runs this analytic is on. It has not run this analytic yet. The next sweep runs it.';
 
 export const FAILED_TITLE =
-  'The newest run of this analytic failed. It read no document. The line under the status says why.';
+  'The last sweep of this analytic failed. It read no document. The line under the status says why.';
 
 // The two words of a newest run that read no document (lab round 2026-11-22,
 // AN2). The catalog sweep runs the precondition query of the analytic first.
@@ -280,20 +289,28 @@ export const FAILED_TITLE =
 // analytics "blind" and a bell entry "The grid refused the query" for the
 // same analytics, and no legend defined the word.
 
+/** What "blind" means everywhere. Each text states this sentence first, and
+ *  then its own reason: the word had two explanations with two meanings
+ *  (panel of 1.6.2, U4). */
+export const BLIND_NO_DATA = 'soc-ai had no data to measure with.';
+
 /** What "blind" means on an analytic. The baseline block counts hosts and
  *  defines its own blind. */
 export const BLIND_MEANS =
   'the grid holds no event of the type that this analytic reads. A zero then does not show a clean grid.';
 
+/** The same words as a sentence of their own. */
+export const BLIND_MEANS_SENTENCE = `${BLIND_MEANS.charAt(0).toUpperCase()}${BLIND_MEANS.slice(1)}`;
+
 /** What "failed" means on an analytic run. */
 export const FAILED_MEANS =
-  'the grid refused the query, or it did not answer. The run read no document.';
+  'the grid refused the query, or it did not answer. The sweep read no document.';
 
 export const BLIND_RUN_TITLE =
-  `Blind: ${BLIND_MEANS} The newest run matched nothing that this analytic reads.`;
+  `Blind: ${BLIND_NO_DATA} ${BLIND_MEANS_SENTENCE} The last sweep matched nothing that this analytic reads.`;
 
 export const UNMEASURED_TITLE =
-  'The newest profile sweep scored this analytic against no host. A zero here does not show a clean network.';
+  'The last profile sweep scored this analytic against no host. A zero here does not show a clean network.';
 
 /** How the live analytics ran on their newest run. `measuring`: the run read
  *  documents, or the profile sweep scored a host. `blind`: the run matched

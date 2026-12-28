@@ -6,8 +6,10 @@ import { HelpText } from '../components/HelpText';
 import { CollapseChevron } from '../components/Panel';
 import { ErrorState, LoadingState } from '../components/States';
 import { Wordmark } from '../components/Logo';
+import { seesAdminControls } from '../lib/adminRead';
 import { useAsync } from '../lib/useAsync';
 import { Button } from '../components/ui/Button';
+import { useSession } from '../shell/Session';
 
 /**
  * About — the running version, project links, and (only when an admin has opted
@@ -27,6 +29,10 @@ export function AboutPanel({
   refreshKey?: number;
 } = {}) {
   const { data, loading, error } = useAsync<AboutInfo>(getAbout, [refreshKey]);
+  // The server takes the check from an admin only, so a known role with no
+  // admin controls gets no button, and no link to the Updates section.
+  const { me } = useSession();
+  const noAdmin = me != null && !seesAdminControls(me.role);
   const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<UpdateCheckResult | null>(null);
 
@@ -108,23 +114,31 @@ export function AboutPanel({
                 </a>
               </div>
 
-              <div className="mt-3.5 border-t border-border-faint pt-3">
-                {data.update_check_enabled ? (
-                  <div className="flex flex-wrap items-center gap-2.5">
-                    <Button
-                      onClick={runCheck}
-                      disabled={checking}
-                    >
-                      {checking ? 'Checking' : 'Check for updates'}
-                    </Button>
-                    {result && <span className={`text-meta ${resultTone(result)}`}>{result.detail}</span>}
-                  </div>
-                ) : (
-                  <div className="text-meta leading-[1.5] text-faint">
-                    <HelpText text="Update checks are off. soc-ai makes no call to GitHub. An admin can turn on a manual GitHub release check in Settings > Updates." />
-                  </div>
-                )}
-              </div>
+              {!(noAdmin && data.update_check_enabled) && (
+                <div className="mt-3.5 border-t border-border-faint pt-3">
+                  {data.update_check_enabled ? (
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <Button
+                        onClick={runCheck}
+                        disabled={checking}
+                      >
+                        {checking ? 'Checking' : 'Check for updates'}
+                      </Button>
+                      {result && <span className={`text-meta ${resultTone(result)}`}>{result.detail}</span>}
+                    </div>
+                  ) : (
+                    <div className="text-meta leading-[1.5] text-faint">
+                      <HelpText
+                        text={
+                          noAdmin
+                            ? 'Update checks are off. soc-ai makes no call to GitHub.'
+                            : 'Update checks are off. soc-ai makes no call to GitHub. An admin can turn on a manual GitHub release check in Settings > Updates.'
+                        }
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </>

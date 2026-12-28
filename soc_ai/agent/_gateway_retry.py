@@ -28,6 +28,30 @@ import httpx
 
 _LOGGER = logging.getLogger(__name__)
 
+# The User-Agent of every model request. The defaults of httpx, the OpenAI SDK
+# and pydantic-ai each name a library version of the soc-ai host.
+GATEWAY_USER_AGENT = "soc-ai"
+
+# The OpenAI SDK describes the host in ``x-stainless-*`` headers: the OS, the CPU
+# type, the Python version and its own version. These two describe the call.
+_SDK_HEADER_PREFIX = "x-stainless-"
+_KEPT_SDK_HEADERS = frozenset({"x-stainless-retry-count", "x-stainless-read-timeout"})
+
+
+async def drop_host_headers(request: httpx.Request) -> None:
+    """httpx request hook: remove the data about the soc-ai host from the headers.
+
+    A hook and not ``default_headers`` of the SDK: pydantic-ai sets its own
+    User-Agent for each request, and that one wins over a client default. The
+    hook removes the whole SDK family except the kept names, so a header that a
+    later SDK adds does not leave either.
+    """
+    for name in list(request.headers):
+        if name.startswith(_SDK_HEADER_PREFIX) and name not in _KEPT_SDK_HEADERS:
+            del request.headers[name]
+    request.headers["User-Agent"] = GATEWAY_USER_AGENT
+
+
 # Which BACKEND actually served the most recent gateway call on this run.
 #
 # soc-ai asks LiteLLM for one alias (``analyst_model``) and the gateway may route

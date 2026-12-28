@@ -40,7 +40,7 @@ export interface DoctorFix {
 
 /** The Settings panel that shows the state of a check, by check name. */
 const DOCTOR_PANELS: Record<string, { id: string; label: string }> = {
-  backups: { id: 'maintenance', label: 'Scheduled maintenance' },
+  backups: { id: 'maintenance', label: 'Feed files and backups' },
   blocklists: { id: 'data-sources', label: 'Data sources' },
   tls: { id: 'tls', label: 'TLS' },
 };

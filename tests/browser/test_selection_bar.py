@@ -256,10 +256,14 @@ def test_the_toast_sits_above_the_bar_and_undo_takes_a_click(page: Page, logged_
     page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
     toast = page.get_by_role("region", name="Notifications").get_by_role("status")
     expect(toast).to_contain_text(re.compile(r"Archived 1 "), timeout=_WAIT_MS)
+    # The toast closes after 10 s, and a loaded machine can take longer to the
+    # Undo. The pointer on the toast holds its clock.
+    toast.hover()
     # The list reads again and drops the archived row. A second tick opens
     # the bar under the toast.
     _rows_at_rest(page)
     _tick_first_row(page, bar_id)
+    toast.hover()
     bar_box = page.get_by_test_id(bar_id).bounding_box()
     toast_box = toast.bounding_box()
     assert bar_box is not None and toast_box is not None
@@ -502,6 +506,8 @@ def test_each_control_of_the_bar_takes_a_click_beside_the_open_ask_panel(
     path, bar_id, _stack = PAGES["investigations"]
     _open(page, logged_in, path, width)
     _tick_first_row(page, bar_id)
+    # The first row is a true positive, so Archive waits for a reason (D-16).
+    page.get_by_test_id("bulk-archive-reason").select_option("duplicate")
     archive = page.get_by_test_id("bulk-archive")
     expect(archive).to_be_enabled(timeout=_WAIT_MS)
     archive.click()
@@ -686,3 +692,27 @@ def test_no_row_moves_when_the_bar_closes_at_the_end_of_the_list(
         "() => document.querySelector('[data-testid=selection-bar-reserve]')?.offsetHeight ?? 0"
     )
     assert reserve == 0, reserve
+
+
+def test_the_row_keys_act_after_j_from_a_focused_button(page: Page, logged_in: str) -> None:
+    """The keys x, o and i did nothing while a button of the page had the focus
+    (panel 1.6.2, M5). j takes the focus to the row that it highlights."""
+    path, bar_id, _stack = PAGES["alerts"]
+    _open(page, logged_in, path, 1280)
+    page.get_by_role("button", name="Hide acknowledged").focus()
+    page.keyboard.press("j")
+    focused = "() => document.activeElement?.getAttribute('data-group-key')"
+    first = page.evaluate(focused)
+    assert first, page.evaluate("() => document.activeElement?.outerHTML.slice(0, 200)")
+    page.keyboard.press("x")
+    expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
+    row = page.locator(f'[data-group-key="{first}"]')
+    expect(row.get_by_role("checkbox").first).to_be_checked()
+    # From a button outside the rows, x acts on the highlighted row too.
+    page.get_by_role("button", name="Hide acknowledged").focus()
+    page.keyboard.press("x")
+    expect(page.get_by_test_id(bar_id)).to_have_count(0, timeout=_WAIT_MS)
+    # Enter on a button presses the button and opens no drawer.
+    page.keyboard.press("Enter")
+    page.wait_for_timeout(300)
+    assert page.get_by_role("dialog").count() == 0

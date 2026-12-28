@@ -10,6 +10,1210 @@ All notable changes to this project are documented here. The format is based on
 
 ## [Unreleased]
 
+### Added
+
+- **Status.** Status shows a row for automatic acknowledge and a row for automatic hunts. An analyst
+  can read both rows.
+- **Status.** The row for automatic hunts shows failed when the last automatic hunt of the past 24
+  hours failed.
+- **Install and update.** `docs/DOCKER.md` has the section "Install on a host with no internet".
+- **Install and update.** The quickstart has the section "Update". It links the steps for each type
+  of install.
+- **Install and update.** The README links the update steps.
+- **Store.** Migration 0083 adds the table `audit_outbox`.
+- **Store.** Migration 0084 adds the table `rule_marks`.
+- **Needs you.** One line on Needs you says why a campaign comes first.
+- **Needs you.** One line on Needs you names a dependency that is down, or states that the console
+  could not read the system state. "Open Status" opens Status.
+- **Needs you.** The alert groups row of Needs you states how many investigations failed.
+- **Needs you.** Needs you shows three or more investigations with the same result in one line. The
+  line states the count, the rules and the highest severity.
+- **Needs you.** The header of Needs you states how many investigations the sweeps added in the
+  last 24 hours.
+- **Incomplete reads of the grid.** Alerts says when a cluster of the grid did not answer. A line
+  names the cluster, and the counts are minimums.
+- **Incomplete reads of the grid.** The verdict card states the reads of the grid that failed and
+  each cluster that did not answer.
+- **Incomplete reads of the grid.** The hunt page states the reads of the grid that failed and each
+  cluster that did not answer.
+- **Alerts.** An Alerts row and its event show an escalation that Security Onion did not confirm.
+- **Alerts.** An Alerts row with no verdict names its failed investigation and opens it.
+- **Alerts.** The confirm and the progress line of Bulk Investigate name the cap of one sweep.
+- **Alerts.** `GET /api/v1/alerts?links=true` names the person of the last acknowledge press, of a
+  deleted investigation and of each case.
+- **Alerts.** The drawer of an alert group with no investigation shows the events of the group,
+  with the port and the acknowledged state.
+- **Alerts.** That drawer has an Acknowledge button with its count. The key a does the same.
+- **Alerts.** An Alerts row names who made the last acknowledge press in soc-ai, who opened the
+  case and who deleted the investigation.
+- **Alerts.** A row of Alerts states how many citations of the verdict are not in the evidence.
+- **Alerts.** A row of Alerts has a chip that links to the open lead that holds the alert.
+- **Closed site and feeds.** The `blocklists` row of the doctor states the number of entries that
+  soc-ai cannot use, for each feed file.
+- **Closed site and feeds.** The doctor has the row `time zone`. It is a warning when `SO_TIMEZONE`
+  is not a known name.
+- **Closed site and feeds.** `docs/BLOCKLISTS.md` gives the steps to copy the feeds to a host with
+  no internet access, and the format of `internal_seed.yaml`.
+- **Closed site and feeds.** The page of an external address or a domain names the loaded feed that
+  lists it now, and states the age of a stale feed file.
+- **Bulk bar.** The line of a bulk Dismiss states how many of the investigations are true
+  positives.
+- **Bulk bar.** The fold of the bulk presses lists the alerts of each rule of an Acknowledge.
+- **Writes of an investigation.** The Acknowledge button of the card "No automatic action" states
+  how many alerts one press writes. When the count changed, the press writes nothing and the button
+  states the new count.
+- **Writes of an investigation.** `GET /api/v1/alerts/ack-group/scope` gives the count of a group
+  acknowledge. `POST /api/v1/alerts/ack-group` takes the optional field `expected` and sends the
+  new field `recorded`.
+- **Records of who decided.** The changes of a campaign name each person who set a verdict or
+  executed an action on its investigations. They name a person for an acknowledge only when that
+  press wrote the alert.
+- **Records of who decided.** The lines under a verdict that an analyst set name each person who
+  acknowledged the alert, opened a case or added a comment before it.
+- **Audit trail.** The safety page says where to read the audit records and which values stay in
+  them.
+- **Cases.** The confirm of an escalate names the case of another alert of the same rule on the
+  same machines.
+- **Cases.** A later escalate of the group adds alerts to the case of the same pair while that case
+  is open. When soc-ai cannot read the state of that case, it opens no new case and says so.
+- **Cases.** When Security Onion did not confirm the case of an earlier escalate, a new alert of
+  the same pair waits. The answer gives the title of the case to look for and the time of the next
+  press.
+- **Cases.** When only the title of an open case matches an earlier escalate, soc-ai attaches no
+  alert to that case and opens no new case. The answer names the case and asks the analyst to check
+  its machines.
+- **Cases.** The confirm of an escalate card counts the other open alerts of the rule on the same
+  machines. The press attaches them to the case. When the count changed, the press attaches none of
+  them and says so.
+- **Cases.** The confirm of an escalate card states an earlier escalate on the same machines that
+  Security Onion did not confirm. It gives the case or the title to look for.
+- **Menu and help.** The header of Needs you, Hunts and Campaigns has the button "What the words
+  mean". It opens the glossary.
+- **Menu and help.** The glossary defines 15 more terms, such as Dismiss, Escalate, Blind, Waits
+  and Impact unknown.
+- **Checks of a verdict.** The investigation timeline lists each machine name that soc-ai
+  corrected.
+- **Checks of a verdict.** On a false positive, Cited evidence labels the fields whose text the
+  sender of the traffic sets.
+- **Rule decisions.** The page of a rule warns when a true positive of another rule stands on one
+  of its internal machines.
+- **Alerts.** The volume chart states the count of its highest bar.
+- **Alerts.** A row names the person who set its triage state, when that person is not the owner.
+- **Alerts.** A waiting acknowledge of one alert states the alerts that soc-ai leaves open.
+- **Investigations.** The text of a case comment shows before the press, also on the row of a
+  waiting comment. The receipt keeps the text. soc-ai removes credentials from the text before the
+  write.
+- **Investigations.** A failed investigation shows the alert details on its page and in the
+  drawer.
+- **Investigations.** A cut list of the Host context states how many alert types it shows and how
+  many there are.
+- **Investigations.** The override dialog names each case that the investigation has on record,
+  and says that the override does not change the case. This includes a case that the Alerts page
+  opened.
+- **Hunts.** The hunt page names the person who set the verdict of a finding, with the time.
+- **Hunts.** The hunt map shows each address that the title of a finding names, and the header
+  counts these addresses.
+- **Hunts.** After an approval or a rejection of an analytic, one line states the result, and the
+  focus moves to the line. The line leaves the page when the status changes again.
+- **Leads.** The row of a hunted lead names one observation that the hunt read.
+- **Leads.** The lead timeline names the analytic of an observation by its title.
+- **Campaigns.** A campaign with a case states the verdicts that a person set after the case
+  opened on the alerts of the case.
+- **Campaigns.** The changes of a campaign state the reason of an include and of an exclude.
+- **Campaigns.** An included investigation has an Undo under "Verdicts that differ".
+- **Campaigns.** The Alerts table states how many rules have a verdict from an investigation that
+  is in no list on the page.
+- **Status.** An analyst reads on Status if continuous Auto-Investigate and the dossier sweep are
+  on, and how often they start. An analyst saw both rows as unknown.
+- **Settings.** The unsaved edits stay when you open another page and come back. They stay in the
+  browser tab, for the same user only. soc-ai never keeps a value of Connections there.
+- **Bell.** The bell marks a failed investigation that is after the first 200 notifications.
+- **Store.** Migration 0085 adds a column for the person who set the triage state of an alert
+  group.
+- **API.** `GET /needs-you` has the field `alert_incomplete`. The field is true when the grid left
+  a part out of the alert count.
+- **API.** `GET /api/v1/hunts/observations` sends `event_start` and `event_end` for each
+  observation. Both are null when the observation has no event time.
+- **API.** `GET /api/v1/entity/{value}` gives `newestObservation` and `newestLead` in `summary`.
+- **Test bench.** `scripts/testbed/start.sh start --seed N` gives two copies the same alerts,
+  history, departures and blind alerts.
+- **Test bench.** `start.sh start --colleague` adds a changed verdict, an owner mark, a closed
+  campaign and an opened case of a second analyst.
+- **Test bench.** `start.sh start --varied-answers` gives each alert with no recording its own
+  scripted answer. The hunts end with a finding, with nothing found or with no answer. A later
+  start with `--reuse` keeps the answers.
+- **Test bench.** `start.sh start --night HOURS` adds alerts for 1 to 24 hours and switches on the
+  automatic work of the copy. `--night-rate N` sets the number of alerts in each hour.
+- **Test bench.** `start.sh status` shows the mode of the scripted model and the type of its
+  answers.
+
+### Changed
+
+- **Checks of a verdict.** The Checks line says that a verdict passed the citation check only when
+  each citation is in the evidence.
+- **Checks of a verdict.** A verdict ends in Needs more info when each sentence of its summary
+  names a machine that no record holds.
+- **Checks of a verdict.** The cited evidence names the citations that are not in the evidence of
+  the investigation in a group of their own.
+- **Checks of a verdict.** The citation step of the timeline states how many citations are in the
+  evidence and how many the check did not find.
+- **Checks of a verdict.** The note on citations that are not in the evidence has the size of the
+  body text and a warning icon.
+- **Checks of a verdict.** The investigation page does not print "High confidence" when a citation
+  is not in the evidence.
+- **Alerts.** The header of Alerts states one count, the number of alert groups in the list.
+  With a view or a filter, it states how many alert groups match. The number of untriaged
+  groups, the event total and the counts on the view chips are gone.
+- **Alerts.** The link to the page of a rule moved from each Alerts row to the open row. The arrow
+  of a row is now a button, so the keyboard can open a row.
+- **Alerts.** A group on Alerts shows the highest severity of its alerts in the time range. It showed
+  the severity of its newest alert. A group can move in the sort and can leave the filter Low.
+- **Alerts.** A second press of the key a on an acknowledged group states that soc-ai already
+  acknowledged it.
+- **Alerts.** The panel "Volume and outcomes" on Alerts starts folded to its title and a share bar
+  of the verdicts. The browser keeps the state of a press. The list starts 132 px higher at 1440 by
+  900.
+- **Alerts.** The result of Bulk Investigate stays on Alerts until you dismiss it.
+- **Alerts.** The Bulk Investigate button of a selection is off while Alerts shows a sweep in
+  progress.
+- **Alerts.** An Alerts row states the name of its owner. The Owner column with initials is gone.
+  "Assign to me" and "Release" are in the open row.
+- **Alerts.** On Alerts, an acknowledge of a true positive or of more than 20 groups asks first.
+  The focus starts on Cancel.
+- **Alerts.** A rule name over 140 characters prints whole on a row of Alerts, one text size
+  smaller.
+- **Needs you.** With no filter, the bulk bar of Needs you names what it selects, for example
+  "Select all 31: 29 threat decisions and 2 rules".
+- **Needs you.** The summary of the rules with open false positives stands once, at the head of
+  Housekeeping. It stood above the threat decisions and again at the rules.
+- **Needs you.** The link of an investigation row on Needs you reads "Decide on the verdict". It
+  read "Override verdict", which is a button of the investigation page.
+- **Needs you.** The grid gap line on Needs you reads "The alert counts of that time can be
+  incomplete."
+- **Needs you.** The alert groups row of Needs you names the severity and two rules of its Critical
+  and High groups.
+- **Needs you.** Needs you, the Untriaged filter, the verdict chart of Alerts and the command
+  palette count a group whose investigation ended in a pipeline error as untriaged.
+- **Needs you.** The reason chip on Needs you reads "Automatic acknowledge was off". It states a
+  fact of the time when the investigation ended.
+- **Needs you.** Each investigation row of Needs you shows the rule name in normal text.
+- **Needs you.** The row Dismiss of a true positive on Needs you asks for a confirm first.
+- **Hunts.** A lead hunt row in the hunt list states an observation that the hunt started on. With 2
+  to 11 observations, the row also states their count.
+- **Campaigns and hosts.** The stage ladder reads "Not proven" for a stage that no investigation
+  proves. It read "Not seen".
+- **Campaigns and hosts.** The page of a campaign with one alert shows the attack graph only. The
+  fold Investigations starts open there.
+- **Campaigns and hosts.** The folds Alerts, Machines and Changes come first on the campaign page.
+  Activity beyond the authorization stays above them.
+- **API of an investigation.** `GET /api/v1/investigations/{id}` gives an empty `meta.eventAt` for
+  an investigation that is not complete and has no stored event time. `kind` is then the stored
+  type.
+- **Writes with no answer.** A 502 or a 504 to an acknowledge counts as no answer. soc-ai then reads
+  the alert again.
+- **Writes with no answer.** The pause of automatic acknowledge names both causes. Security Onion
+  did not accept an acknowledge or did not answer it.
+- **Writes with no answer.** `GET /health` sends the kinds `writes_unconfirmed` and `writes_paused`
+  for the Security Onion leg.
+- **Status.** On Status, the rows of the Analytics panel are in a closed fold. The line of the fold
+  counts the analytics that failed, were blind or scored no host.
+- **Status.** The pause of automatic acknowledge is on its own row in Scheduled jobs.
+- **Status.** Each text about "blind" states first that soc-ai had no data to measure with.
+- **Settings and egress.** Config opens on ten decisions. Automatic acknowledge and the redaction
+  for a cloud model are now visible with no press on Advanced.
+- **Settings and egress.** The Oracle count of the Egress policy panel counts each review once. The
+  number is about half of the earlier number, also for past days.
+- **Settings and egress.** `zero_egress` of `GET /api/v1/config/egress-policy` no longer changes
+  with the redaction switch. Each destination has the new fields `always_on` and `via_gateway`.
+- **Settings and egress.** The doctor line `egress` starts with "each optional egress destination is
+  off" or "at least one optional egress destination is on". It no longer starts with "zero egress:".
+- **Settings and egress.** The Egress policy panel no longer says "Zero egress." It says "Each
+  optional destination is off." It also says that soc-ai cannot see whether the gateway sends data
+  to a cloud provider.
+- **Install and update.** `./setup.sh --auto` stops before it writes `.env` when `CERT_HOST`,
+  `HTTPS_DOMAIN` or `HTTPS_CA` is not valid. An interactive install asks again.
+- **Install and update.** After a failed pull, Enter no longer starts a build from source.
+  `./setup.sh --auto` still builds.
+- **Install and update.** A second `setup.sh` on the proxy path keeps the certificate source of your
+  own ACME CA or your own files. It replaced the source with the CA of Caddy.
+- **Install and update.** A new `.env` assigns each key of the `setup.sh` block one time. An
+  existing `.env` keeps its lines.
+- **Install and update.** The nightly backup script keeps the archives of the last two days in the
+  data volume. After a backup by hand, remove old archives by hand.
+- **Contributor checks.** CONTRIBUTING.md and the pull request template name each check command of
+  CI. A test compares them with the workflow.
+- **Contributor checks.** The browser tests run in CI as two jobs at the same time. CONTRIBUTING.md
+  gives the command for one job.
+- **Console.** The first script of the console is about 103 kB smaller. The words of single pages
+  now load with those pages.
+- **Console.** A fault line or a grid gap line that appears later keeps each row in place, and the
+  part of the page above the line moves up by its height.
+- **Menu and help.** The menu and the command palette show Settings to an admin only. The public
+  demo keeps the entry.
+- **Menu and help.** For an analyst, the number on the Operator entry counts dependencies only. An
+  admin still sees the setup checks in the number.
+- **Menu and help.** Each menu entry with a number is one link. A press on the number opens the
+  page of the entry. The number was a second link. On Campaigns, Alerts, Investigations and Hunts it
+  opened the Needs you page with a filter.
+- **Menu and help.** The hover text of a menu entry states what its number covers.
+- **Menu and help.** The Help menu and the command palette say "Open the guide on the docs site".
+- **State of the system.** The console reads the health state each 15 seconds during a fault. The
+  top bar and Status share one read.
+- **Audit trail.** The log line of a failed audit write says that soc-ai keeps the record and
+  writes it later.
+- **Audit trail.** Audit records from before this release keep their text and the user "unknown". A
+  change breaks the hash chain.
+- **Investigations.** After a failed read of the grid, a running investigation states its time
+  limit and not the usual time.
+- **Investigations.** In the investigation drawer, the action stands above the whole summary.
+- **Investigations.** The time column of the Investigations list has the name "Event".
+- **Incomplete reads of the grid.** A list that the console keeps after a failed read is the "last
+  read". It was the "last good read".
+- **Closed site and feeds.** An entry in `internal_seed.yaml` that soc-ai cannot use gives a
+  warning. Examples are a range, a URL in `domains`, a word in `hashes` and a value under an
+  unknown key. Before, a range or a URL counted as an entry and never matched.
+- **Bulk bar.** A bulk Dismiss of investigations asks for a reason, in the bulk bar and on the chat
+  card. The bar no longer fills that Dismiss button.
+- **Bulk bar.** The result message of a bulk press closes after 10 seconds. The pointer or the
+  focus on it keeps it open. A message with a failure or with records left stays.
+- **Bulk bar.** The line under a bulk Acknowledge of rules states that the count includes the
+  alerts that inherit a verdict.
+- **Writes of an investigation.** The acknowledge of the card "No automatic action" also covers the
+  alert of the investigation when it is older than 24 hours.
+- **Writes of an investigation.** When Security Onion already holds the alerts, the button of the
+  card "No automatic action" reads "Record as done". The press records the decision and writes
+  nothing to Security Onion. With nothing to do, the button is off.
+- **Verdict and name of a Zeek notice.** "Acknowledge rule" on the action card of a Zeek notice
+  covers the open notices with the same name from the last 7 days. It covered one alert, so one
+  press now writes more.
+- **Cloud redaction.** Cloud redaction keeps some short machine names readable. The name is a
+  program name, a malware name, a field name or a common word, and only a TLS server name or a
+  similar field names the machine. Example: `fleet` of `fleet.corp.example`. The full name is still
+  replaced.
+- **Cloud redaction.** Cloud redaction replaces a program name such as `powershell` in the path
+  only, when a web request holds `/home/powershell/`.
+- **Records of who decided.** The confirm of a delete names the verdict, the person who set it and
+  the Security Onion case that stays.
+- **Cases.** The message of a group escalate says that soc-ai found the case of an alert that is
+  already on a case.
+- **Cases.** A recommended comment names the case of the alert when the investigation holds no
+  record of that case.
+- **Cases.** The escalate of an alert group opens one Security Onion case for each rule and machine
+  pair, with the alerts attached. It opened one case for each alert.
+- **Cases.** An escalate on Alerts takes no more alerts than the confirm stated. The answer counts
+  the other alerts as left.
+- **Cases.** The description of the case of a group escalate names its alerts.
+- **Ask soc-ai.** In a chat, a bulk request that names "automatic acknowledge was off" must hold
+  that filter.
+- **Keyboard and screen reader.** Each button of a list row on Alerts, Investigations, Needs you,
+  Hunts, Notifications and Runbooks has the name of its row for a screen reader. This includes the
+  undo and the confirm. A name that can repeat also has a time, a host or an age.
+- **Keyboard and screen reader.** The fold of the decided rows on Needs you reads "Decided from
+  this list".
+- **Keyboard and screen reader.** The name of a sort button on Investigations states the direction
+  of the sort.
+- **Keyboard and screen reader.** The labels of the first block on the page of an investigation, a
+  hunt, a lead and a campaign are headings for a screen reader.
+- **Alerts.** A row has one name on the page and in the key help: alert group.
+- **Alerts.** The verdict column has the title "Verdict". It read "soc-ai verdict", also for the
+  verdict of a person. A row names the person who set its verdict, and prints "analyst" for the
+  confidence. The events of an open row do the same.
+- **Alerts.** Below 720 px, a row is one column. The confidence and the action stay inside the
+  card.
+- **Alerts.** The counts of the verdicts have the label "Investigated alerts". The time of a
+  verdict of soc-ai has the label "verdict". For a verdict of a person, the label is
+  "investigated", because the time is the time of the investigation.
+- **Alerts.** A later investigation with another verdict shows with an amber mark, above the line
+  of the hidden event.
+- **Alerts.** The hover of an acknowledged count says why it names no person.
+- **Alerts.** The chip and the panel "Same flow" have the name "Same two machines". The chip
+  states the number of true positives or false positives between the same two machines. It also
+  states the number of the other alert groups in total.
+- **Alerts.** The chart draws Inconclusive in a grey pattern. The earlier gold was almost equal to
+  the amber of Needs more info. The chip of the verdict stays.
+- **Alerts.** The bulk bar fills no button when the selection holds a true positive or an alert
+  group with no verdict. "Escalate to cases" is no longer red in the bar. Before, the first verb
+  that applied had the fill.
+- **Alerts.** The question before an escalate has the title "Escalate to cases" and states one
+  fact on each line. It counts the alert groups with a false positive verdict or no verdict.
+  "Details" holds the rest.
+- **Alerts.** The question before an acknowledge names the other owners of the alert groups, also
+  for one true positive.
+- **Alerts.** The key help says that a true positive asks first. Its note is one instruction.
+- **Alerts.** The message after an escalate names each case one time.
+- **Alerts.** The band names a sweep and the rule of now. It states no count of tool calls.
+- **Alerts.** The drawer of a group states the age with "ago" and counts the other sources. Its
+  button reads "Open one case for each pair of machines".
+- **Alerts.** On a group of another person, the button reads "Release from" and the name of the
+  owner.
+- **Alerts and Investigations.** On a phone, the lead chip and the campaign chip are 28 px high.
+- **Cases.** The card of an escalate names the alerts of the rule on the same machines before the
+  press. The confirm states the count. The hint in Needs you names the same alerts.
+- **Cases.** Each sentence of an escalate uses the verb "opened" for the case. It said "created". A
+  stored receipt keeps its words.
+- **Cases.** The confirm and the receipt of an escalate of one alert say that Security Onion also
+  marks the alert acknowledged. The write did not change.
+- **Cases.** The last button of the escalate question on Alerts is blue, as on each other page.
+- **Campaigns and hunts.** The campaign page, the attack graph and the hunt map count events. They
+  said documents.
+- **Campaigns.** Needs you and the legend of the campaign timeline count alerts, as the Campaigns
+  list does. They said alert events.
+- **Investigations.** A community id reads "Connection". It read "Flow".
+- **Hunts.** The card of a finding that needs more info says "The verdict waits on you". It said "No
+  action waits".
+- **Leads.** The open leads have the scope "at any age" in the bell and on the host page.
+- **Cases.** An escalate also looks for an open case among the cases that soc-ai opened in the
+  last 30 days.
+- **Investigations.** When a check changes a verdict, the headline is a sentence of soc-ai.
+  Before, the headline kept the text of the model, which could state a threat that the verdict
+  does not hold. The text of the model shows under "The model wrote". Older investigations with a
+  recorded verdict change show it too.
+- **Investigations.** When a check changes a verdict, the reason of a recommended action names the
+  model as its author.
+- **Investigations.** After an analyst verdict, "soc-ai said before the override" shows the text
+  of soc-ai and the text of the model.
+- **Investigations.** After an analyst sets a verdict, the citations stand under "Evidence that
+  soc-ai cited".
+- **Investigations.** The control that starts a new investigation has the one name "Investigate
+  again". This applies to the page, the drawer, the bulk bar and the chat. "Deep re-run" has the
+  name "Investigate again with the read tools".
+- **Investigations.** The page names who started an investigation in words, for example "started
+  by the automatic sweep". It printed the internal account name.
+- **Investigations.** The texts of a verdict change and of the timeline say "investigation" and
+  "connection". A live step names soc-ai as the actor, and each tool and the host record have one
+  name on the page.
+- **Investigations.** The field of the override dialog has the name "Reason".
+- **Investigations.** An action that needs the analyst "waits on you" in each text of the console.
+- **Investigations.** The chip of a verdict with no tool call reads "No tool call".
+- **Investigations.** On a failed investigation with no verdict, the button to set a verdict reads
+  "Set a verdict". The Dismiss reads "Dismiss this investigation". After a verdict of an analyst,
+  the page shows the verdict, its reason, who set it and its actions.
+- **Investigations.** The page and a campaign row say "The scan got answers" or "The target
+  answered" when the campaign is below the stage Access.
+- **Investigations.** The entity scope of an internal flow reads "internal to internal". It read
+  "lateral movement", which soc-ai did not measure.
+- **Investigations.** Under 640 pixels, the buttons of an investigation stand below the verdict.
+- **Investigations.** The flow strip marks a complete investigation with a tick. The fold of the
+  actions that a campaign covers names the campaign.
+- **Investigations.** The button of an action card reads "Dismiss this action", and its question
+  names a true positive. A card with nothing to write has no button.
+- **Investigations.** The card "Acknowledge alert" shows one button when the press writes only the
+  alert of the investigation.
+- **Investigations.** The card "No automatic action" says "alert group". It said "detection".
+- **Investigations.** The side panel names the source hunt by its objective. It printed the
+  internal id.
+- **Investigations.** The notes of a held acknowledge name the automatic acknowledge and "the
+  records of the connection".
+- **Investigations.** The refusal of a close or a mark that a colleague made first asks for no put
+  back.
+- **Investigations and hunts.** The Event timeline counts events. It said "documents". A row
+  prints the dataset one time.
+- **Needs you.** With housekeeping only, the header names the part and states that no threat
+  decision waits. It stated the total only.
+- **Needs you.** The sentence of the sweeps states how many of the waiting investigations the
+  sweeps added.
+- **Needs you.** A waiting row names the time under the wait: "Event" for an investigation and
+  "Newest event" for a rule. The time had no label.
+- **Needs you.** The links "How this flows" and "What the words mean" stand in the title row.
+- **Needs you.** The reason why a campaign comes first stands under the heading "Campaigns".
+- **Needs you.** The evidence states the known results of a tool in words, for example "No
+  baseline in the window".
+- **Needs you.** A campaign row states an older alert count with the words "counted at" and the
+  time.
+- **Needs you.** A decided investigation keeps its verdict in a neutral tone. A decided row showed
+  no verdict before.
+- **Needs you.** "Decide on the verdict" has the frame of a button. "Close with no verdict" is a
+  quiet button.
+- **Needs you.** The receipt of a decision and the fold "Decided from this list" name the person
+  who decided, also when a colleague decided first. The headings count the decided rows as "1
+  decided".
+- **Needs you.** The highlighted row has a frame and a rail, as on Alerts. The Leads tab has the
+  same look.
+- **Needs you.** At a small width, the marks of a row stand on one line that wraps, and the wait
+  stands above the time. The headline has at most 80 characters on a line.
+- **Needs you.** The Acknowledge button of a rule states the number of alerts when the pointer or
+  the focus reaches it. One press then writes.
+- **Needs you.** A rule with nothing to acknowledge states the reason in place of the button. The
+  button was off, with the reason in its hover. The bulk bar shows the plain verb when it takes
+  nothing.
+- **Needs you.** The confirm of a Dismiss states "The investigation leaves Needs you."
+- **Bulk bar.** The bulk bar asks for a reason to archive a set that holds a true positive, and
+  states their count.
+- **Bulk bar.** A bulk acknowledge of investigations makes no extra grid read for each alert.
+- **Audit trail.** Each refused press and each bulk result states "soc-ai cannot write the audit
+  trail." when an audit write fails.
+- **Audit trail.** The degraded state after a failed audit write states the time when it ends.
+- **Hunts.** A hunt whose threat findings are all false positives reads "No threat confirmed".
+  Before, the chip read "Malicious" when the hunt stated it. The hunt page states the hunt answer
+  under the chip, and the hover of the list states an opposite hunt answer.
+- **Hunts.** A hunt that did not confirm a threat states the verdict first and the hunt answer
+  below it.
+- **Hunts.** The confidence on the hunt page has the label "confidence of the hunt". It does not
+  show when a person set the verdict of a threat finding.
+- **Hunts.** The Actions step of a hunt reads "1 action waits on you" and names "View
+  investigation".
+- **Hunts.** The hint of a graph is below the drawing. A touch device shows "Drag to move. Pinch
+  to zoom."
+- **Hunts.** The visual summary shows while soc-ai investigates the findings of a hunt.
+- **Hunts.** The comparison of two hunts reads "Compared with the last hunt", "New in this hunt"
+  and "Not reported by this hunt".
+- **Hunts.** A finding card reads "Investigation in progress" and "The investigation failed. Open
+  an investigation to investigate again."
+- **Hunts.** The column Hosts counts the hosts that the hunt page lists under "Hosts named".
+- **Hunts.** The column Started by names soc-ai or the analyst, and the reason, for example
+  "soc-ai, from lead 1".
+- **Hunts.** The row of a lead hunt shows the first sentence of its observation. A quoted threat,
+  action or group stays in the row. The hover text of the title holds the whole objective.
+- **Hunts.** Only an admin sees the controls of a schedule. An analyst reads the state of each
+  schedule. The state is a switch, and the row in edit reads "In edit".
+- **Hunts.** The panel "Scheduled hunts" says that a schedule starts a hunt on its interval.
+- **Hunts and Status.** The console calls one pass of an analytic a sweep on each page.
+  Examples are "last sweep" and "25 of 25 sweeps failed in 24 h".
+- **Hunts and Status.** The coverage of an analytic and a baseline row name the unit of the blind
+  count, for example "25 blind hosts".
+- **Analytics.** The approve form, the refusals and the chat card say "daily hit limit" and count
+  hits. The form says that the definition of the analytic sets the lowest limit.
+- **Analytics.** The drawer of an analytic calls its history "Status changes". The old name was
+  "Versions".
+- **Leads.** The filled button of a hunted lead opens the campaign that holds it, while the
+  campaign waits on a decision. Before, the button was always "Read hunt".
+- **Leads.** A lead whose hunt stopped reads "Hunt stopped". It read "Hunt failed". The row states
+  the steps and the cause.
+- **Leads.** The note of a dismissal is a text area with a label. It grows to four lines.
+- **Leads.** The close rule names a machine, an address, a user or a domain in place of an entity.
+- **Leads and hosts.** An observation counts events. It said "documents" and "member" before.
+  Stored observations read the new words too.
+- **Campaigns.** The state chip of a campaign stands beside its stage in each state. After a
+  decision, it stood in "Decision in force" only.
+- **Campaigns.** The bottom line says "soc-ai has no proof of activity beyond the target." It said
+  "No activity beyond the target.", which claimed more than soc-ai knows. The page, the API and
+  the text of a case use the same sentence.
+- **Campaigns.** The dialog "Open one case" describes the case that soc-ai sends.
+- **Campaigns.** The texts of a campaign say "counted at" for the time of an alert count. They
+  say "connection" for a shared connection, and "8.6 days" for the end rule.
+- **Campaigns.** The colors of the stages are lighter. Each color has a contrast of 3 to 1 or
+  more. The darkest color had 2.4 to 1.
+- **Campaigns.** The row of an included investigation names the analyst and the time. The confirm
+  of Include names the list that then shows the investigation.
+- **Campaigns.** "Verdicts that differ" states one time that the verdicts stand. The strip and the
+  chip of such an investigation say "Listed in the campaign".
+- **Campaigns.** In a phone window, each investigation of a campaign is a block with the verdict
+  under the name. On a narrow window, the timeline opens on its first mark.
+- **Campaigns.** The verdict column of the Alerts table of a campaign has the title "Verdict".
+- **Hosts.** The host page says "The machine behaves as usual." only when the machine has no true
+  positive, no lead and no campaign. It said so each time that soc-ai measured no departure.
+- **Hosts.** The Agent column says "installed" when the agent has the name of the host. The detail
+  of a role is always on the second line.
+- **Hosts.** The note beside the time filter of Hosts names the window of the Events column.
+- **Hosts.** The peer graph of a host page shows the name of the machine in its center.
+- **Hosts.** The text under the Volume chart counts each departure of the window. It also counts a
+  departure that ended before the chart starts.
+- **Addresses, users and domains.** The page states the newest observation, the newest lead and
+  the verdict on the newest hunt finding first. It puts an observation that an analyst marked
+  benign last.
+- **Addresses, users and domains.** The count line of the page names the time window one time and
+  shows only the counts above zero. Each count named the window before.
+- **Ask soc-ai.** A chat card shows its effect and its warning above the button. They stood under
+  the button.
+- **Ask soc-ai.** The reason of an Archive starts empty when the set holds a true positive. The
+  card picked the first reason before.
+- **Ask soc-ai.** A finished chat card has the result as its title. The person, the time, the
+  reason and Undo are under it.
+- **Ask soc-ai.** The chat card of an acknowledge by id names the rule, the host and the verdict
+  of each alert. The verdict of a person comes first. The warning counts the true positives and
+  the high alerts.
+- **Ask soc-ai.** Each sample investigation of a bulk card states the host and the current
+  verdict. An open card counts the investigations that changed after the card.
+- **Ask soc-ai.** Clear conversation asks one time before it deletes the messages and the cards.
+- **Ask soc-ai.** The line under an answer with a card tells the analyst to press the button of
+  the card.
+- **Bell.** The bell shows no number. It counted the threat decisions, and the Needs you entry of
+  the menu still does. A red "!" marks a fault, such as a dependency that is down. When the fault
+  is lower in the list, the panel says so.
+- **Bell.** The titles of Auto-Investigate name investigations and scheduled sweeps.
+- **Notifications.** The page does not show the counts of Needs you. The menu, the bell panel and
+  Needs you show them.
+- **Notifications.** The label of "Dismiss all" names the window, and the label of the second
+  button names the shadow hits.
+- **Notifications.** The type "Hunting" has the name "Hunts".
+- **Menu and help.** On the rail, the mark of the system warnings is "!". The hover text states
+  the number. The mark was the number.
+- **Menu and help.** While a dependency is down, the Operator mark counts only the dependencies.
+  It added the setup checks before. Setup health still lists each check.
+- **Menu and help.** The state of a person has the name "Your status" in the account menu.
+- **Menu and help.** In the glossary, "Same two machines" replaces "Same flow", and "Started by"
+  replaces "Run by". "Finding" also names a domain.
+- **State of the system.** The health panel of the top bar has the title "Dependencies" and shows
+  the names, the order, the states and the sentences of Status. The error text is a second line.
+- **State of the system.** A page that did not load shows a heading, one sentence and a button.
+  The health pill has a red dot after two failed reads. It says "soc-ai does not answer", or
+  "health check failed" when an error came back.
+- **Status.** The time filter of Status stands in the panel "Escalations awaiting an answer". It
+  stood in the page header and also set the window of the failed investigations. That line now
+  keeps a window of 30 days.
+- **Status.** Status uses the word "sweep" for one pass of Auto-Investigate. Status and Alerts
+  state in plain words which alerts a sweep left out.
+- **Status.** The row Automatic acknowledge is shorter. The fold "About these jobs" names the
+  alerts that wait for an analyst.
+- **Status.** The Model gateway row states what stops while the gateway is down.
+- **Settings.** A section with no day-1 setting shows its rows with no Advanced line. It showed an
+  open Advanced fold.
+- **Settings.** A value that you saved in the console shows the line "Saved in the console." and
+  no db badge.
+- **Settings.** The two actions of the model battery have the border of the other buttons.
+- **Settings.** A change of a user to the admin role asks first.
+- **Settings.** The label of the alerts query is "Alerts query of the console (OQL)". The hint of
+  the doctor uses the same name.
+- **Settings.** Diagnostics uses the words of Status: Setup health, Failing, Warning, and
+  Re-check. The connection tests are "Test Elasticsearch" and "Test the model gateway".
+- **Settings.** The section "Scheduled maintenance" is now "Feed files and backups". Links to it
+  still work.
+- **Settings.** Triage automation uses the word "sweep" for one pass of Auto-Investigate. The
+  switch is "Automatic acknowledge of false positives".
+- **Settings.** Egress policy states the bottom line first. A row with no count prints the reason,
+  and "off" is grey.
+- **Settings.** The buttons "Set the URL" and "Set the key" name what they set.
+- **Settings.** The help of the rule prior, the retry limit and the response cap says
+  "investigation".
+- **Demo.** The hint, the confirm and the recorded result of an escalate state the same scope.
+- **Test bench.** Each tool that sends a request refuses an address outside this machine before
+  any connection. It also refuses an address that holds a user name, and it states the true
+  reason.
+- **Test bench.** The new options are off by default. The start refuses them when `SOC_AI_DEMO` is
+  on, in each letter case of the name.
+
+### Removed
+
+- **Needs you.** The two counts at the right of the title of Needs you. The sentence under the title
+  states the same counts.
+- **Needs you.** The chart "Items that wait, by event time" on Needs you. Each row states its age
+  and its event time.
+- **Needs you.** The strip of the last 24 hours on Needs you. The Alerts page states the alert
+  groups and their verdicts.
+- **Campaigns.** The fold "Activity and order of events" shows no row "State" when it shows when
+  the activity ends. The row read "Open" beside a closed campaign.
+
+### Fixed
+
+- **Checks of a verdict.** The evidence check counts only a tool call that returned data. The report
+  of the model and a call that did not run no longer count. An uncited verdict with no such call now
+  ends in Needs more info.
+- **Checks of a verdict.** The Checks line no longer says that a verdict passed the evidence check
+  when no tool call returned data. It states what the verdict rests on.
+- **Checks of a verdict.** When the model worked with tool calls, a citation that names a tool
+  resolves only when the tool answered. A refused call, a failed call and a tool that the model did
+  not call resolve no such citation. A citation that also names a field of the alert can resolve on
+  that field.
+- **Checks of a verdict.** A search step states one count. The title and the line above the rows
+  gave two counts.
+- **Checks of a verdict.** Open questions no longer lists a condition of the citation check.
+- **Checks of a verdict.** A match on the Tor exit list alone no longer reads as malicious on the
+  investigation page. The page names the Tor exit list, and the graph shows no C2 node and no
+  beacon.
+- **Checks of a verdict.** The investigation page states that a match comes from a stale feed file,
+  and names the feed and the address.
+- **Checks of a verdict.** The scope note of an investigation no longer counts a Tor exit as
+  checked when no malware feed answered.
+- **Checks of a verdict.** The summary, the action reasons and the case text of a report no longer
+  name a machine that no record holds. The address takes the place of the name, or the sentence
+  goes. The rule covers a name with a number beside an address, and a name such as scan01 alone.
+- **Checks of a verdict.** A citation of a document that a targeted follow-up check returned counts
+  as resolved. It lowered a correct confidence.
+- **Checks of a verdict.** The chip on a verdict with no tool call does not show on a verdict that
+  an analyst set.
+- **Alerts.** An alert no longer shows the verdict of another machine. It takes a verdict from its
+  own investigation, or from one with the same rule, source and destination. Each other alert shows
+  "Untriaged" and Investigate.
+- **Alerts.** The key a writes a group again after somebody opened its alerts again in Security
+  Onion.
+- **Alerts.** The answer of a bulk start no longer says that alerts wait for automatic acknowledge
+  while automatic acknowledge is off.
+- **Alerts.** After a write in the drawer of Alerts, the row and its events show the new verdict
+  while the drawer is open.
+- **Alerts.** After the key a on Alerts, j goes to the next row. It went to row 1. One press of the
+  key writes a group one time.
+- **Alerts.** The keys g and then a open Alerts after any pause. After 1.5 seconds, the key a
+  acknowledged the highlighted group.
+- **Alerts.** The keys x, o and i work on Alerts while a button has the focus. The keys j and k move
+  the focus to the row. In another row than the highlighted row, only j and k act.
+- **Alerts.** After a decision on a rule, the focus goes to the result. It stayed on a button that
+  could write the alerts with weak evidence.
+- **Alerts.** The closed share bar of the panel "Volume and outcomes" draws untriaged as a hatch,
+  and a screen reader reads its counts.
+- **Alerts.** The hovers of the bars of the panel "Volume and outcomes" show "+" when the grid
+  stopped at its limit.
+- **Alerts.** The progress of Bulk Investigate counts the investigated alerts of the total. Skipped
+  alerts stand apart, also on Status.
+- **Alerts.** Bulk Investigate of more than 50 selected alerts sends nothing and keeps the
+  selection.
+- **Alerts.** Alerts shows a sweep that was in progress when the page opened. One failed status
+  check no longer ends the progress line.
+- **Alerts.** Alerts and Status no longer show the counts of the last sweep while the next sweep
+  reads the alerts.
+- **Alerts.** The result of Bulk Investigate no longer shows the counts of a later sweep.
+- **Alerts.** Two acknowledge presses that overlap write each alert one time. The second press
+  counts the alert as already acknowledged.
+- **Alerts.** The drawer of a group no longer opens by itself when the group returns to the list.
+- **Alerts.** Escape closes a document over a drawer on Alerts and keeps the drawer open. The keys
+  j and k do not change the group behind the document.
+- **Alerts.** The escalate box and the list of keys on Alerts take the keyboard focus and give it
+  back.
+- **Alerts.** With two acknowledges on their way on Alerts, the first answer no longer removes the
+  band of the second.
+- **Needs you.** The sentence, the type filters and the bulk offer of Needs you take their counts
+  from one read. They stated different numbers for up to 60 seconds.
+- **Needs you.** When the menu and the Needs you page state different counts, the page reads the
+  older count again.
+- **Needs you.** "Show the rules" on Needs you goes to the first rule. The rows opened far below the
+  button.
+- **Needs you.** The back link to a rule page reads "Rule". It read "Needs you".
+- **Needs you.** The wait of a campaign starts when the campaign forms or opens again. It counted
+  from the first event.
+- **Needs you.** The wait of a rule on Needs you starts when its oldest open investigation ends. It
+  counted from the oldest event.
+- **Needs you.** Needs you counts a Critical or High alert group that the group limit of the grid
+  cut from the list.
+- **Needs you.** The alert groups row of Needs you says when a cluster of the grid did not answer.
+- **Needs you.** Needs you no longer lists the escalate of an alert that soc-ai already put on a
+  case.
+- **Needs you.** Needs you stays beside the open Ask soc-ai panel from a window width of 1380 px.
+  The panel covered the Dismiss form of a lead.
+- **Needs you.** The link of a lead has a space before its number and names a machine once.
+- **Needs you.** A row of Needs you shows no list of document ids after "citations".
+- **Needs you.** After a write on Needs you, the keyboard focus stays on the row.
+- **Needs you.** The row of Needs you, its detail and the investigation page state the same gap of
+  a verdict.
+- **Hunts.** The lead decision on a hunt with no answer claims a data gap only when a finding names
+  one. The line gives the number of that finding.
+- **Hunts.** The hunt page draws the host and finding map only when the hunt names a host. A hunt
+  with no host and no chart shows no Visual summary.
+- **Hunts.** The list of leads and the page of a lead state the same span of the events.
+- **Hunts.** The headline and the report step of a hunt print no Markdown marks.
+- **Campaigns and hosts.** The bottom line of a campaign at the stage Attempt says when soc-ai does
+  not know if the attack worked.
+- **Campaigns and hosts.** The campaign page lists a hunt with no answer as "no answer". It read "no
+  threat finding".
+- **Campaigns and hosts.** The host page no longer says that a machine holds no alert verdict when
+  its alerts are false positives.
+- **Campaigns and hosts.** A second acknowledge of a closed campaign no longer records 0 alerts over
+  the count of the close.
+- **Campaigns and hosts.** The campaign page says when soc-ai could not read the alerts to
+  acknowledge after a close.
+- **Campaigns and hosts.** "Related, not proven" on a campaign names its time "Investigated". The
+  time had no label.
+- **Campaigns and hosts.** On Hosts, each role is one link for a screen reader and for the Tab key.
+  A count of 0 host records is no link.
+- **Campaigns and hosts.** The confirm of Include on a campaign says that the verdict, the stage
+  and the Needs you item stay.
+- **Verdict and name of a Zeek notice.** An investigation of an ATTACK notice now has the name of
+  the notice, for example `ATTACK::Discovery`. Before, an investigation that an analyst started had
+  the name `zeek.notice`, and the row on the Alerts page stayed Untriaged. An old investigation
+  keeps its name. To repair its row, press Investigate on that one row, or open the investigation
+  and press Investigate again. Bulk Investigate and automatic triage skip an alert that has a
+  verdict.
+- **Acknowledge and Escalate of a Zeek notice.** When an investigation of an ATTACK notice has no
+  recommended action, these buttons matched no alert. They now write to the alerts with the same
+  notice name from the last 24 hours. One press acknowledges at most 199 alerts or escalates at
+  most 25 alerts.
+- **Rule decisions.** The true positive checks of a decision on `zeek.notice` also count a true
+  positive under the name of an ATTACK notice. The decision then leaves the alerts between the
+  same machines open, and a standing decision ends.
+- **Escalate of a failed investigation of a Zeek notice.** The question said that no alert fired
+  when the investigation failed before its alert was loaded. A new investigation has the type of a
+  Zeek notice from its start.
+- **End of an investigation.** A store that is locked for a moment no longer loses the verdict. The
+  investigation stayed in work until soc-ai closed it as failed.
+- **Ask soc-ai.** A bulk card with the severity High, Medium, Low or unknown has no link to the
+  list. The Alerts page filters by the highest severity of a group, so the list left out some groups
+  of the card.
+- **Event time and type of an investigation in progress.** The page showed the start time as the
+  event time, and it called each alert a Suricata alert until the alert was loaded. It now shows no
+  event time and the words "Investigation of an alert" until then. An investigation that failed
+  before that point shows the same. An investigation of a Zeek notice shows "Investigation of a Zeek
+  notice" from its start.
+- **Writes with no answer.** Status lists an escalation at once when Security Onion does not answer
+  it. The row names the case number or the title.
+- **Writes with no answer.** Status says that Security Onion did not confirm a write when the write
+  got no answer. A later read that finds the result clears that write.
+- **Writes with no answer.** "Check Security Onion now" names the lost case in the first 15 minutes.
+  It releases no claim in that time.
+- **Writes with no answer.** The Security Onion row of Status states no pause of automatic
+  acknowledge while automatic acknowledge is off.
+- **Writes with no answer.** A bulk press after a restore gets a new id. The ids of bulk presses and
+  of proposals now start near 220 million.
+- **Writes with no answer.** On PostgreSQL, four or more bulk presses at one time no longer lose a
+  press.
+- **Status.** A link from a host page to the Analytics panel of Status now scrolls to the panel.
+- **Status.** Scheduled jobs no longer repeats the path of the backup directory.
+- **Status.** Status shows the age of the newest backup archive and states no schedule. The row
+  reads recent up to 48 hours and old after that.
+- **Status.** The section "Feed files and backups" no longer states a nightly job or 14 days of
+  archives. soc-ai cannot see the schedule of a host job.
+- **Settings and egress.** A change of an egress setting runs the setup checks again. Diagnostics
+  kept the old answer for up to 10 minutes.
+- **Settings and egress.** The Egress policy panel shows the investigation model and the runbook
+  models as "in use" or "leaves this network". The address of the gateway decides.
+- **Settings and egress.** The panel shows "no count" with the reason, and it names the five paths
+  that have no row.
+- **Settings and egress.** The help of nine settings says what data leaves this network. The
+  settings are the Oracle, the investigation model, web search, page read, online enrichment, the
+  notifications, the two runbook models, and the MISP base URL. The webhook help says that the
+  notice has no redaction.
+- **Settings and egress.** Settings says that a standing rule decision lifts the hold on critical,
+  malware and exploit alerts for one rule.
+- **Settings and egress.** The Agent tools panel says that the model cannot call a write tool.
+- **Settings and egress.** The bar of the unsaved changes no longer covers the setting that you
+  changed.
+- **Settings and egress.** A model request no longer carries the OS, the CPU type, the Python
+  version or a library version of the soc-ai host in its headers. The User-Agent of each gateway
+  request is `soc-ai`. If a gateway rule or a log filter uses the old User-Agent, change it to
+  `soc-ai`.
+- **Install and update.** `setup.sh` writes a DNS name into the self-signed certificate. Before, a
+  DNS name gave a certificate with no name. An openssl failure now stops the install and shows its
+  error.
+- **Install and update.** `setup.sh` warns when it uses a certificate again that holds no host name.
+  It does not replace the certificate.
+- **Install and update.** `./setup.sh --prebuilt` uses a pinned image that is already on the host.
+  It does not pull that image.
+- **Install and update.** `setup.sh` asks about the TLS certificate of the gateway only for an
+  `https://` address.
+- **Install and update.** The backup pages state that the archive does not hold `.env`. `soc-ai
+  backup` prints the same limit.
+- **Install and update.** The backup steps in `docs/DOCKER.md` and `setup.sh` write a dated archive
+  to the `backups` directory of the data volume. Status, Settings and the doctor read that
+  directory. Replace an old nightly script with the new one, or the warning about a missing archive
+  stays.
+- **Install and update.** `soc-ai restore` stops with an error on a cut or damaged archive, before
+  it changes the store. Before, a cut archive ended in a traceback, and a damaged archive could
+  restore with no message.
+- **Install and update.** The install pages name `SO_TIMEZONE` and the optional privilege
+  `manage_index_templates`.
+- **Contributor checks.** The commit message hook rejects an em dash and an en dash in each locale.
+  An error of `grep` also rejects the message.
+- **Contributor checks.** Three groups of tests give the same result on each machine. They no longer
+  depend on the minute of the clock, the internet or IPv6.
+- **Menu and help.** An analyst who opens a Settings link reads "Only an admin can open Settings."
+  The page showed "Could not load this view".
+- **Menu and help.** An analyst can open About from the version line and from the command palette.
+- **State of the system.** The health pill leaves "connected" about 5 seconds after soc-ai refuses
+  a call. It took up to 65 seconds. When soc-ai accepts calls and does not answer, the pill can say
+  "connected" for up to 105 seconds. When the grid stalls, the pill can still say "connected" for
+  more than 20 seconds.
+- **State of the system.** A menu press while soc-ai is down keeps the console on the screen. The
+  error page of the browser replaced it.
+- **State of the system.** The health panel lists no dependency while soc-ai does not answer.
+- **State of the system.** Status shows no "updated" time for a failed health read, and a recovery
+  shows in 15 seconds.
+- **State of the system.** The line of an open grid gap is read again each 60 seconds. It could
+  stay for 5 minutes after the grid came back.
+- **Audit trail.** soc-ai keeps the audit records of a grid stall in its store. It writes them in
+  order when the grid takes an audit write.
+- **Audit trail.** Status states the number of audit records that wait and the number that soc-ai
+  wrote late.
+- **Audit trail.** The audit trail holds a result for each write that soc-ai refuses, for example
+  for a short alert id.
+- **Audit trail.** An intent that got no answer from the grid gets a result that says that soc-ai
+  sent nothing.
+- **Audit trail.** soc-ai keeps the audit record of a decision that the store did not save, also in
+  a grid stall.
+- **Audit trail.** The audit records of an investigation name the person or the sweep that started
+  it. They named "unknown".
+- **Audit trail.** soc-ai removes the credentials of captured traffic from an audit record.
+  Examples are a Basic header, a cookie, a token header, and a URL key. It also opens base64 and
+  hex payloads.
+- **Incomplete reads of the grid.** The Host context panel claims no absence when soc-ai could not
+  read all alerts on the host.
+- **Incomplete reads of the grid.** The confirm of an escalate claims no absence when a cluster did
+  not answer.
+- **Incomplete reads of the grid.** After an incomplete read, an empty Alerts list claims no
+  absence. It states what soc-ai found in the part of the grid that answered.
+- **Incomplete reads of the grid.** When soc-ai does not answer, the line on Alerts names soc-ai.
+  It named the grid.
+- **Investigations.** A step that failed or still waits has no green tick on the page of a running
+  investigation.
+- **Investigations.** An investigation that a restart stopped no longer says that it hit its time
+  limit.
+- **Investigations.** A cancel that comes after the final report keeps the verdict. The
+  investigation ends as complete.
+- **Investigations.** Two calls of `POST /api/v1/hunt` for one alert at the same moment start one
+  investigation. The second call gets the answer 409. Investigate again and a request for more
+  info have the same check.
+- **Investigations.** The flow strip of the investigation page names only the buttons that the page
+  offers.
+- **Investigations.** A timeline step that failed or that soc-ai refused has a warning mark, and a
+  closed row of follow-up queries counts them.
+- **Investigations.** A row summary no longer ends in "(citations:)".
+- **Investigations.** The investigation timeline prints each confidence with two decimals.
+- **Closed site and feeds.** The hints for a missing feed and for missing cloud prefixes also give
+  a step for a host with no internet access.
+- **Bulk bar.** The investigation page prints the words of a bulk Dismiss reason. It printed the
+  code of the reason.
+- **Bulk bar.** In a bulk Dismiss of mixed types, the note for the leads no longer becomes the
+  reason of the investigations.
+- **Bulk bar.** An Undo in "Bulk presses of the last 7 days" shows the dismissed notifications
+  again with no reload.
+- **Bulk bar.** The result of a bulk Acknowledge names a rule whose open false positives are on the
+  machines of a true positive. It said that the rule had no open false positive.
+- **Bulk bar.** The result of a bulk Acknowledge states weak evidence only for the false positives
+  that the press can take. It said that each open false positive of the rule had weak evidence.
+- **Writes of an investigation.** A confirm on the investigation page and in the drawer takes the
+  keyboard focus. Escape closes the confirm and keeps the drawer open.
+- **Writes of an investigation.** After a write, the focus stays on the card or the row. It went to
+  the top of the page.
+- **Writes of an investigation.** The form of "Close with no verdict" takes the focus. The letters
+  of a reason started shortcuts and could leave the page.
+- **Writes of an investigation.** An escalate from Alerts counts as the decision on the card "No
+  automatic action". The card does not ask for "Record as done" again.
+- **Cloud redaction.** Cloud redaction replaces a computer name, a logon name, a realm or a private
+  IPv6 address before a full stop.
+- **Cloud redaction.** Cloud redaction replaces a user name with dots in a home path, and a user
+  name in a macOS home path.
+- **Cloud redaction.** Cloud redaction replaces the user name in a Windows profile path with
+  doubled backslashes. The folder `Users` stays readable.
+- **Cloud redaction.** Cloud redaction replaces the first label of an internal host name when the
+  text repeats it alone. A DNS query for a tool name does not remove that word from a command line,
+  a file path, a user agent or a rule text.
+- **Cloud redaction.** Cloud redaction keeps both counts when the full name and the short name of
+  one host are two keys.
+- **Cloud redaction.** The strict mode of the redaction blocks a payload that holds one of the
+  names in the lines above. It does not check realms.
+- **Cloud redaction.** The evaluation harness replaces the same home paths and IPv6 addresses
+  before it sends events to the cloud oracle.
+- **Cloud redaction.** With cloud redaction on, a name in a question or an objective gets its label
+  in each later model request, after a tool result names it in a field.
+- **Cloud redaction.** With cloud redaction on, an earlier tool result in the message log gets the
+  label of a name that soc-ai learns later.
+- **Cloud redaction.** With cloud redaction on, the preview of a decoded payload no longer shows
+  the credential of a header.
+- **Records of who decided.** An analyst no longer sees Delete on an investigation, a hunt, a hunt
+  schedule or a starter. Only an admin can delete.
+- **Records of who decided.** The record of a campaign acknowledge names the person who pressed.
+- **Records of who decided.** A campaign with a decision no longer says that an open lead waits.
+  Its lead pages state the decision.
+- **Records of who decided.** After an override with no reason, a list row, the rule page and the
+  campaign page state what soc-ai wrote before it. They said only who set the verdict.
+- **Records of who decided.** After an analyst sets the verdict of an investigation whose claim a
+  check refuted, the lists and the investigation page state the reason of the analyst. They stated
+  the sentence of the check.
+- **Cases.** An escalate of an alert group opens no case for an alert that a campaign holds. The
+  message names the campaign.
+- **Cases.** The chat card of a group escalate names the campaign that holds the alerts.
+- **Cases.** The investigation page names the case of its alert, or the campaign that holds it, in
+  place of "Escalate to case".
+- **Cases.** The chat makes no escalate card for an investigation whose alert is on a case.
+- **Cases.** After an escalate with no answer, a case that soc-ai finds holds back each alert of
+  its own pair. A later press opened a second case for the other alerts.
+- **Cases.** The answer of an escalate counts the alerts whose attach got no answer. The chat card
+  named one alert for more than one.
+- **Keyboard and screen reader.** The reason forms of a campaign and the revoke form take the
+  keyboard focus. The letters of a reason were shortcuts of the page.
+- **Keyboard and screen reader.** The confirm of a delete puts the focus on Cancel. Cancel gives it
+  back to Delete. Cancel of the Dismiss form of a lead gives it back to Dismiss.
+- **Keyboard and screen reader.** A held key on Needs you takes one step. A held d dismissed each
+  waiting action of the row.
+- **Keyboard and screen reader.** The Delete button of an Investigations row shows when it has the
+  keyboard focus. Its name states the rule and the time of the investigation.
+- **Keyboard and screen reader.** A timeline row shows its whole focus ring. The search field of
+  the command palette and two selects show a focus ring.
+- **Keyboard and screen reader.** The hint under a graph, the column counts of the attack graph and
+  the mark of an unknown value have a contrast of at least 4.5 to 1. Earlier investigations, read
+  hits, dismissed action cards, the starters of a new hunt and the Hosts cards during a search are
+  not dimmed.
+- **Keyboard and screen reader.** The Hosts table says that it scrolls sideways when the window is
+  too narrow for it.
+- **Keyboard and screen reader.** A decided row on Needs you names its two times, "Decided" and
+  "Event".
+- **Keyboard and screen reader.** After "Export decision record", a message names the file. A
+  failed export shows an error.
+- **Alerts.** After the acknowledge of the one open alert of a rule, the row leaves the list at
+  once.
+- **Alerts.** An alert group stays on the list when an acknowledge leaves alerts of it open, or
+  when a part of the grid did not answer. The list reads again after such a press on a card.
+- **Alerts.** The drawer starts with the focus on the dialog. Enter no longer leaves the alert.
+- **Alerts.** The highlight moves to the row whose investigation the analyst opens. A new
+  investigation keeps its place in the list, so Previous and Next work.
+- **Alerts.** After a bulk acknowledge, each written group shows "Acknowledged" and leaves the
+  selection. The key a then sends no second request for the group.
+- **Alerts.** A refused acknowledge states its cause. It has the button "Open Status" when
+  Security Onion does not answer.
+- **Alerts.** "Acknowledging" is no longer green before Security Onion answers.
+- **Alerts.** A failed read states its cause under the title.
+- **Alerts.** A note of the first minute reads "investigation failed now". The hover of a failed
+  investigation states how the investigation ended.
+- **Alerts.** An empty view claims only the open alert groups while the list hides the others.
+- **Alerts.** The band names the severities of a sweep that the page, the schedule or another
+  person started. For a selection, it names none. The Stop button keeps its place during a sweep.
+- **Alerts.** A flow with one end shows no arrow and no dash. All rule names start at one left
+  edge.
+- **Alerts.** The box of the chip "Same two machines" stays whole in the window. Its text wraps in
+  a narrow window.
+- **Alerts.** A keyboard can scroll the table sideways, and the density switch shows its whole
+  focus ring.
+- **Alerts.** On a phone, Close is inside the window of the drawer and "Full page" has one line.
+- **Alerts.** The selection bar and a message that stays no longer hide the highlighted row.
+- **Alerts.** On Alerts, the names of the hosts come with the rows and the events, so no row moves
+  under the pointer after the list shows.
+- **Alerts.** On Alerts, the row that a key highlights stays in view when the page grows after the
+  list shows.
+- **Alerts.** The rows of Alerts and Investigations appear together with the names of their machines
+  when the names load in 2 seconds or less.
+- **Cases.** Presses at the same time open one case for a rule and a pair of machines. This
+  applies to group escalates and to the escalate of one alert. A press right after another press
+  opens no second case for the same machines.
+- **Cases.** A group escalate that waits for another escalate reads the case of that escalate
+  first. If a person closed the case, the alerts go on a new case.
+- **Cases.** When Security Onion refuses a case, another press can escalate the same alerts at
+  once.
+- **Cases.** An escalate tries again when the store is busy. If the store stays busy, soc-ai opens
+  no case and asks for a new press.
+- **Cases.** A press at the edge of 15 minutes no longer deletes the claim of another press.
+- **Cases.** The case of an investigation whose verdict a check lowered names the investigation.
+  It held only a general sentence.
+- **Cases.** A waiting comment is not sent while its text is not known. A link opens the
+  investigation.
+- **Cases.** An Escalate press that waits for another press on the same alert names the case of that
+  press when the case opens during the wait. Before, the press could say that no case opened.
+- **Cases.** A group Escalate press counts an alert of a campaign as on a case when another press
+  opens that case at the same time. Before, the answer could count the alert as held by the campaign
+  with no case.
+- **Cases.** On a PostgreSQL store, two Escalate presses on the same alerts at the same time both
+  get an answer. Before, one press could fail with a server error.
+- **Investigations.** A row in Needs you, Alerts, Investigations and Campaigns no longer shows "No
+  sentence of the reason is left" as its headline.
+- **Investigations.** The timeline states in words which machine names soc-ai corrected. The
+  summary of the checks names the impact check.
+- **Investigations.** The machine name check counts an address in INTERNAL_CIDRS as internal.
+- **Investigations.** When an authorization covers an investigation, its open questions do not
+  state that the authorization is missing. This applies to the page and to Needs you. A question
+  of the model and a gap about a login, a session or a key stay.
+- **Investigations.** With no recorded question, the page shows no heading "Open questions" and no
+  button that names questions.
+- **Investigations.** A replaced investigation has the heading "This page is a record". Its open
+  questions are in a closed fold, and the page does not say that nothing waits.
+- **Investigations.** When a campaign holds the decision, the page and the drawer name the
+  campaign and link it. They said "Nothing waits on you."
+- **Investigations.** The count of the actions also states each comment that follows the case.
+- **Investigations.** After a verdict of an analyst, the page names the case of the campaign and
+  the person who opened it.
+- **Investigations.** After a verdict write or a press of a chat card, the page shows the new
+  state of the campaign. When the investigation left the campaign, the page says so.
+- **Investigations.** After "Investigate again", the keyboard focus is on the new investigation.
+- **Investigations.** An investigation that failed after its report states the verdict of the
+  report.
+- **Investigations.** A failed investigation offers "Close with no verdict" one time.
+- **Investigations.** The hover of a newer investigation that failed states that it did not
+  finish. It makes no statement about its verdict.
+- **Investigations.** A repeated call no longer shows an instruction for the model.
+- **Investigations.** Each citation that the checks line counts as found has a chip. A document id
+  that is not in the evidence is dim in the headline and in the summary.
+- **Investigations.** The note under the headline states when no citation of the verdict is in the
+  evidence. A high confidence with no word states how many citations are not in the evidence.
+- **Investigations.** An investigation in progress states its elapsed time one time in its first
+  block. A new one says that soc-ai reads the facts of the alert until the facts are present.
+- **Investigations.** On a phone, the menu of an investigation opens in the window.
+- **Investigations.** An action card names the person who wrote, when soc-ai has the record. It
+  named a person whose press wrote nothing.
+- **Investigations.** An action card keeps its height after "Confirm dismiss". No other button
+  moves under the pointer. The escalate card promises no count while that question is open.
+- **Needs you.** Investigations with the general sentence of a changed verdict fold in one line
+  only when they have the same rule.
+- **Needs you.** When a colleague closes or marks an item first, the row shows the receipt of the
+  colleague. The row then offers "Put back in Needs you".
+- **Needs you.** A campaign row shows its machines in the order of its title. An arrow shows the
+  direction when the campaign has one actor and one target.
+- **Needs you.** The count of the alert groups does not go back to its old value after
+  a bulk press. The page reads the new count at the end of a press.
+- **Needs you.** One sentence states that the grid and the Security Onion API are not reachable.
+- **Needs you.** The chip of a type that soc-ai could not read shows "?".
+- **Needs you.** The row of a failed hunt states the failure one time, and the open rules show
+  their title one time.
+- **Needs you.** The line of the investigations with the same result states the longest wait.
+- **Needs you.** The headline and the open evidence show no list of document ids in parentheses.
+  The chips hold the ids. The headline keeps the id of an event when the sentence needs it.
+- **Needs you.** The open evidence and the decided items start in the column of the headline. A
+  closed row keeps no empty space from its form.
+- **Needs you.** The key o opens the highlighted item when the focus is on a button of the row. An
+  open form in the row keeps the page.
+- **Needs you.** The reason chip of the rules reads "High, critical, malware or exploit". It
+  listed rules of Low severity as "High or critical".
+- **Needs you.** The rule strip names the open false positives as the object of its percent. The
+  option for weak evidence counts alerts.
+- **Needs you.** The focus goes back to the Acknowledge button of a rule after the server refuses
+  the press. The error stays until the next press.
+- **Needs you.** A copy of the header text has a space between two sentences.
+- **Bulk bar.** The line of a bulk Dismiss states the rules that it leaves out. Its result on
+  Notifications names notifications.
+- **Bulk bar.** The focus goes to the page after a bulk press, and back to the row after the key
+  b.
+- **Bulk bar.** On a phone, the count and the buttons of the bulk bar share one left edge.
+- **Console.** The text of a row keeps the space in a rule name such as "for .click TLD". A list
+  of citations at a line end does not stay in the reason of a row.
+- **Console.** A role with no machine name stands after the address.
+- **Console.** The outline of a clear check box has a contrast of 3 to 1 or more. The focus ring
+  of a time segment has round corners.
+- **Console.** After a dialog removes the button that opened it, the focus goes to the part of the
+  page that held the button.
+- **Console.** The path of a machine in the top bar does not show the word "machine" when the name
+  does not fit.
+- **Console.** The rows of Needs you, Alerts and Hunts appear together with the fault line and the
+  grid gap line above them.
+- **Console.** A grid gap line stays on the page while the gaps of a new time window load.
+- **Hunts.** The hunt page shows the answer of the model first. Other true positives of the time
+  range follow in a small line, also on the page of a stopped hunt.
+- **Hunts.** "What waits on you" states the work that waits before the closed lead. The page no
+  longer asks for Acknowledge on the investigation of a hunt finding.
+- **Hunts.** The next step of an older hunt links the newer hunt of the lead, and "Hunt again" is
+  then a secondary button.
+- **Hunts.** A hunt and its lead keep their result when a new investigation of a finding fails
+  with no verdict. The finding card says so and links the newer investigation.
+- **Hunts.** A verdict that an analyst sets on a failed investigation of a finding shows on
+  the finding card and in the outcome of the hunt. The page of the entity and the campaign page show
+  it too.
+- **Hunts.** A finding that waits for a free slot shows no "Open an investigation" button. A
+  visibility gap with no evidence shows none.
+- **Hunts.** The finding card offers "Draft detection" only when the newest investigation of the
+  finding is complete. The server refused the draft before.
+- **Hunts.** A hunt that could not read the grid counts its queries in words, for example "Both
+  grid queries failed." The page of a stopped hunt states the cause one time on the finding card.
+- **Hunts.** The first step of the hunt timeline shows the objective.
+- **Hunts.** The graph panels show the whole graph on each open. On a phone, the zoom buttons of a
+  map have their own row and cover no label.
+- **Hunts.** The legend of the hunt map explains the line from the title of a finding.
+- **Hunts.** After "Hunt again", the keyboard focus goes to the heading of the new hunt.
+- **Hunts.** The status of a hunt that did not confirm a threat shows its counts on a second line.
+  The Hosts cell is empty when the findings are not counted.
+- **Hunts.** The delete of a schedule asks "Delete this schedule?" with the buttons Delete and
+  Cancel. The keyboard focus stays in the panel after each change.
+- **Hunts.** The header reads "in the last hour" for a window of one hour.
+- **Analytics.** A hit card states its entity one time, and it states the number of events that
+  the analytic matched. It said the number of stored documents before.
+- **Analytics.** The outcome ledger says that the time filter does not change it, and its captions
+  read in the order of the words. The hits cell has no loose separator.
+- **Analytics.** The list of the hits follows a change of a status in the Analytics table at once.
+- **Leads.** The row of a closed lead starts with the result of the hunt. It started with
+  "Malicious:" when no verdict confirmed a threat.
+- **Leads.** The receipt of a decision names the colleague when a colleague decided on the lead
+  first. The refusal of a press on a closed lead names the person and the reason in words.
+- **Leads.** A reopened lead that closed with its campaign offers no "Dismiss again". The server
+  refused that press.
+- **Leads.** The title of the Promoted pill is true for a lead that an analyst closed on a
+  verdict.
+- **Leads.** The evidence of an observation has its own line on the lead timeline. The timeline
+  counts a finding one time after a new investigation of it.
+- **Leads.** The Scoring control stands on the fact line of the lead page, and no line there ends
+  with a separator. The box that selects all leads stays beside the title at each width.
+- **Leads and hosts.** An observation states its event count, its host count or its rate one time.
+- **Campaigns.** One press of "Open one case" gives one row in the changes.
+- **Campaigns.** After two campaigns merge, the Undo of an include works, and the row still names
+  the analyst and the time.
+- **Campaigns.** Include, Exclude, Close and Revoke show that the reason is required. The first
+  focus of a campaign dialog is no longer on its X button.
+- **Campaigns.** In a phone window, the attack graph shows an actor and its target whole. A wider
+  graph states that it scrolls. A keyboard can scroll the timeline, the attack graph and the
+  tables.
+- **Campaigns.** In the attack graph, each count stands on its own arrow only. An arrow between
+  two machines of one column no longer crosses the machine boxes.
+- **Campaigns.** The legend of the timeline names each mark, the period of an authorization and
+  the time since an earlier decision. The row with a hunt has the name "Decisions and hunts".
+- **Campaigns.** The filter button of a machine is easier to see when the filter removes no row.
+  So is the outline of the reasons in the close dialog.
+- **Hosts.** The mark of a rate departure on the Volume chart stands at the start of its events.
+  It stood at the time of the sweep.
+- **Hosts.** In a narrow window, Hosts shows the work of a machine under its name. The Work column
+  was out of view. On a phone, the chip of a Work line stands above its text.
+- **Hosts.** A link to the primary address of a machine opens the host page at the top.
+- **Addresses, users and domains.** The page counts and shows a hunt finding whose title names the
+  value.
+- **Addresses, users and domains.** The page counts each investigation that waits on you. This
+  includes one that needs more info and one that only a lead or a hunt finding connects to the
+  value. The links open all of them.
+- **Ask soc-ai.** The chat refuses the press of an acknowledge card when an alert became a true
+  positive after the card. The open card shows the new verdict.
+- **Ask soc-ai.** The chat makes no acknowledge card for an alert id that the grid does not hold.
+- **Ask soc-ai.** The effect line of an Archive counts the true positives that it takes.
+- **Ask soc-ai.** A press on a replaced chat card says that a newer card replaced it. An open card
+  reads its state again when a newer card replaces it.
+- **Ask soc-ai.** A bulk card and a card on leads or on an observation ask for a note when the
+  reason is "Other". The store keeps the note.
+- **Ask soc-ai.** The finished card of a Dismiss of leads and other items states the reason of the
+  leads.
+- **Ask soc-ai.** A chat answer states when the grid did not answer one of its queries. It also
+  states each query that the grid rejected and that no later query repaired.
+- **Ask soc-ai.** The chat scrolls to a card that arrives. After a quick question, the focus goes
+  to the question box. After a press on a card, the focus goes to the result line.
+- **Bell.** The Alerts entry of the menu and the bell mark an alert count from an incomplete read
+  with a "+".
+- **Notifications.** The tab "All" states the loaded notifications and the notifications of the
+  window. A "+" marks a minimum.
+- **Notifications.** One press of "Dismiss all" takes 200 notifications at most. The label then
+  has no "all", the others stay in the list, and a second press takes them.
+- **Notifications.** "Show more" goes when nothing more can load. The page then says that more
+  notifications can exist, and names the custom time window.
+- **Notifications.** The page does not call a window empty when the server left notifications out.
+  The empty page states "Checked at".
+- **Notifications.** The focus stays in the bell panel or on the page after a press. The page
+  shows the rows again at once after an Undo in the bell.
+- **State of the system.** The health pill reads the state again when a page or a part of a page
+  does not load.
+- **Status.** An overloaded or partly read grid is "Degraded" in its row, as on the health pill.
+  Status names the console as the reader of a health check that failed.
+- **Status.** Status names each missing local feed.
+- **Status.** Status, the list pages, the bell, a hunt and an investigation show an analyst no
+  link to Settings. Most of these places name the admin. Status shows an analyst no panel that
+  only an admin can read.
+- **Audit trail.** The count of failed audit writes leaves out the retries of waiting records.
+- **Audit trail.** soc-ai masks more forms of a credential in an audit record. Examples are a
+  value of a cut JSON text, and a value after a line break as a code, a Python prefix or a quote.
+- **Setup health.** A login error with no text names its type. The hint of the alerts filter names
+  Apply changes.
+- **Settings.** The field of the alerts query shows the whole default query.
+- **Settings.** The forms of a new user and of a new API token have labels, and the user form
+  states the password rule.
+- **Settings.** The confirm field of a connection edit is empty until you type. The focus goes
+  into the edit form and back to Edit.
+- **Settings.** Three rows of Behavioural profiles show no setting key. The search still finds
+  them by the key.
+- **Settings.** When you come back during an open Apply, the page shows the answer. After a
+  refusal of one change, the other rows show their saved values. An edit that you type during or
+  directly after an Apply stays.
+- **Settings.** The section list shows the active section after a link, and its last entry is
+  inside the window. A link to another section opens it at the top, below the top bar.
+- **Settings.** At a small width, no button covers the control that removes one unsaved change. A
+  command of a setup check stands on one line that scrolls.
+- **Settings.** The redaction preview counts identifiers, so the sentence agrees with the counts
+  above it. Internal identifiers states "always on" one time in each row.
+- **Detection tuning.** The intro fits each rule in the list, and the reasons name the verdicts in
+  full. A reason says "an analyst changed 2 verdicts to false positive". It said "FP-overrides". A reason does not say "all false positive" when a verdict is needs more info.
+- **Leads.** A lead counts the verdict that its hunt counts. After an analyst sets the verdict of a
+  failed investigation, the lead closes on it. When a newer investigation fails, the earlier verdict
+  stands. The lead page said that the finding had no verdict.
+- **Leads.** The refusal of a press on a lead that a hunt closed makes no claim on the result of the
+  hunt.
+- **Investigations.** On a phone, a row shows its verdict, its status and its time under the name.
+  The list cut each verdict. A list that is wider than its panel says that it scrolls.
+- **Investigations.** The page of a false positive states the decision on its rule one time.
+- **Investigations.** The cause of a failed investigation names no internal field.
+- **Investigations.** The rows of the Needs you view of Investigations keep their place when the
+  count of decisions loads.
+- **Host page.** A verdict of the day before no longer reads "today".
+- **Chat.** The effect of an open bulk card says that its counts are of the time of the card, when an
+  investigation changed after it.
+- **Chat.** The chat panel keeps a question that the analyst sends while the panel reads the stored
+  thread, and shows its answer.
+- **Chat.** The chat panel shows the starter questions after it reads the stored thread, so a press
+  on a question is not lost.
+- **Chat.** Text in the question box stays when the analyst presses a starter question or when the
+  server refuses a question.
+- **Chat.** The question of Resolve in chat goes in the box when the analyst closes the chat panel
+  before the panel reads the stored thread.
+- **Chat.** A question that did not reach the server goes back in the question box when the chat
+  panel reads the thread again.
+- **Test bench.** The planted outbound copy shows its lead at each start hour of a copy with
+  `--seed`.
+- **Test bench.** The network model of a copy starts no program to count the processors.
+- **Test bench.** The local test bench moves the time of each campaign record of the second analyst,
+  also on a busy machine.
+
 ## [1.6.3] - 2026-12-24
 
 ### Upgrade

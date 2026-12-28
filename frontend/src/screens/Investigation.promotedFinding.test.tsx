@@ -102,7 +102,9 @@ describe('an investigation that judges one finding', () => {
     expect(screen.getByText('Finding 2').getAttribute('title')).toBe(SUBJECT_FINDING);
     expect(screen.queryByTestId('verdict-subject')).toBeNull();
     fireEvent.click(screen.getByTestId('show-objective'));
-    expect(screen.getByText(PROMPT).getAttribute('title')).toBe(SUBJECT_OBJECTIVE_CONTEXT);
+    const objective = screen.getByTestId('subject-objective');
+    expect(objective.textContent).toBe(PROMPT);
+    expect(objective.getAttribute('title')).toBe(SUBJECT_OBJECTIVE_CONTEXT);
   });
 
   it('states the name note of the finding under its text (AA2)', () => {
@@ -178,9 +180,10 @@ describe('a promoted investigation', () => {
 
   it('puts the prompt behind "Show objective"', () => {
     mount(inv());
-    expect(screen.queryByText(PROMPT)).toBeNull();
+    expect(screen.queryByTestId('subject-objective')).toBeNull();
+    expect(screen.queryByTestId('subject-objective-lead')).toBeNull();
     fireEvent.click(screen.getByTestId('show-objective'));
-    expect(screen.getByText(PROMPT)).toBeTruthy();
+    expect(screen.getByTestId('subject-objective').textContent).toBe(PROMPT);
   });
 
   // QU4 (usability study 2026-11-22, B5). The finding names the internal

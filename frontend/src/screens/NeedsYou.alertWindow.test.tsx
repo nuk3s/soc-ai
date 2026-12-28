@@ -270,3 +270,40 @@ describe('Needs you: the header under a type filter', () => {
     );
   });
 });
+
+// Panel 1.6.2, M2: the row of the alert groups named no severity and no rule,
+// so a High malware alert read as housekeeping.
+describe('Needs you: the severity of the alert groups', () => {
+  const mountItem = async (item: NeedsYouItem) => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [item],
+      total: 200,
+      matching: 5,
+      counts_by_type: { investigation: 0, rule: 0, lead: 0, campaign: 0, alert_group: 5 },
+      unknown: [],
+    });
+    render(
+      <MemoryRouter initialEntries={['/needs-you?range=24h']}>
+        <NeedsYou />
+      </MemoryRouter>,
+    );
+    return (await screen.findAllByTestId('needs-you-item'))[0];
+  };
+
+  it('shows the severity, the title and the names of the rules', async () => {
+    const row = await mountItem({
+      ...WINDOW_ALERTS,
+      severity: 'high',
+      title: '1 alert group of High severity has no verdict',
+      why: '5 alert groups have no verdict in the last 24 hours. The most severe: ET MALWARE Test CnC Checkin.',
+    });
+    expect(row).toHaveTextContent('1 alert group of High severity has no verdict');
+    expect(row).toHaveTextContent('The most severe: ET MALWARE Test CnC Checkin.');
+    expect(within(row).getByText('High')).toBeTruthy();
+  });
+
+  it('shows no severity on a row with no severe group (negative control)', async () => {
+    const row = await mountItem(WINDOW_ALERTS);
+    expect(within(row).queryByText('High')).toBeNull();
+  });
+});

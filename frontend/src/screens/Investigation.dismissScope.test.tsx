@@ -85,7 +85,7 @@ const card = (index: number) => within(screen.getByTestId(`action-card-${index}`
 
 /** Open the Dismiss confirm of one card and wait for the read of the scope. */
 async function openDismiss(index: number): Promise<HTMLElement> {
-  fireEvent.click(card(index).getByRole('button', { name: /^Dismiss$/ }));
+  fireEvent.click(card(index).getByRole('button', { name: 'Dismiss this action' }));
   const confirm = card(index).getByTestId('dismiss-confirm');
   await waitFor(() =>
     expect((card(index).getByRole('button', { name: /Confirm dismiss/ }) as HTMLButtonElement).disabled).toBe(false),
@@ -112,6 +112,12 @@ describe('the Dismiss confirm of the investigation page', () => {
       expect((await openDismiss(0)).textContent).toContain(DISMISS_LEAVES_TEXT);
     },
   );
+
+  it('names the true positive that the question asks about (WK-19)', async () => {
+    waiting.add(0);
+    mount([escalate('a0')]);
+    expect(await openDismiss(0)).toHaveTextContent('This investigation is a true positive.');
+  });
 
   it('asks the server once for each open of a confirm, and never at the load of the page', async () => {
     waiting.add(0).add(1);
@@ -142,7 +148,7 @@ describe('the Dismiss confirm of the investigation page', () => {
     const confirm = await openDismiss(0);
     expect(confirm.textContent).not.toContain(DISMISS_LEAVES_TEXT);
     // The other action leaves while this confirm is open.
-    fireEvent.click(card(1).getByRole('button', { name: /^Dismiss$/ }));
+    fireEvent.click(card(1).getByRole('button', { name: 'Dismiss this action' }));
     await waitFor(() =>
       expect((card(1).getByRole('button', { name: /Confirm dismiss/ }) as HTMLButtonElement).disabled).toBe(false),
     );

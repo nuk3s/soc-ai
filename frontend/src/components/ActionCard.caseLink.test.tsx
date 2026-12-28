@@ -2,7 +2,7 @@
 // 2026-11-22, w5). The card read "soc-ai created case <id>" as plain text.
 // The negative controls: a result with no case of the server stays plain
 // text, and a case with no page reads as its id.
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { RecommendedAction } from '../lib/types';
@@ -85,5 +85,52 @@ describe('ActionCard result and its case', () => {
     const result = screen.getByTestId('action-result');
     expect(result.textContent).toBe(DETAIL);
     expect(within(result).queryByRole('link')).toBeNull();
+  });
+});
+
+// The server wrote nothing on a repeated press, and the card named the person
+// of the session with the time of the press (NY-06).
+describe('the receipt of a repeated press', () => {
+  const REPEAT = 'Already executed. soc-ai did not repeat it.';
+  const open = { ...done, applied: false, appliedBy: null, appliedAt: null, appliedDetail: null };
+  const mine = { decision: 'approved' as const, executedBy: 'analyst-2', wroteNothing: true };
+
+  it.each([
+    ['an acknowledge', { ...open, tag: 'ack' as const, title: 'Acknowledge the alerts' }],
+    ['an escalate whose record was not read', open],
+  ])('names no person and no time for %s', (_what, action) => {
+    mount(action, { ...mine, message: REPEAT });
+    expect(screen.queryByTestId('action-record')).toBeNull();
+    expect(screen.getByTestId('action-result')).toHaveTextContent(REPEAT);
+    expect(screen.getByTestId('action-card-0')).not.toHaveTextContent(/analyst-2|\d{4}-\d\d-\d\d/);
+  });
+
+  it('names the person and the time of the stored write', () => {
+    mount({ ...open, appliedBy: 'analyst-1', appliedAt: '2026-11-22T20:50:00Z' }, { ...mine, message: REPEAT });
+    expect(screen.getByTestId('action-record')).toHaveTextContent('analyst-1 executed this action.2026-11-22 20:50 UTC');
+  });
+
+  // The stored press of a colleague can find its work done too.
+  it.each([
+    ['Already acknowledged', 'ack' as const],
+    ['Already on a case', 'escalate' as const],
+  ])('names nobody for a stored press with the note "%s"', (appliedNote, tag) => {
+    const found = { ...done, tag, appliedNote, appliedDetail: 'soc-ai wrote nothing.' };
+    mount({ ...found, applied: false }, { ...mine, message: REPEAT });
+    expect(screen.getByTestId('action-card-0')).not.toHaveTextContent(/analyst-|executed this action/);
+    cleanup();
+    mount(found);
+    expect(screen.getByTestId('action-card-0')).not.toHaveTextContent(/analyst-|executed this action/);
+    expect(screen.getByTestId('action-result')).toHaveTextContent('soc-ai wrote nothing.');
+  });
+
+  it('states the case when the stored press has no sentence', () => {
+    mount({ ...done, appliedNote: 'Already on a case', appliedDetail: null });
+    expect(screen.getByTestId('action-record')).toHaveTextContent('The alert is already on a Security Onion case.');
+  });
+
+  it('NEGATIVE CONTROL: a press that wrote names the person of the session', () => {
+    mount(open, { ...mine, wroteNothing: false, message: DETAIL });
+    expect(screen.getByTestId('action-record')).toHaveTextContent(/^analyst-2 executed this action\.\d{4}-\d\d-\d\d/);
   });
 });

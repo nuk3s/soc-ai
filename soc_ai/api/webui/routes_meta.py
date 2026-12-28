@@ -7,7 +7,7 @@ import dataclasses
 import logging
 import math
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast, get_args
 from urllib.parse import urlencode
@@ -22,7 +22,8 @@ from pydantic import (
     StrictInt,
     model_serializer,
 )
-from sqlalchemy import and_, func, not_, select
+from sqlalchemy import String, and_, func, not_, select
+from sqlalchemy import cast as cast_sql
 
 from soc_ai import __commit__, __version__
 from soc_ai.api.bounds import (
@@ -72,6 +73,7 @@ from soc_ai.store import quality as quality_svc
 from soc_ai.store import saved_views as views_svc
 from soc_ai.store import user_tours as tours_svc
 from soc_ai.store.archive import ArchivedMode
+from soc_ai.store.run_usage import SWEEP_PREFIX
 from soc_ai.webui import (
     anchor_check,
     grid_gap_probe,
@@ -208,6 +210,14 @@ NOTIF_MAX_LIMIT = 200
 # The response header of GET /notifications that states that a cap of a
 # source or the limit cut a row (R2C-01).
 NOTIF_MORE_HEADER = "X-Notifications-More"
+# The count of the fault rows of the window, also of the rows that the limit cut.
+# "3+" is a minimum: a cap cut the source that holds the failed investigations.
+NOTIF_FAULTS_HEADER = "X-Notifications-Faults"
+
+# The most records that the read of one source takes to get past the rows that the
+# operator dismissed. A hunt costs a read of its report, so its number is lower.
+_PAST_DISMISSED_MAX = 2000
+_PAST_DISMISSED_HUNTS_MAX = 800
 
 
 class _NotifCut:
@@ -218,19 +228,89 @@ class _NotifCut:
 
     def __init__(self) -> None:
         self.cut = False
+        # A cut source that can hold a failed investigation.
+        self.fault_cut = False
 
-    def __call__(self, found: Sequence[Any], cap: int) -> list[Any]:
-        if len(found) > cap:
+    async def past_dismissed(
+        self,
+        read: Callable[[int], Awaitable[Sequence[Any]]],
+        build: Callable[[Sequence[Any]], Awaitable[list[NotificationOut]]],
+        settle: Callable[[list[NotificationOut]], Awaitable[tuple[list[NotificationOut], bool]]],
+        cap: int,
+        *,
+        most: int = _PAST_DISMISSED_MAX,
+        faults: bool = False,
+    ) -> list[NotificationOut]:
+        """The first ``cap`` rows of one source that the operator did not dismiss.
+
+        The caps counted records before the dismissed rows left. After a press
+        on 200 of 260 rows the list could not load the other 60 (visual
+        dogfood, SS-04). ``read(n)`` gives the newest n records, ``build``
+        their rows, and ``settle`` the rows that stay and whether it hid one.
+        While hidden rows leave places under the cap, the read goes deeper, up
+        to ``most`` records. The dismissed rows stay in the read, because a
+        dismissed row hides the older failures of its fold. Most readers
+        leave them out in SQL with the same rule, so this is the way for the
+        rows that only this module can fold, such as one sweep of the catalog.
+        """
+        want = cap
+        while True:
+            found = await read(want + 1)
+            rows, hid = await settle(await build(found[:want]))
+            more = len(found) > want
+            if not more or not hid or len(rows) >= cap or want >= most:
+                break
+            want = min(want * 4, most)
+        if more or len(rows) > cap:
             self.cut = True
-        return list(found[:cap])
+            self.fault_cut = self.fault_cut or faults
+        return rows[:cap]
 
     def finish(
         self, rows: list[NotificationOut], limit: int, response: Response | None
     ) -> list[NotificationOut]:
-        """The first ``limit`` rows. The header states a cut of a cap or of the limit."""
-        if response is not None and (self.cut or len(rows) > limit):
-            response.headers[NOTIF_MORE_HEADER] = "1"
+        """The first ``limit`` rows. The headers state a cut, and the faults of all rows."""
+        if response is not None:
+            if self.cut or len(rows) > limit:
+                response.headers[NOTIF_MORE_HEADER] = "1"
+            faults = sum(1 for row in rows if _is_fault(row))
+            response.headers[NOTIF_FAULTS_HEADER] = f"{faults}{'+' if self.fault_cut else ''}"
         return rows[:limit]
+
+
+# The rows that report no fault of soc-ai, by the prefix of the id. The console has
+# the same rule (notificationKind and isFaultRow of frontend/src/lib/notifications.ts).
+_NO_SYSTEM_PREFIXES = frozenset(
+    {
+        "inv",
+        "inv-done",
+        "inv-failed",
+        "inv-fp",
+        "hunt",
+        "hunt-done",
+        "hunt-sweep",
+        "lead",
+        "lead-more",
+        "shadow-hit",
+        "analytic-held",
+        "dossier-conflict",
+        "campaign",
+    }
+)
+
+
+def _is_fault(row: NotificationOut) -> bool:
+    """A red row of a fault: a dependency that is down, or an investigation that failed.
+
+    A confirmed threat, a new campaign and a hunt are red rows too, and they
+    are no fault (decision D-30 of the dogfood of 2026-12-25).
+    """
+    if row.tone != "danger":
+        return False
+    prefix = row.id.split(":", 1)[0]
+    if prefix == "inv-failed":
+        return True
+    return row.group != "hunting" and prefix not in _NO_SYSTEM_PREFIXES
 
 
 def _notif_cap(base: int, limit: int, *, share: int = 1) -> int:
@@ -986,6 +1066,7 @@ async def _campaign_change_notifications(
     since: datetime,
     limit: int = NOTIF_DEFAULT_LIMIT,
     until: datetime | None = None,
+    operator: str | None = None,
 ) -> list[NotificationOut]:
     """One row for each change of an active campaign in the bell window.
 
@@ -999,8 +1080,9 @@ async def _campaign_change_notifications(
     positive rows of the investigations that a campaign holds are not sent,
     so the campaign row speaks for them. ``until`` bounds the read in SQL,
     so the newer changes cannot fill the cap of a window that ends in the
-    past.
+    past. The changes that ``operator`` dismissed stay out in SQL too.
     """
+    from soc_ai.store import notification_states  # noqa: PLC0415 - lazy
     from soc_ai.store.archive import not_archived  # noqa: PLC0415 - lazy
     from soc_ai.store.models import (  # noqa: PLC0415 - lazy
         AuthorizedActivity,
@@ -1036,6 +1118,15 @@ async def _campaign_change_notifications(
                         # An archived campaign raises no row until new
                         # activity brings it back (migration 0080).
                         not_archived(Campaign),
+                        *(
+                            [
+                                ~notification_states.dismissed_sql(
+                                    operator, "campaign:", cast_sql(CampaignChange.id, String)
+                                )
+                            ]
+                            if operator is not None
+                            else []
+                        ),
                     )
                     .order_by(CampaignChange.created_at.desc(), CampaignChange.id.desc())
                     .limit(4 * _notif_cap(_CAMPAIGN_NOTIF_CAP, limit))
@@ -1229,7 +1320,10 @@ async def list_notifications(
     the campaign changes. ``until`` leaves out each row whose moment is after
     it. The list leaves out each row that the caller dismissed on the server
     (``notification_states``), so a dismissal follows the operator to a
-    second browser and hides the row from no other operator. An archived
+    second browser and hides the row from no other operator. The caps count
+    the rows that stay, so the dismissed rows take no place under them. The
+    response header ``X-Notifications-Faults`` counts the fault rows of the
+    window before the limit cuts the list. ``3+`` is a minimum. An archived
     investigation, hunt, lead or campaign raises no row (migration 0080).
     Refusal: 422 ``bad_window``.
     """
@@ -1240,6 +1334,27 @@ async def list_notifications(
     # Each capped source reads one record past its cap. A source that gives
     # it is cut, and the list states that more rows exist.
     capped = _NotifCut()
+    operator = await _operator_of(request)
+
+    async def settle(
+        rows: list[NotificationOut], db: Any = None
+    ) -> tuple[list[NotificationOut], bool]:
+        """The rows that the operator sees, folded, and whether a row is hidden."""
+        shown = [
+            row
+            for row in rows
+            if not (hide_upto is not None and _cleared(row, hide_upto))
+            and not (end is not None and _after_window(row, end))
+        ]
+        # The fold comes after the Dismiss all mark, so a folded row counts only
+        # the rows the analyst has not dismissed. The dismissals of the caller
+        # apply to the fold: a dismissed fold stays hidden until a new failure
+        # of its group arrives.
+        gone = await _dismissed_of(request, shown, operator, db)
+        return _fold_same_failures(shown, dismissed=gone), bool(gone) or len(shown) < len(rows)
+
+    async def as_built(rows: Sequence[Any]) -> list[NotificationOut]:
+        return list(rows)
 
     cutoff = start if start is not None else auth_svc.utcnow() - _NOTIF_WINDOW
     out: list[NotificationOut] = []
@@ -1266,9 +1381,14 @@ async def list_notifications(
         )
     out.extend(await _grid_gap_notifications(request, since=cutoff))
     out.extend(await _authorized_expiry_notifications(request, since=cutoff))
+    # Each of the two readers gives one row past the cap that its limit makes.
     out.extend(
-        capped(
-            await _campaign_change_notifications(request, since=cutoff, limit=limit, until=end),
+        await capped.past_dismissed(
+            lambda n: _campaign_change_notifications(
+                request, since=cutoff, limit=n - 1, until=end, operator=operator
+            ),
+            as_built,
+            settle,
             _notif_cap(_CAMPAIGN_NOTIF_CAP, limit),
         )
     )
@@ -1279,8 +1399,10 @@ async def list_notifications(
     out.extend(_auto_investigate_health_notifications(request))
     out.extend(await _quality_alarm_notifications(request))
     out.extend(
-        capped(
-            await _dossier_conflict_notifications(request, limit),
+        await capped.past_dismissed(
+            lambda n: _dossier_conflict_notifications(request, 4 * (n - 1)),
+            as_built,
+            settle,
             _notif_cap(_DOSSIER_NOTIF_CAP, limit, share=4),
         )
     )
@@ -1289,6 +1411,45 @@ async def list_notifications(
     out.extend(await _analytic_hold_notifications(request, limit))
     if not events_only:
         out.extend(await _lead_notifications(request, limit))
+    failed, runs = await _run_notifications(
+        request,
+        capped,
+        settle,
+        limit=limit,
+        window=(start, end),
+        cutoff=cutoff,
+        hide_upto=hide_upto,
+        operator=operator,
+    )
+    # The order comes last. The rows of the capped sources are settled, and a
+    # second pass changes nothing on them.
+    rows, _hid = await settle(out + failed + runs)
+    return capped.finish(by_urgency(rows), limit, response)
+
+
+_Settle = Callable[..., Awaitable[tuple[list[NotificationOut], bool]]]
+
+
+async def _run_notifications(
+    request: Request,
+    capped: _NotifCut,
+    settle: _Settle,
+    *,
+    limit: int,
+    window: tuple[datetime | None, datetime | None],
+    cutoff: datetime,
+    hide_upto: datetime | None,
+    operator: str | None,
+) -> tuple[list[NotificationOut], list[NotificationOut]]:
+    """The rows of the investigations and the hunts: the failed and open ones, then the ended ones.
+
+    ``settle`` leaves out the rows that the operator does not see and folds the rest.
+    The reads leave out in SQL what they can of those rows. The bell reads this
+    each 15 seconds, and after a press on 2,300 rows each read built all of them.
+    """
+    start, end = window
+    after = hide_upto.astimezone(UTC).replace(tzinfo=None) if hide_upto else None
+    out: list[NotificationOut] = []
     # Column-scoped reads (never the report JSON blob): the bell reads ~5 scalar
     # fields from investigations and a denormalized findings_count from hunts, and
     # this endpoint is polled every 15s by every open tab. Both completed-runs
@@ -1300,20 +1461,71 @@ async def list_notifications(
     # in the past. An archived investigation or hunt raises no row
     # (migration 0080).
     async with request.app.state.db_sessionmaker() as db:
-        running = capped(
-            await inv_svc.list_recent_notifications(
-                db, status="running", limit=_notif_cap(20, limit) + 1, archived="exclude"
+
+        async def settle_here(rows: list[NotificationOut]) -> tuple[list[NotificationOut], bool]:
+            # The session of this block: a second one could wait for the pool.
+            return await settle(rows, db)
+
+        async def running_rows(found: Sequence[Any]) -> list[NotificationOut]:
+            return [_run_in_flight(inv) for inv in found]
+
+        async def verdict_rows(found: Sequence[Any]) -> list[NotificationOut]:
+            # A true positive that a campaign holds raises no row of its own: the
+            # row of the campaign change speaks for it.
+            held = await campaign_svc.links_of(
+                db, [inv.id for inv in found if inv.verdict == "true_positive"]
+            )
+            return _verdict_rows(found, cutoff=cutoff, held=held)
+
+        async def failed_rows(found: Sequence[Any]) -> list[NotificationOut]:
+            return [_failed_run(inv) for inv in found]
+
+        async def host_names(found: Sequence[Any]) -> dict[str, str]:
+            # The host names in the titles of the lead hunts, as on the hunt list.
+            return await routes_hunts.host_names_for(
+                db,
+                [h.objective for h in found],
+                min_confidence=routes_hunts.title_confidence(request.app.state.settings),
+            )
+
+        async def hunt_rows(found: Sequence[Any]) -> list[NotificationOut]:
+            hunts = list(found)
+            # What the investigations of the hunts' findings decided. A verdict
+            # outranks the hunt's own claim on the bell, as on the hunt list.
+            verdicts = await hunts_svc.finding_verdicts(db, [h.id for h in hunts])
+            # The findings, the narrative and the assessment of the hunts the
+            # threat count cannot settle: a hunt with no new threat is clean,
+            # unanswered, suspicious or a failed run. The count holds the findings
+            # that a campaign holds too, so a hunt of held findings only needs the
+            # read: the bell said "no threat found" for a hunt whose page read
+            # "No answer" (review 2026-11-25).
+            inputs = await hunts_svc.outcome_inputs(
+                db, [h.id for h in hunts if _hunt_needs_inputs(h, verdicts.get(h.id))]
+            )
+            return _hunt_notifications(hunts, inputs, verdicts, await host_names(hunts))
+
+        async def open_hunt_rows(found: Sequence[Any]) -> list[NotificationOut]:
+            names = await host_names(found)
+            return [_hunt_in_flight(h, names) for h in found]
+
+        running = await capped.past_dismissed(
+            lambda n: inv_svc.list_recent_notifications(
+                db, status="running", limit=n, archived="exclude", undismissed_for=operator
             ),
+            running_rows,
+            settle_here,
             _notif_cap(20, limit),
         )
-        completed = capped(
-            await inv_svc.list_recent_notifications(
+        done = await capped.past_dismissed(
+            lambda n: inv_svc.list_recent_notifications(
                 db,
                 status="complete",
-                limit=_notif_cap(20, limit) + 1,
+                limit=n,
                 finished_since=cutoff,
                 finished_until=end,
+                finished_after=after,
                 archived="exclude",
+                undismissed_for=operator,
                 # A dismissed fallback leaves the bell. The filter is in SQL, so
                 # the dismissed rows cannot fill the cap ahead of real verdicts.
                 exclude_dismissed_fallbacks=True,
@@ -1323,117 +1535,106 @@ async def list_notifications(
                 # 20 of them filled this cap ahead of a true positive.
                 false_positives=False,
             ),
+            verdict_rows,
+            settle_here,
             _notif_cap(20, limit),
+            # A pipeline fallback is a failed investigation.
+            faults=True,
         )
         # The false positive closures fold into one row (ui-core 5).
-        fp_out = await _false_positive_rows(
-            db, cutoff=cutoff, start=start, end=end, hide_upto=hide_upto
+        done.extend(
+            await _false_positive_rows(db, cutoff=cutoff, start=start, end=end, hide_upto=hide_upto)
         )
-        failed = capped(
-            await inv_svc.list_recent_notifications(
-                db,
-                status="error",
-                limit=_notif_cap(_FAILED_NOTIF_CAP, limit, share=4) + 1,
-                finished_since=cutoff,
-                finished_until=end,
-                archived="exclude",
-                no_verdict=True,
-                exclude_dismissed=True,
-                # Only the alert's primary run. A failed run that a later run
-                # settled is not a standing fault (dogfood 2026-10-01 D1).
-                primary_only=True,
-            ),
-            _notif_cap(_FAILED_NOTIF_CAP, limit, share=4),
+        # A triage that died goes with the standing entries, not the completions:
+        # it is the same class of fact as a dependency being down, and putting it
+        # behind a busy hour's verdicts is how it stays unseen. Ten weeks of these
+        # accumulated on the deployed instance without one surface saying so.
+        out.extend(
+            await capped.past_dismissed(
+                lambda n: inv_svc.list_recent_notifications(
+                    db,
+                    status="error",
+                    limit=n,
+                    finished_since=cutoff,
+                    finished_until=end,
+                    finished_after=after,
+                    archived="exclude",
+                    undismissed_for=operator,
+                    no_verdict=True,
+                    exclude_dismissed=True,
+                    # Only the alert's primary run. A failed run that a later run
+                    # settled is not a standing fault (dogfood 2026-10-01 D1).
+                    primary_only=True,
+                ),
+                failed_rows,
+                settle_here,
+                _notif_cap(_FAILED_NOTIF_CAP, limit, share=4),
+                faults=True,
+            )
         )
-        hunts_done = capped(
-            await hunts_svc.list_recent_notifications(
-                db,
-                statuses=_HUNT_NOTIF_STATUSES,
-                limit=_notif_cap(20, limit) + 1,
-                finished_since=cutoff,
-                finished_until=end,
-                archived="exclude",
-            ),
-            _notif_cap(20, limit),
-        )
+        out.extend(running)
         # The hunts in flight. Each gets a row in the running tone. A hunt
         # that investigates its findings is in flight too.
-        hunts_running = capped(
-            await hunts_svc.list_recent_notifications(
-                db,
-                statuses=hunts_svc.OPEN_STATUSES,
-                limit=_notif_cap(5, limit, share=4) + 1,
-                archived="exclude",
-            ),
-            _notif_cap(5, limit, share=4),
-        )
-        # The host names in the titles of the lead hunts, as on the hunt list.
-        hunt_names = await routes_hunts.host_names_for(
-            db,
-            [h.objective for h in (*hunts_running, *hunts_done)],
-            min_confidence=routes_hunts.title_confidence(request.app.state.settings),
-        )
-        # What the investigations of the hunts' findings decided. A verdict
-        # outranks the hunt's own claim on the bell, as on the hunt list.
-        hunt_verdicts = await hunts_svc.finding_verdicts(db, [h.id for h in hunts_done])
-        # The findings, the narrative and the assessment of the hunts the
-        # threat count cannot settle: a hunt with no new threat is clean,
-        # unanswered, suspicious or a failed run. The count holds the findings
-        # that a campaign holds too, so a hunt of held findings only needs the
-        # read: the bell said "no threat found" for a hunt whose page read
-        # "No answer" (review 2026-11-25).
-        hunt_inputs = await hunts_svc.outcome_inputs(
-            db, [h.id for h in hunts_done if _hunt_needs_inputs(h, hunt_verdicts.get(h.id))]
-        )
-        # A true positive that a campaign holds raises no row of its own: the
-        # row of the campaign change speaks for it.
-        held_links = await campaign_svc.links_of(
-            db, [inv.id for inv in completed if inv.verdict == "true_positive"]
-        )
-    # A triage that died goes with the standing entries, not the completions:
-    # it is the same class of fact as a dependency being down, and putting it
-    # behind a busy hour's verdicts is how it stays unseen. Ten weeks of these
-    # accumulated on the deployed instance without one surface saying so.
-    for inv in failed:
-        stamp = inv.finished_at or inv.created_at
-        out.append(
-            NotificationOut(
-                id=f"inv-failed:{inv.id}",
-                tone="danger",
-                title=f"Triage failed, no verdict: {inv.rule_name or inv.id}",
-                when=_ago(stamp.isoformat()),
-                href=f"/investigation/{inv.id}",
-                isSynthEval=bool(inv.is_synth_eval),
-                at=_at(stamp),
+        done.extend(
+            await capped.past_dismissed(
+                lambda n: hunts_svc.list_recent_notifications(
+                    db,
+                    statuses=hunts_svc.OPEN_STATUSES,
+                    limit=n,
+                    archived="exclude",
+                    undismissed_for=operator,
+                ),
+                open_hunt_rows,
+                settle_here,
+                _notif_cap(5, limit, share=4),
             )
         )
-    for inv in running:
-        out.append(
-            NotificationOut(
-                id=f"inv:{inv.id}",
-                tone="accent",
-                title=f"Investigating: {inv.rule_name or inv.id}",
-                when=_ago(inv.created_at.isoformat()),
-                href=f"/investigation/{inv.id}",
-                isSynthEval=bool(inv.is_synth_eval),
-                at=_at(inv.created_at),
+        done.extend(
+            await capped.past_dismissed(
+                lambda n: hunts_svc.list_recent_notifications(
+                    db,
+                    statuses=_HUNT_NOTIF_STATUSES,
+                    limit=n,
+                    finished_since=cutoff,
+                    finished_until=end,
+                    finished_after=after,
+                    archived="exclude",
+                    undismissed_for=operator,
+                ),
+                hunt_rows,
+                settle_here,
+                _notif_cap(20, limit),
+                most=_PAST_DISMISSED_HUNTS_MAX,
             )
         )
-    done = _verdict_rows(completed, cutoff=cutoff, held=held_links)
-    done.extend(fp_out)
-    for h in hunts_running:
-        done.append(_hunt_in_flight(h, hunt_names))
-    done.extend(_hunt_notifications(hunts_done, hunt_inputs, hunt_verdicts, hunt_names))
-    rows = out + done
-    if hide_upto is not None:
-        rows = [row for row in rows if not _cleared(row, hide_upto)]
-    rows = [row for row in rows if end is None or not _after_window(row, end)]
-    # The fold and the order come after the Dismiss all mark, so a folded row
-    # counts only the rows the analyst has not dismissed. The dismissals of
-    # the caller apply to the fold: a dismissed fold stays hidden until a new
-    # failure of its group arrives.
-    gone = await _dismissed_of(request, rows)
-    return capped.finish(by_urgency(_fold_same_failures(rows, dismissed=gone)), limit, response)
+    return out, done
+
+
+def _run_in_flight(inv: Any) -> NotificationOut:
+    """The bell row of an investigation that has not ended."""
+    return NotificationOut(
+        id=f"inv:{inv.id}",
+        tone="accent",
+        title=f"Investigating: {inv.rule_name or inv.id}",
+        when=_ago(inv.created_at.isoformat()),
+        href=f"/investigation/{inv.id}",
+        isSynthEval=bool(inv.is_synth_eval),
+        at=_at(inv.created_at),
+    )
+
+
+def _failed_run(inv: Any) -> NotificationOut:
+    """The bell row of an investigation that ended with no verdict."""
+    stamp = inv.finished_at or inv.created_at
+    return NotificationOut(
+        id=f"inv-failed:{inv.id}",
+        tone="danger",
+        title=f"Triage failed, no verdict: {inv.rule_name or inv.id}",
+        when=_ago(stamp.isoformat()),
+        href=f"/investigation/{inv.id}",
+        isSynthEval=bool(inv.is_synth_eval),
+        at=_at(stamp),
+    )
 
 
 def _after_window(row: NotificationOut, until: datetime) -> bool:
@@ -1449,26 +1650,47 @@ def _after_window(row: NotificationOut, until: datetime) -> bool:
     return moment > until
 
 
-async def _dismissed_of(request: Request, rows: list[NotificationOut]) -> set[str]:
-    """The ids of ``rows`` that the caller dismissed on the server (``notification_states``).
+# The operator that a bulk preview reads the list for (bulk_handlers.notification).
+# It is a key of the ASGI scope, so no header and no query of a client sets it.
+NOTIF_OPERATOR_SCOPE = "soc_ai.notifications_operator"
 
-    Only a dismissible row counts. A failed read gives no id: a row that
-    comes back once is better than a bell that hides a fault.
-    """
-    from soc_ai.store import notification_states  # noqa: PLC0415 - lazy
+
+async def _operator_of(request: Request) -> str | None:
+    """The name whose dismissals apply to the list, or None when it cannot be read."""
     from soc_ai.webui.inproc import caller_of  # noqa: PLC0415 - lazy
 
+    try:
+        named = request.scope.get(NOTIF_OPERATOR_SCOPE)
+        return str(named) if named else (await caller_of(request)).username
+    except Exception:
+        _LOGGER.warning("notifications: the operator could not be read", exc_info=True)
+        return None
+
+
+async def _dismissed_of(
+    request: Request, rows: list[NotificationOut], operator: str | None, db: Any = None
+) -> set[str]:
+    """The ids of ``rows`` that ``operator`` dismissed on the server (``notification_states``).
+
+    Only a dismissible row counts. A failed read gives no id: a row that
+    comes back once is better than a bell that hides a fault. ``db`` is the
+    open session of the caller, when it has one.
+    """
+    from soc_ai.store import notification_states  # noqa: PLC0415 - lazy
+
     ids = [row.id for row in rows if row.dismissible]
-    if not ids:
+    if not ids or operator is None:
         return set()
     try:
-        caller = await caller_of(request)
-        async with request.app.state.db_sessionmaker() as db:
-            gone = await notification_states.dismissed_ids(db, caller.username, ids)
+        if db is not None:
+            return await notification_states.dismissed_ids(db, operator, ids)
+        async with request.app.state.db_sessionmaker() as own:
+            return await notification_states.dismissed_ids(own, operator, ids)
     except Exception:
         _LOGGER.warning("notifications: the dismissals could not be read", exc_info=True)
+        if db is not None:
+            await db.rollback()
         return set()
-    return {row.id for row in rows if row.dismissible and row.id in gone}
 
 
 async def _false_positive_rows(
@@ -1638,38 +1860,35 @@ def _fold_same_failures(
             return None
         return prefix, row.title
 
+    def newest_of(members: list[NotificationOut]) -> NotificationOut:
+        return max(members, key=lambda r: _moment(r) or datetime.min.replace(tzinfo=UTC))
+
     groups: dict[tuple[str, str], list[NotificationOut]] = {}
     for row in rows:
         k = key(row)
         if k is not None:
             groups.setdefault(k, []).append(row)
-    out: list[NotificationOut] = []
-    for row in rows:
-        k = key(row)
-        every = groups.get(k) if k is not None else None
-        if every and len(every) > 1:
-            head = max(every, key=lambda r: _moment(r) or datetime.min.replace(tzinfo=UTC))
-            if head.id in dismissed:
-                # The caller dismissed the fold: its whole group is out.
-                continue
-        if row.id in dismissed:
+    # A fold hides its whole group when the caller dismissed the fold, and else
+    # each member but the newest. Each group is read one time: a read of it for
+    # each of its rows took 2 seconds with 1,300 failures of one rule.
+    hidden = {row.id for row in rows if row.id in dismissed}
+    folded: dict[str, NotificationOut] = {}
+    for k, every in groups.items():
+        if newest_of(every).id in dismissed:
+            hidden.update(m.id for m in every)
             continue
-        members = [m for m in every if m.id not in dismissed] if every else None
-        if not members or len(members) == 1:
-            out.append(row)
+        members = [m for m in every if m.id not in dismissed]
+        if len(members) < 2:
             continue
-        newest = max(members, key=lambda r: _moment(r) or datetime.min.replace(tzinfo=UTC))
-        if row is not newest:
-            continue
-        out.append(
-            newest.model_copy(
-                update={
-                    "title": f"{newest.title.rstrip('.')}. {len(members)} {_fold_noun(k)} failed "
-                    "the same way."
-                }
-            )
+        newest = newest_of(members)
+        hidden.update(m.id for m in members if m is not newest)
+        folded[newest.id] = newest.model_copy(
+            update={
+                "title": f"{newest.title.rstrip('.')}. {len(members)} {_fold_noun(k)} failed "
+                "the same way."
+            }
         )
-    return out
+    return [folded.get(row.id, row) for row in rows if row.id not in hidden]
 
 
 # The urgency tiers of the bell, first to last.
@@ -1962,12 +2181,9 @@ _HUNT_NOTIF_STATUSES: tuple[str, ...] = ("complete", "error", "interrupted")
 # starts a new sweep.
 _SWEEP_GAP = timedelta(minutes=15)
 
-# The catalog sweep's actor (soc_ai.hunting.sweep.SWEEP_ACTOR).
-_CATALOG_ACTOR = "hunt-catalog"
-
 
 def _is_catalog_run(h: hunts_svc.HuntNotifRow) -> bool:
-    return h.kind == "triggered" or h.started_by == _CATALOG_ACTOR
+    return h.kind == "triggered" or h.started_by == hunts_svc.CATALOG_ACTOR
 
 
 def _one_line(text: str) -> str:
@@ -2249,24 +2465,36 @@ class NeedsYouCountOut(BaseModel):
     verdict_window: str = _NEEDS_YOU_VERDICT_WINDOW
     # True when the alert part is a floor: the grid capped the group list.
     alert_floor: bool = False
+    # True when the grid left a part out of the read of the alert part, for
+    # example a skipped cluster. The count is then a floor too. It stands apart
+    # from ``alert_floor``, whose text names the group limit (AL-34).
+    alert_incomplete: bool = False
     # The rules with one or more open false positives, each one decision
     # (round 3, RS3): soc-ai holds the acknowledge, and the analyst decides
     # once on the rule (soc_ai.api.webui.routes_rule_decisions).
     rules_waiting: int | None = 0
 
 
-async def _cached_untriaged_groups(request: Request) -> tuple[int, bool]:
-    """The alert part, read from the grid at most once per TTL."""
+async def _cached_untriaged_groups(request: Request) -> ny_facts.UntriagedGroups:
+    """The alert part, read from the grid at most once per TTL.
+
+    A press during the read makes the count old, so the count is then not kept
+    (:func:`soc_ai.webui.bulk_verbs.press_number`).
+    """
     from soc_ai.api.webui import routes_alerts  # noqa: PLC0415 - lazy
+    from soc_ai.webui.bulk_verbs import press_number  # noqa: PLC0415 - lazy
 
     state = request.app.state
     cached = getattr(state, "_needs_you_alert_cache", None)
     now = time.monotonic()
     if cached is not None and now - cached[0] < _NEEDS_YOU_ALERT_TTL_S:
-        return cached[1], cached[2]
-    count, floor = await routes_alerts.untriaged_group_count(request)
-    state._needs_you_alert_cache = (now, count, floor)
-    return count, floor
+        kept: ny_facts.UntriagedGroups = cached[1]
+        return kept
+    press = press_number(state)
+    groups = await routes_alerts.untriaged_group_count(request)
+    if press_number(state) == press:
+        state._needs_you_alert_cache = (now, groups)
+    return groups
 
 
 # The last windows of the alert groups item, by their bounds to the minute.
@@ -2275,17 +2503,19 @@ _NEEDS_YOU_ALERT_WINDOWS_KEPT = 8
 
 async def _window_untriaged_groups(
     request: Request, start: datetime, end: datetime
-) -> tuple[int, bool]:
+) -> ny_facts.UntriagedGroups:
     """The alert groups with no verdict in one capped page window, read at most once per TTL.
 
     A page that polls sends a preset window again with a later ``since``, so
     the key rounds the bounds to the minute. The cache keeps the last few
-    windows only.
+    windows only. It keeps no count from before a press, as
+    :func:`_cached_untriaged_groups`.
     """
     from soc_ai.api.webui import routes_alerts  # noqa: PLC0415 - lazy
+    from soc_ai.webui.bulk_verbs import press_number  # noqa: PLC0415 - lazy
 
     state = request.app.state
-    cache: dict[tuple[str, str], tuple[float, int, bool]] | None = getattr(
+    cache: dict[tuple[str, str], tuple[float, ny_facts.UntriagedGroups]] | None = getattr(
         state, "_needs_you_alert_window_cache", None
     )
     if cache is None:
@@ -2295,12 +2525,15 @@ async def _window_untriaged_groups(
     now = time.monotonic()
     hit = cache.get(key)
     if hit is not None and now - hit[0] < _NEEDS_YOU_ALERT_TTL_S:
-        return hit[1], hit[2]
-    count, floor = await routes_alerts.untriaged_group_count(request, since=start, until=end)
-    cache[key] = (now, count, floor)
+        return hit[1]
+    press = press_number(state)
+    groups = await routes_alerts.untriaged_group_count(request, since=start, until=end)
+    if press_number(state) != press:
+        return groups
+    cache[key] = (now, groups)
     while len(cache) > _NEEDS_YOU_ALERT_WINDOWS_KEPT:
         cache.pop(next(iter(cache)))
-    return count, floor
+    return groups
 
 
 async def _pending_action_count(request: Request, *, since: datetime | None) -> int:
@@ -2564,14 +2797,15 @@ async def _waiting_reads(
     rows: bool = True,
     handled_marks: bool = True,
     analyst: Mapping[str, inv_svc.AnalystVerdict] | None = None,
+    replaced: bool = False,
 ) -> tuple[list[Any], ActionReads]:
     """The runs of ``runs`` that wait on the analyst, and the action records of that read.
 
     One pass for all the runs: the follow-ups, the action records
     (:func:`action_reads`) and the parts (:mod:`soc_ai.campaigns.threat_parts`).
     :func:`waiting_of` and :func:`dismiss_leaves` read it, so the queue and
-    the confirm of a Dismiss state one fact. ``rows``, ``handled_marks`` and
-    ``analyst`` are as in :func:`_action_reads`.
+    the confirm of a Dismiss state one fact. ``rows``, ``handled_marks``,
+    ``analyst`` and ``replaced`` are as in :func:`_action_reads`.
     """
     from soc_ai.campaigns import threat_parts  # noqa: PLC0415 - cycle
 
@@ -2581,7 +2815,7 @@ async def _waiting_reads(
     # card reads the private twin (tests/test_dismiss_leaves.py patches it).
     reads = (
         await action_reads(db, kept, state=state, rows=rows, handled_marks=handled_marks)
-        if analyst is None
+        if analyst is None and not replaced
         else await _action_reads(
             db,
             kept,
@@ -2591,6 +2825,7 @@ async def _waiting_reads(
             rows=rows,
             handled_marks=handled_marks,
             analyst=analyst,
+            replaced=replaced,
         )
     )
     parts = await threat_parts.standing_parts(db, kept, state=state, handled=reads.handled)
@@ -2843,7 +3078,7 @@ async def dismiss_scope(
 
     The read writes nothing, and one pass over the store serves every named
     action. The confirm of the Dismiss reads it when it opens, so the
-    sentence "The investigation then leaves Needs you." is true at the
+    sentence "The investigation leaves Needs you." is true at the
     moment of the press (lab round 2026-11-22, EX3a, X3).
     """
     asked = _dismiss_scope_asked(action)
@@ -3005,6 +3240,7 @@ async def _action_reads(  # noqa: PLR0915 - one pass over the runs and their rec
     rows: bool,
     handled_marks: bool,
     analyst: Mapping[str, inv_svc.AnalystVerdict] | None,
+    replaced: bool = False,
 ) -> ActionReads:
     """:func:`action_reads`, with the what-if of a chat verdict card.
 
@@ -3012,6 +3248,10 @@ async def _action_reads(  # noqa: PLR0915 - one pass over the runs and their rec
     one of the store. Only :func:`waiting_after` passes one: the warning of
     a verdict card reads the state after its apply, and the apply writes the
     newest analyst verdict of the alert.
+
+    ``replaced`` reads the actions of a run that a newer run replaced, as
+    they stood before it. Only :func:`_waited_before` passes it: such a run
+    offers no action, so its decision was not known.
     """
     from soc_ai.api.webui._timeline import (  # noqa: PLC0415 - lazy
         _ACTION_TAG,
@@ -3054,13 +3294,13 @@ async def _action_reads(  # noqa: PLR0915 - one pass over the runs and their rec
     ]
     # A newer run replaced the run: its page locks every action, so the row
     # offers none.
-    replaced = await superseding_run_ids(db, with_actions) if with_actions else {}
+    newer = await superseding_run_ids(db, with_actions) if with_actions and not replaced else {}
     # Each recommended action with its tool name. A run from the old approval
     # gate offers nothing to execute, and a replaced run offers nothing.
     built: dict[str, list[tuple[int, Any, dict[str, Any]]]] = {}
     for run in with_actions:
         run_events = by_run.get(run.id, [])
-        if run.id in replaced:
+        if run.id in newer:
             continue
         if any(e.kind in ("approval_request", "approval_required") for e in run_events):
             continue
@@ -3109,6 +3349,12 @@ async def _action_reads(  # noqa: PLR0915 - one pass over the runs and their rec
             if run_id in commented and campaign_svc.held(link)
         },
     )
+    # The cases of the escalation ledger: an escalate of the alert from any page
+    # of soc-ai. A claim with no case id maps to None.
+    ledger = await esc_svc.cases_for_alerts(
+        db,
+        [r.alert_es_id for r in runs if r.alert_es_id and not inv_svc.is_hunt_subject(r)],
+    )
     facts_of: dict[str, action_rules.ActionFacts] = {}
     for run in candidates:
         standing = None if inv_svc.is_hunt_subject(run) else standing_of.get(run.alert_es_id)
@@ -3125,18 +3371,15 @@ async def _action_reads(  # noqa: PLR0915 - one pass over the runs and their rec
                 analyst_verdict=standing.verdict if standing is not None else None,
                 analyst_by=standing.resolved_by if standing is not None else None,
                 case_id=_observed_case_id(by_run.get(run.id, [])),
+                alert_case_id=None if promoted else ledger.get(run.alert_es_id or ""),
                 authorized=mark.label if mark is not None and mark.holds else None,
             ),
             campaigns.get(run.id),
             case_id=_campaign_case_id(campaigns.get(run.id), campaign_cases),
         )
-    # The decision of the analyst on each run. An escalate of its alert, from
-    # any page of soc-ai, is in the ledger. The acknowledge or the escalate of
-    # the card "No automatic action" is an event of the run.
-    ledger = await esc_svc.cases_for_alerts(
-        db,
-        [r.alert_es_id for r in runs if r.alert_es_id and not inv_svc.is_hunt_subject(r)],
-    )
+    # The decision of the analyst on each run. An escalate of its alert is in
+    # the ledger. The acknowledge or the escalate of the card "No automatic
+    # action" is an event of the run.
     handled: set[str] = set()
     undecided: dict[str, RunDecision] = {}
     for run in runs:
@@ -3203,6 +3446,7 @@ async def _action_reads(  # noqa: PLR0915 - one pass over the runs and their rec
                     executable=reason is None,
                     reason=reason,
                     retry=retry,
+                    commentText=action.commentText,
                 )
             )
         if waiting:
@@ -3267,7 +3511,9 @@ async def needs_you_count(request: Request) -> NeedsYouCountOut:
         out.unread_shadow_hits = None
         out.unknown += ["leads_needing_decision", "unread_shadow_hits"]
     try:
-        out.untriaged_groups, out.alert_floor = await _cached_untriaged_groups(request)
+        groups = await _cached_untriaged_groups(request)
+        out.untriaged_groups, out.alert_floor = groups.count, groups.floor
+        out.alert_incomplete = groups.incomplete is not None
     except Exception:
         _LOGGER.warning("needs-you: the alert part failed (continuing)", exc_info=True)
         out.untriaged_groups = None
@@ -3395,9 +3641,8 @@ class NeedsYouItemOut(BaseModel):
     eventAt: str | None = None
     why: str = ""
     action: ny_facts.NeedsYouActionOut | None = None
-    # The bottom line of the verdict of an investigation, the sentence that
-    # its page states (routes_investigations.run_headline, QU1). Null for
-    # every other type.
+    # The bottom line of the verdict of an investigation, as each list row
+    # states it (_timeline.list_headline, QU1). Null for every other type.
     headline: str | None = None
     # Each recommended action that the row can execute, with its words, what
     # the press writes, the count of the alerts and the keys of the execute
@@ -3412,8 +3657,9 @@ class NeedsYouItemOut(BaseModel):
     # age of its window. The list puts ``week`` first.
     ageGroup: str = ny_facts.AGE_OLDER
     # True when the record holds a source and a target, and ``machines``
-    # names the source first and the target second (OW5). The row then
-    # shows the direction. False for every other item.
+    # names the source first and the target second (OW5). A campaign with
+    # one actor and one target counts too (NY-19). The row then shows the
+    # direction. False for every other item.
     machinesDirected: bool = False
     # A campaign that opened again: the new facts since the earlier
     # decision, in one line under ``why`` (SD3). Null for any other item.
@@ -3423,6 +3669,9 @@ class NeedsYouItemOut(BaseModel):
     count: int | None = None
     confident: int | None = None
     weak: int | None = None
+    # The oldest event of a rule: the start of the span of its events. The
+    # wait starts later, at ``since``. Null on other items.
+    oldestEventAt: str | None = None
     # The item of the alert groups under a page window (lane D2): True when
     # the read of the window stopped at the group limit of the grid, so
     # ``count`` is a floor. The console marks the count of the window with
@@ -3483,6 +3732,10 @@ class NeedsYouItemsOut(BaseModel):
     days. ``matching`` counts the groups of the window, so it is a part of
     ``window_total``, and it can be larger than ``total``. ``window_total`` is
     null at all time and when soc-ai did not read the groups of the window.
+
+    ``sweep_added`` counts the investigations under the filter that a sweep
+    finished in the last 24 hours (:func:`_sweep_added`). It counts the rows
+    that the list read, so ``sweep_added_floor`` is true when more match.
     """
 
     items: list[NeedsYouItemOut] = Field(default_factory=list)
@@ -3495,6 +3748,8 @@ class NeedsYouItemsOut(BaseModel):
     unknown: list[str] = Field(default_factory=list)
     rule_facts: ny_facts.NeedsYouRuleFactsOut | None = None
     older: ny_facts.NeedsYouOlderOut | None = None
+    sweep_added: int = 0
+    sweep_added_floor: bool = False
 
 
 # The most items of one type that the list reads for a page. The page asks
@@ -3509,10 +3764,123 @@ class _Part:
     items: list[NeedsYouItemOut]
     matching: int
     total: int
+    # The investigations of ``items`` that a sweep added.
+    sweep_added: int = 0
+
+
+# The time that the count of the sweeps looks back.
+_SWEEP_ADDED_WINDOW = timedelta(hours=24)
+
+
+async def _sweep_added(
+    db: Any, rows: Sequence[Any], *, state: Any = None, archived: ArchivedMode = "exclude"
+) -> int:
+    """How many of the waiting investigations ``rows`` a sweep added in the last 24 hours.
+
+    The count of Needs you rose while a sweep worked, and the page named no
+    cause (panel of 1.6.2, O5). A sweep of the scheduler and a sweep of a user
+    both count. Two kinds of investigation replace an earlier item, so they
+    are no new item: the repeat that asks the Oracle again, and a second
+    investigation of an alert that waited before the 24 hours
+    (:func:`_waited_before`).
+    """
+    from soc_ai.oracle.retry import STARTED_BY as ORACLE_RETRY_ACTOR  # noqa: PLC0415 - lazy
+
+    cut = auth_svc.utcnow() - _SWEEP_ADDED_WINDOW
+    added = [
+        inv
+        for inv in rows
+        if (inv.started_by or "").startswith(SWEEP_PREFIX)
+        and inv.started_by != ORACLE_RETRY_ACTOR
+        and inv.finished_at is not None
+        and inv.finished_at >= cut
+    ]
+    alerts = {inv.alert_es_id for inv in added if inv.alert_es_id}
+    if not alerts:
+        return len(added)
+    waited = await _waited_before(db, alerts, cut, state=state, archived=archived)
+    return sum(1 for inv in added if inv.alert_es_id not in waited)
+
+
+async def _waited_before(
+    db: Any, alerts: Collection[str], cut: datetime, *, state: Any, archived: ArchivedMode
+) -> set[str]:
+    """The alerts of ``alerts`` with an investigation that waited in Needs you before ``cut``.
+
+    One investigation stands for each alert
+    (:func:`inv_svc.could_wait_before`): an older verdict that it replaced
+    waited on nobody. A true positive waits by the rule of
+    :func:`needs_you_runs`: no campaign holds it, and the read of
+    :func:`waiting_of` finds it. The clear and the decision are read as they
+    are now.
+    """
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    could = await inv_svc.could_wait_before(db, alerts, cut, archived=archived)
+    waited = {alert for alert, (_id, verdict) in could.items() if verdict == "needs_more_info"}
+    threats = [run_id for run_id, verdict in could.values() if verdict != "needs_more_info"]
+    if threats:
+        runs = (
+            await db.scalars(
+                select(Investigation).where(
+                    Investigation.id.in_(threats), not_(campaign_svc.held_sql())
+                )
+            )
+        ).all()
+        waits, _reads = await _waiting_reads(db, runs, state=state, rows=False, replaced=True)
+        waited |= {inv.alert_es_id for inv in waits}
+    return waited
 
 
 def _plural_words(n: int, one: str, many: str) -> str:
     return f"{n:,} {one if n == 1 else many}"
+
+
+def _campaign_machines(
+    row: Any, since: Any
+) -> tuple[list[ny_facts.NeedsYouMachineOut] | None, int, bool]:
+    """The machines of a campaign row, the count of the rest, and whether the row shows a direction.
+
+    The order is the order of the title: the actors, then the targets (dogfood
+    of 1.6.3, NY-19). The machines of the investigations after an earlier
+    decision come before them. A row names three machines, so many actors hid
+    each target. The first target then takes the last place, unless a machine
+    of a new investigation holds it.
+
+    Only a campaign with one actor and one target has a direction.
+    """
+
+    def named(parties: Sequence[Any]) -> list[ny_facts.NeedsYouMachineOut]:
+        return [
+            ny_facts.NeedsYouMachineOut(name=p.name, address=p.address)
+            for p in parties
+            if p.name or p.address
+        ]
+
+    new = named((*since.actors, *since.targets)) if since is not None else []
+    targets = named(row.targets)
+    order: list[ny_facts.NeedsYouMachineOut] = []
+    for machine in (*new, *named(row.actors), *targets):
+        if machine not in order:
+            order.append(machine)
+    last = ny_facts.MAX_MACHINES - 1
+    if (
+        targets
+        and len(order) > ny_facts.MAX_MACHINES
+        and order[last] not in new
+        and not any(machine in targets for machine in order[: last + 1])
+    ):
+        order.remove(targets[0])
+        order.insert(last, targets[0])
+    machines, more = ny_facts.capped(order, more=row.targets_more)
+    directed = (
+        len(row.actors) == len(row.targets) == 1
+        and not row.targets_more
+        and machines is not None
+        and len(machines) == 2
+        and machines == named((*row.actors, *row.targets))
+    )
+    return machines, more, directed
 
 
 def _campaign_items(
@@ -3524,7 +3892,7 @@ def _campaign_items(
 
     A campaign forms from true positive investigations, so its verdict is a
     true positive. It holds no confidence of its own. The machines are its
-    targets, then its actors. ``worst`` is
+    actors, then its targets (:func:`_campaign_machines`). ``worst`` is
     :func:`ny_facts.campaign_impacts_and_severities` of the rows.
 
     A campaign that opened again states the reopen and the earlier decision
@@ -3547,43 +3915,28 @@ def _campaign_items(
     for row in rows:
         parts = [stage_sentence(row.stage)]
         if row.alerts is not None:
-            # A count that can be behind its campaign states its read (SD5).
+            # A count that can be behind its campaign states its time (SD5).
             read_at = getattr(row, "alerts_at", None)
             read = (
-                f" at the grid read of {since_svc.stamp(read_at)}"
+                f", counted at {since_svc.stamp(read_at)}"
                 if getattr(row, "alerts_behind", False) and read_at is not None
                 else ""
             )
             # The count between the parties, as the Campaigns list states it.
             # A stored read can hold alerts on a machine that a rebuild
-            # dropped: the list read "0 alerts" and this item "903 alert
-            # events." (skeptic round 4, objects-w3).
+            # dropped: the list read "0 alerts" and this item "903
+            # alerts." (skeptic round 4, objects-w3).
             party = getattr(row, "party_alerts", None)
             count, between = (
                 (party, " between the parties")
                 if party is not None and party != row.alerts
                 else (row.alerts, "")
             )
-            words = _plural_words(count, "alert event", "alert events")
+            words = _plural_words(count, "alert", "alerts")
             parts.append(f"{words}{between}{read}.")
         impact, severity = worst.get(row.id, (None, None))
         since = getattr(row, "since_decision", None)
-        first = (*since.actors, *since.targets) if since is not None else ()
-        machines, more = ny_facts.capped(
-            [
-                *(
-                    ny_facts.NeedsYouMachineOut(name=m.name, address=m.address)
-                    for m in first
-                    if m.name or m.address
-                ),
-                *(
-                    ny_facts.NeedsYouMachineOut(name=party.name, address=party.address)
-                    for party in (*row.targets, *row.actors)
-                    if party.name or party.address
-                ),
-            ],
-            more=row.targets_more,
-        )
+        machines, more, directed = _campaign_machines(row, since)
         out.append(
             NeedsYouItemOut(
                 type="campaign",
@@ -3599,6 +3952,7 @@ def _campaign_items(
                 severity=severity,
                 machines=machines,
                 machinesMore=more,
+                machinesDirected=directed,
                 # The last activity: a later alert of a rule of the campaign counts.
                 eventAt=ny_facts.iso(getattr(row, "last_activity", row.last_event)),
                 why=(
@@ -3644,7 +3998,7 @@ async def _investigation_items(
     true positives reads every age once, and the window applies in the
     query, so the scan cap of the window and of the whole queue is one.
     """
-    from soc_ai.api.webui import routes_investigations  # noqa: PLC0415 - cycle
+    from soc_ai.api.webui import _timeline, routes_investigations  # noqa: PLC0415 - cycle
 
     flt = flt or ny_facts.ItemsFilter()
     archived: ArchivedMode = "only" if flt.archived == "only" else "exclude"
@@ -3691,11 +4045,17 @@ async def _investigation_items(
         request.app.state.settings,
         [value for inv in rows for value in ny_facts.row_machine_values(inv, flows[inv.id])],
     )
-    # The headline under the mark of each run, as its page states it (QU1).
+    # The headline under the mark of each run, the rule of each list row (QU1).
     marks = await authorized_svc.marks_for(db, [inv.authorization_id for inv in rows])
     out: list[NeedsYouItemOut] = []
     for inv in rows:
         actions = pending.get(inv.id, 0)
+        headline = _timeline.list_headline(
+            inv.report,
+            rationale=inv.rationale,
+            summary=inv.summary,
+            mark=marks.get(inv.authorization_id or 0),
+        ).strip()
         # A true positive that waits with no action that the console can
         # execute: the analyst decides on the investigation page.
         no_action = not actions and inv.id in found
@@ -3713,7 +4073,9 @@ async def _investigation_items(
             action = ny_facts.no_action_action(inv)
         else:
             detail = "The verdict needs more info."
-            why = ny_facts.verdict_why(questions.get(inv.id, []))
+            mark = marks.get(inv.authorization_id or 0)
+            asked = authorized_svc.questions_for_mark(questions.get(inv.id, []), mark)
+            why = ny_facts.verdict_why(asked, _gap_beside(headline, inv, asked, mark))
             action = ny_facts.VERDICT_ACTION
         link = links.get(inv.id)
         if link is not None and link.beyond:
@@ -3745,12 +4107,7 @@ async def _investigation_items(
                 eventAt=ny_facts.iso(inv.event_at),
                 why=why,
                 action=action,
-                headline=routes_investigations.run_headline(
-                    inv.report if isinstance(inv.report, dict) else {},
-                    inv,
-                    marks.get(inv.authorization_id or 0),
-                ).strip()
-                or None,
+                headline=headline or None,
                 actions=ny_facts.row_actions(inv, waiting.get(inv.id, [])),
                 # A row that is no true positive of ``found`` is in the page by
                 # the verdict half of the queue rule.
@@ -3759,7 +4116,23 @@ async def _investigation_items(
                 authorization=authorization,
             )
         )
-    return _Part(out, matching, total)
+    swept = await _sweep_added(db, rows, state=request.app.state, archived=archived)
+    return _Part(out, matching, total, sweep_added=swept)
+
+
+def _gap_beside(
+    headline: str, inv: Any, questions: Sequence[str], mark: authorized_svc.Mark | None
+) -> str | None:
+    """The gap that the page of ``inv`` states, or None when the headline of its row does.
+
+    The row prints the first sentence of the headline, so ``why`` states the
+    same sentence no second time.
+    """
+    from soc_ai.api.webui import _timeline  # noqa: PLC0415 - lazy
+
+    report = inv.report if isinstance(inv.report, dict) else {}
+    gap = _timeline.open_question_gap(report, inv, questions, mark)
+    return None if gap and headline.startswith(gap.rstrip(".!?")) else gap
 
 
 def _item_authorization(
@@ -3967,23 +4340,28 @@ def _window_words(window: str) -> str:
     return _plural_words(int(number), *units[unit])
 
 
-def _alert_item(count: int, floor: bool, window: str) -> NeedsYouItemOut:
+def _alert_item(groups: ny_facts.UntriagedGroups, window: str) -> NeedsYouItemOut:
     """The one item of the alert groups with no verdict.
 
     Its verdict is the fact that the groups have none. It names no machine and
-    no event time: the count reads no group.
+    no event time. Its severity is the worst of the groups with Critical or
+    High severity (panel 1.6.2, M2). ``count`` and ``floor`` stand on it after
+    an incomplete read only: the console reads the 7 days of the badge with no
+    count, and the badge knows the group limit as its only cause.
     """
-    groups = _plural_words(count, "alert group has", "alert groups have")
-    lead = "At least " if floor else ""
+    why = ny_facts.alert_group_why(groups, f"in the last {_window_words(window)}")
     return NeedsYouItemOut(
         type="alerts",
         id="alerts",
-        title="Alert groups with no verdict",
-        detail=f"{lead}{groups} no verdict in the last {_window_words(window)}.",
+        title=ny_facts.alert_group_title(groups),
+        detail=why,
         href=f"/alerts?range={window}&verdict=untriaged",
         verdict="untriaged",
-        why=ny_facts.alerts_why(count, floor, _window_words(window)),
+        severity=ny_facts.worst_severity(sev for sev, _ in groups.severe),
+        why=why,
         action=ny_facts.ALERTS_ACTION,
+        count=groups.count if groups.incomplete else None,
+        floor=True if groups.incomplete else None,
     )
 
 
@@ -4018,7 +4396,12 @@ ALERT_CAP_SENTENCE = "The item counts at most the last 30 days of the window."
 
 
 def _alert_window_item(
-    count: int, floor: bool, start: datetime, end: datetime, *, capped: bool, ends_now: bool
+    groups: ny_facts.UntriagedGroups,
+    start: datetime,
+    end: datetime,
+    *,
+    capped: bool,
+    ends_now: bool,
 ) -> NeedsYouItemOut:
     """The item of the alert groups under a page window, capped at 30 days.
 
@@ -4029,21 +4412,20 @@ def _alert_window_item(
     whether that count is a floor.
     """
     words, href = _alert_window_words(start, end, ends_now=ends_now)
-    groups = _plural_words(count, "alert group has", "alert groups have")
-    lead = "At least " if floor else ""
-    line = f"{lead}{groups} no verdict {words}."
+    line = ny_facts.alert_group_why(groups, words)
     detail = f"{line} {ALERT_CAP_SENTENCE}" if capped else line
     return NeedsYouItemOut(
         type="alerts",
         id="alerts",
-        title="Alert groups with no verdict",
+        title=ny_facts.alert_group_title(groups),
         detail=detail,
         href=href,
         verdict="untriaged",
+        severity=ny_facts.worst_severity(sev for sev, _ in groups.severe),
         why=detail,
         action=ny_facts.ALERTS_ACTION,
-        count=count,
-        floor=floor,
+        count=groups.count,
+        floor=groups.floor or groups.incomplete is not None,
     )
 
 
@@ -4060,6 +4442,7 @@ def _rule_item(rule: Any, action: Any) -> NeedsYouItemOut:
         )
         + ".",
         since=ny_facts.iso(rule.since),
+        oldestEventAt=ny_facts.iso(rule.oldest_event),
         href=f"/needs-you/rule/{rule.key}",
         # A rule of held alerts alone holds no open verdict of its own.
         verdict="false_positive" if rule.count else None,
@@ -4091,7 +4474,8 @@ async def _rule_items(request: Request) -> list[NeedsYouItemOut]:
     """One item for each rule with one or more open false positives (round 3, RS3).
 
     The rule is the item: the analyst decides once on its open false
-    positives. ``since`` is the oldest open event, and ``eventAt`` the newest.
+    positives. ``since`` is the start of the wait, ``oldestEventAt`` the oldest
+    open event, and ``eventAt`` the newest.
     The confidence is the median of the group confident, else of all.
     """
     from soc_ai.api.webui import routes_rule_decisions as rules_route  # noqa: PLC0415 - lazy
@@ -4332,6 +4716,9 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
                         )
                     ).total
             add(name, part)
+            if name == "investigation":
+                out.sweep_added = part.sweep_added
+                out.sweep_added_floor = part.matching > len(part.items)
         except Exception:
             _LOGGER.warning(
                 "needs-you items: the %s items failed (continuing)", name, exc_info=True
@@ -4350,7 +4737,8 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
     # time, and the end of its window under a page window.
     alert_age = ny_facts.window_age_group(routes_alerts.NEEDS_YOU_ALERT_RANGE)
     try:
-        count, floor = await _cached_untriaged_groups(request)
+        groups = await _cached_untriaged_groups(request)
+        count = groups.count
         # One item for every group, and each group is one decision: the
         # total counts the groups of 7 days, so it is the number of GET
         # /needs-you.
@@ -4359,7 +4747,7 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
             # At all time the item keeps the 7 days of the badge and states
             # them, so the page and the badge count the same groups.
             if count > 0 and flt.wants("alerts") and flt.archived == "exclude":
-                items.append(_alert_item(count, floor, routes_alerts.NEEDS_YOU_ALERT_RANGE))
+                items.append(_alert_item(groups, routes_alerts.NEEDS_YOU_ALERT_RANGE))
                 out.matching += count
                 out.counts_by_type["alert_group"] += count
         elif flt.wants("alerts") and flt.archived == "exclude":
@@ -4368,7 +4756,8 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
             # then count in the counts of the window.
             now = auth_svc.utcnow()
             start, end, capped = routes_alerts.needs_you_alert_window(flt.since, flt.until, now)
-            in_window, window_floor = await _window_untriaged_groups(request, start, end)
+            window_groups = await _window_untriaged_groups(request, start, end)
+            in_window = window_groups.count
             # The whole of the header under the window holds the groups that
             # ``matching`` counts. The groups of a window that reaches past the
             # 7 days are in no badge, and "62 of 6 items" stated a part larger
@@ -4377,8 +4766,7 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
             if in_window > 0:
                 items.append(
                     _alert_window_item(
-                        in_window,
-                        window_floor,
+                        window_groups,
                         start,
                         end,
                         capped=capped,
@@ -5327,18 +5715,25 @@ def _so_leg(state: Any, leg: dict[str, Any]) -> dict[str, Any]:
       row degraded, so a manual write that Security Onion refused left the
       row green (F13).
     * the write pause of auto-triage
-      (:class:`soc_ai.webui.autotriage_health.WritePause`), while the setting
-      of Continuous Auto-Investigate is on. Only a scheduled sweep closes an
-      idle pause. With the setting off, the pause stayed open and the row
-      stayed degraded until a restart (recheck of round 3).
+      (:class:`soc_ai.webui.autotriage_health.WritePause`), while Continuous
+      Auto-Investigate and automatic acknowledge are on. Only a scheduled sweep
+      closes an idle pause. With Auto-Investigate off, the pause stayed open and
+      the row stayed degraded until a restart (recheck of round 3).
 
     The detail states the record first, in the past tense, then the pause.
+    ``kind`` is ``writes_refused`` when Security Onion refused a write of the
+    record, and ``writes_unconfirmed`` when each write of it can have landed.
+    It is ``writes_paused`` for a pause with no record, because the pause does
+    not hold whether Security Onion refused the write or did not answer it.
     A leg that the probe found down stays down. Reads the slots with
     ``getattr``, so a read creates nothing.
     """
     from soc_ai.tools.write_exec import GRID_RECORD_ATTR, GridWriteRecord  # noqa: PLC0415 - lazy
     from soc_ai.webui.autotriage import _STATE_ATTR  # noqa: PLC0415 - lazy
-    from soc_ai.webui.autotriage_health import WRITE_CAUSE_GRID  # noqa: PLC0415 - lazy
+    from soc_ai.webui.autotriage_health import (  # noqa: PLC0415 - lazy
+        _WRITE_CAUSE_WORDS,
+        WRITE_CAUSE_GRID,
+    )
 
     if not leg.get("ok"):
         return leg
@@ -5348,21 +5743,38 @@ def _so_leg(state: Any, leg: dict[str, Any]) -> dict[str, Any]:
     since = getattr(pause, "pause_since", None)
     settings = getattr(state, "settings", None)
     scheduled = bool(getattr(settings, "auto_triage_schedule_enabled", False))
-    paused = scheduled and since is not None and getattr(pause, "cause", None) == WRITE_CAUSE_GRID
+    # With automatic acknowledge off, the jobs row and the Auto-Investigate panel
+    # state no pause (routes_autotriage), so this row states none either.
+    auto_ack = bool(getattr(settings, "auto_ack_fp_enabled", False))
+    paused = (
+        scheduled
+        and auto_ack
+        and since is not None
+        and getattr(pause, "cause", None) == WRITE_CAUSE_GRID
+    )
     if not refused and not paused:
         return leg
     sentences = [refused] if refused else []
+    # The console says that a write failed only for a known refusal, and that
+    # Security Onion did not confirm it only for a write that can have landed
+    # (panel of 1.6.2, F10).
+    if not refused:
+        kind = "writes_paused"
+    elif isinstance(record, GridWriteRecord) and record.refused > 0:
+        kind = "writes_refused"
+    else:
+        kind = "writes_unconfirmed"
     if paused:
         if not refused:
             at = f" at {since.astimezone(UTC):%Y-%m-%d %H:%M} UTC" if since else ""
-            sentences.append(f"Security Onion did not accept an acknowledge{at}.")
+            sentences.append(f"{_WRITE_CAUSE_WORDS[WRITE_CAUSE_GRID]}{at}.")
         sentences.append("soc-ai paused automatic acknowledge.")
     sentences.append("The API answers the health check.")
     return {
         **leg,
         "ok": False,
         "state": "degraded",
-        "kind": "writes_refused",
+        "kind": kind,
         "detail": " ".join(sentences),
     }
 
@@ -5373,6 +5785,25 @@ def _audit_signature(state: Any) -> tuple[str, str, bool, str] | None:
 
     record = getattr(getattr(state, "audit", None), "write_health", None)
     return record.signature() if isinstance(record, AuditWriteHealth) else None
+
+
+def _egress_signature(settings: Settings) -> str | None:
+    """The rows of the Egress policy page and the gateway host, as one value.
+
+    The whole row counts, with its detail: only the detail names the model.
+    None when the page has no rows to give, as the egress row of the doctor
+    then says that the posture is unavailable.
+    """
+    try:
+        from soc_ai.api.webui.routes_config import (  # noqa: PLC0415 - lazy
+            _egress_destinations,
+            gateway_host,
+        )
+
+        return repr((_egress_destinations(settings), gateway_host(settings)))
+    except Exception:
+        _LOGGER.warning("preflight: the egress settings were not read", exc_info=True)
+        return None
 
 
 @router.get("/health", response_model=HealthOut)
@@ -5636,9 +6067,16 @@ async def _cached_preflight(request: Request, *, refresh: bool) -> tuple[list[Ch
         # states the set that the app uses now.
         feed_load = getattr(getattr(state, "feed_reloader", None), "last", None)
         same_feeds = getattr(state, "_preflight_feed_load", feed_load) is feed_load
+        # A change of the egress settings runs the doctor again. Diagnostics
+        # kept the old "zero egress" line for up to 10 minutes beside an Egress
+        # policy page that reads the live settings (panel of 1.6.2, F11). The
+        # settings change live, so the value is read before the doctor runs.
+        egress_now = _egress_signature(settings)
+        same_egress = getattr(state, "_preflight_egress", egress_now) == egress_now
         if (
             not refresh
             and cached is not None
+            and same_egress
             and same_audit
             and same_feeds
             and now - cached[0] < _PREFLIGHT_TTL_S
@@ -5654,6 +6092,7 @@ async def _cached_preflight(request: Request, *, refresh: bool) -> tuple[list[Ch
         state._preflight_cache = (now, result)
         state._preflight_audit_state = audit_now
         state._preflight_feed_load = feed_load
+        state._preflight_egress = egress_now
         return result
 
 

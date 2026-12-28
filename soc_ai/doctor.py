@@ -52,6 +52,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from alembic.script import ScriptDirectory
 from elastic_transport import ConnectionTimeout as EsConnectionTimeout
@@ -61,12 +62,13 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncConnection
 
-from soc_ai.audit.write_health import AUDIT_LOSES, AUDIT_STOPS
+from soc_ai.audit.write_health import AUDIT_STOPS
 from soc_ai.config import DEFAULT_ALERTS_QUERY, Settings, url_without_credentials
 from soc_ai.enrichment.blocklists import FEED_PROFILES
 from soc_ai.errors import OqlValidationError, SoAuthError
 from soc_ai.so_client.auth import make_auth
 from soc_ai.so_client.elastic import ElasticClient, GridPartialResultsError
+from soc_ai.store.audit_outbox import MAX_WAITING
 from soc_ai.store.db import (
     SQLITE_FILENAME,
     _migration_config,
@@ -126,6 +128,13 @@ def exit_code(results: list[CheckResult], *, strict: bool = False) -> int:
         return 1
     return 1 if strict and any(r.status == "WARN" for r in results) else 0
 
+
+# What failing audit writes cost with audit_fail_closed off. The doctor states
+# the limit of the queue, because a missing grant lasts until someone adds it.
+_AUDIT_WAITS = (
+    f"soc-ai keeps up to {MAX_WAITING:,} audit records until an audit write succeeds, "
+    "and it loses each record after that."
+)
 
 # Per-check wall-clock bounds (seconds). Each check is wrapped in
 # ``asyncio.wait_for`` so a hung upstream becomes a FAIL line quickly; a DOWN
@@ -952,7 +961,7 @@ async def check_audit_write_privileges(settings: Settings) -> CheckResult:
         consequence = (
             f"{AUDIT_STOPS} The audit is fail-closed."
             if settings.audit_fail_closed
-            else f"{AUDIT_LOSES} audit_fail_closed is false, so the actions still succeed."
+            else f"{_AUDIT_WAITS} audit_fail_closed is false, so the actions still succeed."
         )
         return CheckResult(
             name,
@@ -1060,7 +1069,7 @@ async def check_audit_chain_head(settings: Settings) -> CheckResult:
                 stops = (
                     f"{AUDIT_STOPS} The audit is fail-closed."
                     if settings.audit_fail_closed
-                    else f"{AUDIT_LOSES} audit_fail_closed is false, so the actions still succeed."
+                    else f"{_AUDIT_WAITS} audit_fail_closed is false, so the actions still succeed."
                 )
                 return _no_read_row(
                     name,
@@ -1420,7 +1429,7 @@ def _grid_row(facts: AuditWriteFacts, settings: Settings) -> CheckResult:
     effect = "No older audit index exists, so each audit write fails. " + (
         f"{AUDIT_STOPS} The audit is fail-closed."
         if settings.audit_fail_closed
-        else f"{AUDIT_LOSES} audit_fail_closed is false."
+        else f"{_AUDIT_WAITS} audit_fail_closed is false."
     )
     return CheckResult(
         name,
@@ -1758,12 +1767,13 @@ def _alert_filter_hint(recommended: str) -> str:
     equal-looking options.
     """
     return (
-        f"Set WEBUI_ALERTS_QUERY={recommended}. In the config console it is Queries, "
-        "then Web-UI alerts feed query. The console saves at once and overrides any "
-        "value in the environment file. This filter keeps every alert the current one "
-        "finds and adds the ones it misses. A replacement filter can hide alerts that "
-        "only the current one matches. One filter feeds the alerts console, auto-triage "
-        "and every hunt that reads the alert plane."
+        f"Set WEBUI_ALERTS_QUERY={recommended}. In Settings it is Queries, "
+        "then Alerts query of the console. Select Apply changes to save it. The saved "
+        "value applies at once and overrides the value in the environment file. This "
+        "filter keeps every alert the current one finds and adds the ones it misses. A "
+        "replacement filter can hide alerts that only the current one matches. One "
+        "filter feeds the alerts console, auto-triage and every hunt that reads the "
+        "alert plane."
     )
 
 
@@ -2935,33 +2945,42 @@ def check_egress_posture(settings: Settings) -> list[CheckResult]:
     from soc_ai.api.webui.routes_config import (  # noqa: PLC0415
         _egress_destinations,
         gateway_host,
+        gateway_is_local,
     )
 
     try:
         rows = _egress_destinations(settings)
         host = gateway_host(settings)
+        local = gateway_is_local(settings)
     except Exception as exc:
         return [
             CheckResult("egress", "INFO", f"the egress posture is unavailable: {_safe_reason(exc)}")
         ]
-    zero_egress = not any(row["enabled"] for row in rows)
+    # The investigation model has no switch, so it is no optional destination.
+    optional_on = any(row["enabled"] for row in rows if not row.get("always_on"))
     results = [
         CheckResult(
             "egress",
             "INFO",
-            "zero egress: "
+            (
+                "at least one optional egress destination is on. "
+                if optional_on
+                else "each optional egress destination is off. "
+            )
+            + f"The investigation model gets each investigation at the gateway {host}, "
             + (
-                "yes. Each optional egress destination is off. The investigation model gets "
-                f"each investigation at the gateway {host}, which is on this network. Data "
-                "leaves the network only if that gateway routes to a cloud provider."
-                if zero_egress
-                else "no. At least one egress destination is on. The investigation model gets "
-                f"each investigation at the gateway {host}."
+                "which is on this network. Data sent to that gateway leaves the network "
+                "only if that gateway routes to a cloud provider."
+                if local
+                else "which is outside this network. Each investigation leaves the network."
             ),
         )
     ]
     for row in rows:
-        state = "ON" if row["enabled"] else "off"
+        if row.get("via_gateway") and (row["enabled"] or row.get("always_on")):
+            state = "in use" if local else "leaves this network"
+        else:
+            state = "ON" if row["enabled"] else "off"
         label = str(row["label"]).rstrip(".")
         redaction = str(row["redaction"]).rstrip(".")
         results.append(
@@ -3008,8 +3027,8 @@ def check_gateway_redaction(settings: Settings) -> list[CheckResult]:
             CheckResult(
                 name,
                 "PASS",
-                f"the gateway {host} is internal. Data leaves the network only if that "
-                "gateway routes to a cloud provider.",
+                f"the gateway {host} is internal. Data sent to that gateway leaves the "
+                "network only if that gateway routes to a cloud provider.",
             )
         ]
     if settings.analyst_cloud_redaction:
@@ -3310,6 +3329,28 @@ def _tls_mode_row(settings: Settings, proxies: list[str], *, now: datetime | Non
     return CheckResult("tls", "PASS", f"{detail} Names: {sans}. Chain of {status.chain_length}.")
 
 
+def check_time_zone(settings: Settings) -> CheckResult:
+    """The zone of each acknowledge and of the work hours of a host.
+
+    An unknown name reads as UTC in every reader of this setting, so it is a WARN. A check in
+    the settings would stop the start of a deployment that works today.
+    """
+    zone = settings.so_timezone
+    try:
+        ZoneInfo(zone)
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return CheckResult(
+            "time zone",
+            "WARN",
+            f"The time zone {zone} is not known, so soc-ai uses UTC."
+            if zone
+            else "SO_TIMEZONE is empty, so soc-ai uses UTC.",
+            hint="Set SO_TIMEZONE in .env to an IANA name, for example Europe/Berlin. "
+            "Then restart soc-ai.",
+        )
+    return CheckResult("time zone", "PASS", f"soc-ai uses the time zone {zone}.")
+
+
 # The name of each refreshable feed in operator prose.
 _BLOCKLIST_FEED_NAMES: dict[str, str] = {
     "urlhaus": "URLhaus",
@@ -3330,6 +3371,14 @@ def _feeds_phrase(sources: list[str]) -> str:
     """The phrase for the feeds: "the Tor feed", "the Feodo, ThreatFox and URLhaus feeds"."""
     names = _and_join([_BLOCKLIST_FEED_NAMES.get(s, s) for s in sources])
     return f"the {names} feed" if len(sources) == 1 else f"the {names} feeds"
+
+
+def _offline_feed_step(settings: Settings) -> str:
+    """The step for a host that cannot run the refresh (panel 1.6.2, Medium 8)."""
+    return (
+        "On a host with no internet access, copy the feed files to "
+        f"`{settings.blocklist_data_dir}`. A running soc-ai loads them within about one minute."
+    )
 
 
 def _blocklist_hint(settings: Settings, missing: list[str], stale: list[str]) -> str:
@@ -3368,6 +3417,7 @@ def _blocklist_hint(settings: Settings, missing: list[str], stale: list[str]) ->
             "To clear the warning, register at https://auth.abuse.ch/ and set ABUSE_CH_AUTH_KEY.",
             f"Or remove {ids} from `blocklist_sources`.",
         ]
+    sentences.append(_offline_feed_step(settings))
     sentences.append("Triage continues with stale or absent feeds. See docs/BLOCKLISTS.md.")
     return " ".join(sentences)
 
@@ -3382,6 +3432,11 @@ def _feed_load_facts(load: Any) -> str:
         facts = f"soc-ai loaded the feeds at {when}. The entries of each feed: {entries}."
     else:
         facts = f"soc-ai loaded the feeds at {when}. No feed loaded."
+    for source, n in load.skipped.items():
+        facts += (
+            f" soc-ai cannot use {n} {'entry' if n == 1 else 'entries'} of the "
+            f"{_BLOCKLIST_FEED_NAMES.get(source, source)} file."
+        )
     if load.failed_at is not None and load.failure:
         failed = load.failed_at.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC")
         facts += (
@@ -3389,6 +3444,12 @@ def _feed_load_facts(load: Any) -> str:
             "soc-ai uses the feeds of the earlier load."
         )
     return facts
+
+
+_SEED_HINT = (
+    "Correct internal_seed.yaml. Use only the keys ips, domains and hashes. Write one indicator "
+    "in each entry, with no range and no URL. See docs/BLOCKLISTS.md."
+)
 
 
 def _not_loaded_hint(causes: set[str]) -> str:
@@ -3432,7 +3493,9 @@ def check_blocklists(settings: Settings, *, feed_load: Any = None) -> list[Check
     no record the row states the files alone.
     """
     from soc_ai.enrichment.feed_reload import (  # noqa: PLC0415
+        EMPTY,
         FEED_RETRY_SECONDS,
+        UNPARSED,
         feeds_not_loaded,
         not_loaded_sentence,
         read_load_record,
@@ -3457,7 +3520,25 @@ def check_blocklists(settings: Settings, *, feed_load: Any = None) -> list[Check
             status = "WARN"
         sentences = [not_loaded_sentence(s, cause) for s, cause in not_loaded.items()]
         detail = " ".join([detail, *sentences])
-        hint = f"{_not_loaded_hint(set(not_loaded.values()))} {hint}".strip()
+        # The seed hint below names the step for a seed list with no usable
+        # entry and for one that does not parse.
+        causes = {
+            cause
+            for source, cause in not_loaded.items()
+            if not (source == "internal_seed" and cause in (EMPTY, UNPARSED))
+        }
+        hint = f"{_not_loaded_hint(causes)} {hint}".strip()
+    seed_unparsed = not_loaded.get("internal_seed") == UNPARSED or (
+        # A failed reload keeps the old seed list, so only the reason names it.
+        not load.retries and "internal_seed" in (load.failure or "")
+    )
+    if load.skipped.get("internal_seed") or seed_unparsed:
+        # The operator writes the seed list, so the operator can correct it. A
+        # bad entry of a download is outside the control of the operator, so it
+        # gives no warning.
+        if status in ("PASS", "INFO"):
+            status = "WARN"
+        hint = f"{_SEED_HINT} {hint}".strip()
     if load.failed_at is not None and load.failure:
         if status in ("PASS", "INFO"):
             status = "WARN"
@@ -3554,7 +3635,7 @@ def _check_blocklist_files(
                 "Add a malware feed. Put `urlhaus`, `threatfox` or `feodo` in "
                 "`blocklist_sources`, set ABUSE_CH_AUTH_KEY and run `soc-ai blocklists "
                 "refresh`. The key is free at https://auth.abuse.ch/. "
-                + (hint or "See docs/BLOCKLISTS.md.")
+                + (hint or f"{_offline_feed_step(settings)} See docs/BLOCKLISTS.md.")
             ).strip()
     return [CheckResult(name, "WARN", ". ".join(parts), hint=hint)]
 
@@ -3942,6 +4023,7 @@ async def run_doctor(
     results.extend(check_gateway_redaction(settings))
     results.extend(check_authentication(settings))
     results.extend(check_tls(settings))
+    results.append(check_time_zone(settings))
     results.extend(check_blocklists(settings, feed_load=feed_load))
     results.extend(check_backups(settings))
     results.extend(check_disk(settings))

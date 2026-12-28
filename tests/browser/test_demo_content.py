@@ -78,7 +78,7 @@ def _lead(base: str, state: str) -> dict[str, Any]:
     raise AssertionError(f"no lead in state {state}")
 
 
-# --- Home page: the queue, with the situation strip ---------------------------
+# --- Home page: the queue -----------------------------------------------------
 
 
 def test_home_page_alerts_and_status_hold_data(page: Page, demo_mode_stack: dict) -> None:
@@ -118,26 +118,29 @@ def test_home_page_alerts_and_status_hold_data(page: Page, demo_mode_stack: dict
     # its operator panels are on Status.
     _open(page, base, "/")
     page.wait_for_url(re.compile(r"/app/needs-you"), timeout=_WAIT_MS)
-    expect(page.get_by_test_id("needs-you-count-threat")).to_contain_text(
-        str(needs["threat_decisions"]), timeout=_WAIT_MS
-    )
-    expect(page.get_by_test_id("needs-you-count-housekeeping")).to_contain_text(
-        str(needs["housekeeping_decisions"])
+    # One sentence states the two parts (panel of 1.6.2, O3).
+    expect(page.get_by_test_id("needs-you-total")).to_contain_text(
+        re.compile(
+            rf"^{needs['threat_decisions']} threat decisions? and "
+            rf"{needs['housekeeping_decisions']} housekeeping decisions? wait on you\.$"
+        ),
+        timeout=_WAIT_MS,
     )
     assert needs["threat_decisions"] + needs["housekeeping_decisions"] == needs["decisions"]
-    expect(page.get_by_test_id("situation-strip")).to_contain_text("last 24 hours")
-    expect(page.get_by_test_id("situation-system-sentence")).to_have_text(
-        re.compile(r"Each dependency answers\."), timeout=_WAIT_MS
-    )
     _see(page, re.compile(r"Review \d+ hits in this gap"))
-    expect(page.get_by_test_id("queue-timeline-mark").first).to_be_visible(timeout=_WAIT_MS)
+    # A healthy system shows no line of the system state (panel of 1.6.2, O3).
+    expect(page.get_by_test_id("needs-you-fault")).to_have_count(0)
+    # The rows of the list state the items. No chart draws them again (panel of
+    # 1.6.2, O2).
+    expect(page.get_by_test_id("needs-you-item").first).to_be_visible(timeout=_WAIT_MS)
+    expect(page.get_by_test_id("queue-timeline")).to_have_count(0)
     # A stored link to the Dashboard opens the home page.
     _open(page, base, "/dashboard")
     page.wait_for_url(re.compile(r"/app/needs-you"), timeout=_WAIT_MS)
     _open(page, base, "/alerts")
     _in_dom(page, re.compile(r"Volume and outcomes"))
     _open(page, base, "/operate")
-    _in_dom(page, re.compile(r"The last batch checked \d+ alerts\. It investigated \d+\."))
+    _in_dom(page, re.compile(r"The last sweep checked \d+ alerts\. It investigated \d+\."))
 
 
 # --- Alerts ----------------------------------------------------------------------
@@ -153,7 +156,7 @@ def test_alerts_show_groups_a_verdict_mix_and_a_shared_flow(
     _open(page, base, "/alerts")
     _see(page, "ETPRO TROJAN Win32/Emotet CnC Activity (POST)")
     _in_dom(page, re.compile(r"1 true positive, 1 false positive"))
-    _in_dom(page, "A true positive shares this flow.")
+    _in_dom(page, "A true positive is between the same two machines.")
 
 
 def test_alerts_link_an_escalated_alert_to_its_case(demo_mode_stack: dict) -> None:
@@ -231,7 +234,7 @@ def test_investigation_page_shows_the_same_flow_block(page: Page, demo_mode_stac
         if i["rule_name"].startswith("ET POLICY SMB2")
     )
     _open(page, base, f"/investigation/{smb['id']}")
-    _in_dom(page, "A true positive shares this flow.")
+    _in_dom(page, "A true positive is between the same two machines.")
 
 
 # --- Hunts, analytics, leads -----------------------------------------------------
@@ -287,7 +290,7 @@ def test_analytics_tab_shows_a_held_analytic_and_a_failed_sweep(
     assert detail["gap_hold"] and detail["gap_hold"]["return_offered"]
     _open(page, base, "/hunts?tab=analytics")
     _in_dom(page, "Paused by soc-ai")
-    _in_dom(page, re.compile(r"\d+ of \d+ runs failed in 24 h"))
+    _in_dom(page, re.compile(r"\d+ of \d+ sweeps failed in 24 h"))
 
 
 def test_hunt_page_shows_finding_verdicts_and_a_shared_investigation(
@@ -365,7 +368,11 @@ def test_entity_pages_for_an_address_and_a_user(page: Page, demo_mode_stack: dic
     _see(page, "203.0.113.246")
     _in_dom(page, re.compile(r"[1-9] investigations?"))
     _open(page, base, "/entity/it-admin-07")
-    _see(page, "it-admin-07 is a user account.")
+    # The chip states the type, and the block states the newest lead (HHC-20).
+    expect(page.get_by_test_id("entity-type")).to_have_text("user", timeout=_WAIT_MS)
+    expect(page.get_by_test_id("entity-worry")).to_contain_text(
+        re.compile(r"[Ll]ead \d+"), timeout=_WAIT_MS
+    )
     _in_dom(page, re.compile(r"[1-9] leads?"))
 
 
@@ -395,9 +402,9 @@ def test_status_page_shows_jobs_sweeps_and_an_unanswered_escalation(
     assert _get(base, "/api/v1/escalations/stranded")["total"] >= 1
     _open(page, base, "/operate")
     _see(page, "Dependencies")
-    _in_dom(page, re.compile(r"The last batch checked \d+ alerts\. It investigated \d+\."))
+    _in_dom(page, re.compile(r"The last sweep checked \d+ alerts\. It investigated \d+\."))
     _in_dom(page, "Escalations awaiting an answer")
-    _in_dom(page, re.compile(r"\d+ of \d+ runs failed in 24 h"))
+    _in_dom(page, re.compile(r"\d+ of \d+ sweeps failed in 24 h"))
 
 
 def test_backtest_lists_past_runs_with_a_cancelled_one(page: Page, demo_mode_stack: dict) -> None:
@@ -897,7 +904,7 @@ def test_state_approval_undone_above_the_daily_limit(page: Page, demo_mode_stack
         timeout=_WAIT_MS,
     )
     group.get_by_role("button", name="Approve analytic").click()
-    _testid(page, "approve-daily-limit-line", f"The daily limit is {limit['limit']}.")
+    _testid(page, "approve-daily-limit-line", f"The daily hit limit is {limit['limit']}.")
 
 
 def test_state_a_live_analytic_blind_on_its_last_sweep(page: Page, demo_mode_stack: dict) -> None:

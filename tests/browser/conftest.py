@@ -23,14 +23,17 @@ running on the same box. Override with ``SMOKE_ES_PORT`` / ``SMOKE_APP_PORT``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import pytest
 
+from tests.browser.shard import read_shard, split
 from tests.browser.stack_servers import (
     PY,
     REPO,
@@ -66,6 +69,43 @@ _HEALTH_TIMEOUT_S = 45.0  # bounded startup wait (seed migrations + uvicorn boot
 # (bulk-chat round 2, lane 4): test_selection_bar and test_ack_buttons.
 BAR_ES_PORT = stack_port("SMOKE_BAR_ES_PORT", 19416)
 BAR_APP_PORT = stack_port("SMOKE_BAR_APP_PORT", 8927)
+
+
+_SHARD_LINE = pytest.StashKey[str]()
+_SUITE = Path(__file__).resolve().parent
+
+
+# trylast: `-m` and `-k` select first, so a shard counts only the tests that can run.
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Keep the tests of this shard (``tests/browser/shard.py``).
+
+    The hook gets each test of the session. Only the browser tests take part in the split.
+    """
+    shard = read_shard(os.environ)
+    of_item = {item: item.nodeid.split("::")[0] for item in items if _SUITE in item.path.parents}
+    files = Counter(of_item.values())
+    if shard is None:
+        line = f"Browser tests with no shard. Files: {len(files)}, tests: {len(of_item)}."
+        config.stash[_SHARD_LINE] = line
+        return
+    mine = set(split(files, shard.total)[shard.index - 1])
+    left = [item for item, file in of_item.items() if file not in mine]
+    kept = len(of_item) - len(left)
+    name = f"Browser shard {shard.index} of {shard.total}"
+    if not kept:
+        raise pytest.UsageError(f"{name} has no test. Files in the collection: {len(files)}.")
+    config.stash[_SHARD_LINE] = (
+        f"{name}. Files: {len(mine)}, tests: {kept}. "
+        f"Left to the other shards: files: {len(files) - len(mine)}, tests: {len(left)}."
+    )
+    config.hook.pytest_deselected(items=left)
+    items[:] = [item for item in items if of_item.get(item) in {None, *mine}]
+
+
+def pytest_report_collectionfinish(config: pytest.Config) -> str:
+    """The trace of each job states its part, so the traces together prove the coverage."""
+    return config.stash.get(_SHARD_LINE, "")
 
 
 @pytest.fixture(scope="session", autouse=True)

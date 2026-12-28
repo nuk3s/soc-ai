@@ -43,6 +43,7 @@ from soc_ai.agent.chat_agent import CHAT_SYSTEM_PROMPT, build_chat_agent
 from soc_ai.agent.console_prose import console_prose
 from soc_ai.agent.context import InvestigationContext
 from soc_ai.agent.egress_guard import EgressGuard, egress_ledger
+from soc_ai.agent.guarded_model import guarded_model, static_text
 from soc_ai.agent.models import build_investigator_model
 from soc_ai.agent.narrative_grounding import (
     NOTHING_GROUNDED_REPLY,
@@ -53,7 +54,8 @@ from soc_ai.agent.narrative_grounding import (
     strip_sentences,
 )
 from soc_ai.agent.prompts import oql_primer_block
-from soc_ai.agent.toolset import unwrap_untrusted
+from soc_ai.agent.toolset import GRID_UNAVAILABLE_REASON, QUERY_REJECTED_REASON, unwrap_untrusted
+from soc_ai.run_meter import _tool_read_failed
 from soc_ai.so_client.inventory import inventory_prompt_block
 from soc_ai.webui.chat_fixed import (
     CardFacts,
@@ -65,6 +67,7 @@ from soc_ai.webui.chat_fixed import (
     secret_rest,
 )
 from soc_ai.webui.probes import _scrub
+from soc_ai.webui.timeline_labels import is_tool_error
 
 if TYPE_CHECKING:
     from soc_ai.webui.chat_actions.propose import ActionSink
@@ -268,6 +271,20 @@ def escape_markers(text: str) -> str:
 def data_block(text: str, nonce: str) -> str:
     """``text`` between the DATA markers of the turn."""
     return f"<<DATA {nonce}>>\n{escape_markers(text)}\n<<END {nonce}>>"
+
+
+def _static_as_sent(template: str, sent: str, nonce: str) -> list[str]:
+    """The text of *template* around its data block, as it stands in *sent*.
+
+    The egress guard reads the whole prompt, so it can change the template too:
+    a private address in an example, or a name of the seed that is a word of
+    the template. The code of the markers shows where the data block stands in
+    the changed text. The seed cannot hold the code.
+    """
+    first, last = sent.find(nonce), sent.rfind(nonce)
+    if first < 0:
+        return static_text(template, "context")
+    return [sent[:first], sent[last + len(nonce) :]]
 
 
 def operator_block(text: str, nonce: str) -> str:
@@ -598,6 +615,110 @@ def _tool_call_args(messages: list[Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _call_key(args: Any) -> str:
+    """The arguments of a tool call as one text, so the same call gives the same key."""
+    if isinstance(args, str):
+        with contextlib.suppress(ValueError):
+            args = json.loads(args)
+    return json.dumps(args, sort_keys=True, default=str)
+
+
+def _grid_failed(result: Any) -> bool:
+    """Whether the grid did not answer the read behind one tool result.
+
+    A query that the grid rejected, a refusal of soc-ai and a failure of
+    another service are no failure of the grid. A list of the chat holds the
+    reason of its route in ``error`` (``chat_actions.views``).
+    """
+    if not is_tool_error(result):
+        return False
+    return result["error"] == GRID_UNAVAILABLE_REASON or _tool_read_failed({"result": result})
+
+
+def _grid_rejected(result: Any) -> bool:
+    """Whether the grid answered that the query behind one tool result is wrong.
+
+    A list of the chat holds the reason of its route in ``error``, and a read
+    tool holds it in ``reason``.
+    """
+    return is_tool_error(result) and QUERY_REJECTED_REASON in (
+        result["error"],
+        result.get("reason"),
+    )
+
+
+# One read of a turn: the tool with its arguments.
+_ReadKey = tuple[str, str]
+
+
+def _read_steps(messages: list[Any]) -> list[list[tuple[_ReadKey, Any]]]:
+    """The reads of a message log and their results, one list for each step of the model.
+
+    A step holds the calls that the model wrote together. A proposal is no read.
+    A duplicate record is left out: soc-ai does not send the same call again, so
+    the record says nothing of the grid.
+    """
+    steps: list[list[tuple[_ReadKey, Any]]] = []
+    args_of: dict[str, str] = {}
+    for msg in messages:
+        step: list[tuple[_ReadKey, Any]] = []
+        for part in getattr(msg, "parts", []) or []:
+            call_id = str(getattr(part, "tool_call_id", "") or "")
+            if type(part).__name__ == "ToolCallPart":
+                args_of[call_id] = _call_key(getattr(part, "args", None))
+                continue
+            tool = getattr(part, "tool_name", None)
+            if type(part).__name__ != "ToolReturnPart" or not tool or tool in PROPOSAL_TOOLS:
+                continue
+            result = unwrap_untrusted(getattr(part, "content", None))
+            if not (isinstance(result, dict) and result.get("duplicate_call") is True):
+                step.append(((str(tool), args_of.get(call_id, call_id)), result))
+        if step:
+            steps.append(step)
+    return steps
+
+
+@dataclass
+class _LostReads:
+    """The reads whose data an answer does not hold, by tool and arguments.
+
+    ``failed`` are the reads that the grid did not answer. The same call that the
+    grid answered later is no failure. ``rejected`` are the queries that the grid
+    rejected. The model corrects such a query with other arguments, so an answer
+    of the same tool in a later step repairs it.
+
+    A call counts one time. The turn adds each attempt to the same record,
+    because a corrected answer lacks the data of the first attempt too.
+    """
+
+    failed: dict[_ReadKey, str] = field(default_factory=dict)
+    rejected: dict[_ReadKey, str] = field(default_factory=dict)
+
+    def add(self, messages: list[Any]) -> None:
+        for step in _read_steps(messages):
+            answered = {key[0] for key, result in step if not is_tool_error(result)}
+            self.rejected = {k: t for k, t in self.rejected.items() if t not in answered}
+            for key, result in step:
+                if _grid_failed(result):
+                    self.failed[key] = key[0]
+                else:
+                    self.failed.pop(key, None)
+                if _grid_rejected(result):
+                    self.rejected[key] = key[0]
+
+    def put(self, meta: dict[str, Any]) -> None:
+        """Store one tool name for each lost read of an answer.
+
+        The model can write "no record" after such a read, and the footer then
+        named the read as a whole one (visual dogfood, HHC-27). The console
+        prints a warning line from each key.
+        """
+        if self.failed:
+            meta["failed_tools"] = list(self.failed.values())
+        if self.rejected:
+            meta["rejected_tools"] = list(self.rejected.values())
+
+
 # The list read whose console link a read answer shows.
 _LIST_TOOL = "t_soc_list"
 
@@ -872,6 +993,7 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
         sys_prompt = (
             inputs.system_prompt.format(context=data_block(inputs.seed_context, nonce)) + primer
         )
+        static: list[str] = []
         inv_block = ""
         if inputs.append_inventory:
             inv_block = await inventory_prompt_block(ctx.elastic, settings)
@@ -897,13 +1019,11 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
             # against it in real-value space. The OQL primer is static repo
             # text and stays out of the pass: the field-aware pass would label
             # its worked example (`workstation-01`) as a NetBIOS name.
-            sys_prompt = (
-                guard.sanitize_text(
-                    inputs.system_prompt.format(context=data_block(inputs.seed_context, nonce))
-                )
-                + primer
-                + guard.sanitize_text(inv_block)
+            head = guard.sanitize_text(
+                inputs.system_prompt.format(context=data_block(inputs.seed_context, nonce))
             )
+            sys_prompt = head + primer + guard.sanitize_text(inv_block)
+            static = [*_static_as_sent(inputs.system_prompt, head, nonce), primer]
             # Independent fail-closed residue sweep over the DYNAMIC (untrusted)
             # system-prompt fragments — the identifiers only the sweep catches
             # (NetBIOS bare hostnames, credential usernames) must not egress.
@@ -915,7 +1035,10 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
             for fragment in (inputs.seed_context, inv_block):
                 guard.check_or_raise(guard.sanitize_text(fragment), fail_closed=fail_closed)
         build = inputs.build_agent or _default_build_agent
-        agent = build(build_investigator_model(settings), ctx, sys_prompt)
+        # The turn sends its prompts again with each request. A name of the
+        # question that a tool result teaches later is replaced there (M18).
+        model = guarded_model(build_investigator_model(settings), guard, static=static)
+        agent = build(model, ctx, sys_prompt)
         if inputs.actions is not None:
             # The store tools of the chat, for every shape: after the build, so
             # the TurnCtx carries the egress guard attached above.
@@ -973,6 +1096,9 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                 with capture_run_messages() as gathered:
                     result = await _run_agent(agent, prompt_for_run)
                 answer, meta, tool_evidence, tool_calls = _finish_run(result, guard)
+                lost = _LostReads()
+                lost.add(result.all_messages())
+                lost.put(meta)
                 answered = True
                 for _ in range(attempts):
                     probe = check_narrative_grounding(
@@ -1004,6 +1130,8 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
                     attempt = inputs.actions.new_attempt() if inputs.actions is not None else 0
                     result = await _run_agent(agent, prompt_for_run)
                     answer, meta, tool_evidence, tool_calls = _finish_run(result, guard)
+                    lost.add(result.all_messages())
+                    lost.put(meta)
                     answer_attempt = attempt
                     reground_used += 1
         except (TimeoutError, UsageLimitExceeded) as stop:
@@ -1352,8 +1480,9 @@ async def _write_partial_answer(
 
     The pass is a no-tools agent over the replayed message log, the pattern
     of the hunt's partial report (``hunt_runner._synthesize_partial_hunt``).
-    The log is in label space when a guard is on, because the model only ever
-    saw labels. The answer is desanitized after the run.
+    With a guard on, the guarded model replaces the learned names of the log. The
+    first request can hold a name from before the guard learned it. The answer
+    is desanitized after the run.
     """
     results = _tool_returns(gathered)
     if not results:
@@ -1373,7 +1502,9 @@ async def _write_partial_answer(
                 user_msg, fail_closed=settings.analyst_redaction_fail_closed is True
             )
         synth: Agent[None, str] = Agent(
-            build_investigator_model(settings),
+            guarded_model(
+                build_investigator_model(settings), guard, static=[PARTIAL_ANSWER_INSTRUCTIONS]
+            ),
             output_type=str,
             instructions=PARTIAL_ANSWER_INSTRUCTIONS,
         )
@@ -1401,6 +1532,9 @@ async def _write_partial_answer(
     note = partial_note(spec.timeout_s, len(results), reason=reason, elapsed=elapsed)
     answer = f"{note}\n\n{answer}"
     meta: dict[str, Any] = {"tools": names, "partial": True}
+    lost = _LostReads()
+    lost.add(gathered)
+    lost.put(meta)
     href = _last_list_href(gathered, answer)
     if href is not None:
         meta["console_href"] = href

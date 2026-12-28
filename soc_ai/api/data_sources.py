@@ -364,7 +364,9 @@ def collect_data_sources(
             note=_with_reason(
                 health["blocklists"].reason,
                 "Run `soc-ai blocklists refresh` to fetch the feeds. The abuse.ch feeds "
-                "need an abuse.ch auth key. Set it in Settings > API keys.",
+                "need an abuse.ch auth key. Set it in Settings > API keys. On a host with no "
+                "internet access, copy the feed files into BLOCKLIST_DATA_DIR. A running "
+                "soc-ai loads them within about one minute.",
             ),
             state=health["blocklists"].state,
         )
@@ -406,7 +408,9 @@ def collect_data_sources(
             note=_with_reason(
                 health["cloud_prefixes"].reason,
                 "Run `soc-ai blocklists refresh` to fetch the prefixes. The Azure URL "
-                "rotates. Set AZURE_SERVICE_TAGS_URL when Azure tagging fails.",
+                "rotates. Set AZURE_SERVICE_TAGS_URL when Azure tagging fails. On a host "
+                "with no internet access, copy the files from the CLOUD_PREFIX_DATA_DIR of a "
+                "connected soc-ai host into CLOUD_PREFIX_DATA_DIR.",
             ),
             state=health["cloud_prefixes"].state,
         )

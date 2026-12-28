@@ -15,6 +15,7 @@ matters for soc-ai's specific use:
 
 from __future__ import annotations
 
+import pytest
 from soc_ai.eval import sanitize as san
 
 from tests.scaling import LINEAR_BOUND, SCALE_STEP, scaling
@@ -270,3 +271,34 @@ def test_suffix_fqdn_detector_replacer_invariant() -> None:
                 # Detector coverage: the raw dumped form IS flagged.
                 issues = san.unsafe_residue(json.dumps(f"seen {fqdn} x"))
                 assert any("internal host" in i for i in issues), fqdn
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "cat /home/jane.doe/notes",
+        "cat /home/jane.doe. Next",
+        "open /Users/jane.doe/Library",
+        "open /System/Volumes/Data/Users/jane.doe/x",
+        "open /Volumes/Macintosh HD/Users/jane.doe/x",
+        "open /mnt/c/Users/jane.doe/x",
+        "open /c/Users/jane.doe/x",
+        "open smb://fs/Users/jane.doe/x",
+        "mail /home/jane.doe@corp.lan",
+        "peer fd12:3456::7. Next",
+    ],
+)
+def test_dotted_users_macos_paths_and_a_sentence_end(raw: str) -> None:
+    """Panel finding F7: this copy of the rules had the gaps of the Oracle copy."""
+    assert san.unsafe_residue(raw) != []
+    out, m = san.sanitize(raw)
+    assert "jane" not in out and "doe" not in out and "fd12" not in out, out
+    assert san.unsafe_residue(out) == [], out
+    assert san.desanitize(out, m) == raw
+
+
+def test_half_replaced_home_path_is_residue_and_a_url_path_is_not() -> None:
+    assert san.unsafe_residue("cat /home/USER_01.doe/notes") != []
+    raw = "GET evil.com/Users/list and evil.com/c/Users/list and /mnt/c/Users/Public/tool"
+    assert san.sanitize(raw)[0] == raw
+    assert san.unsafe_residue(raw) == []

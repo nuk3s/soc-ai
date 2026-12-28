@@ -2318,10 +2318,6 @@ class _FakeMessage:
         self.parts = parts
 
 
-def _msg(*tool_calls: tuple[str, dict[str, Any] | str]) -> _FakeMessage:
-    return _FakeMessage([_FakeToolCallPart(t, a) for t, a in tool_calls])
-
-
 class _FakeToolReturnPart:
     """Stand-in for pydantic_ai.messages.ToolReturnPart for unit tests."""
 
@@ -2331,6 +2327,13 @@ class _FakeToolReturnPart:
         # count_successful_tool_calls now discriminates on part_kind, so the
         # stub must carry the real ToolReturnPart discriminator.
         self.part_kind = "tool-return"
+
+
+def _msg(*tool_calls: tuple[str, dict[str, Any] | str]) -> _FakeMessage:
+    """One call for each entry, and a zero-hit answer to each call."""
+    calls = [_FakeToolCallPart(t, a) for t, a in tool_calls]
+    returns = [_FakeToolReturnPart(t, {"total": 0, "hits": []}) for t, _ in tool_calls]
+    return _FakeMessage([*calls, *returns])
 
 
 def test_validate_citations_classifies_and_counts() -> None:
@@ -4537,9 +4540,14 @@ def test_is_evidence_backed_tool_citation_true_when_invoked() -> None:
     )
     # No message history → the tool can't be proven called → not evidence-backed.
     assert _is_evidence_backed(report, enriched) is False
-    # With a ToolCallPart for t_query_zeek_logs in the history → evidence-backed.
+    # A call with no answer proves nothing (F3 of the 1.6.2 panel).
     call_part = SimpleNamespace(tool_name="t_query_zeek_logs", args={"community_id": "x"})
-    messages = [SimpleNamespace(parts=[call_part])]
+    assert (
+        _is_evidence_backed(report, enriched, messages=[SimpleNamespace(parts=[call_part])])
+        is False
+    )
+    # A call that returned → evidence-backed.
+    messages = [_msg(("t_query_zeek_logs", {"community_id": "x"}))]
     assert _is_evidence_backed(report, enriched, messages=messages) is True
 
 
@@ -5043,6 +5051,66 @@ async def test_investigation_loop_runs_and_flips_verdict(
     assert "targeted_dispatch" not in kinds
     # Loop transcript surfaced to the stream.
     assert "investigation_transcript" in kinds
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("emits_report", [True, False])
+@pytest.mark.parametrize("with_skipped_call", [False, True])
+async def test_a_loop_that_only_writes_its_report_ends_in_needs_more_info(
+    settings_kratos: Settings, emits_report: bool, with_skipped_call: bool
+) -> None:
+    """F2 of the 1.6.2 panel. The history is the one that pydantic-ai writes.
+
+    The hand-made doubles hold no return of the output tool, so they hid the
+    defect. With ``with_skipped_call`` the model asks for a read in the same
+    response as its report. pydantic-ai does not run that read, and it writes a
+    text under the name of the read tool.
+    """
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    settings_kratos.investigator_emits_report = emits_report
+    ctx = _make_ctx(settings_kratos)
+    ctx.requested_run_class = "standard"
+
+    def _fn(_messages: list[Any], info: AgentInfo) -> ModelResponse:
+        output = info.output_tools[0]
+        args: dict[str, Any] = {"evidence": [], "tentative_summary": "x", "open_questions": []}
+        if "verdict" in output.parameters_json_schema["properties"]:
+            args = {
+                "verdict": "false_positive",
+                "confidence": 0.98,
+                "summary": "Ordinary traffic.",
+                "citations": [],
+                "recommended_actions": [],
+            }
+        parts: list[Any] = [ToolCallPart(output.name, args)]
+        if with_skipped_call and info.function_tools:
+            parts.append(ToolCallPart("t_query_zeek_logs", {"community_id": "1:abc="}))
+        return ModelResponse(parts=parts)
+
+    async def _stub_enriched(alert_id: str, **_kw: Any) -> Any:
+        return _stub_enriched_alert_context(alert_id)
+
+    with (
+        patch(
+            "soc_ai.tools.get_alert_context.get_enriched_alert_context",
+            side_effect=_stub_enriched,
+        ),
+        patch(
+            "soc_ai.agent.orchestrator.build_synthesizer_model",
+            return_value=FunctionModel(_fn),
+        ),
+        patch("soc_ai.agent.decision_templates.match_decision_template", return_value=None),
+        patch("soc_ai.oracle.client.adjudicate", new=AsyncMock(return_value=None)),
+    ):
+        events = [ev async for ev in investigate("alert-001", ctx=ctx)]
+
+    kinds = [e.kind for e in events]
+    assert "investigation_loop_entered" in kinds
+    report = next(e for e in events if e.kind == "triage_report").payload
+    assert (report["verdict"], report["confidence"]) == ("needs_more_info", 0.4)
+    assert "evidence_gate_downgrade" in kinds
 
 
 @pytest.mark.asyncio
@@ -7062,7 +7130,7 @@ def test_hint_for_output_retry_exhaustion() -> None:
     ):
         hint = _hint_for(UnexpectedModelBehavior(msg))
         assert hint is not None, msg
-        assert "validation" in hint.lower()
+        assert "no answer in the form that soc-ai needs" in hint
 
 
 def test_retry_causes_from_messages_extracts_retry_prompt_parts() -> None:

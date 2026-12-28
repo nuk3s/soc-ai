@@ -157,8 +157,8 @@ none. The run row stores the class in `run_class`.
 |---|---|---|
 | `rule_prior` | No model call. The alert takes the verdict of the latest model run of the alert's rule. | The scheduler, when the rule prior covers the alert in live mode. |
 | `cheap` | One synthesis request over the enriched alert context. No tool loop. No Oracle. | The scheduler, when a dispositive template cleared the alert. |
-| `standard` | The tool loop at the standard budget. The prompt and the tool schemas fit the alert. | An analyst's Investigate, a re-run, a bulk selection, a promotion, a hunt. The scheduler for every other alert. |
-| `deep` | The tool loop with the whole prompt and every tool schema. | The analyst's Deep re-run. |
+| `standard` | The tool loop at the standard budget. The prompt and the tool schemas fit the alert. | An analyst's Investigate, Investigate again, a bulk selection, a promotion, a hunt. The scheduler for every other alert. |
+| `deep` | The tool loop with the whole prompt and every tool schema. | The analyst's "Investigate again with the read tools". |
 
 The rungs of the ladder run in order. Each rung is cheaper than the next. A
 rung runs only if a cheaper rung did not decide the alert.
@@ -285,8 +285,8 @@ the alert. That evidence is an event in the enriched alert context or a document
 tool results of the loop. With the
 tool loop on, a successful tool call of the Oracle also counts. Without evidence,
 the `oracle_adjudication` row records the answer as an opinion with
-`override_withheld`. The local verdict stands, and the auto-acknowledge never
-fires on that run. A citation resolves only by membership in the retrieved ids.
+`override_withheld`. The local verdict stands, and the automatic acknowledge never
+fires on that investigation. A citation resolves only by membership in the retrieved ids.
 A substring of the payload text does not count.
 
 The host history gate does not run on an Oracle verdict. That gate changes a
@@ -301,14 +301,30 @@ and after, the reason and the missing evidence. The report page prints the
 change as one labeled line under the headline. Open questions lists the
 missing evidence.
 
-The headline never contradicts the final verdict. A gate that lowers a claim
-to needs more info leaves the summary of the model in place, so the sentence
-of the model stays the headline. A gate that refutes a claim sets a settled
-verdict, for example a false positive. The stored summary then leads with the
-reason of the gate, and the text of the model moves to the `model_summary`
-field of the report. Each list reads the stored summary and the stored
-headline. The report page prints the text of the model under the label "The
-model wrote".
+The headline never contradicts the final verdict. A gate that changes the
+verdict takes the headline from the model. The stored summary is then a sentence
+of soc-ai and the reason of the gate. The first sentence is "The evidence does not
+support the answer of the model." The text of the model moves to the
+`model_summary` field of the report. The report page prints that text under the
+label "The model wrote". Each list reads the stored summary and the stored
+headline.
+
+Some gates have a more exact first sentence. A gate that sets a settled verdict,
+for example a false positive, leads with its reason. The decoy gate, the baseline
+gate and the session gate also lead with their reason. The machine name check
+writes its own summary.
+
+A reader that is a model needs the facts of the alert, and the sentence of
+soc-ai holds none. So the chat of the investigation, a later investigation, a
+hunt and a runbook draft read the text of the model. The label "The model wrote"
+and the verdict change stand beside that text. The reason of a recommended action
+has the same label on the page. After an analyst verdict, the text before that
+verdict holds the sentence of soc-ai and the text of the model.
+
+This rule reverses an earlier rule. Until release 1.6.3, a gate that lowered a
+claim to needs more info left the sentence of the model as the headline. That
+sentence can state a threat that the final verdict does not hold. soc-ai applies
+the new rule to an older report when it reads the report.
 
 A failed adjudication writes an `oracle_adjudication_failed` row with the HTTP
 status, the error class and the gateway's message. The message is
@@ -417,13 +433,14 @@ console route that runs an analyst query answers 400 `query_rejected`.
 
 1. The pipeline executes no recommended write. The pipeline lists the write tools
    in `TriageReport.recommended_actions`, and that list is advisory. The
-   auto-acknowledge of step 2 is the one write that the pipeline executes.
+   automatic acknowledge of step 2 is the one write that the pipeline executes.
 2. The analyst executes a recommendation from the report through the actions API
    at `POST /api/v1/investigations/{id}/actions/{index}/execute`. The group
-   acknowledge, the group escalate and the auto-acknowledge use the same path.
-   The auto-acknowledge is off by default. The auto-acknowledge gates on the
-   confidence, the citations and whether the investigation retrieved anything.
-   The auto-acknowledge also holds a high-stakes alert: a critical or high alert,
+   acknowledge, the group escalate and the automatic acknowledge use the same
+   path. The automatic acknowledge is off by default. The automatic acknowledge
+   gates on the confidence, the citations and whether the investigation retrieved
+   anything.
+   The automatic acknowledge also holds a high-stakes alert: a critical or high alert,
    an alert with an exploit, attack or malware signal, and a decoy alert. A high
    Suricata alert of the classification policy violation or inappropriate
    content, with each signature severity Informational, is not high-stakes for
@@ -432,12 +449,15 @@ console route that runs an analyst query answers 400 `query_rejected`.
    decision ends after the term or when the analyst ends the decision. A true
    positive verdict on an investigation of the rule ends the decision at once.
    Every other guard stays. Set `auto_ack_fp_enabled=true` to turn on the
-   auto-acknowledge.
+   automatic acknowledge.
 3. Every execution runs through `execute_write_tool`. The function accepts the 3
    write tools, `open_finding_case` for the escalate of a promoted finding, and
-   `open_campaign_case` for the one case of a campaign. No report can name
-   either of the last two. The route builds the arguments of those two from the
-   store. The function audits fail-closed, so soc-ai writes the audit *intent*
+   `open_campaign_case` for the one case of a campaign. The escalate of a group
+   on Alerts uses `open_group_case` for each rule and machine pair. A later
+   escalate uses `attach_to_case` while that case is open. The press of an
+   escalate card uses `attach_to_case` for the other alerts of its pair. No
+   report can name one of these four tools. The route builds the arguments from the store and
+   from the alerts on the grid. The function audits fail-closed, so soc-ai writes the audit *intent*
    record before soc-ai touches Security Onion. The function is idempotent for an
    action that already ran. A persisted `action_executed` event, or an
    already-acked alert, returns ok-with-note, and soc-ai does not write twice.
@@ -479,21 +499,22 @@ shows a trace.
 `{AUDIT_INDEX_ALIAS}-YYYY.MM`. When the cluster has no free shard for a new monthly index,
 `AuditLogger` writes the record to the newest audit index that exists. The hash chain
 continues there. A failed audit write for a read, a triage or
-an enrichment fails open. soc-ai logs the write error locally and drops the
-event, and the in-flight investigation continues. A local fallback queue is a
-noted follow-up.
+an enrichment fails open, and the in-flight investigation continues. soc-ai
+logs the write error and keeps the record in the table `audit_outbox` of the
+store. The watcher of the audit writes sends the waiting records in order, each
+30 seconds. [AUDIT-CHAIN.md](AUDIT-CHAIN.md) describes the marks of a late record.
 
 A failed audit write for an action that changes SO state fails closed by
-default. Those actions are ack, escalate, comment and auto-ack. `AuditLogger`
-raises `AuditWriteError`, and the action aborts. Set `AUDIT_FAIL_CLOSED=false`
-to make these writes fail open too.
+default. Those actions are acknowledge, escalate, comment and automatic
+acknowledge. `AuditLogger` raises `AuditWriteError`, and the action aborts. Set
+`AUDIT_FAIL_CLOSED=false` to make these writes fail open too.
 
 The console writes one record for each account action and each setting change.
 These records fail open, also with `AUDIT_FAIL_CLOSED=true`. The operator must
 be able to repair the audit trail from the console while the trail is down.
 [SAFETY_MODEL.md](SAFETY_MODEL.md) lists the record types and the fields.
 
-Optional regex redaction in `audit/redact.py` runs in place if `AUDIT_REDACT=true`.
+The redaction in `audit/redact.py` runs before each write. `AUDIT_REDACT` is on by default.
 [SAFETY_MODEL.md](SAFETY_MODEL.md) holds the schema and the redaction policy.
 
 ## MCP server (`soc_ai/mcp_server/`)

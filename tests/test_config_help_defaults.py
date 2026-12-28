@@ -8,6 +8,7 @@ for the shipped state.
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -49,3 +50,26 @@ def test_the_check_reads_each_form_of_a_stated_default() -> None:
     assert _stated("The tuned default is 0.2.") == 0.2
     assert _stated("A text with no default.") is None
     assert {"auto_ack_fp_enabled", "notify_enabled", "rule_decision_days"} <= set(STATED)
+
+
+def test_the_auto_acknowledge_help_names_the_standing_rule_decision() -> None:
+    """F13 of the 1.6.2 panel: the help said "never" about alerts that a standing
+    rule decision lets soc-ai acknowledge (tests/test_rule_decision_standing.py)."""
+    text = WHITELIST_BY_KEY["auto_ack_fp_enabled"].help
+    assert "A standing rule decision lifts this hold for one rule." in text
+    assert "never acknowledges" not in text
+    assert "never a malware" not in text
+
+
+def test_the_term_help_names_the_alerts_that_the_decision_covers() -> None:
+    text = WHITELIST_BY_KEY["rule_decision_days"].help
+    assert "This includes a critical, malware or exploit alert." in text
+
+
+def test_the_safety_page_names_the_alerts_that_the_decision_covers() -> None:
+    page = Path(__file__).resolve().parents[1] / "docs" / "SAFETY_MODEL.md"
+    text = " ".join(page.read_text(encoding="utf-8").split())
+    assert (
+        "soc-ai then acknowledges a later false positive of that rule with no person, "
+        "also for a critical, malware or exploit alert."
+    ) in text

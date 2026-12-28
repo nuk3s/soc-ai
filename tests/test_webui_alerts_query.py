@@ -1251,3 +1251,89 @@ async def test_a_group_with_no_host_and_no_count_claims_neither(settings_kratos:
     page = await aq.fetch_groups(elastic, _suricata_only(settings_kratos), time_range="24h")
     assert page.groups[0].host is None
     assert page.groups[0].source_count is None
+
+
+# ---------------------------------------------------------------------------
+# The severity of a group is the worst of its alerts (panel 1.6.2, F9). The
+# newest alert named it, so a Low alert hid an older High alert from the sort
+# and from the severity filter of the page.
+
+
+def _with_severities(**counts: int) -> dict[str, Any]:
+    out = _bucket_with({"event": {"severity_label": "low"}}, None)
+    out["aggregations"]["rules"]["buckets"][0]["severities"] = {
+        "buckets": {name: {"doc_count": n} for name, n in counts.items()}
+    }
+    return out
+
+
+async def _group_severity(settings: Settings, payload: dict[str, Any]) -> str:
+    elastic = _fake_elastic(payload)
+    page = await aq.fetch_groups(elastic, _suricata_only(settings), time_range="24h")
+    return page.groups[0].severity
+
+
+async def test_a_group_shows_the_worst_severity_of_its_alerts(settings_kratos: Settings) -> None:
+    payload = _with_severities(critical=0, high=0, medium=1, low=11)
+    assert await _group_severity(settings_kratos, payload) == "medium"
+    # Each clause asks what the severity filter of the page asks.
+    elastic = _fake_elastic(payload)
+    await aq.fetch_groups(elastic, _suricata_only(settings_kratos), time_range="24h")
+    clauses = elastic.search.call_args.kwargs["aggs"]["rules"]["aggs"]["severities"]["filters"]
+    assert clauses["filters"]["high"] == {"term": {"event.severity_label": "high"}}
+    assert set(clauses["filters"]) == set(aq.SEVERITIES)
+
+
+async def test_a_group_with_no_severity_answer_keeps_the_label_of_its_newest_alert(
+    settings_kratos: Settings,
+) -> None:
+    """NEGATIVE CONTROL. No aggregation, or no alert with a known label."""
+    newest_low = _bucket_with({"event": {"severity_label": "low"}}, None)
+    assert await _group_severity(settings_kratos, newest_low) == "low"
+    assert await _group_severity(settings_kratos, _with_severities(critical=0, high=0)) == "low"
+
+
+# -- an incomplete read, and a lost escalate (panel 1.6.2, F4 and F10) ----------
+
+_SKIPPED = "1 of 2 clusters did not answer in full (sensor-b skipped)"
+
+
+@pytest.mark.parametrize("marked", [0, 1], ids=["rule_names", "zeek_notices"])
+async def test_each_read_of_the_list_marks_the_page_as_incomplete(
+    settings_kratos: Settings, marked: int
+) -> None:
+    elastic = _fake_elastic_seq([_SURICATA_AGG, _NOTICE_AGG])
+    results = list(elastic.search.side_effect)
+    results[marked].incomplete = _SKIPPED
+    elastic.search.side_effect = results
+
+    page = await aq.fetch_groups(elastic, settings_kratos, time_range="24h")
+    assert page.incomplete == _SKIPPED
+    # The group limit is another cause with other words.
+    assert page.truncated is False
+
+
+async def test_a_whole_read_of_the_list_has_no_mark(settings_kratos: Settings) -> None:
+    elastic = _fake_elastic_seq([_SURICATA_AGG, _NOTICE_AGG])
+    page = await aq.fetch_groups(elastic, settings_kratos, time_range="24h")
+    assert page.incomplete is None
+
+
+async def test_the_list_counts_the_alerts_with_a_lost_escalate(settings_kratos: Settings) -> None:
+    payload = copy.deepcopy(GROUP_BUCKETS)
+    payload["aggregations"]["rules"]["buckets"][0]["unconfirmed"] = {"doc_count": 1}
+    elastic = _fake_elastic(payload)
+    page = await aq.fetch_groups(
+        elastic, _suricata_only(settings_kratos), time_range="24h", claimed_ids=["a-1", "a-2"]
+    )
+    assert page.groups[0].unconfirmed_count == 1
+    sub = elastic.search.call_args.kwargs["aggs"]["rules"]["aggs"]
+    assert sub["unconfirmed"] == {"filter": {"ids": {"values": ["a-1", "a-2"]}}}
+
+
+async def test_no_open_claim_adds_no_filter_to_the_list(settings_kratos: Settings) -> None:
+    elastic = _fake_elastic(GROUP_BUCKETS)
+    page = await aq.fetch_groups(elastic, _suricata_only(settings_kratos), time_range="24h")
+    assert page.groups[0].unconfirmed_count == 0
+    sub = elastic.search.call_args.kwargs["aggs"]["rules"]["aggs"]
+    assert "unconfirmed" not in sub

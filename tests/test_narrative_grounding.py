@@ -11,15 +11,24 @@ answer whose claims all appear in a tool result.
 from __future__ import annotations
 
 import re
+from typing import Any
 
+import pytest
 from soc_ai.agent.narrative_grounding import (
+    NO_REASON_LEFT,
+    MachineNameCheck,
     argument_names,
     check_narrative_grounding,
     extract_artifacts,
+    ground_machine_names,
+    machine_name_records,
     redact_ungrounded,
     regrounding_instruction,
     strip_correction_talk,
 )
+from soc_ai.agent.triage import RecommendedAction, TriageReport
+from soc_ai.so_client.models import SoAlert
+from soc_ai.tools.get_alert_context import EnrichedAlertContext
 
 from tests.scaling import LINEAR_BOUND, SCALE_STEP, scaling
 
@@ -561,3 +570,497 @@ def test_strip_correction_talk_leaves_an_ordinary_answer_alone() -> None:
     """NEGATIVE CONTROL: an answer about a corrected rule is not meta talk."""
     answer = "The operator corrected the firewall rule on Monday. The host sits in the DMZ."
     assert strip_correction_talk(answer) == answer
+
+
+# ── Machine names of a triage report (F3) ───────────────────────────────────
+
+
+def _alert(raw: dict[str, Any] | None = None, **fields: Any) -> EnrichedAlertContext:
+    return EnrichedAlertContext(
+        alert=SoAlert(id="a1", severity_label="low", raw=raw or {}, **fields),
+        community_id_events=[],
+        host_events=[],
+        user_events=[],
+        process_events=[],
+        file_events=[],
+        pivot_summary={},
+    )
+
+
+def _grounded(summary: str, *, action: dict[str, Any] | None = None, **records: Any) -> Any:
+    actions = (
+        [RecommendedAction(tool_name="escalate_to_case", tool_args=action, rationale=summary)]
+        if action is not None
+        else []
+    )
+    report = TriageReport(
+        verdict="true_positive", confidence=0.9, summary=summary, recommended_actions=actions
+    )
+    enriched = records.pop("enriched", None) or _alert()
+    return ground_machine_names(report, machine_name_records(enriched, **records))[0]
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("vpn01 (10.20.0.60) sent it.", "10.20.0.60 sent it."),
+        ("`vpn01` (10.20.0.60:8080) sent it.", "10.20.0.60:8080 sent it."),
+        ("**vpn01** [10.20.0.60] sent it.", "10.20.0.60 sent it."),
+        ("dc1 (domain controller, 10.20.0.60) sent it.", "10.20.0.60 (domain controller) sent it."),
+        ("vpn01 (VPN gateway at 10.20.0.60) sent it.", "10.20.0.60 (VPN gateway) sent it."),
+        ("vpn01 (fd00::5) sent it.", "fd00::5 sent it."),
+        ("10.20.0.60 (vpn01) sent it.", "10.20.0.60 sent it."),
+        ("10.20.0.60 (vpn01, the VPN gateway) sent it.", "10.20.0.60 (the VPN gateway) sent it."),
+        ("The host vpn01 at 10.20.0.60 sent it.", "The host 10.20.0.60 sent it."),
+        ("vpn01.example.com (10.20.0.60) sent it.", "10.20.0.60 sent it."),
+        ("DESKTOP-JSM4N2P (10.20.0.60) sent it.", "10.20.0.60 sent it."),
+        ("10.20.0.60 [vpn01] sent it.", "10.20.0.60 sent it."),
+        ("10.20.0.60 [vpn01, the VPN gateway] sent it.", "10.20.0.60 (the VPN gateway) sent it."),
+        ("vpn01/10.20.0.60 sent it.", "10.20.0.60 sent it."),
+        ("10.20.0.60:443/sql01 sent it.", "10.20.0.60:443 sent it."),
+        ("10.20.0.60, known as vpn01, sent it.", "10.20.0.60 sent it."),
+        ("10.20.0.60 (source), also known as x.", "10.20.0.60 (source), also known as x."),
+        ("The host 10.20.0.60, named `sql01`, sent it.", "The host 10.20.0.60 sent it."),
+        ("The host 10.20.0.60 aka sql01 sent it.", "The host 10.20.0.60 sent it."),
+        ("The host at 10.20.0.60, vpn01, sent it.", "The host at 10.20.0.60 sent it."),
+        ("10.20.0.60:443, the server sql01, sent it.", "10.20.0.60:443 sent it."),
+        ("The host sql01, 10.20.0.60, sent it.", "The host 10.20.0.60 sent it."),
+        ("The host sql01, at 10.20.0.60, sent it.", "The host 10.20.0.60 sent it."),
+        # With no zero in the number, the machine word says that it is a machine.
+        ("The host acme7, 10.20.0.60, sent it.", "The host 10.20.0.60 sent it."),
+        ("The alert on 10.20.0.60, host acme7, is new.", "The alert on 10.20.0.60 is new."),
+        # The whole domain name of the machine takes the address.
+        (
+            "vpn01 (10.20.0.60) sent it. vpn01.corp.example resolves.",
+            "10.20.0.60 sent it. 10.20.0.60 resolves.",
+        ),
+        (
+            "sql01.corp.example (10.20.0.60) sent it. Later SQL01 stopped.",
+            "10.20.0.60 sent it. Later 10.20.0.60 stopped.",
+        ),
+        # Nothing gives the address of a domain below the name.
+        (
+            "vpn01 (10.20.0.60) sent it. mail.vpn01.corp.example resolves.",
+            "10.20.0.60 sent it.",
+        ),
+        (
+            "vpn01 (10.20.0.60) sent it. The file vpn01.pdf is new.",
+            "10.20.0.60 sent it. The file vpn01.pdf is new.",
+        ),
+        # The later mentions of the name take the address too.
+        (
+            "vpn01 (10.20.0.60) sent it. The log of VPN01 is empty, and vpn01's peer is quiet.",
+            "10.20.0.60 sent it. The log of 10.20.0.60 is empty, and 10.20.0.60's peer is quiet.",
+        ),
+        # A name with no address loses its sentence.
+        ("One probe. scan01 is a scanner. No answer.", "One probe. No answer."),
+        ("One probe. The server web7 is a target.", "One probe."),
+        ("One probe.\n- scan01 sent it.\n- No answer.", "One probe.\n- No answer."),
+        # Two addresses for one name: the bare name says neither.
+        (
+            "vpn01 (10.20.0.60) and vpn01 (10.20.0.61) sent it. Later vpn01 stopped.",
+            "10.20.0.60 and 10.20.0.61 sent it.",
+        ),
+    ],
+)
+def test_a_machine_name_that_no_record_holds_is_caught(text: str, expected: str) -> None:
+    assert _grounded(text).summary == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The probe hit 10.20.0.60, sql01, and 10.20.0.30.",
+        "The probe hit 10.20.0.60, sql01, sql02, and sql03.",
+        "The probe hit 10.20.0.30, 10.20.0.60, sql01, but no other host.",
+        "The probe hit 10.20.0.30 and 10.20.0.60, sql01, then stopped.",
+        "The log of 10.20.0.60 named sql01 as the source.",
+        "On 10.20.0.60, the agent sql01 was the target.",
+        # A tool or a malware family between two commas is no machine.
+        "10.20.0.60, mimikatz64, dumped LSASS. The tool mimikatz64 is known.",
+        "10.20.0.60, Trickbot4, ran. Trickbot4 stole the credentials.",
+        "mimikatz64, 10.20.0.60, dumped LSASS.",
+        "The URL is http://10.20.0.60/app1 and the path is 10.20.0.60/app1/login.",
+        "The network vlan20/10.20.0.0/24 is internal.",
+    ],
+)
+def test_a_name_in_a_list_or_a_path_does_not_take_the_address_beside_it(text: str) -> None:
+    """NEGATIVE CONTROL: a false pair puts the traffic of one machine on another one."""
+    assert _grounded(text).summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The file sha256 (10.20.0.60) is new.",
+        "The sha256 of the file is new, and the base64 text is short.",
+        "The host win11 is in the SHA-256 list. The server TLS13 port-443 is open.",
+        "Log4Shell (10.20.0.60) and log4j (10.20.0.60) and MS17-010 (10.20.0.60) match.",
+        "CVE-2021-44228 (10.20.0.60), AS64500 (203.0.113.9), VLAN20 (10.20.0.0) and T1190 match.",
+        "The gateway (10.20.0.1) and the C2-server (203.0.113.9) and IPv4-only (10.20.0.2) match.",
+        "The attack of Dec-01 at UTC-05 came from APT01 and FIN07 with invoice01.pdf.",
+        "The host near-100 percent load and rule.sid2100498 match.",
+        "The URL is http://files.example.com/setup01/a and the field is host.name:x.",
+        "10.20.0.60 (source) sent it to 10.20.0.30 (port 8080).",
+    ],
+)
+def test_a_word_with_a_number_is_no_machine_name(text: str) -> None:
+    """NEGATIVE CONTROL: "sha256" must pass, and so must each word of its class."""
+    assert _grounded(text).summary == text
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "server01",
+        "sql01",
+        "log01",
+        "edge01",
+        "dev01",
+        "exchange01",
+        "user01",
+        "office1",
+        "build01",
+        "iis01",
+        "nginx01",
+        "php01",
+        "server1",
+        "sql2",
+        "dhcp01",
+        "ms01",
+        "esxi01",
+        "redis1",
+        "win01",
+        "prod-sql01",
+        "windows-server-01",
+        "web-01",
+        "dc1",
+        "WIN-7F3K2J1QABC",
+        "ip-10-20-0-5",
+    ],
+)
+def test_a_name_beside_an_address_can_start_with_a_product_or_a_role(name: str) -> None:
+    """The address says that the word names a machine, so few words are exempt there."""
+    assert _grounded(f"{name} (10.20.0.60) sent it.").summary == "10.20.0.60 sent it."
+    assert _grounded(f"The probe came from {name} at 10.20.0.60.").summary == (
+        "The probe came from 10.20.0.60."
+    )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Quad9 is the resolver, and the queries to Quad9 (9.9.9.9) and Quad9 (149.112.112.112) "
+        "are normal for Quad9.",
+        "The queries go to Quad9 (9.9.9.9, 149.112.112.112). Quad9 is a public resolver.",
+        "The proxy SOCKS5 (203.0.113.9) answered. The SOCKS5 handshake shows no login.",
+        "The proxy SOCKS5 (10.20.0.9) answered. The SOCKS5 handshake shows no login.",
+        "It went to EC2 (203.0.113.9). The EC2 instance is not in the baseline.",
+        "It went to 203.0.113.9 (EC2). The EC2 instance is not in the baseline.",
+        "It went to Cdn77 at 203.0.113.9. Cdn77 is a content network.",
+        "The host ran mimikatz64 (10.20.0.60).",
+        "The scan by zgrab2 (10.20.0.60) is known.",
+        # A network is no machine.
+        "The scan came from DMZ1 (10.20.0.0/24). DMZ1 holds the approved scanner.",
+        "The scan came from DMZ1 at 10.20.0.0/24. DMZ1 holds the approved scanner.",
+    ],
+)
+def test_a_service_a_tool_or_a_network_beside_an_address_stays(text: str) -> None:
+    """NEGATIVE CONTROL: the address of a service does not make a machine name of it."""
+    out = _grounded(text)
+    assert (out.summary, out.verdict) == (text, "true_positive")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("vpn01 (203.0.113.9) sent it.", "203.0.113.9 sent it."),
+        ("The server acme7 (203.0.113.9) sent it.", "The server 203.0.113.9 sent it."),
+        ("web01 (10.20.0.30, 10.20.0.0/24) sent it.", "10.20.0.30 (10.20.0.0/24) sent it."),
+        # The second address is external, and the later mention can mean either one.
+        (
+            "One probe. acme7 (10.20.0.60) called acme7 (203.0.113.9). Later acme7 stopped.",
+            "One probe. 10.20.0.60 called 203.0.113.9.",
+        ),
+    ],
+)
+def test_a_machine_name_beside_an_external_address_or_a_network_goes(
+    text: str, expected: str
+) -> None:
+    assert _grounded(text).summary == expected
+
+
+def test_an_unsure_name_alone_does_not_lower_the_verdict() -> None:
+    """Only the address says that "acme7" is a machine, and that is not enough here."""
+    out = _grounded("acme7 (10.20.0.60) and acme7 (10.20.0.61) are the scanner acme7x and acme7.")
+    assert out.verdict == "true_positive"
+    assert out.summary == "10.20.0.60 and 10.20.0.61 are the scanner acme7x and acme7."
+
+
+def test_a_sure_name_still_lowers_the_verdict() -> None:
+    out = _grounded("vpn01 (10.20.0.60) and vpn01 (10.20.0.61) are the scanner vpn01.")
+    assert (out.verdict, out.summary) == ("needs_more_info", NO_REASON_LEFT)
+
+
+def test_the_two_names_of_one_sentence_beside_their_addresses_go() -> None:
+    out = _grounded(
+        "dev01 (10.20.0.60) and sql01 (10.20.0.30) talked.",
+        action={"alert_id": "a1", "case_title": "Probe of sql01"},
+    )
+    assert out.summary == "10.20.0.60 and 10.20.0.30 talked."
+    assert out.recommended_actions[0].tool_args["case_title"] == "Probe of 10.20.0.30"
+
+
+@pytest.mark.parametrize(
+    "word",
+    [
+        "sha256",
+        "IPv4",
+        "HTTP2",
+        "TLS13",
+        "CVE-2021-44228",
+        "MS17-010",
+        "AS64500",
+        "VLAN20",
+        "port443",
+        "T1190",
+        "APT41",
+        "FIN07",
+        "TA505",
+        "DEV-0537",
+        "windows-server-2019",
+        "Windows-11-Pro",
+        "win11",
+        "Ubuntu-22-04",
+        "php8",
+        "IIS10",
+        "office365",
+        "SQL2019",
+        "OpenSSH9",
+        "Tomcat9",
+        "api-v1",
+        "stage2",
+        "epoch05",
+        "November-05",
+        "event4624",
+        "apache2",
+        "eth0",
+        "LockBit3",
+    ],
+)
+def test_a_general_word_beside_an_address_stays(word: str) -> None:
+    """NEGATIVE CONTROL of the short list that applies beside an address."""
+    text = f"{word} (10.20.0.60) is in the record."
+    assert _grounded(text).summary == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The Emotet epoch05 botnet.",
+        "User svc01 logged in.",
+        "The account `web01` logged in.",
+        "The user web01 (10.20.0.60) logged in.",
+        "Rule ET-INFO-01 matched.",
+        "The rule web-attack-01 matched, and web-attack-02 did not.",
+        "The November-05 alert matched.",
+        "Sunday-01 and the dns-01 challenge match.",
+        "The host Windows-11-Pro sent it.",
+        "The server Windows-Server-2022 answered.",
+        "The server OpenSSH9 answered.",
+        "The server Tomcat9 answered.",
+        "The server Lighttpd1 answered.",
+        "The endpoint api-v1 returned 200.",
+        "The endpoint graphql-v2 returned 200.",
+        "The host redirected-2 requests, and the server log01 is empty.",
+        "The scanner Nuclei3 sent it.",
+        "The host eth0 interface is up, and the host Emotet4 sample is new.",
+        "Beacon svc01 and sample batch07 match.",
+        "The server WS2019 answered, and WS-2022 (10.20.0.60) did not.",
+        "The host iPhone15 sent it.",
+        "The host Galaxy23 sent it.",
+        "The machine Stuxnet2 hit.",
+        "The hostname acme7 is short.",
+        "The job backup-01 ran.",
+        "The payload app-01 matched.",
+        "The files web01 and the script web-02 are new, and the file db-03 is not.",
+        "Case scan-2024-05 is open.",
+        "The report scan-2024-05 is open.",
+    ],
+)
+def test_a_sentence_that_names_no_machine_stays(text: str) -> None:
+    """NEGATIVE CONTROL: a word alone needs more than a number to name a machine.
+
+    A sentence that goes for a false reason can lower a true positive."""
+    out = _grounded(text)
+    assert (out.summary, out.verdict) == (text, "true_positive")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "scan01 sent it.",
+        "ws-sales-04 sent it.",
+        "WEB-01 sent it.",
+        "The host acme07 sent it.",
+        "In case scan01 sent it, no record shows it.",
+        "The server sql01 sent it.",
+        "The workstation DESKTOP-JSM4N2P sent it.",
+        "The endpoint ws-ops-1 sent it.",
+    ],
+)
+def test_a_machine_name_alone_loses_its_sentence(text: str) -> None:
+    assert _grounded(f"One probe. {text}").summary == "One probe."
+
+
+@pytest.mark.parametrize(
+    "records",
+    [
+        {"enriched": _alert(host_name="VPN01")},
+        {"enriched": _alert(raw={"agent": {"name": "vpn01.example.com"}})},
+        {"enriched": _alert(message='{"payload":"GET /\\nvpn01 ok"}')},
+        {"known": ["## Host dossier\n- 10.20.0.60: hostname `vpn01`"]},
+        {"known": ["The analyst wrote: vpn01 is the VPN gateway."]},
+        {"answers": [{"tool_name": "t_host_dossier", "args": {}, "result": {"name": "vpn01"}}]},
+        {
+            "answers": [
+                {
+                    "tool_name": "t_query_events_oql",
+                    "args": '{"query": "host.name:vpn01"}',
+                    "result": {"query": "host.name:vpn01", "total": 1, "hits": [{"h": "vpn01"}]},
+                }
+            ]
+        },
+    ],
+    ids=["alert", "raw", "escaped", "dossier", "note", "dossier tool", "hit"],
+)
+def test_a_machine_name_that_a_record_holds_stays(records: dict[str, Any]) -> None:
+    text = "vpn01 (10.20.0.60) sent it. Later vpn01 stopped."
+    assert _grounded(text, **records).summary == text
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        # The argument of the model comes back in the answer.
+        {"args": {"query": "host.name:vpn01"}, "result": {"query": "host.name:vpn01", "total": 0}},
+        {
+            "args": {"query": "host.name:vpn01 OR a:b"},
+            "result": {"query": "host.name:vpn01 OR a:b", "total": 1, "hits": [{"h": "x"}]},
+        },
+        {"args": {}, "result": {"error": "no index for vpn01"}},
+        {"args": {}, "result": "Tool not executed: vpn01"},
+        # A case can hold the text of an earlier verdict of soc-ai.
+        {"tool_name": "t_query_cases", "args": {}, "result": [{"title": "vpn01 against web01"}]},
+        {"tool_name": "final_result", "args": {}, "result": {"summary": "vpn01"}},
+    ],
+)
+def test_a_text_of_the_model_is_no_record_of_a_name(answer: dict[str, Any]) -> None:
+    answers = [{"tool_name": "t_query_events_oql", **answer}]
+    assert _grounded("vpn01 (10.20.0.60) sent it.", answers=answers).summary == (
+        "10.20.0.60 sent it."
+    )
+
+
+def test_a_longer_name_is_no_record_of_a_shorter_one() -> None:
+    enriched = _alert(host_name="vpn011")
+    out = _grounded("vpn01 (10.20.0.60) sent it.", enriched=enriched)
+    assert out.summary == "10.20.0.60 sent it."
+
+
+def test_the_text_of_a_case_is_checked() -> None:
+    """The model writes the title and the description of the case itself."""
+    args = {
+        "alert_id": "a1",
+        "case_title": "Probe of web01",
+        "case_description": "vpn01 sent an OGNL expression. scan01 did nothing.",
+    }
+    out = _grounded("vpn01 (10.20.0.60) sent it to web01 (10.20.0.30).", action=args)
+    action = out.recommended_actions[0]
+    assert action.tool_args == {
+        "alert_id": "a1",
+        "case_title": "Probe of 10.20.0.30",
+        "case_description": "10.20.0.60 sent an OGNL expression.",
+    }
+    assert action.rationale == "10.20.0.60 sent it to 10.20.0.30."
+
+
+def test_a_case_title_with_no_text_left_goes() -> None:
+    """The execute route binds an empty title from the stored investigation."""
+    out = _grounded("One probe.", action={"alert_id": "a1", "case_title": "Scan by scan01"})
+    assert out.recommended_actions[0].tool_args == {"alert_id": "a1"}
+    assert out.verdict == "true_positive"
+
+
+def test_a_summary_with_only_a_mark_left_has_no_reason() -> None:
+    out = _grounded("scan01 sent it.\n\n[Two of three samples agree]", action={"alert_id": "a1"})
+    assert out.verdict == "needs_more_info"
+    assert out.confidence == 0.4
+    assert out.summary == NO_REASON_LEFT
+    assert out.recommended_actions == []
+
+
+def test_a_summary_that_was_empty_did_not_lose_its_reason() -> None:
+    """A name in another text must not lower the verdict of a report with no summary."""
+    report = TriageReport(
+        verdict="true_positive", confidence=0.9, summary="", field_reconciliation="scan01 sent it."
+    )
+    out, check = ground_machine_names(report, "")
+    assert check is not None
+    assert (out.summary, out.verdict, out.field_reconciliation) == ("", "true_positive", None)
+
+
+def test_the_reason_of_an_action_says_only_what_happened() -> None:
+    action = RecommendedAction(tool_name="ack_alert", tool_args={}, rationale="scan01 sent it.")
+    report = TriageReport(
+        verdict="false_positive", confidence=0.9, summary="One probe.", recommended_actions=[action]
+    )
+    out, _ = ground_machine_names(report, "")
+    assert out.recommended_actions[0].rationale == NO_REASON_LEFT
+
+
+def test_the_citations_stay_as_the_model_wrote_them() -> None:
+    """The citation check reads them, and the page shows its result for each one."""
+    report = TriageReport(
+        verdict="true_positive",
+        confidence=0.9,
+        summary="vpn01 (10.20.0.60) sent it.",
+        citations=["host.name vpn01 seen"],
+    )
+    out, _ = ground_machine_names(report, "")
+    assert (out.summary, out.citations) == ("10.20.0.60 sent it.", ["host.name vpn01 seen"])
+
+
+def test_records_that_cannot_be_read_stop_the_check() -> None:
+    assert machine_name_records(object()) is None
+    report = TriageReport(verdict="true_positive", confidence=0.9, summary="scan01 sent it.")
+    assert ground_machine_names(report, None) == (report, None)
+
+
+@pytest.mark.parametrize(
+    "unit",
+    [
+        "a1-",
+        "a1.",
+        "vpn01 (",
+        "host ",
+        "1:",
+        "`'",
+        "ab-01 at ",
+        "a",
+        "win-1-",
+        "a-v1-",
+        "jan01-",
+        "user ",
+        "10.20.0.60, vpn01, ",
+        "10.20.0.60, known as ",
+        "vpn01/10.20.0.60 ",
+        "vpn01.corp.",
+        "10.20.0.60, ",
+    ],
+)
+def test_the_machine_name_patterns_stay_linear(unit: str) -> None:
+    ratio = scaling(
+        lambda text: MachineNameCheck("", [text]).text(text), unit * 2000, unit * 2000 * SCALE_STEP
+    )
+    assert ratio < LINEAR_BOUND

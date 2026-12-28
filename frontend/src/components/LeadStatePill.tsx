@@ -72,7 +72,7 @@ export const LEAD_STATE_TONE: Record<LeadState, StateTone> = {
  *  component, so a lead never wears two different words.
  *
  *  `compact` is the pill of a lead row (components/ui/Row): one or two words
- *  in a column of 96 px. The whole words are in `data-label`, and the row
+ *  in a column of 128 px. The whole words are in `data-label`, and the row
  *  sentence states the answer (review 2026-12-05, hunt-2). */
 export function LeadStatePill({
   lead,
@@ -121,10 +121,8 @@ export function LeadStatePill({
     (state === "hunted" || onVerdicts) && (worst || key)
       ? outcomeMeta(worst ? "threat_found" : key)
       : null;
-  // A hunt answer that the verdicts oppose wears no colour of the verdicts:
-  // a red pill over "No malicious indication" said two opposite things
-  // (review 2026-12-05, hunt-1). The row states both facts in words. A
-  // confirmed threat keeps the threat tone (round 3, H8).
+  // The verdicts set the tone of the pill, over a hunt answer that states the
+  // opposite too (decision D-39). The row states both facts in words.
   const split = !worst && leadAnswerSetsTone(lead);
   // An earlier version closed a lead on a hunt that now reads "No answer".
   const byHuntNoAnswer = byHunt && key === "no_answer";
@@ -181,7 +179,10 @@ export function LeadStatePill({
       : reopened
         ? REOPENED_LABEL
         : LEAD_STATE_LABEL[state];
-  const full = `${head}${tail}`;
+  // "Hunt stopped" states the state and the outcome in one: "Hunted" over a
+  // hunt that did not finish says that the hunt read the lead.
+  const stopped = state === "hunted" && !worst && key === "could_not_run";
+  const full = stopped ? SHORT_OUTCOME.could_not_run : `${head}${tail}`;
   const short =
     byHunt || onVerdicts
       ? "Closed"
@@ -205,7 +206,7 @@ export function LeadStatePill({
       ? closedShort
         ? `Closed · ${closedShort}`
         : "Closed"
-      : state === "hunted" && short !== LEAD_STATE_LABEL.hunted
+      : state === "hunted" && !stopped && short !== LEAD_STATE_LABEL.hunted
         ? `${LEAD_STATE_LABEL.hunted} · ${short}`
         : full;
   return (

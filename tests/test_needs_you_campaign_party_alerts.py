@@ -35,17 +35,17 @@ def _row(alerts: int | None, party: int | None) -> CampaignRow:
 
 def test_the_item_states_the_alerts_between_the_parties() -> None:
     (item,) = _campaign_items([_row(903, 0)])
-    assert "0 alert events between the parties." in item.detail
+    assert "0 alerts between the parties." in item.detail
     assert "903" not in item.detail
 
 
 def test_the_item_keeps_its_words_when_every_alert_is_between_the_parties() -> None:
     """NEGATIVE CONTROL: no alert outside the parties keeps the plain count."""
     (item,) = _campaign_items([_row(40, 40)])
-    assert "40 alert events." in item.detail
+    assert "40 alerts." in item.detail
     assert "between the parties" not in item.detail
 
 
 def test_an_older_row_with_no_party_count_states_the_whole_count() -> None:
     (item,) = _campaign_items([_row(40, None)])
-    assert "40 alert events." in item.detail
+    assert "40 alerts." in item.detail

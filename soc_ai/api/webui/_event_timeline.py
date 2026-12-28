@@ -41,6 +41,7 @@ from soc_ai.event_time import (
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.so_client.fields import dataset_of, get_dotted
 from soc_ai.so_client.models import SoAlert
+from soc_ai.webui import timeline_labels
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -264,7 +265,11 @@ class DocumentIndex:
         event_id = _parse_args(args).get("event_id")
         if not isinstance(event_id, str) or not isinstance(result, Mapping):
             return
-        if result.get("error") or event_id not in self._wanted or event_id in self.found:
+        if (
+            timeline_labels.is_tool_error(result)
+            or event_id not in self._wanted
+            or event_id in self.found
+        ):
             return
         self._keep(event_id, _doc_from_source(event_id, result))
 

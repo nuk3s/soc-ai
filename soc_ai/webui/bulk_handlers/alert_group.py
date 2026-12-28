@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
@@ -466,6 +467,7 @@ class AlertGroupHandler:
         settings = ctx.state.settings
         elastic = ctx.state.elastic
         body = ack_body(kind, rule, ctx.flt, read_at)
+        since = time.monotonic()
         try:
             async with asyncio.timeout(settings.webui_grid_timeout_s):
                 events, handled, more = await _scan_group(elastic, settings, body, cap=budget)
@@ -505,14 +507,14 @@ class AlertGroupHandler:
                 f"of them as handled. Open alerts can remain after the read bound.{left}",
             )
             return bound, 0, None, False
+        empty = ItemResult(
+            "alert_group",
+            target.id,
+            "skipped",
+            SKIP_NO_ALERTS,
+            "Security Onion holds no open alert of the group in the window.",
+        )
         if not events:
-            empty = ItemResult(
-                "alert_group",
-                target.id,
-                "skipped",
-                SKIP_NO_ALERTS,
-                "Security Onion holds no open alert of the group in the window.",
-            )
             return empty, 0, None, False
         # The time of each alert narrows the search of its write.
         report = await ack_bounded(
@@ -521,6 +523,8 @@ class AlertGroupHandler:
             session_id=f"ack-group:{rule}",
             user=ctx.by,
             times={ev.es_id: getattr(ev, "timestamp", None) for ev in events},
+            since=since,
+            rules=rule,
         )
         from soc_ai.webui import rule_decisions as rd  # noqa: PLC0415 - lazy
 
@@ -554,6 +558,9 @@ class AlertGroupHandler:
         # dropped the cause, and a press of 3 groups of 1 alert gave 3
         # timeouts in a row (Fable review of round 2, lane 2).
         stop_note = _trouble_sentence(landed, report) if report.cause else None
+        if not more and not landed:
+            # Another press wrote each alert after this one read the group.
+            return empty, used, None, False
         if not more:
             done = ItemResult("alert_group", target.id, "done", None, stop_note, alerts=landed)
             return done, used, report.cause, report.answered

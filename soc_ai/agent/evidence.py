@@ -12,6 +12,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from soc_ai.dossier.coverage import describe as describe_coverage
+from soc_ai.run_meter import OUTPUT_TOOL_NAME
 from soc_ai.tools.get_alert_context import (
     ENDPOINT_COVERAGE_DATASET_ABSENT as _ENDPOINT_COVERAGE_DATASET_ABSENT,
 )
@@ -383,34 +384,141 @@ def context_path_value(dump: Any, dotted: str) -> Any:
     return cur
 
 
+# The read tools of :func:`soc_ai.agent.toolset.register_read_tools`. Listed here
+# because the toolset registers them inside a function. A test holds the two equal.
+READ_TOOL_NAMES: frozenset[str] = frozenset(
+    {
+        "t_beacon_profile",
+        "t_crawl_page",
+        "t_cve_lookup",
+        "t_dcerpc_histogram",
+        "t_decode_payload",
+        "t_describe_dataset",
+        "t_dns_entropy_scan",
+        "t_enrich_domain",
+        "t_enrich_hash",
+        "t_enrich_ip",
+        "t_field_values",
+        "t_first_seen",
+        "t_get_event_raw",
+        "t_get_pcap",
+        "t_get_playbooks",
+        "t_get_rule_content",
+        "t_greynoise",
+        "t_host_dossier",
+        "t_host_summary",
+        "t_lookup_runbook",
+        "t_origin_chain",
+        "t_prevalence",
+        "t_query_cases",
+        "t_query_detections",
+        "t_query_events_oql",
+        "t_query_zeek_logs",
+        "t_rule_prevalence",
+        "t_run_analytic",
+        "t_shodan_host",
+        "t_shodan_internetdb",
+        "t_suggest_rule_tuning",
+        "t_web_search",
+    }
+)
+_TOOL_NAME_RE = re.compile(r"(?<![\w-])t_[a-z0-9_]+", re.IGNORECASE)
+# The same names as a model writes them without the ``t_``. A name with no
+# underscore (``prevalence``) is a plain word. ``first_seen`` and
+# ``host_dossier`` are also fields of the data. Those names count only
+# directly after the word "tool".
+_BARE_TOOL_NAMES: frozenset[str] = frozenset(
+    name.removeprefix("t_") for name in READ_TOOL_NAMES if "_" in name.removeprefix("t_")
+) - {"first_seen", "host_dossier"}
+_BARE_TOOL_NAME_RE = re.compile(
+    rf"(?<![\w.-])(?:{'|'.join(sorted(_BARE_TOOL_NAMES))})(?!\w)", re.IGNORECASE
+)
+_TOOL_WORD_RE = re.compile(r"\btools?\b", re.IGNORECASE)
+
+
+def _cited_tools(citation: str) -> frozenset[str]:
+    """The tools that a citation names, in any form the model writes.
+
+    ``_classify_citation`` knows ``tool t_x`` and a bare ``t_x``. The model also
+    writes ``t_x(source.ip=...) returned 3 hits`` and ``tool result t_x ...``,
+    and it reads the word after "tool" as a name, so "tool traffic" is a tool
+    there. This function looks for the name itself:
+
+    * a name of :data:`READ_TOOL_NAMES`, at any place in the text, with its
+      ``t_`` or without it (:data:`_BARE_TOOL_NAMES`);
+    * any other ``t_`` name at the start of the text, or in a text that says
+      "tool". Such a tool does not exist, so nothing can resolve it. In other
+      text a ``t_`` word can be a value of the data, such as a user name;
+    * the word after "tool" when it is a read tool without its ``t_``. Another
+      word there is prose or a value of the data: "tool python_requests".
+
+    An empty set means that the text names no tool.
+    """
+    says_tool = _TOOL_WORD_RE.search(citation) is not None
+    lead = len(citation) - len(citation.lstrip(" \t\n(`\"'"))
+    names = {
+        m.group().lower()
+        for m in _TOOL_NAME_RE.finditer(citation)
+        if says_tool or m.start() == lead or m.group().lower() in READ_TOOL_NAMES
+    }
+    names |= {f"t_{m.group().lower()}" for m in _BARE_TOOL_NAME_RE.finditer(citation)}
+    if m := _CITE_TOOL_RE.search(citation):
+        prefixed = f"t_{m.group(1).split('.')[0].lower()}"
+        if prefixed in READ_TOOL_NAMES:
+            names.add(prefixed)
+    return frozenset(names)
+
+
+def _return_answers(content: Any) -> bool:
+    """Whether one tool return is an answer of the tool.
+
+    An answer is weaker than evidence (:func:`tool_return_is_evidence`): a
+    search with zero hits answered, and "returned 0 hits" is a true citation.
+    No answer: an error or a refusal, a text of the framework for a call that
+    did not run, a tool that is off or not configured, and the duplicate stub.
+    The stub follows a failed first call too, and a good first call has its
+    own return. ``prefetch_already_has_this`` answers, because the data is in
+    the alert context.
+    """
+    if content is None or isinstance(content, str):
+        return False
+    if not isinstance(content, dict):
+        return True
+    return not (
+        content.get("error") or content.get("duplicate_call") or content.get("available") is False
+    )
+
+
 def _tool_was_invoked(
     transcripts: list[Any],
     tool_name: str,
     *,
     messages: list[Any] | None = None,
 ) -> bool:
-    """True iff the named tool was actually called.
+    """True iff the named tool was called and answered at least one time.
 
-    F7: when ``messages`` is provided (the
-    PydanticAI ``all_messages()`` history), walks the actual
-    ``ToolCallPart`` events. This is the authoritative source — a
-    citation that names a tool which was never called is a fabricated
-    citation. The previous substring-on-evidence-text fallback was
-    spoofable: the model could write "ran t_enrich_ip" in evidence
-    without ever calling it.
+    F7: when ``messages`` is provided (the PydanticAI ``all_messages()``
+    history), walks the actual tool returns. This is the authoritative source:
+    a citation that names a tool which was never called is a fabricated
+    citation. The previous substring-on-evidence-text fallback was spoofable:
+    the model could write "ran t_enrich_ip" in evidence without ever calling
+    it.
+
+    The call itself proves nothing (F3 of the 1.6.2 panel). A refused lookup
+    has a call part and a retry prompt, and "tool t_query_zeek_logs returned 3
+    hits" resolved on it. See :func:`_return_answers`.
 
     Falls back to evidence-text substring match when ``messages`` is
     None (legacy callers and tests that don't have the message history).
     """
     if messages is not None:
-        for msg in messages:
-            for part in getattr(msg, "parts", []) or []:
-                if getattr(part, "tool_name", None) == tool_name and hasattr(part, "args"):
-                    # ToolCallPart carries args; ToolReturnPart carries content.
-                    # Both have tool_name, but only ToolCallPart proves the tool
-                    # actually ran (well, was *called* — it could have errored).
-                    return True
-        return False
+        return any(
+            getattr(part, "part_kind", None) in ("tool-return", "builtin-tool-return")
+            and getattr(part, "tool_name", None) == tool_name
+            and _return_answers(getattr(part, "content", None))
+            for msg in messages
+            for part in getattr(msg, "parts", []) or []
+        )
     # Legacy fallback: substring in evidence text. Used by tests that
     # don't pass `messages` and by code paths where the message history
     # isn't accessible.
@@ -541,6 +649,17 @@ def is_refused_call(result: Any) -> bool:
     )
 
 
+def is_output_tool(tool_name: Any) -> bool:
+    """Whether ``tool_name`` is the tool that hands back the model's own report.
+
+    pydantic-ai names it ``final_result``, or ``final_result_<type>`` when an
+    agent has several output types.
+    """
+    return isinstance(tool_name, str) and (
+        tool_name == OUTPUT_TOOL_NAME or tool_name.startswith(f"{OUTPUT_TOOL_NAME}_")
+    )
+
+
 def tool_return_is_evidence(tool_name: Any, content: Any) -> bool:
     """Whether one tool RETURN counts as gathered evidence.
 
@@ -556,10 +675,17 @@ def tool_return_is_evidence(tool_name: Any, content: Any) -> bool:
     empty-but-non-error dict, and a return from a :data:`NON_EVIDENTIAL_TOOLS`
     tool (soc-ai's own inference rather than an observation) are all NOT
     evidence.
+
+    Nor is the return of the output tool: the loop writes its own report, so
+    every such history ends with one, and it counted a report with no
+    investigation as an investigation. Nor is a plain string. Every read tool
+    returns a dict or a list. A string under a tool name is a text of the
+    framework or of the budget repair for a call that did not run: "Tool not
+    executed - a final result was already processed."
     """
-    if tool_name in NON_EVIDENTIAL_TOOLS:
+    if tool_name in NON_EVIDENTIAL_TOOLS or is_output_tool(tool_name):
         return False
-    if content is None:
+    if content is None or isinstance(content, str):
         return False  # a tool that returned nothing is not evidence
     if isinstance(content, dict):
         if (
@@ -592,6 +718,18 @@ RETRIEVAL_EVENT_KINDS: tuple[str, ...] = (
 )
 
 
+def recorded_tool_return_is_evidence(kind: str, payload: Any) -> bool:
+    """Whether one stored event is a tool return that holds gathered evidence.
+
+    The one reading of a stored tool result. The gate on inherited verdicts
+    and the "Checks" line of the investigation page both count with it.
+    """
+    p = payload if isinstance(payload, dict) else {}
+    if kind == "targeted_tool_result":
+        return _targeted_result_has_data(p.get("result"))
+    return kind == "tool_result" and tool_return_is_evidence(p.get("tool_name"), p.get("result"))
+
+
 def recorded_run_retrieved_evidence(events: Iterable[tuple[str, Any]]) -> bool:
     """Whether a run that is already ON DISK retrieved anything.
 
@@ -616,10 +754,7 @@ def recorded_run_retrieved_evidence(events: Iterable[tuple[str, Any]]) -> bool:
                     return True
             except (TypeError, ValueError):
                 continue
-        elif kind == "targeted_tool_result":
-            if _targeted_result_has_data(p.get("result")):
-                return True
-        elif kind == "tool_result" and tool_return_is_evidence(p.get("tool_name"), p.get("result")):
+        elif recorded_tool_return_is_evidence(kind, p):
             return True
     return False
 

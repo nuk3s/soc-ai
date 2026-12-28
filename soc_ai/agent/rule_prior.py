@@ -354,7 +354,7 @@ _PRIOR_NOTE = (
     "The rule prior covered this alert. The model did not read it. The verdict, the "
     "rationale and the citations come from investigation {source} of the same rule. "
     "{runs} investigations of the rule by the model ended false positive in the last "
-    "{days} days.{external} Re-run the investigation to have the model read this alert."
+    "{days} days.{external} Investigate again to have the model read this alert."
 )
 _PRIOR_NOTE_EXTERNAL = (
     " Two or more of them had the same internal address and a matching external address."

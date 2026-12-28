@@ -122,6 +122,21 @@ def suggested_questions(verdict: str | None) -> tuple[str, str, str]:
     return first, _EVIDENCE_QUESTION, _NEXT_QUESTION
 
 
+def _changed(report: dict[str, Any] | None) -> bool:
+    """Whether an analyst set the verdict of this report.
+
+    This is the mark of a verdict change (soc_ai.store.investigations). A failed
+    investigation has a resolution with no ``resolved_via``.
+    """
+    return "resolved_via" in ((report or {}).get("resolution") or {})
+
+
+# The label of the citations on the investigation page (frontend/src/screens/Investigation.tsx).
+# The page names soc-ai as their author after an analyst set the verdict.
+_CITED = '"Cited evidence"'
+_CITED_BY_SOC_AI = '"Evidence that soc-ai cited"'
+
+
 def report_reply(
     verdict: str | None, report: dict[str, Any] | None, question: str = ""
 ) -> str | None:
@@ -134,9 +149,7 @@ def report_reply(
         return None
     summary = str(report.get("summary") or "").strip()
     stated = f"The verdict is {_VERDICT_WORDS[str(verdict)]}."
-    # The mark of a verdict change (soc_ai.store.investigations). A failed investigation
-    # has a resolution with no ``resolved_via``.
-    changed = "resolved_via" in (report.get("resolution") or {})
+    changed = _changed(report)
     if changed:
         stated += " An analyst set it, and the report is older."
     first, evidence, following = suggested_questions(verdict)
@@ -148,15 +161,18 @@ def report_reply(
         cited = len(report.get("citations") or [])
         if cited:
             parts = [stated, f"The report cites {cited} record{'' if cited == 1 else 's'}."]
-            parts.append('The page lists each one under "Cited evidence".')
+            label = _CITED_BY_SOC_AI if changed else _CITED
+            parts.append(f"The page lists each one under {label}.")
         else:
             # The page of a report with no citation has no such list.
             parts = [stated, "The report cites no record."]
     elif _same_question(question, following):
+        from soc_ai.agent.model_answer import action_reason  # noqa: PLC0415 - heavy package
+
         actions = report.get("recommended_actions") or []
         first_action = actions[0] if actions and isinstance(actions[0], dict) else {}
         last = _SENTENCE_END.split(summary)[-1]
-        parts = [last, str(first_action.get("rationale") or "") or _NO_ACTION]
+        parts = [last, action_reason(report, first_action.get("rationale")) or _NO_ACTION]
     else:
         return None
     return " ".join([REPORT_LEAD, *[part for part in parts if part]])
@@ -199,9 +215,13 @@ def page_reply(
     ``verdict`` and ``report`` are those of the investigation on the page.
     """
     fixtures = getattr(state, "demo_fixtures", None)
-    if not interactive(getattr(state, "settings", None)):
-        return canned_reply(fixtures, target, target_id, question, fallback)
+    live = interactive(getattr(state, "settings", None))
     found = _recorded(fixtures, target, target_id, question)
+    if found is not None and _changed(report):
+        # The recorded answer names the label of a page with no verdict of an analyst.
+        found = found.replace(_CITED, _CITED_BY_SOC_AI)
+    if not live:
+        return found or canned_reply(fixtures, target, target_id, question, fallback)
     if found is None:
         return (
             report_reply(verdict, report, question)

@@ -113,7 +113,7 @@ _NO_HOST_DOCS = _host_coverage_response({})
 def _make_elastic(
     settings: Settings,
     responses: list[dict[str, Any]],
-    behavioral_response: dict[str, Any] | None = None,
+    behavioral_response: dict[str, Any] | Exception | None = None,
     coverage_response: dict[str, Any] | Exception | None = None,
     host_coverage_response: dict[str, Any] | Exception | None = None,
     address_pivot_response: dict[str, Any] | Exception | None = None,
@@ -147,8 +147,13 @@ def _make_elastic(
                 raise _addr_pivot
             return _addr_pivot
         if _is_behavioral_summary_query(body):
+            if isinstance(_behavioral, Exception):
+                raise _behavioral
             return _behavioral
-        return next(_it)
+        answer = next(_it)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     fake_es.search.side_effect = _search
     with patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=fake_es):
@@ -517,6 +522,9 @@ async def test_per_pivot_failure_does_not_poison_others(
         _EMPTY_HITS,  # process pivot OK
         _EMPTY_HITS,  # file pivot OK
         _EMPTY_HITS,  # host-risk agg OK
+        _EMPTY_HITS,  # behavioral-summary pivot OK
+        _COVERED,  # endpoint-coverage check OK
+        _NO_HOST_DOCS,  # per-host coverage read OK
     ]
     with patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=fake_es):
         elastic = ElasticClient(settings_kratos)
@@ -872,6 +880,24 @@ async def test_behavioral_summary_malformed_hit_does_not_poison_prefetch(
     ctx = await get_alert_context("alert-001", elastic=elastic, settings=settings_kratos)
     assert ctx.alert.id == "alert-001"
     assert all(e.id != "beacon-bad-1" for e in ctx.community_id_events)
+    # The grid answered, so this is no failed read.
+    assert ctx.prefetch_gaps == {}
+
+
+async def test_a_failed_behavioral_summary_read_is_a_gap(
+    settings_kratos: Settings, sample_alert: dict[str, Any]
+) -> None:
+    """The pivot gave [] and no word, so the count of failed reads was too low."""
+    from soc_ai.run_meter import grid_read_failures
+
+    elastic, _ = _make_elastic(
+        settings_kratos,
+        [_alert_lookup_response(sample_alert), *([_EMPTY_HITS] * 6)],
+        behavioral_response=RuntimeError("simulated timeout"),
+    )
+    ctx = await get_alert_context("alert-001", elastic=elastic, settings=settings_kratos)
+    assert ctx.prefetch_gaps == {"behavioral.summary": "RuntimeError"}
+    assert grid_read_failures([("alert_context", ctx.model_dump(mode="json"))]) == 1
 
 
 @pytest.mark.asyncio
@@ -941,6 +967,30 @@ async def test_host_risk_degrades_gracefully_on_agg_failure(
     assert ctx.host_alert_profile == {}
     assert ctx.host_alert_profiles == []
     assert ctx.alert.id == "alert-001"
+    # The panel vanished with no word (panel 1.6.2, F4).
+    assert ctx.prefetch_gaps == {"host.alerts": "RuntimeError"}
+
+
+async def test_a_skipped_cluster_is_a_gap_of_the_host_alerts(
+    settings_kratos: Settings, sample_alert: dict[str, Any]
+) -> None:
+    """The read answered, so the profile stays. An empty side is then no proof of absence."""
+    skipped = {
+        **_EMPTY_HITS,
+        "_clusters": {
+            "total": 2,
+            "successful": 1,
+            "skipped": 1,
+            "details": {"(local)": {"status": "successful"}, "sensor-b": {"status": "skipped"}},
+        },
+    }
+    elastic, _ = _make_elastic(
+        settings_kratos,
+        [_alert_lookup_response(sample_alert), *([_EMPTY_HITS] * 5), skipped],
+    )
+    ctx = await get_alert_context("alert-001", elastic=elastic, settings=settings_kratos)
+    assert ctx.prefetch_gaps == {"host.alerts": "incomplete_read"}
+    assert ctx.host_alert_profiles
 
 
 # =====================================================================
@@ -1573,9 +1623,10 @@ async def test_endpoint_coverage_costs_exactly_one_bounded_query(
 async def test_endpoint_coverage_check_fails_soft_leaves_coverage_unknown(
     settings_kratos: Settings, sample_alert: dict[str, Any]
 ) -> None:
-    """A failed coverage read is UNKNOWN, not 'uncovered': no gap is recorded
+    """A failed coverage read is UNKNOWN, not 'uncovered': no coverage gap is recorded
     (a false no-coverage claim would wrongly stop legitimate probing), and the
     failure never poisons the rest of the prefetch."""
+    from soc_ai.run_meter import grid_read_failures
     from soc_ai.tools.get_alert_context import ENDPOINT_COVERAGE_GAP_KEY
 
     elastic, _ = _make_elastic(
@@ -1587,6 +1638,9 @@ async def test_endpoint_coverage_check_fails_soft_leaves_coverage_unknown(
 
     assert ctx.alert.id == "alert-001"
     assert ENDPOINT_COVERAGE_GAP_KEY not in ctx.prefetch_gaps
+    # The failed read has a key of its own, so it counts and claims no coverage.
+    assert ctx.prefetch_gaps == {"endpoint.coverage_read": "RuntimeError"}
+    assert grid_read_failures([("alert_context", ctx.model_dump(mode="json"))]) == 1
 
 
 @pytest.mark.asyncio
@@ -1940,6 +1994,103 @@ async def test_a_failed_coverage_read_is_unknown_and_runs_no_pivot(
     assert "host" not in ctx.pivot_summary
     assert ctx.host_pivot_note is not None
     assert "could not read" in ctx.host_pivot_note
+    assert ctx.prefetch_gaps["host.coverage.source"] == "coverage_read_failed"
+
+
+async def test_a_skipped_cluster_is_an_incomplete_read_of_the_coverage(
+    settings_kratos: Settings, sample_alert: dict[str, Any]
+) -> None:
+    """The grid answered in part, so no read counts as failed. No coverage claim stands."""
+    from soc_ai.run_meter import grid_read_failures
+
+    skipped = {
+        **_EMPTY_HITS,
+        "_clusters": {
+            "total": 2,
+            "successful": 1,
+            "skipped": 1,
+            "details": {"(local)": {"status": "successful"}, "sensor-b": {"status": "skipped"}},
+        },
+    }
+    elastic, _ = _make_elastic(
+        settings_kratos,
+        [_alert_lookup_response(_network_alert(sample_alert)), *([_EMPTY_HITS] * 5)],
+        coverage_response=skipped,
+        host_coverage_response=skipped,
+    )
+    ctx = await get_alert_context(
+        "alert-001",
+        elastic=elastic,
+        settings=settings_kratos,
+        internal_cidrs=_RFC5737_INTERNAL,
+    )
+    assert ctx.prefetch_gaps["endpoint.coverage_read"] == "incomplete_read"
+    assert ctx.prefetch_gaps["host.coverage.source"] == "incomplete_read"
+    assert "endpoint.coverage" not in ctx.prefetch_gaps
+    assert grid_read_failures([("alert_context", ctx.model_dump(mode="json"))]) == 0
+
+
+@pytest.mark.parametrize(
+    ("fault", "cause"),
+    [
+        ({"_shards": {"total": 4, "successful": 2, "failed": 2}}, "2 of 4 shards failed"),
+        ({"timed_out": True}, "the search timed out before all shards answered"),
+        (
+            {
+                "_clusters": {
+                    "total": 2,
+                    "successful": 1,
+                    "skipped": 1,
+                    "details": {"sensor-b": {"status": "skipped"}},
+                }
+            },
+            "sensor-b",
+        ),
+    ],
+    ids=["shards", "timeout", "cluster"],
+)
+@pytest.mark.parametrize(
+    ("read", "gap"),
+    [
+        ("behavioral", "behavioral.summary"),
+        ("coverage", "endpoint.coverage_read"),
+        ("host_coverage", "host.coverage.source"),
+    ],
+)
+async def test_an_incomplete_read_of_the_prefetch_gives_the_report_its_cause(
+    settings_kratos: Settings,
+    sample_alert: dict[str, Any],
+    read: str,
+    gap: str,
+    fault: dict[str, Any],
+    cause: str,
+) -> None:
+    """The gap held no cause and no count, so the page said nothing about the read."""
+    from soc_ai.run_meter import RunMeter, start_search_meter
+
+    elastic, _ = _make_elastic(
+        settings_kratos,
+        [_alert_lookup_response(_network_alert(sample_alert)), *([_EMPTY_HITS] * 5)],
+        **{f"{read}_response": {**_EMPTY_HITS, **fault}},
+    )
+    search = start_search_meter()
+    ctx = await get_alert_context(
+        "alert-001",
+        elastic=elastic,
+        settings=settings_kratos,
+        internal_cidrs=_RFC5737_INTERNAL,
+    )
+    # An ordinary read keeps the answer of the clusters that answered.
+    kept = read == "behavioral" and "_clusters" in fault
+    assert ctx.prefetch_gaps.get(gap) == (None if kept else "incomplete_read")
+    meter = RunMeter()
+    meter.attach_search_meter(search)
+    meter.observe("alert_context", ctx.model_dump(mode="json"))
+    reads = meter.grid_reads()
+    assert reads is not None
+    assert reads["failed"] == 0
+    assert len(reads["partial"]) == 1
+    assert cause in reads["partial"][0]
 
 
 @pytest.mark.asyncio

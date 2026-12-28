@@ -23,11 +23,17 @@ from typing import Any
 
 from elastic_transport import TransportError
 from elasticsearch import AsyncElasticsearch, NotFoundError
-from pydantic import BaseModel, Field, computed_field
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    computed_field,
+    model_serializer,
+)
 
 from soc_ai.config import Settings
 from soc_ai.demo.guard import assert_loopback_only
-from soc_ai.run_meter import count_search
+from soc_ai.run_meter import count_search, note_partial_read
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -330,6 +336,24 @@ class EsSearchResult(BaseModel):
     that the grid takes.
     """
 
+    incomplete: str | None = None
+    """What the read left out, or ``None`` when it read everything.
+
+    ``1 of 2 clusters did not answer in full (sensor-b skipped)``. An ordinary
+    read keeps the answer of the clusters that answered, so each number here is
+    a minimum and an empty answer is no proof of absence. The client only
+    logged it, and Alerts showed 36 groups in place of 45 with no word (panel
+    1.6.2, F4). The key leaves the payload on a whole read, so the model reads
+    the same payload as before.
+    """
+
+    @model_serializer(mode="wrap")
+    def _leave_out_a_whole_read(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        dumped: dict[str, Any] = handler(self)
+        if dumped.get("incomplete") is None:
+            dumped.pop("incomplete", None)
+        return dumped
+
     @computed_field  # type: ignore[prop-decorator]
     @property
     def total_display(self) -> str:
@@ -437,7 +461,9 @@ class ElasticClient:
             allow_no_indices=True,
         )
 
-        self._check_complete(index, response, require_complete=require_complete)
+        incomplete = self._check_complete(index, response, require_complete=require_complete)
+        if incomplete is not None:
+            note_partial_read(incomplete)
 
         hits_data: dict[str, Any] = response.get("hits", {})
         total_raw = hits_data.get("total", 0)
@@ -455,10 +481,16 @@ class ElasticClient:
             hits=list(hits_data.get("hits", [])),
             aggregations=dict(aggregations_raw) if aggregations_raw else None,
             total_is_lower_bound=total_is_lower_bound,
+            incomplete=incomplete,
         )
 
-    def _check_complete(self, index: str, response: Any, *, require_complete: bool = False) -> None:
+    def _check_complete(
+        self, index: str, response: Any, *, require_complete: bool = False
+    ) -> str | None:
         """Raise :class:`GridPartialResultsError` unless the search read everything.
+
+        Returns what an accepted read left out, or ``None`` for a whole read
+        (:attr:`EsSearchResult.incomplete`).
 
         Parsing defaults to ZERO failures: a response with no ``_shards`` key
         (test stubs, demo replay fixtures) is treated exactly as it was before.
@@ -480,9 +512,9 @@ class ElasticClient:
         clusters = _incomplete_clusters(response)
         if not shards_failed and not timed_out:
             if clusters is None:
-                return
+                return None
             self._check_clusters(index, clusters[0], require_complete=require_complete)
-            return
+            return clusters[0]
 
         rejected = _rejected_query_reason(shards) if shards_failed and not timed_out else None
         reason = rejected or _first_failure_reason(shards)
@@ -513,8 +545,11 @@ class ElasticClient:
         if not require_complete and not self._settings.es_fail_on_partial_results:
             # Knowingly opted in to partial reads (e.g. a chronically red shard).
             _LOGGER.warning("%s; returning them anyway (es_fail_on_partial_results=false)", message)
-            return
+            return " and ".join(parts)
 
+        # The prefetch keeps such a read as a gap with no cause, so the meter
+        # gives the cause to the report.
+        note_partial_read(" and ".join(parts))
         raise GridPartialResultsError(
             message,
             shards_failed=shards_failed,
@@ -540,6 +575,7 @@ class ElasticClient:
         if not require_complete:
             _LOGGER.warning("%s; returning them anyway for an ordinary read", message)
             return
+        note_partial_read(clusters)
         raise GridPartialResultsError(message, reason=clusters)
 
     async def field_types(

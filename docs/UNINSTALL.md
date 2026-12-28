@@ -1,8 +1,8 @@
 # Uninstall
 
 This page removes soc-ai from its host and from Security Onion. Some steps delete data for good.
-The store holds the investigations, the hunts, the runbooks, the accounts and the config. Make a
-backup first if a later install must read the store.
+The store holds the investigations, the hunts, the runbooks, the accounts and the settings saved in
+the console. Make a backup first if a later install must read the store.
 
 The removal does not undo the writes of soc-ai to Security Onion. The acknowledges, the cases and
 the case comments stay on the grid.
@@ -10,7 +10,8 @@ the case comments stay on the grid.
 ## Backup
 
 For a SQLite store on Docker, run the backup of [Backup and restore](DOCKER.md#backup-and-restore).
-The archive holds the store and the signing key. On the bare-metal path, run
+The archive holds the store and the signing key. The archive does not hold `.env`. Copy `.env` too
+if a later install must read the saved secrets. On the bare-metal path, run
 `uv run soc-ai backup --out <file>` in `/opt/soc-ai`, and copy the archive off the host. For a
 PostgreSQL store, run `pg_dump`. See [PostgreSQL store backup](DOCKER.md#postgresql-store-backup).
 

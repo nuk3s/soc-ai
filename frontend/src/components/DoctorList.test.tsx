@@ -37,14 +37,14 @@ describe('DoctorList', () => {
   it('shows every row, the INFO and PASS rows too, with its status and detail', async () => {
     render(<DoctorList />);
     const estate = await screen.findByTestId('doctor-row-network model');
-    expect(within(estate).getByTestId('doctor-status').textContent).toBe('INFO');
+    expect(within(estate).getByTestId('doctor-status').textContent).toBe('Info');
     expect(estate.textContent).toContain('off. The extra package that the network model needs is installed.');
     const assets = screen.getByTestId('doctor-row-prompt assets');
-    expect(within(assets).getByTestId('doctor-status').textContent).toBe('PASS');
+    expect(within(assets).getByTestId('doctor-status').textContent).toBe('Passing');
     expect(screen.getByTestId('doctor-row-oracle route')).toBeTruthy();
     // The WARN row the Setup health card shows is here too.
     const warn = screen.getByTestId('doctor-row-blocklists');
-    expect(within(warn).getByTestId('doctor-status').textContent).toBe('WARN');
+    expect(within(warn).getByTestId('doctor-status').textContent).toBe('Warning');
     expect(getPreflightDetail).toHaveBeenCalledTimes(1);
     expect(refreshPreflight).not.toHaveBeenCalled();
   });
@@ -93,14 +93,14 @@ describe('DoctorList', () => {
     ]);
   });
 
-  it('runs the checks again on Refresh and shows the new rows', async () => {
+  it('runs the checks again on Re-check and shows the new rows', async () => {
     vi.mocked(refreshPreflight).mockResolvedValue({
       checked_at: new Date().toISOString(),
       rows: [{ name: 'network model', status: 'INFO', detail: 'learning. No fit is on record yet.', hint: '' }],
     });
     render(<DoctorList />);
     await screen.findByTestId('doctor-row-network model');
-    fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-check' }));
     await waitFor(() => expect(refreshPreflight).toHaveBeenCalledTimes(1));
     await waitFor(() =>
       expect(screen.getByTestId('doctor-row-network model').textContent).toContain('learning.'),
@@ -111,7 +111,9 @@ describe('DoctorList', () => {
   it('says the read failed and shows no row', async () => {
     vi.mocked(getPreflightDetail).mockRejectedValue(new Error('boom'));
     render(<DoctorList />);
-    expect((await screen.findByTestId('doctor-failed')).textContent).toContain('The doctor read failed.');
+    expect((await screen.findByTestId('doctor-failed')).textContent).toBe(
+      'The setup health read failed. The result is unknown. Select Re-check to try again.',
+    );
     expect(screen.queryByTestId('doctor-status')).toBeNull();
   });
 
@@ -119,7 +121,26 @@ describe('DoctorList', () => {
     vi.mocked(getPreflightDetail).mockRejectedValue(new ApiError('forbidden', 403));
     render(<DoctorList />);
     expect((await screen.findByTestId('doctor-failed')).textContent).toBe(
-      'Only an admin can read the doctor rows.',
+      'Only an admin can read the checks.',
+    );
+  });
+});
+
+// SS-19 of the 1.6.2 dogfood: this list and Status name one list of checks.
+describe('DoctorList, the words of Status', () => {
+  it('has the heading, the state words and the button of Status', async () => {
+    vi.mocked(getPreflightDetail).mockResolvedValue({
+      ...DETAIL,
+      rows: [...DETAIL.rows, { name: 'index', status: 'FAIL', detail: 'no index matches', hint: '' }],
+    });
+    render(<DoctorList />);
+    const failing = await screen.findByTestId('doctor-row-index');
+    expect(within(failing).getByTestId('doctor-status').textContent).toBe('Failing');
+    expect(screen.getByText('Setup health')).toBeTruthy();
+    expect(screen.queryByText('Doctor')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Re-check' })).toHaveAttribute(
+      'title',
+      'Re-check runs every check now and ignores the 10 min cache.',
     );
   });
 });
@@ -142,14 +163,14 @@ describe('DoctorList, the WARN filter', () => {
   });
 
   // NEGATIVE CONTROL. With no WARN row the filter says so. It is not an empty doctor.
-  it('says no row is WARN when the read holds none', async () => {
+  it('says no check has the state when the read holds none', async () => {
     vi.mocked(getPreflightDetail).mockResolvedValue({
       ...DETAIL,
       rows: DETAIL.rows.filter((r) => r.status !== 'WARN'),
     });
     render(<DoctorList warnOnly />);
-    expect(await screen.findByText('No row is WARN.')).toBeTruthy();
-    expect(screen.queryByText('The doctor returned no row.')).toBeNull();
+    expect(await screen.findByText('No check has this state.')).toBeTruthy();
+    expect(screen.queryByText('soc-ai returned no check.')).toBeNull();
   });
 });
 
@@ -234,7 +255,7 @@ describe('DoctorList, the warnings first with a fix', () => {
     expect(within(backups).getByTestId('doctor-fix-doc').getAttribute('href')).toBe(
       'https://nuk3s.github.io/soc-ai/DOCKER/#backup-schedule-and-retention',
     );
-    expect(within(backups).getByTestId('doctor-fix-panel').textContent).toBe('Open Scheduled maintenance');
+    expect(within(backups).getByTestId('doctor-fix-panel').textContent).toBe('Open Feed files and backups');
   });
 
   it('opens the password dialog from the row', async () => {

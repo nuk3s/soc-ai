@@ -26,7 +26,11 @@ export function RuleRowFacts({ item }: { item: NeedsYouItem }) {
   const confident = item.confident ?? 0;
   const weak = item.weak ?? 0;
   const words = ruleCountWords(item);
-  const span = ruleSpanWords(item.since, item.eventAt);
+  const span = ruleSpanWords(
+    // An older server sends the oldest event as the start of the wait.
+    item.oldestEventAt === undefined ? item.since : item.oldestEventAt,
+    item.eventAt,
+  );
   const whole = Math.max(1, confident + weak);
   const confidentW = Math.round((confident / whole) * SPLIT_W);
   return (

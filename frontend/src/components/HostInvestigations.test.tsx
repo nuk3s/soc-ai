@@ -64,7 +64,7 @@ describe('HostInvestigations', () => {
   it('counts every investigation of the machine and lists the newest', async () => {
     mount();
     expect((await screen.findByTestId('host-investigations-count')).textContent).toBe(
-      '7 investigations name this host. 6 reached a true-positive verdict.',
+      '7 investigations name this host. 6 reached a true positive verdict.',
     );
     expect(listInvestigations).toHaveBeenCalledWith({ entity: 'agent:ea2d', limit: 3, tpParts: true });
     const rows = screen.getAllByTestId('host-investigation-row');
@@ -116,7 +116,7 @@ describe('HostInvestigations', () => {
     expect(listInvestigations).toHaveBeenCalledWith({ entity: 'agent:ea2d', verdict: ['true_positive'], limit: 3 });
     // The count line keeps the counts of the whole host.
     expect(screen.getByTestId('host-investigations-count').textContent).toBe(
-      '115 investigations name this host. 42 reached a true-positive verdict.',
+      '115 investigations name this host. 42 reached a true positive verdict.',
     );
   });
 
@@ -162,7 +162,7 @@ describe('HostInvestigations: the true positives split', () => {
     mount();
     const line = await screen.findByTestId('host-tp-split');
     expect(line.textContent).toBe(
-      '7 investigations name this host. 6 reached a true-positive verdict. 1 waits. ' +
+      '7 investigations name this host. 6 reached a true positive verdict. 1 waits. ' +
         '4 are in a decided campaign: actor-a against web-1. 1 is superseded.',
     );
     // A count of decisions that wait is amber: red is for a threat only
@@ -193,7 +193,7 @@ describe('HostInvestigations: the true positives split', () => {
     // NEGATIVE CONTROL: with no parts, every true positive still reads as an alarm.
     mount();
     const count = await screen.findByTestId('host-investigations-count');
-    await waitFor(() => expect(count.textContent).toBe('7 investigations name this host. 6 reached a true-positive verdict.'));
+    await waitFor(() => expect(count.textContent).toBe('7 investigations name this host. 6 reached a true positive verdict.'));
     expect(count.className).toContain('text-danger');
   });
 });
@@ -321,16 +321,16 @@ describe('HostInvestigations: the window in the form of the other host panels (s
   });
 
   it('states no window before the read answers', () => {
-    // NEGATIVE CONTROL: the block of a 24h page does not say "All time"
+    // NEGATIVE CONTROL: the block of a 24h page does not say "At any age"
     // while it reads.
     vi.mocked(listInvestigations).mockReset().mockReturnValue(new Promise(() => {}));
     mountIn('24h');
     expect(screen.queryByTestId('host-investigations-window')).toBeNull();
   });
 
-  it('states "All time" when the block has no window', async () => {
+  it('states "At any age" when the block has no window', async () => {
     // NEGATIVE CONTROL: a block with no page window names no "Last" window.
     mountIn();
-    await waitFor(() => expect(screen.getByTestId('host-investigations-window')).toHaveTextContent(/^All time$/));
+    await waitFor(() => expect(screen.getByTestId('host-investigations-window')).toHaveTextContent(/^At any age$/));
   });
 });

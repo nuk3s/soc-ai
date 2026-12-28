@@ -24,9 +24,10 @@
 
 import type { HuntOutcomeKey } from './labels';
 import { CLOSE_RULE_CLAUSE } from './leadDecisions';
+import { plural } from './plural';
 
 export const DEFINE_HIT =
-  'A hit is one match of one analytic on one entity: an observation with the records behind ' +
+  'A hit is one match of one analytic on one entity: an observation with the events behind ' +
   'it. A live hit adds weight to a lead. A shadow hit adds no weight, and you review it to ' +
   'approve or reject the analytic that wrote it.';
 
@@ -46,7 +47,7 @@ export const DEFINE_HUNT =
   'finding.';
 
 export const DEFINE_SCHEDULE =
-  'A schedule starts a hunt on an interval and writes a hunt row on every run.';
+  'A schedule starts a hunt on its interval. Each hunt shows in the list above.';
 
 export const DEFINE_ANALYTIC =
   'An analytic is one written detection. The sweep reads the grid with each live and shadow ' +
@@ -68,8 +69,8 @@ export const DEFINE_INVESTIGATION =
 
 export const DEFINE_VERDICT =
   'A verdict is true positive, false positive or needs more info, and you can override it. ' +
-  'When the operator turns on auto-acknowledge, soc-ai acknowledges a confident false ' +
-  'positive, except on a critical, high, exploit or malware alert.';
+  'When the operator turns on the automatic acknowledge, soc-ai acknowledges a confident ' +
+  'false positive. With no standing rule decision, a critical, high, exploit or malware alert waits on you.';
 
 export const DEFINE_CAMPAIGN =
   'A campaign is one activity: a confirmed attack from one machine on another, and the ' +
@@ -160,13 +161,16 @@ export const PILL_CLOSED_BY_HUNT_NO_ANSWER =
  *  verdict. The pill read "Promoted", the word of an analyst's act. */
 export const PILL_CLOSED_ON_VERDICTS = `Closed: soc-ai closed this lead. ${CLOSE_RULE} Open the hunt to read each verdict.`;
 
-export const PILL_PROMOTED =
-  'Promoted: an analyst opened an investigation from this lead. The lead is closed.';
+/** The pill of a lead that an analyst closed: by Open an investigation, or by
+ *  Close the lead on the verdict of an investigation that soc-ai opened. The
+ *  words are true for both acts. */
+export const PILL_PROMOTED = 'Promoted: an analyst closed this lead with an investigation.';
 
 /** The line of a closed lead that observations joined after the close. The
- *  horizon is the decay horizon of soc_ai.hunting.leads. */
+ *  horizon is the decay horizon of soc_ai.hunting.leads, 207 hours. The
+ *  console counts it in days, as the end line of a campaign does. */
 export const REPEATS_AFTER_CLOSE =
-  'A true positive alert of a rule this lead held joins the closed lead for 207 hours. ' +
+  'A true positive alert of a rule this lead held joins the closed lead for 8.6 days. ' +
   'It starts no hunt.';
 
 /** What a fleet condition is, in one line. The Fleet condition tab prints it,
@@ -190,7 +194,7 @@ export const PILL_FLEET_CONDITION =
  *  and the lead page said "back in the new list", which is two names for one
  *  place. The pill sentence above names the queue, so the queue it is. */
 export const ACTION_REOPEN =
-  'Put this lead back in the queue. The dismissal stays on the timeline.';
+  'Put this lead back in the queue. The decision stays on the timeline.';
 
 /** The sentence beside the words a promoted lead shows in place of the link
  *  when the investigation it names has gone. The label itself lives beside the
@@ -210,7 +214,7 @@ export const TAB_NEEDS_DECISION =
 export const TAB_IN_PROGRESS = 'Leads with a hunt running. Nothing waits on you here.';
 
 export const TAB_CLOSED =
-  'Leads an analyst dismissed or opened an investigation on, and leads a hunt closed when it found no threat. ' +
+  'Leads an analyst dismissed or closed with an investigation, and leads a hunt closed when it found no threat. ' +
   `soc-ai also closes a lead when ${CLOSE_RULE_CLAUSE}. Reopen puts one back.`;
 
 export const TAB_FLEET_CONDITION =
@@ -276,7 +280,7 @@ export const CHIP_SHIPPED = 'Shipped: a file in the soc-ai release.';
 
 // ── The lead and hit chips ──────────────────────────────────────────────────
 
-export const CHIP_ANALYTIC_MATCH = 'An analytic matched documents on this entity.';
+export const CHIP_ANALYTIC_MATCH = 'An analytic matched events on this entity.';
 
 export const CHIP_ONE_SIGNAL_REPEATED =
   'One type of observation repeated until its weight reached the single-signal threshold.';
@@ -286,7 +290,7 @@ export const CHIP_NO_BENIGN_BASELINE =
 
 export const CHIP_NO_LEAD = 'This hit formed no lead and joined none.';
 
-export const CHIP_CATALOG_RUN = 'A row the analytic sweep wrote for an analytic hit. No agent ran.';
+export const CHIP_CATALOG_RUN = 'The analytic sweep recorded this for an analytic hit. The model took no step.';
 
 export const CHIP_DISMISS_REASON = 'The dismissal reason the analyst chose.';
 export const CHIP_CLOSED_BY_HUNT = 'soc-ai closed this lead after its hunt. No analyst chose a reason.';
@@ -348,14 +352,11 @@ export const HIT_GROUP_REJECT =
 // to change one (lab round 2026-11-22, AN1). The control now states the count
 // against the limit before the press, and offers a field for a new limit.
 
-const observations = (n: number) =>
-  n === 1 ? '1 observation' : `${n.toLocaleString()} observations`;
-
 /** The count against the limit, in the words of the Approve control. */
 export function approveLimitLine(count: number, limit: number): string {
   return (
-    `The analytic wrote or refreshed ${observations(count)} in the last 24 hours. ` +
-    `The daily limit is ${limit.toLocaleString()}. ` +
+    `The analytic recorded ${plural(count, 'hit')} in the last 24 hours. ` +
+    `The daily hit limit is ${limit.toLocaleString()}. ` +
     'soc-ai moves the analytic back to shadow above the limit.'
   );
 }
@@ -365,20 +366,20 @@ export function approveLargestDayLine(count: number): string {
   return `The largest count of one day in the last 7 days is ${count.toLocaleString()}.`;
 }
 
-/** Who raised the limit in force, and the limit of the file. */
+/** Who raised the limit in force, and the limit that the definition sets. */
 export function approveLimitSetByLine(by: string, fileLimit: number): string {
-  return `The analyst ${by} set this limit. The limit of the file is ${fileLimit.toLocaleString()}.`;
+  return `The analyst ${by} set this limit. The definition of the analytic sets a limit of ${fileLimit.toLocaleString()}.`;
 }
 
 /** The line beside the field: what an empty field does, and the lowest limit. */
 export function approveLimitFieldHint(limit: number, fileLimit: number): string {
   return (
     `Leave the field empty to keep the limit of ${limit.toLocaleString()}. ` +
-    `The lowest limit is ${fileLimit.toLocaleString()}, the limit of the file.`
+    `The lowest limit is ${fileLimit.toLocaleString()}. The definition of the analytic sets it.`
   );
 }
 
-export const APPROVE_LIMIT_INVALID = 'Type the new daily limit as a whole number.';
+export const APPROVE_LIMIT_INVALID = 'Type the new daily hit limit as a whole number.';
 
 /** The effect of "Mark N read". `n` is the number on the button. */
 export function hitGroupMarkRead(n: number): string {
@@ -391,7 +392,7 @@ export const HIT_GROUP_FOLD =
 
 // ── The hunt type chips ─────────────────────────────────────────────────────
 
-export const TYPE_ALL = 'Every hunt in the window. The catalog runs are included.';
+export const TYPE_ALL = 'Every hunt in the window. The sweeps of the analytics are included.';
 
 export const TYPE_MANUAL = 'Hunts an analyst started from an objective.';
 
@@ -401,7 +402,7 @@ export const TYPE_LEAD = 'Hunts started from a lead.';
 export const TYPE_CAMPAIGN = 'Hunts that soc-ai started on a change of a campaign.';
 
 export const TYPE_CATALOG =
-  'Runs the analytic sweep recorded. The sweep records a run when an analytic cannot read its data.';
+  'Analytic sweeps on record. soc-ai records a sweep when an analytic cannot read its data.';
 
 // ── The hunt statuses and the unread dot ────────────────────────────────────
 
@@ -431,7 +432,7 @@ export const UNREAD_DOT = 'Unread. Open the evidence or act on the hit to mark i
 export const LEAD_LEGEND =
   'Needs decision: the lead is New or Hunted, and it waits on you. ' +
   'In progress: a hunt is running. ' +
-  'Closed: an analyst dismissed the lead or opened an investigation on it. soc-ai also closes ' +
+  'Closed: an analyst dismissed the lead, or closed it with an investigation. soc-ai also closes ' +
   `a lead when its hunt finds no threat, or when ${CLOSE_RULE_CLAUSE}. ` +
   'Fleet condition: one departure is on more than 8 hosts at one time. It waits on no decision.';
 
@@ -500,7 +501,7 @@ export const CHIP_SEEN = 'The analytic matched this entity again. The repeat add
 /** The sweep count. A sweep counts when it cites a document the row had not
  *  cited. A re-read of the same documents is not a sighting. */
 export const CHIP_SWEEPS =
-  'The number of sweeps that saw a new document for this observation. Each one adds weight. A signal seen on many sweeps repeats. It is not more severe.';
+  'The number of sweeps that saw a new event for this observation. Each one adds weight. A signal seen on many sweeps repeats. It is not more severe.';
 
 export const WEIGHT_NOW = `${SIGHTING_HALF_WEIGHT} A sweep that sees it again adds weight.`;
 
@@ -549,7 +550,7 @@ export const COUNT_THREAT_FINDINGS =
 
 export const COUNT_FINDINGS = 'Everything the hunt reported: threats, gaps and observations.';
 
-export const COUNT_STEPS = 'The steps the agent took, and the time the hunt spent.';
+export const COUNT_STEPS = 'The steps soc-ai took, and the time the hunt spent.';
 
 export const COUNT_OBSERVATIONS =
   'The observations on this entity in the window, from every source.';
@@ -615,7 +616,7 @@ export function severityTitle(label: string, source: 'rule' | 'finding' | 'analy
   // second level, `signature_severity`, and a card showed "rule severity High"
   // beside "Signature severity Informational" (round 3 part 2, P4).
   if (label.toLowerCase() === 'unknown') {
-    return 'Alert severity: none. The alert document carries no severity label.';
+    return 'Alert severity: none. The alert carries no severity label.';
   }
   return `Alert severity: ${label}. Security Onion records this level on the alert. The rule that raised the alert sets it.`;
 }
@@ -630,16 +631,16 @@ export function mapCountLabel(findings: number, hosts: number): string {
 
 export const CHIP_MITRE = 'A MITRE ATT&CK technique a finding of this hunt names.';
 
-export const DIFF_STRIP = 'This run against the last complete run of the same objective.';
+export const DIFF_STRIP = 'This hunt against the last complete hunt of the same objective.';
 
-export const DIFF_NEW = 'Findings this run reported and the last run did not.';
+export const DIFF_NEW = 'Findings that this hunt reported and the last hunt did not.';
 
-export const DIFF_PERSISTING = 'Findings both runs reported.';
+export const DIFF_PERSISTING = 'Findings that both hunts reported.';
 
 export const DIFF_NOT_REPORTED =
-  'Findings the last run reported and this run did not. The activity can still run.';
+  'Findings that the last hunt reported and this hunt did not. The activity can continue.';
 
-export const STEP_DETAIL = 'Open the step to read what the agent did.';
+export const STEP_DETAIL = 'Open the step to read what soc-ai did.';
 
 export const LEDGER_OBSERVATIONS =
   'The hits of this analytic over the window: the hits first seen in it, and the hits first seen ' +
@@ -706,7 +707,7 @@ export function detectionKindTitle(kind: string): string {
 // ── The Dashboard counts ────────────────────────────────────────────────────
 
 export const COUNT_ALERT_EVENTS =
-  'The alert documents the grid holds in this window, and the detection groups they fall into. ' +
+  'The alert events that the grid holds in this window, and the alert groups they fall into. ' +
   'The count includes acknowledged alerts.';
 
 /** The flow in the analyst's words, under the Needs you tile (owner,
@@ -760,7 +761,7 @@ export const CHIP_IMPACT: Record<'succeeded' | 'attempted' | 'unknown' | 'none',
 
 /** The primary link of a row with recommended actions that wait. */
 export const THREAT_ACTIONS_WAIT =
-  'Recommended actions wait for your decision. The link opens the newest investigation of this host.';
+  'Recommended actions wait on you. The link opens the newest investigation of this host.';
 
 /** The primary link of a row with no action that waits. */
 export const THREAT_OPEN =
@@ -824,7 +825,7 @@ export const LEGEND_AUTO_HUNT = 'A new lead starts its own hunt.';
  *  came. */
 export const LEADS_NOTE_AUTO_HUNT =
   'soc-ai starts a hunt on every new lead, except a shadow lead, a reopened lead and a ' +
-  'lead with no documents. A shadow lead comes from a shadow analytic. ' +
+  'lead with no events. A shadow lead comes from a shadow analytic. ' +
   'You decide what the hunt found.';
 
 /** The chip beside the pill on a New lead the loop leaves to the analyst. The
@@ -832,7 +833,7 @@ export const LEADS_NOTE_AUTO_HUNT =
  *  The screen word for the loop is "auto-hunt", the name of its setting. */
 export const CHIP_LEFT_TO_YOU =
   'Auto-hunt starts no hunt here: a shadow lead, a reopened lead, or a lead with no ' +
-  'documents. A shadow lead comes from a shadow analytic. Hunt it by hand.';
+  'events. A shadow lead comes from a shadow analytic. Hunt it by hand.';
 
 /** The secondary act on a lead whose hunt is queued. The loop starts it within
  *  a minute, and this button does not wait for the loop. */
@@ -1063,7 +1064,7 @@ export const SUBJECT_OBJECTIVE_CONTEXT =
   'The objective the hunt ran with. It is context for the finding.';
 
 export const SUBJECT_DOCUMENTS =
-  'The documents the findings cite. The investigation read every one of them.';
+  'The events the findings cite. The investigation read every one of them.';
 
 export const SUBJECT_HUNT_LINK = 'Open the hunt this investigation read.';
 
@@ -1116,9 +1117,9 @@ export const QUALITY_TYPES_THREAT =
 // ── The Event timeline ──────────────────────────────────────────────────────
 
 /** The chip on a row of the Event timeline that the verdict cites. */
-export const EVENT_CITED = 'The verdict cites this document.';
+export const EVENT_CITED = 'The verdict cites this event.';
 
 /** The chip on a row of the hunt Event timeline: "F2". `n` counts from 1. */
 export function eventFindingTitle(n: number): string {
-  return `Finding ${n} cites this document.`;
+  return `Finding ${n} cites this event.`;
 }

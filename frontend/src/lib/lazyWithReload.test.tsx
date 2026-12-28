@@ -10,13 +10,14 @@ import userEvent from '@testing-library/user-event';
 import { Suspense } from 'react';
 import type { ComponentType } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { PART_LOAD, PART_SENTENCE } from '../components/ErrorBoundary';
+import { PAGE_HEADING, PART_LOAD, PART_NO_ANSWER, PART_SENTENCE } from '../components/ErrorBoundary';
 
 const MARK = 'socai-chunk-reload';
 const WAIT = 300_000;
 
 let reload: ReturnType<typeof vi.fn>;
 let now: number;
+let page: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   sessionStorage.clear();
@@ -25,6 +26,9 @@ beforeEach(() => {
   reload = vi.fn();
   vi.spyOn(window.location, 'reload').mockImplementation(reload);
   vi.spyOn(console, 'error').mockImplementation(() => {});
+  // soc-ai answers with the page of the console.
+  page = vi.fn(() => Promise.resolve({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', page);
 });
 
 afterEach(() => {
@@ -134,7 +138,7 @@ describe('lazyWithReload', () => {
     refusedWith(503);
     const view = await openPage(gone);
     await userEvent.click(await screen.findByRole('button', { name: PART_LOAD }));
-    expect(reload).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
     view.unmount();
     refusedWith(200);
     await openPage(gone);
@@ -154,7 +158,7 @@ describe('lazyWithReload', () => {
     const button = await screen.findByRole('button', { name: PART_LOAD });
     expect(reload).not.toHaveBeenCalled();
     await userEvent.click(button);
-    expect(reload).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
   });
 
   it('keeps the text of a text part readable', async () => {
@@ -169,5 +173,98 @@ describe('lazyWithReload', () => {
     );
     expect(await screen.findByText('The answer of the model.')).toBeInTheDocument();
     expect(screen.getByTestId('part-not-loaded')).toBeInTheDocument();
+  });
+
+  // SS-18: a screen gives PageFailed, and each other part keeps its line.
+  it('shows the page form for a screen', async () => {
+    sessionStorage.setItem(MARK, String(now));
+    vi.resetModules();
+    const { lazyWithReload, PageFailed } = await import('./lazyWithReload');
+    const Screen = lazyWithReload(gone, PageFailed);
+    render(
+      <Suspense fallback="loading">
+        <Screen />
+      </Suspense>,
+    );
+    expect(await screen.findByRole('heading', { name: PAGE_HEADING })).toBeInTheDocument();
+    expect(screen.queryByTestId('part-not-loaded')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: PART_LOAD }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+  });
+
+  // Dogfood 2026-12-25, obs-8: soc-ai stopped, and the pill kept the old state
+  // for 13 s after a press on the menu.
+  describe('the health read', () => {
+    async function openAndListen() {
+      vi.resetModules();
+      const calls: boolean[] = [];
+      (await import('./api')).onHealthChanged((suspect) => calls.push(suspect));
+      const { lazyWithReload } = await import('./lazyWithReload');
+      const Part = lazyWithReload(gone);
+      render(
+        <Suspense fallback="loading">
+          <Part />
+        </Suspense>,
+      );
+      return calls;
+    }
+
+    it('starts one time when a part shows its failure', async () => {
+      page.mockImplementation(() => Promise.reject(new TypeError('Failed to fetch')));
+      const calls = await openAndListen();
+      await screen.findByTestId('part-not-loaded');
+      expect(calls).toEqual([true]);
+    });
+
+    it('starts when the page reloaded a short time ago', async () => {
+      sessionStorage.setItem(MARK, String(now));
+      const calls = await openAndListen();
+      await screen.findByTestId('part-not-loaded');
+      expect(calls).toEqual([true]);
+      expect(page).not.toHaveBeenCalled();
+    });
+
+    // NEGATIVE CONTROL: a deploy is no fault of soc-ai.
+    it('does not start when a reload repairs the page', async () => {
+      const calls = await openAndListen();
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+      await act(async () => {});
+      expect(calls).toEqual([]);
+    });
+  });
+
+  // Panel of 1.6.2, M12: soc-ai was down, a menu press asked for the chunk of
+  // a screen, and the reload put the error page of the browser over the console.
+  describe('while soc-ai is down', () => {
+    const down: [string, () => Promise<Response>][] = [
+      ['refuses the connection', () => Promise.reject(new TypeError('Failed to fetch'))],
+      ['is behind a proxy that answers 502', () => Promise.resolve({ ok: false, status: 502 } as Response)],
+    ];
+
+    it.each(down)('does not reload when soc-ai %s', async (_name, answer) => {
+      page.mockImplementation(answer);
+      await openPage(gone, gone);
+      expect(await screen.findAllByTestId('part-not-loaded')).toHaveLength(2);
+      expect(screen.getByText('the rest of the console')).toBeInTheDocument();
+      expect(reload).not.toHaveBeenCalled();
+      // No mark: the next failed part can still repair a deploy.
+      expect(sessionStorage.getItem(MARK)).toBeNull();
+      // Two failed parts ask once, and the browser cache does not answer.
+      expect(page).toHaveBeenCalledTimes(1);
+      expect(page).toHaveBeenCalledWith(import.meta.env.BASE_URL, expect.objectContaining({ cache: 'no-store' }));
+    });
+
+    it.each(down)('a press keeps the console when soc-ai %s, and loads the page after it is back', async (_name, answer) => {
+      page.mockImplementation(answer);
+      await openPage(gone);
+      const button = await screen.findByRole('button', { name: PART_LOAD });
+      expect(screen.queryByText(PART_NO_ANSWER)).toBeNull();
+      await userEvent.click(button);
+      expect(await screen.findByText(PART_NO_ANSWER)).toBeInTheDocument();
+      expect(reload).not.toHaveBeenCalled();
+      page.mockImplementation(() => Promise.resolve({ ok: true, status: 200 } as Response));
+      await userEvent.click(button);
+      await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    });
   });
 });

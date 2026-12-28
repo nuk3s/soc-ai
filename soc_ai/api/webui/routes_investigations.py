@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
+import math
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
@@ -66,14 +67,18 @@ from soc_ai.demo.guard import actions_closed, is_demo
 from soc_ai.hunting.step_words import current_activity
 from soc_ai.secret_scrub import scrub_secrets, scrub_value
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.so_client.fields import NOTICE_DATASET
 from soc_ai.store import archive as archive_store
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import chat as chat_svc
+from soc_ai.store import escalations as esc_svc
+from soc_ai.store import event_at as event_at_rule
 from soc_ai.store import first_line as first_line_svc
-from soc_ai.store import host_machines
+from soc_ai.store import host_machines, rule_marks
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import Hunt, Investigation
+from soc_ai.tools.get_alert_context import HOST_ALERTS_GAP_KEY
 from soc_ai.triage_models import IMPACT_ORDER, is_pipeline_fallback, stored_impact
 from soc_ai.webui import (
     anchor_check,
@@ -83,6 +88,7 @@ from soc_ai.webui import (
     needs_you_clear,
     needs_you_handled,
     no_answer,
+    pair_cases,
 )
 from soc_ai.webui import related as related_svc
 
@@ -367,8 +373,8 @@ class InvestigationRowOut(BaseModel):
     findingHosts: list[str] | None = None
     # The failed view only (verdict filter ``pipeline_error``, QU5). Null on
     # every other row. ``failureKind`` is the class of the cause: ``gateway``,
-    # ``token_limit``, ``time_limit``, ``grid``, ``other``, ``alert_gone`` or
-    # ``unrecorded``. ``failureCause`` is
+    # ``token_limit``, ``time_limit``, ``stopped``, ``grid``, ``other``,
+    # ``alert_gone`` or ``unrecorded``. ``failureCause`` is
     # the cause in one sentence, the words of the investigation page.
     # ``laterVerdict`` is the verdict of a later investigation of the same
     # alert, or a later verdict that the alert inherits by the pair key
@@ -420,6 +426,7 @@ def _row(
     latest_run: inv_svc.RunRef | None = None,
     labels: dict[str, first_line_svc.HostLabel] | None = None,
     finding_hosts: Sequence[str] | None = None,
+    mark: authorized_svc.Mark | None = None,
 ) -> InvestigationRowOut:
     """Map one persisted run to its list row.
 
@@ -497,7 +504,7 @@ def _row(
         authorizationId=inv.authorization_id,
         impact=None if is_pipeline_fallback(inv.report) else stored_impact(inv.report, inv.verdict),
         firstLine=_first_line(inv, labels),
-        headline=_row_headline(inv),
+        headline=_row_headline(inv, mark),
         impactNote=impact_note(inv.report, inv.verdict),
         findingHosts=row_finding_hosts,
         archived=archive_out(inv),
@@ -527,18 +534,19 @@ def impact_note(report: Any, verdict: str | None) -> str | None:
     return IMPACT_NOTE.format(impact=change.toImpact)
 
 
-def _row_headline(inv: Investigation) -> str | None:
+def _row_headline(inv: Investigation, mark: authorized_svc.Mark | None) -> str | None:
     """The headline of a run for its list row, or None.
 
-    The same sentence the Alerts row and the investigation page state. The
+    The same sentence the Alerts row and the Needs you row state. The
     first line repeated the verdict chip and the Source to Dest cells of the
     row (polish review 2026-11-13).
     """
     if _verdict(inv.verdict) == "untriaged" or is_pipeline_fallback(inv.report):
         return None
-    report = inv.report if isinstance(inv.report, dict) else {}
-    _summary, headline, _model = _timeline._run_text(report, inv)
-    return scrub_secrets(headline).strip() or None
+    text = _timeline.list_headline(
+        inv.report, rationale=inv.rationale, summary=inv.summary, mark=mark
+    )
+    return text.strip() or None
 
 
 def run_headline(
@@ -547,9 +555,9 @@ def run_headline(
     """The bottom line of the verdict of a run, as the investigation page states it.
 
     The headline of :func:`_timeline._run_text` under the mark of the run,
-    with any credential scrubbed. The investigation page (``rationale``) and
-    the Needs you row (``headline``) read this one function (lab round
-    2026-11-22, QU1). The row held the verdict and no reason (B27).
+    with any credential scrubbed, for the investigation page (``rationale``).
+    A list row reads :func:`_timeline.list_headline`: the same line, but for an
+    override with no reason.
     """
     _summary, headline, _model = _timeline._run_text(report, inv)
     return scrub_secrets(authorized_svc.run_text_for_mark(headline, mark))
@@ -561,6 +569,54 @@ def _first_line(
     """The first line of a run for the API, with any credential scrubbed."""
     line = first_line_svc.of_run(inv, labels, now=now)
     return scrub_secrets(line) if line else None
+
+
+async def _earlier_receipts_out(
+    request: Request,
+    inv: Investigation,
+    report: dict[str, Any],
+    events: Sequence[Any],
+    case_ids: Sequence[str] = (),
+) -> list[_timeline.EarlierReceiptOut]:
+    """The presses before an analyst verdict, each escalate with the case of the ledger.
+
+    ``case_ids`` is the cases that the alert is on. A case that an analyst
+    opened for a campaign adds one receipt: the override can take the
+    investigation out of the campaign, and the page then named no person for
+    the case (CI-10).
+    """
+    from soc_ai.campaigns import member_actions  # noqa: PLC0415 - lazy
+
+    if _timeline.analyst_decided_at(report) is None:
+        return []
+    acts = _timeline._earlier_receipts(events, report)
+    # The alert of a hunt subject is only a cited document.
+    alert_of = {inv.id: inv.alert_es_id} if inv.alert_es_id and inv.kind != "hunt" else {}
+    async with request.app.state.db_sessionmaker() as db:
+        acts = await member_actions._with_cases(db, acts, alert_of)
+        opened = await campaign_case.records_of_cases(db, case_ids)
+    receipts = [
+        _timeline.EarlierReceiptOut(
+            action=act.action,
+            by=act.by,
+            at=act.at.isoformat(),
+            caseId=act.case_id,
+            already=act.already,
+        )
+        for act in acts
+    ]
+    receipts += [
+        _timeline.EarlierReceiptOut(
+            action=member_actions.ACTION_ESCALATED,
+            by=record.by or None,
+            at=_iso_utc(record.opened_at),
+            caseId=case_id,
+            already=False,
+            campaignTitle=title,
+        )
+        for case_id, (title, record) in opened.items()
+    ]
+    return sorted(receipts, key=lambda r: datetime.fromisoformat(r.at))
 
 
 async def _detail_labels(
@@ -1244,6 +1300,7 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
             latest_run=latest.get(_group_key(inv) or inv.id),
             labels=labels,
             finding_hosts=finding_hosts.get(inv.id),
+            mark=marks.get(inv.authorization_id or 0),
         )
         for inv in page.rows
     ]
@@ -1403,6 +1460,29 @@ async def _inheriting_hold(request: Request, inv: Any, events: list[Any]) -> str
     return rd.held_alerts_sentence([a for a in held if a.source_id == str(inv.id)]) or None
 
 
+def _page_event_at(inv: Investigation, alert: Mapping[str, Any]) -> str:
+    """The event time that the page states, or "" while no alert gives one.
+
+    The row is born with its start time as ``event_at``, because the list
+    needs a time for its window. The end of the run settles the column. Until
+    then the page takes the time from the stored alert, by the same rule. A
+    run with no stored time states none: its start is no fact of the event.
+
+    The console also reads "" as "no alert is loaded" and then names no
+    detector, because ``kind`` is still the birth default. ``kind`` itself
+    keeps the stored value: the group writes and the counts of the Alerts page
+    address the row of a rule by its type and its name.
+    """
+    if inv.status == "complete":
+        return _iso_utc(inv.event_at or inv.created_at)
+    alert_at = event_at_rule.parse_time(alert.get("timestamp"))
+    if alert_at is None and event_at_rule.stored_event_time(inv.report) is None:
+        return ""
+    return _iso_utc(
+        event_at_rule.decide(report=inv.report, alert_at=alert_at, created_at=inv.created_at)
+    )
+
+
 @router.get("/investigations/{inv_id}", response_model=InvestigationReadOut)
 async def get_investigation(  # noqa: PLR0915 - one linear read of the run and its context
     request: Request,
@@ -1523,7 +1603,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         if anchor is not None and inv.alert_es_id
         else anchor_check.NOT_ALERT
     )
-    write_blocked, alert_cases, cases_complete = await _apply_action_rule(
+    write_blocked, on_cases = await _apply_action_rule(
         request,
         elastic,
         settings,
@@ -1607,7 +1687,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
     # denies an authorization goes. The model never reads an authorization,
     # so such a sentence is ungrounded. The store keeps the report, so a
     # revoke returns the text (polish review 2026-11-13).
-    # The headline is run_headline, the rule of the Needs you row (QU1).
+    # The headline is run_headline, the rule of this page.
     summary_text, _headline, model_text = _text_under_mark(report, inv, actions, mark)
     # The endpoints chip reads the alert's own fields. A host-reported alert
     # names a source address and a host, and no destination: the host is where
@@ -1664,7 +1744,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         # tz-AWARE ISO (with +00:00) so the value is unambiguous UTC — the raw
         # naive string had no offset, so it couldn't be localized/interpreted.
         ranAt=_iso_utc(inv.created_at),
-        eventAt=_iso_utc(inv.event_at or inv.created_at),
+        eventAt=_page_event_at(inv, alert_obj),
         toolCalls=tool_calls,
         pivots=pivots,
     )
@@ -1676,7 +1756,12 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         request.app.state.db_sessionmaker, inv.id, request.app.state.settings
     )
     detail_labels = await _detail_labels(request, settings, inv)
-    open_questions = _timeline._open_questions_out(report, events)
+    open_questions = authorized_svc.questions_for_mark(
+        _timeline._open_questions_out(report, events), mark
+    )
+    earlier = await _earlier_receipts_out(
+        request, inv, report, events, [c.id for c in on_cases.own]
+    )
     return InvestigationReadOut(
         archived=archive_out(inv),
         id=inv.id,
@@ -1721,6 +1806,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         sev=_sev(alert_obj.get("severity_label")) if alert_obj else None,
         alert=_alert_meta(alert_obj, host_profile, inv),
         hostContext=[] if off_finding else _host_signals(host_profile),
+        hostSignalsTotal=0 if off_finding else len(host_profile),
         hostContexts=(
             [] if off_finding else _timeline._host_contexts(enr_p.get("host_alert_profiles"))
         ),
@@ -1732,6 +1818,8 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         ),
         hostContextWindowHours=settings.host_risk_window_hours,
         openQuestions=open_questions,
+        earlierReceipts=earlier,
+        openQuestionGap=_timeline.open_question_gap(report, inv, open_questions, mark),
         openQuestionNotes=_timeline.open_question_notes(open_questions, detail_labels),
         citations=citations,
         failure=_timeline._failure_out(inv.status, events),
@@ -1742,6 +1830,11 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         impact=None if is_pipeline_fallback(report) else stored_impact(report, inv.verdict),
         impactChange=_timeline._impact_change_out(report, inv.verdict),
         gateSummary=_timeline._gate_summary_out(report, events, inv.verdict),
+        hostContextGap=not off_finding
+        and HOST_ALERTS_GAP_KEY in (enr_p.get("prefetch_gaps") or {}),
+        gridReadsFailed=_timeline._failed_reads(events),
+        gridNote=_timeline._grid_note_out(report, events, inv.verdict),
+        runLimitMinutes=math.ceil(settings.investigation_run_timeout_s / 60),
         firstLine=_first_line(inv, detail_labels, now=True),
         oracleReasoning=_note_or_none(report.get("oracle_reasoning")),
         # Pipeline-failure provenance (E1.2) — non-None ONLY for a synth-failure
@@ -1765,8 +1858,9 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
         writeBlockedReason=write_blocked,
         ackHold=ack_hold,
         promotedKind=action_rules.promoted_kind(inv),
-        alertCases=alert_cases,
-        alertCasesComplete=cases_complete,
+        alertCases=on_cases.own,
+        alertCasesComplete=on_cases.complete,
+        pairCases=on_cases.pair,
         alertLiveRun=_superseded_run_out(live_run),
         currentStep=current_activity(events) if inv.status == "running" else None,
         typicalRun=typical.model_dump() if typical is not None else None,
@@ -1819,10 +1913,10 @@ def _text_under_mark(
 ) -> tuple[str, str, str | None]:
     """(summary, headline, model text) of a run under its mark.
 
-    The summary, the headline and the rationale of each action drop each
-    sentence that denies an authorization when the mark holds. The rationale
-    of each action changes in place. The model text is the quote under "The
-    model wrote" and stays as the model wrote it.
+    Each text drops each sentence that denies an authorization when the mark
+    holds. The rationale of each action changes in place. The model text is
+    the quote under "The model wrote". It follows the same rule: before D-38
+    it was the summary of a lowered run, which dropped such a sentence.
     """
     summary, headline, model_text = _timeline._run_text(report, inv)
     for action in actions:
@@ -1830,7 +1924,7 @@ def _text_under_mark(
     return (
         authorized_svc.run_text_for_mark(summary, mark),
         authorized_svc.run_text_for_mark(headline, mark),
-        model_text,
+        authorized_svc.run_text_for_mark(model_text, mark) if model_text else None,
     )
 
 
@@ -1881,6 +1975,34 @@ def _note_unread_ack_state(actions: Sequence[Any]) -> None:
         action.pendingNote = " ".join(x for x in (action.pendingNote, ACK_STATE_UNREAD) if x)
 
 
+@dataclasses.dataclass(frozen=True)
+class _AlertCases:
+    """The cases that an escalate of the page must name.
+
+    ``own`` is the cases of the alert, and ``complete`` says whether the grid
+    confirmed them. ``pair`` is the cases of other alerts with the same rule
+    and machines (:mod:`soc_ai.webui.pair_cases`), read when ``own`` is empty.
+    """
+
+    own: list[CaseRefOut] = dataclasses.field(default_factory=list)
+    complete: bool = False
+    pair: list[CaseRefOut] = dataclasses.field(default_factory=list)
+
+
+async def _ledger_case(request: Request, alert_id: str) -> str | None:
+    """The case that the escalation ledger names for the alert, or None.
+
+    Needs you reads the same row, so the page and the queue agree on whether
+    the escalate waits. A failed read gives None, and the escalate then waits.
+    """
+    try:
+        async with request.app.state.db_sessionmaker() as db:
+            return (await esc_svc.cases_for_alerts(db, [alert_id])).get(alert_id)
+    except Exception:
+        _LOGGER.warning("the escalation ledger could not be read", exc_info=True)
+        return None
+
+
 async def _apply_action_rule(
     request: Request,
     elastic: ElasticClient,
@@ -1899,22 +2021,28 @@ async def _apply_action_rule(
     campaign: CampaignLinkOut | None = None,
     campaign_case_id: str | None = None,
     campaign_excluded: bool = False,
-) -> tuple[str | None, list[CaseRefOut], bool]:
+) -> tuple[str | None, _AlertCases]:
     """Set the ``blockedReason`` of each action card, under the one action rule.
 
     The rule is :func:`action_rules.action_block`, the one the row of the
     pending-action list, the needs-you count and the execute route read, so
     the card and the row cannot disagree (V3-N2). Returns the run-level
-    reason, the cases the alert is already on, and whether the grid
-    confirmed that list.
+    reason and the cases that an escalate of the page must name.
 
     The run-level reason holds the rules with no page state of their own: a
     promotion, and the anchor of a promotion. The settled bar and the
     escalate of the chat read it. The page shows the replay and the
     superseded run on its own, and the demo note at the press.
 
-    The cases are read only when an escalate waits. The card names each case:
-    the execute route opens no second case.
+    The cases are read only when an escalate is open, or when a complete run
+    recommends no action: the card "No automatic action" then offers an
+    escalate. The page names each case and offers no second one. With no case
+    of the alert, the page names the cases of its rule and its machines.
+    After a verdict of an analyst the cases of the alert are read too: the
+    override replaces the escalate, and the case stays (CI-10). Each other page
+    of an alert reads the escalation ledger alone, for the override dialog. The
+    Alerts page can open the case of an alert whose investigation offers no
+    escalate, and that page load asks the grid nothing.
 
     A run that a campaign holds keeps its actions executable, except its
     Escalate: the campaign opens the one case. Each card then carries the
@@ -1931,10 +2059,12 @@ async def _apply_action_rule(
     """
     from soc_ai.api.webui.routes_actions import _observed_case_id  # noqa: PLC0415 - cycle
 
+    promoted = action_rules.promoted_kind(inv)
+    escalate_open = any(a.tag == "escalate" and not a.applied for a in actions)
     facts = action_rules.ActionFacts(
         replay=inv_svc.is_backtest(inv),
         superseded_by=superseded_by,
-        promoted=action_rules.promoted_kind(inv),
+        promoted=promoted,
         anchor=anchor,
         anchor_status=anchor_status,
         alert_id=inv.alert_es_id,
@@ -1944,6 +2074,13 @@ async def _apply_action_rule(
         case_id=_observed_case_id(list(events)),
         case_unknown=_timeline._escalate_done_with_no_case(
             _timeline._executed_actions(list(events))
+        ),
+        alert_case_id=(
+            await _ledger_case(request, inv.alert_es_id)
+            if inv.alert_es_id
+            and promoted is None
+            and (escalate_open or any(a.tag == "comment" and not a.applied for a in actions))
+            else None
         ),
         authorized=authorized,
         demo=actions_closed(settings),
@@ -1985,19 +2122,49 @@ async def _apply_action_rule(
     write_blocked = action_rules.block_reason(
         dataclasses.replace(facts, replay=False, superseded_by=None, demo=False), None
     )
+    escalate_offered = escalate_open or (not actions and inv.status == "complete")
     if not (
-        inv.alert_es_id
-        and facts.promoted is None
-        and not facts.replay
-        and not facts.superseded_by
-        and any(a.tag == "escalate" and not a.applied for a in actions)
+        inv.alert_es_id and facts.promoted is None and not facts.replay and not facts.superseded_by
     ):
-        return write_blocked, [], False
+        return write_blocked, _AlertCases()
+    if not (escalate_offered or _timeline.analyst_decided_at(report) is not None):
+        # An investigation in progress offers no override.
+        if inv.status in ("running", "queued"):
+            return write_blocked, _AlertCases()
+        on_ledger = facts.alert_case_id or await _ledger_case(request, inv.alert_es_id)
+        own = (
+            [CaseRefOut(id=on_ledger, url=case_links.case_url(settings, on_ledger))]
+            if on_ledger
+            else []
+        )
+        return write_blocked, _AlertCases(own=own)
+    # The page comes from the store, so a grid that does not answer must not hold
+    # it. The read has the limit of the acknowledge probe. The scope of the press
+    # reads the cases again with the whole limit.
     case_ids, complete = await case_links.cases_of_alert(
-        request.app.state.db_sessionmaker, elastic, settings, inv.alert_es_id
+        request.app.state.db_sessionmaker,
+        elastic,
+        settings,
+        inv.alert_es_id,
+        timeout_s=_timeline._acked_probe_timeout_s(settings),
     )
     cases = [CaseRefOut(id=c, url=case_links.case_url(settings, c)) for c in case_ids]
-    if not cases:
+    if case_ids and not facts.alert_case_id:
+        # Only the grid names the case. The page offers no escalate, so a
+        # comment must not ask for one (panel 1.6.2, M8). The wait of each card
+        # stays as it is, because Needs you reads no grid.
+        on_grid = action_rules.action_block(
+            dataclasses.replace(facts, alert_case_id=case_ids[0]), "add_case_comment"
+        )
+        for action in actions:
+            if on_grid is not None and action.blockedCode == action_rules.CODE_NO_CASE:
+                action.blockedReason = on_grid.reason
+    pair: list[CaseRefOut] = []
+    if not cases and escalate_offered:
+        pair = [
+            CaseRefOut(id=c, url=case_links.case_url(settings, c))
+            for c in await pair_cases.cases_of_pair(request.app.state.db_sessionmaker, inv.id)
+        ]
         # An earlier escalate with no answer: the card names its case after a
         # reload too (audit 2026-12-22, walk-held-flows-6).
         earlier, _held = await no_answer.note_for_alert(
@@ -2006,7 +2173,7 @@ async def _apply_action_rule(
         for action in actions:
             if action.tag == "escalate" and not action.applied:
                 action.pendingNote = earlier
-    return write_blocked, cases, complete
+    return write_blocked, _AlertCases(own=cases, complete=complete, pair=pair)
 
 
 def _str_or_none(value: Any) -> str | None:
@@ -2314,7 +2481,8 @@ async def cancel_hunt(inv_id: str, request: Request) -> dict[str, bool]:
     """Cancel an in-flight hunt for an investigation.
 
     200 ``{"cancelled": true}`` if a running background task was stopped (the
-    run lands as ``cancelled``); 404 if there is no in-flight hunt to cancel
+    investigation lands as ``cancelled``, or as ``complete`` when its final report
+    was already recorded); 404 if there is no in-flight hunt to cancel
     (it already finished, errored, or completed).
     """
     cancelled = hunt_manager.get_manager(request.app.state).cancel(inv_id)
@@ -2543,6 +2711,8 @@ async def delete_investigation(inv_id: str, request: Request) -> dict[str, bool]
                 "soc-ai could not write the audit record, so it did not delete the "
                 "investigation. Try again when the audit trail answers.",
             ) from exc
+        # In the transaction of the delete: the alert keeps who deleted it.
+        await rule_marks.note_deleted(db, inv, by=by)
         await inv_svc.delete(db, inv_id)
     return {"deleted": True}
 
@@ -2582,6 +2752,23 @@ def _grid_skip_reason(exc: BaseException) -> str:
     return "grid_unavailable"
 
 
+async def _resolve_name(
+    request: Request, settings: Settings, elastic: ElasticClient, alert_id: str
+) -> str | None:
+    """The name of an alert from the grid, in the time limit of one grid read.
+
+    A grid error propagates. None when the grid does not hold the alert.
+    """
+    async with asyncio.timeout(settings.webui_grid_timeout_s):
+        _, name = await routes_hunts.resolve_alert_for_hunt(
+            elastic,
+            settings,
+            alert_id,
+            at=await inv_svc.lookup_time(request.app.state.db_sessionmaker, alert_id),
+        )
+    return name
+
+
 def _lead_promotion(inv: Investigation, anchor_kind: str | None) -> bool:
     """Whether a refused new run concerns a promoted lead, not a finding.
 
@@ -2594,6 +2781,17 @@ def _lead_promotion(inv: Investigation, anchor_kind: str | None) -> bool:
     if inv_svc.is_promoted(inv):
         return inv.kind != "hunt" and inv.finding_ordinal is None
     return anchor_kind == "lead"
+
+
+async def _in_progress(request: Request, alert_id: str) -> str | None:
+    """The investigation of the alert that runs now, or None.
+
+    The rule of ``POST /hunt``. The caller holds ``hunt_manager.start_lock`` of
+    the alert from this read until the row of the new investigation exists.
+    """
+    async with request.app.state.db_sessionmaker() as db:
+        newest = (await inv_svc.latest_for_alerts(db, [alert_id])).get(alert_id)
+    return str(newest.id) if newest is not None and newest.status == "running" else None
 
 
 @router.post("/investigations/rehunt", response_model=RehuntResultOut)
@@ -2610,7 +2808,8 @@ async def bulk_rehunt(  # noqa: PLR0915 — linear per-id skip/start loop, each 
     request is rejected with 422 before reaching here).  Unknown ids are skipped
     with ``"not_found"``; ids whose investigation has no ``alert_es_id`` are
     skipped with ``"no_alert"``.  Successful entries receive a new investigation
-    id via the same path as ``POST /hunt``.
+    id via the same path as ``POST /hunt``. An alert whose investigation is in
+    progress is skipped with ``"hunt_in_progress"``.
     """
     started_by = await identify_caller(request)
     # Deduplicate while preserving order.
@@ -2733,6 +2932,24 @@ async def bulk_rehunt(  # noqa: PLR0915 — linear per-id skip/start loop, each 
         # row, or a selected-id run that died early), re-resolve from ES so the new
         # row is named rather than inheriting the NULL.
         rehunt_name = inv.rule_name
+        if rehunt_name == NOTICE_DATASET and grid_skip_reason is None:
+            # An older release named each notice after its dataset, so the row
+            # of the note on the Alerts page never showed the verdict. The new
+            # run takes the name of the row. The test reads the name only: a run
+            # that died early keeps the birth kind "suricata". The stored name
+            # is a valid name, so a grid error never blocks the start.
+            try:
+                rehunt_name = (
+                    await _resolve_name(request, settings, elastic, inv.alert_es_id) or rehunt_name
+                )
+            except (TimeoutError, TransportError, ApiError) as exc:
+                _LOGGER.warning(
+                    "rehunt: name lookup of the notice of %s failed (grid). "
+                    "The investigation starts with the stored name",
+                    inv_id,
+                    exc_info=True,
+                )
+                grid_skip_reason = _grid_skip_reason(exc)
         if not rehunt_name:
             if grid_skip_reason is not None:
                 # The grid already answered for this batch. Skip — reported, never
@@ -2740,15 +2957,7 @@ async def bulk_rehunt(  # noqa: PLR0915 — linear per-id skip/start loop, each 
                 skipped.append({"invId": inv_id, "reason": grid_skip_reason})
                 continue
             try:
-                async with asyncio.timeout(settings.webui_grid_timeout_s):
-                    _, rehunt_name = await routes_hunts.resolve_alert_for_hunt(
-                        elastic,
-                        settings,
-                        inv.alert_es_id,
-                        at=await inv_svc.lookup_time(
-                            request.app.state.db_sessionmaker, inv.alert_es_id
-                        ),
-                    )
+                rehunt_name = await _resolve_name(request, settings, elastic, inv.alert_es_id)
             except (TimeoutError, TransportError, ApiError) as exc:
                 # A down grid must not discard re-hunts this call ALREADY started:
                 # raising here would report failure for live background runs and
@@ -2769,12 +2978,18 @@ async def bulk_rehunt(  # noqa: PLR0915 — linear per-id skip/start loop, each 
                 if isinstance(exc, ApiError):
                     raise _es_api_error_http(exc) from exc
                 raise HTTPException(status_code=503, detail=_grid_unavailable(exc)) from exc
-        new_inv_id = await hunt_manager.get_manager(request.app.state).start(
-            request.app.state,
-            alert_id=inv.alert_es_id,
-            started_by=started_by,
-            rule_name=rehunt_name,
-        )
+        # One start of an alert at a time, as POST /hunt does it. A second press
+        # then finds the investigation of the first one (L-08).
+        async with hunt_manager.start_lock(inv.alert_es_id):
+            if await _in_progress(request, inv.alert_es_id) is not None:
+                skipped.append({"invId": inv_id, "reason": "hunt_in_progress"})
+                continue
+            new_inv_id = await hunt_manager.get_manager(request.app.state).start(
+                request.app.state,
+                alert_id=inv.alert_es_id,
+                started_by=started_by,
+                rule_name=rehunt_name,
+            )
         if new_inv_id is None:
             skipped.append({"invId": inv_id, "reason": "could_not_start"})
             continue
@@ -2788,7 +3003,9 @@ def _open_questions_of(inv: Investigation, events: Sequence[Any] = ()) -> list[s
     """The prior run's open questions: the report's, else the transcript's.
 
     Same source as the detail's ``openQuestions`` so the focused re-run targets
-    the questions the analyst read on the page.
+    the questions the analyst read on the page. The page drops a statement that
+    an authorization answers. The re-run gets it, because the model never reads
+    an authorization.
     """
     report = inv.report if isinstance(inv.report, dict) else {}
     return _timeline._open_questions_out(report, list(events))
@@ -2875,7 +3092,7 @@ async def request_more_info(
             detail={
                 "reason": "no_alert",
                 "hint": (
-                    "This investigation has no alert reference. soc-ai cannot re-investigate it."
+                    "This investigation has no alert reference. soc-ai cannot investigate it again."
                 ),
             },
         )
@@ -2898,11 +3115,81 @@ async def request_more_info(
             },
         )
 
+    await _refuse_answered(request, inv_id)
+
+    questions = _open_questions_of(inv, inv_events)
+    focus_hint = _focus_hint_from_questions(questions) if questions else None
+
+    # Re-resolve the display name if the source row was created nameless.
+    rmi_name = inv.rule_name
+    if rmi_name == NOTICE_DATASET:
+        # A notice of an older release takes the name of its row, as in the bulk
+        # re-hunt above. A grid error keeps the stored name and starts.
+        try:
+            rmi_name = await _resolve_name(request, settings, elastic, inv.alert_es_id) or rmi_name
+        except (TimeoutError, TransportError, ApiError):
+            _LOGGER.warning(
+                "request more info: name lookup of the notice of %s failed (grid). "
+                "The investigation starts with the stored name",
+                inv_id,
+                exc_info=True,
+            )
+    if not rmi_name:
+        try:
+            rmi_name = await _resolve_name(request, settings, elastic, inv.alert_es_id)
+        except (TimeoutError, TransportError) as exc:
+            raise HTTPException(status_code=503, detail=_grid_unavailable(exc)) from exc
+        except ApiError as exc:
+            raise _es_api_error_http(exc) from exc
+
+    # One start of an alert at a time, as POST /hunt does it (L-08). The answer
+    # is read again under the lock, because another press can have started it.
+    # The lock covers the link too: a backtest replay finds its answer by it.
+    async with hunt_manager.start_lock(inv.alert_es_id):
+        await _refuse_answered(request, inv_id)
+        running = await _in_progress(request, inv.alert_es_id)
+        if running is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": "hunt_in_progress",
+                    "running_inv_id": running,
+                    "hint": (
+                        "An investigation is already running for this alert. "
+                        "Open it, or cancel it before you start another."
+                    ),
+                },
+            )
+        new_inv_id = await hunt_manager.get_manager(request.app.state).start(
+            request.app.state,
+            alert_id=inv.alert_es_id,
+            started_by=started_by,
+            rule_name=rmi_name,
+            focus_hint=focus_hint,
+        )
+        if new_inv_id is None:
+            raise api_error(
+                503,
+                "could_not_start",
+                "The console did not start the investigation. Check the model gateway in Settings.",
+            )
+        async with request.app.state.db_sessionmaker() as db:
+            await inv_svc.record_follow_up(
+                db, inv_id, follow_up_id=new_inv_id, requested_by=started_by
+            )
+    return {"investigation_id": new_inv_id}
+
+
+async def _refuse_answered(request: Request, inv_id: str) -> None:
+    """409 when a newer investigation answers this one, by the store as it stands now.
+
+    One question, one answer. A second press started a second run on a run the
+    page already called answered (R2-D12).
+    """
     async with request.app.state.db_sessionmaker() as db:
-        answered = await superseding_run_id(db, inv)
+        inv = await db.get(Investigation, inv_id)
+        answered = await superseding_run_id(db, inv) if inv is not None else None
     if answered:
-        # One question, one answer. A second press started a second run on a
-        # run the page already called answered (R2-D12).
         raise HTTPException(
             status_code=409,
             detail={
@@ -2911,44 +3198,6 @@ async def request_more_info(
                 "hint": f"Investigation {answered} answers this investigation. Open it.",
             },
         )
-
-    questions = _open_questions_of(inv, inv_events)
-    focus_hint = _focus_hint_from_questions(questions) if questions else None
-
-    # Re-resolve the display name if the source row was created nameless.
-    rmi_name = inv.rule_name
-    if not rmi_name:
-        try:
-            async with asyncio.timeout(settings.webui_grid_timeout_s):
-                _, rmi_name = await routes_hunts.resolve_alert_for_hunt(
-                    elastic,
-                    settings,
-                    inv.alert_es_id,
-                    at=await inv_svc.lookup_time(
-                        request.app.state.db_sessionmaker, inv.alert_es_id
-                    ),
-                )
-        except (TimeoutError, TransportError) as exc:
-            raise HTTPException(status_code=503, detail=_grid_unavailable(exc)) from exc
-        except ApiError as exc:
-            raise _es_api_error_http(exc) from exc
-
-    new_inv_id = await hunt_manager.get_manager(request.app.state).start(
-        request.app.state,
-        alert_id=inv.alert_es_id,
-        started_by=started_by,
-        rule_name=rmi_name,
-        focus_hint=focus_hint,
-    )
-    if new_inv_id is None:
-        raise api_error(
-            503,
-            "could_not_start",
-            "The console did not start the investigation. Check the model gateway in Settings.",
-        )
-    async with request.app.state.db_sessionmaker() as db:
-        await inv_svc.record_follow_up(db, inv_id, follow_up_id=new_inv_id, requested_by=started_by)
-    return {"investigation_id": new_inv_id}
 
 
 # ── Close with no verdict (lab round 2026-11-22, EX4) ──────────────────────
@@ -2984,7 +3233,7 @@ async def _refuse_not_waiting(db: Any, inv: Investigation) -> None:
         raise api_error(
             409,
             "already_cleared",
-            "This item is closed already. Put it back in Needs you first.",
+            "This item is closed already. Open the investigation to see who closed it.",
         )
     raise api_error(
         409,
@@ -3144,7 +3393,8 @@ async def mark_as_handled(inv_id: str, request: Request) -> HandledOut:
             raise api_error(
                 409,
                 "already_handled",
-                "This investigation is marked as handled already. Put it back in Needs you first.",
+                "This investigation is marked as handled already. "
+                "Open the investigation to see who marked it.",
             )
         if not can_mark:
             raise api_error(

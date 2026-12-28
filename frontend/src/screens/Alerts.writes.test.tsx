@@ -272,9 +272,11 @@ describe('a bulk escalate of more than one group', () => {
       ),
     );
     await escalateThree();
-    const text = await screen.findByText(/soc-ai opened 2 cases for 2 detections\./);
+    // Each group takes no more alerts than the confirm stated for it.
+    expect(vi.mocked(escalateGroup).mock.calls.map((c) => c[3])).toEqual([1, 1, 1]);
+    const text = await screen.findByText(/soc-ai opened 2 cases for 2 alert groups\./);
     expect(text.textContent).toContain(
-      'soc-ai opened 2 cases for 2 detections. soc-ai opened no case for Rule two. ' +
+      'soc-ai opened 2 cases for 2 alert groups. soc-ai opened no case for Rule two. ' +
         'The escalation of 1 alert failed. Security Onion did not accept the escalation. ' +
         'Open Status to see the state of Security Onion.',
     );
@@ -287,9 +289,9 @@ describe('a bulk escalate of more than one group', () => {
       g.name === 'Rule two' ? Promise.reject(new Error('The request failed.')) : Promise.resolve(one(`c-${g.name.slice(5)}`, null)),
     );
     await escalateThree();
-    const text = await screen.findByText(/soc-ai opened 2 cases for 2 detections\./);
+    const text = await screen.findByText(/soc-ai opened 2 cases for 2 alert groups\./);
     expect(text.textContent).toBe(
-      'soc-ai opened 2 cases for 2 detections. Security Onion holds cases c-one, c-three. ' +
+      'soc-ai opened 2 cases for 2 alert groups. Security Onion holds cases c-one, c-three. ' +
         'Could not escalate Rule two. The request failed.',
     );
   });
@@ -297,7 +299,7 @@ describe('a bulk escalate of more than one group', () => {
   it('states three clean cases in one sentence', async () => {
     vi.mocked(escalateGroup).mockImplementation((g) => Promise.resolve(one(`c-${g.name.slice(5)}`)));
     await escalateThree();
-    expect(await screen.findByText('soc-ai opened 3 cases for 3 detections.')).toBeTruthy();
+    expect(await screen.findByText('soc-ai opened 3 cases for 3 alert groups.')).toBeTruthy();
     expect(screen.getAllByRole('link', { name: /^Open case c-/ })).toHaveLength(3);
   });
 });
@@ -366,7 +368,7 @@ describe('the Alerts page states an open pause of automatic acknowledge', () => 
     renderAlerts();
     const line = await screen.findByTestId('alerts-ack-paused');
     expect(line.textContent).toContain(
-      `soc-ai paused automatic acknowledge at ${utcStamp(since)}. Security Onion did not accept an acknowledge. ` +
+      `soc-ai paused automatic acknowledge at ${utcStamp(since)}. Security Onion did not accept an acknowledge or did not answer it. ` +
         '10 alerts wait for automatic acknowledge.',
     );
     expect(within(line).getByRole('link', { name: /Open Status/ }).getAttribute('href')).toBe('/operate');
@@ -380,21 +382,68 @@ describe('the Alerts page states an open pause of automatic acknowledge', () => 
   });
 });
 
-describe('the owner avatar reports its write (RL9)', () => {
-  it('holds the avatar while the release is in flight and toasts the outcome', async () => {
+describe('the owner of a group', () => {
+  const open = async (name: string) =>
+    fireEvent.click(await screen.findByRole('button', { name: `Show the events of ${name}` }));
+
+  // Panel 1.6.2, U1: the column showed "AN" for analyst1 and for analyst2, and
+  // an empty circle for a group with no owner.
+  it('states the whole name on the row, so two owners read apart', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(
+      queueOf([
+        mkGroup({ owner: 'analyst1', state: 'owned' }),
+        mkGroup({ id: 'es-2', name: 'Rule B', owner: 'analyst2', state: 'in_review' }),
+        mkGroup({ id: 'es-3', name: 'Rule C', owner: 'token:ci', state: 'done' }),
+        mkGroup({ id: 'es-4', name: 'Rule D' }),
+      ]),
+    );
+    renderAlerts();
+    await screen.findByText('Rule D');
+    const ownerOf = (id: string) => within(screen.getByTestId(`alert-row-${id}`)).queryByTestId('alert-owner');
+    expect(ownerOf('es-1')).toHaveTextContent(/^Owner: analyst1$/);
+    expect(ownerOf('es-2')).toHaveTextContent(/^Owner: analyst2$/);
+    expect(ownerOf('es-3')).toHaveTextContent(/^Owner: API token ci$/);
+    expect(ownerOf('es-4')).toBeNull();
+    expect(screen.queryByText('AN')).toBeNull();
+    // The name says what the chip Owned said. The other two states keep theirs.
+    expect(screen.queryByText('Owned')).toBeNull();
+    const states = Array.from(document.querySelectorAll('[data-triage-state]'), (c) => c.textContent);
+    expect(states.sort()).toEqual(['Done', 'In review']);
+    // The name is plain text. A press on it opens the row and releases nothing.
+    fireEvent.click(ownerOf('es-1')!);
+    expect(assignAlert).not.toHaveBeenCalled();
+  });
+
+  it('lets the compact row wrap when it holds an owner', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(
+      queueOf([mkGroup({ owner: 'analyst1', state: 'owned', src: '192.0.2.10' }), mkGroup({ id: 'es-2', name: 'Rule B', src: '192.0.2.11' })]),
+    );
+    renderAlerts();
+    await screen.findByText('Rule B');
+    fireEvent.click(screen.getByRole('button', { name: /^Compact/ }));
+    const line = (id: string) => within(screen.getByTestId(`alert-row-${id}`)).getByTestId('group-who');
+    expect(line('es-1').className).not.toContain('flex-nowrap');
+    expect(line('es-2').className).toContain('flex-nowrap');
+  });
+
+  it('holds Release while the write is on its way, and toasts the outcome (RL9)', async () => {
     vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ owner: 'me', state: 'owned' })]));
     let finish: (v: unknown) => void = () => {};
     vi.mocked(assignAlert).mockReturnValue(new Promise((r) => { finish = r; }) as never);
     renderAlerts();
-    fireEvent.click(await screen.findByRole('button', { name: 'Release NTLM Session Setup' }));
+    await open('NTLM Session Setup');
+    const release = await screen.findByRole('button', { name: 'Release NTLM Session Setup' });
+    fireEvent.click(release);
 
-    expect(await screen.findByRole('status', { name: 'Releasing NTLM Session Setup' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Release NTLM Session Setup' })).toBeNull();
+    expect(release).toBeDisabled();
+    expect(within(release).getByTestId('button-spinner')).toBeTruthy();
+    expect(assignAlert).toHaveBeenCalledTimes(1);
     expect(assignAlert).toHaveBeenCalledWith('NTLM Session Setup', true);
 
     await act(async () => {
       finish({ rule_name: 'NTLM Session Setup', owner: null });
     });
     expect(await screen.findByText('Released NTLM Session Setup.')).toBeTruthy();
+    expect(release).toBeEnabled();
   });
 });

@@ -18,6 +18,7 @@ import { roleRail } from '../lib/hostColors';
 import { roleLabel } from '../lib/hostDossier';
 import { plural } from '../lib/plural';
 import { ago, timeTitle } from '../lib/timeRange';
+import { useSettingsLinks } from '../shell/settingsLinks';
 import { UtcTime } from './UtcTime';
 import type { MachineSummary } from '../lib/types';
 import { Kpi, UNKNOWN, UNKNOWN_TONE } from './Kpi';
@@ -26,6 +27,9 @@ import { LoadingInline } from './States';
 /** The Config anchor for the dossier's master switch and its schedule. Both
  *  are off by default, so every dead end on this screen points here. */
 export const DOSSIER_CONFIG_HREF = '/config#host-dossier';
+
+const SWEEPS_OFF_TITLE =
+  'These counts change only after a sweep. With the schedule off, a sweep runs only when an admin starts one.';
 
 /** The bucket keys the summary's `roles` carries beside the role slugs. Each
  *  is also a value of the list's `role` filter. */
@@ -134,15 +138,17 @@ function RoleBar({
           across all {plural(summary.machines, 'machine')}, quiet ones too
         </span>
       </div>
-      {/* Each segment is a link to the machines it counts. The legend below
-          carries the same links with words, for a segment too thin to click. */}
-      <div className="flex h-2.5 w-full overflow-hidden rounded-chip" aria-label="Role distribution">
+      {/* A press on a segment opens the machines it counts. The legend below
+          holds the same links with words, so the bar is hidden from a screen
+          reader and takes no Tab stop: each role was a link twice (panel of
+          1.6.2, L14). */}
+      <div className="flex h-2.5 w-full overflow-hidden rounded-chip" aria-hidden="true">
         {slices.map((s) => (
           <Link
             key={s.filter}
             to={hrefOf(s)}
             data-testid={`role-seg-${s.filter}`}
-            aria-label={`${s.label}: ${plural(s.count, 'machine')}`}
+            tabIndex={-1}
             title={titleOf(s)}
             className={cn('min-w-[6px] hover:opacity-80', sliceRail(s))}
             style={{ flexGrow: s.count, flexBasis: 0 }}
@@ -298,9 +304,10 @@ export function attentionList(summary: MachineSummary): AttentionPart[] {
  *  says what it counts. */
 export const REBUILD_LABEL = 'Host records to rebuild';
 
-/** "37 host records to rebuild: 34 out of date, 3 failed to build". */
+/** "37 host records to rebuild: 34 out of date, 3 failed to build", with no
+ *  stop at the end: the caller adds it. */
 export function attentionSentence(summary: MachineSummary): string {
-  if (summary.needs_attention === 0) return 'No host record needs a rebuild.';
+  if (summary.needs_attention === 0) return 'No host record needs a rebuild';
   const parts = attentionList(summary).map((p) => p.text);
   const n = summary.needs_attention;
   const head = `${n.toLocaleString()} host ${n === 1 ? 'record' : 'records'} to rebuild`;
@@ -316,6 +323,7 @@ export function HostsSummary({
   windowLabel = 'last 7 days',
 }: HostsSummaryProps) {
   const n = (v: number | undefined) => (summary == null || v == null ? UNKNOWN : v.toLocaleString());
+  const settingsLinks = useSettingsLinks();
   // The new machines of the page window. An older server sends `new_7d` only.
   const newCount = summary ? (summary.new_in_window ?? summary.new_7d) : undefined;
   const newWords = newCardWords(windowLabel);
@@ -329,12 +337,11 @@ export function HostsSummary({
         </div>
       )}
       <div
-        className={cn(
-          // The tiles of one row share one height. Six tiles had three
-          // heights at 1440 px (walk 3, objects-x9).
-          'grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6 [&>*]:h-full',
-          searchActive && 'opacity-70',
-        )}
+        // The tiles of one row share one height. Six tiles had three heights
+        // at 1440 px (walk 3, objects-x9). The line above states that a search
+        // does not filter them. An opacity put their small grey text under 4.5
+        // to 1 (panel 1.6.2, L7).
+        className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6 [&>*]:h-full"
       >
         <CardLink
           to={linkFor({ activity: 'all' })}
@@ -412,6 +419,9 @@ export function HostsSummary({
             value={
               summary == null ? (
                 UNKNOWN
+              ) : summary.needs_attention === 0 ? (
+                // No record to list, so the number is no link.
+                '0'
               ) : (
                 <Link
                   to={linkFor({ health: 'attention', activity: 'all' })}
@@ -452,7 +462,7 @@ export function HostsSummary({
             title={
               summary == null
                 ? 'Host records the sweep cannot build, or builds from old evidence.'
-                : `${attentionSentence(summary)}. Each number lists its machines. The sweep rebuilds the records on its schedule.`
+                : `${attentionSentence(summary)}. ${summary.needs_attention === 0 ? '' : 'Each number lists its machines. '}The sweep rebuilds the records on its schedule.`
             }
           />
         </div>
@@ -504,13 +514,17 @@ export function HostsSummary({
           {scheduleEnabled === false && (
             <>
               {' · '}
-              <Link
-                to={DOSSIER_CONFIG_HREF}
-                title="These counts change only after a sweep. With the schedule off, a sweep runs only when an admin starts one."
-                className="underline decoration-faint/50 underline-offset-2 hover:text-text hover:decoration-dim"
-              >
-                automatic sweeps are off
-              </Link>
+              {settingsLinks ? (
+                <Link
+                  to={DOSSIER_CONFIG_HREF}
+                  title={SWEEPS_OFF_TITLE}
+                  className="underline decoration-faint/50 underline-offset-2 hover:text-text hover:decoration-dim"
+                >
+                  automatic sweeps are off
+                </Link>
+              ) : (
+                <span title={SWEEPS_OFF_TITLE}>automatic sweeps are off</span>
+              )}
               {/* The list reads the agent state and the last-seen time from
                   that sweep. The machine page reads live activity, so the two
                   disagreed with nothing to say which one was old. */}

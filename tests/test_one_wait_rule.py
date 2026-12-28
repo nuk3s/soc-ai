@@ -20,11 +20,15 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import needs_you_facts as ny_facts
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
+from soc_ai.campaigns.member_actions import actions_of
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.models import AlertEscalation, InvestigationEvent
 from soc_ai.webui.alerts_query import AlertEvent, GroupPage
+from soc_ai.webui.bulk_writes import AckReport
 from sqlalchemy import select
 
 from tests.test_threat_decided import _decide
@@ -49,7 +53,7 @@ def _patched() -> Any:
         patch("soc_ai.webui.alerts_query.fetch_groups", AsyncMock(return_value=GroupPage([], 0))),
         patch(
             "soc_ai.api.webui.routes_alerts.untriaged_group_count",
-            AsyncMock(return_value=(0, False)),
+            AsyncMock(return_value=UntriagedGroups(0)),
         ),
     )
 
@@ -210,39 +214,92 @@ def test_an_escalated_true_positive_waits_on_no_surface(client: TestClient) -> N
     assert _parts(client)["handled"] == 1
 
 
-def _ack_press(
-    client: TestClient,  # noqa: F811
-    run_id: str,
-    *,
-    rule: str = RULE_A,
-    acknowledged: bool = False,
-) -> Any:
-    """The Acknowledge of the card "No automatic action", on a grid of one event."""
-    event = AlertEvent(
-        es_id="ev-1",
+def _event(es_id: str, **flags: bool) -> AlertEvent:
+    return AlertEvent(
+        es_id=es_id,
         timestamp="t",
         src="host-a",
         dst="host-b",
         severity="high",
         host="wks-1",
-        acknowledged=acknowledged,
+        **flags,
     )
 
-    async def fetch(*_args: Any, **kwargs: Any) -> list[AlertEvent]:
-        return [event] if int(kwargs.get("offset", 0)) == 0 else []
 
-    async def write(_tool: str, _args: dict[str, Any], **_kwargs: Any) -> tuple[Any, Any]:
-        return ({"acknowledged": True}, None) if not acknowledged else (None, "refused")
+_ROUTES = "soc_ai.api.webui.routes_alert_actions"
+
+
+def _press(
+    client: TestClient,  # noqa: F811
+    run_id: str,
+    verb: str,
+    events: list[AlertEvent],
+    *,
+    rule: str = RULE_A,
+    hides: bool = True,
+    refuses: str | None = None,
+    links: dict[str, str] | None = None,
+) -> tuple[Any, list[str]]:
+    """A press of the card "No automatic action", and the alerts that it wrote.
+
+    ``hides`` is a grid that leaves a handled alert out of the read with
+    ``hide_acked``, as Security Onion does. The other grid does not map the
+    flag, so the alert stays in each read. Security Onion refuses the write of
+    the alert ``refuses``. ``links`` holds the cases that the grid knows.
+    """
+    wrote: list[str] = []
+
+    async def fetch(*_args: Any, **kwargs: Any) -> list[AlertEvent]:
+        if int(kwargs.get("offset", 0)):
+            return []
+        hidden = hides and kwargs.get("hide_acked")
+        return [e for e in events if not (hidden and (e.acknowledged or e.escalated))]
+
+    async def write(tool: str, args: dict[str, Any], **_kwargs: Any) -> tuple[Any, Any]:
+        if "alert_ids" in args:
+            # One case holds the alerts of one rule and machine pair.
+            on_case = [str(a) for a in args["alert_ids"] if a != refuses]
+            wrote.extend(on_case)
+            case_id = f"case-{args['alert_ids'][0]}"
+            return {"case_id": case_id, "case_created": True, "alerts_attached": on_case}, None
+        alert = str(args["alert_id"])
+        if alert == refuses:
+            return None, f"{tool} returned 404: no such alert"
+        wrote.append(alert)
+        if tool == "ack_alert":
+            return {"acknowledged": True}, None
+        return {"case_id": f"case-{alert}", "case_created": True, "alert_linked": True}, None
 
     with (
         patch("soc_ai.api.webui_api.aq.fetch_group_events", fetch),
         patch("soc_ai.api.webui_api.aq.count_group_events", AsyncMock(return_value=1)),
         patch("soc_ai.tools.write_exec.execute_write_tool", write),
+        patch(f"{_ROUTES}.execute_write_tool", write),
+        patch(f"{_ROUTES}.case_ids_for_alerts", AsyncMock(return_value=links or {})),
+        # The plan of the press also reads the alert of the investigation
+        # (M20), when the scan did not see it. This grid holds the listed
+        # alerts only, so that one is gone.
+        patch(
+            f"{_ROUTES}._own_alert_state",
+            AsyncMock(return_value="gone"),
+        ),
     ):
-        return client.post(
-            "/api/v1/alerts/ack-group",
+        res = client.post(
+            f"/api/v1/alerts/{verb}-group",
             json={"rule_name": rule, "range": "24h", "investigation_id": run_id},
         )
+    assert res.status_code == 200, res.text
+    return res, wrote
+
+
+def _claims(client: TestClient, run_id: str) -> list[tuple[bool | None, str | None]]:  # noqa: F811
+    """What the changes of a campaign say of each press: ``already`` and the case."""
+
+    async def work(db: Any) -> list[tuple[bool | None, str | None]]:
+        return [(a.already, a.case_id) for a in await actions_of(db, [run_id])]
+
+    found: list[tuple[bool | None, str | None]] = _do(client, work)
+    return found
 
 
 def _settled(client: TestClient, run_id: str) -> list[dict[str, Any]]:  # noqa: F811
@@ -264,21 +321,133 @@ def test_the_acknowledge_of_the_card_is_recorded_and_the_run_waits_no_more(
 ) -> None:
     _seed_hosts(client)
     run = _seed_run(client, "r-1")
-    res = _ack_press(client, run)
-    assert res.status_code == 200, res.text
+    res, _wrote = _press(client, run, "ack", [_event("r-1")])
     assert res.json()["acked"] == 1
     [record] = _settled(client, run)
-    assert (record["action"], record["alerts"]) == ("ack", 1)
+    assert (record["action"], record["alerts"], record["alert"]) == ("ack", 1, "written")
+    assert _claims(client, run) == [(False, None)]
     assert _surfaces(client, run) == (False, False)
     assert _parts(client)["handled"] == 1
+
+
+@pytest.mark.parametrize("hides", [True, False])
+def test_the_record_of_a_press_that_wrote_nothing_says_so(
+    client: TestClient,  # noqa: F811
+    hides: bool,
+) -> None:
+    """Another person did the work. The changes of the campaign must not name this one for it."""
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    res, wrote = _press(client, run, "ack", [_event("r-1", acknowledged=True)], hides=hides)
+    assert (res.json()["acked"], res.json()["already_acked"], wrote) == (0, 1, [])
+    [record] = _settled(client, run)
+    assert (record["alerts"], record["alert"]) == (1, "already")
+    assert _claims(client, run) == [(True, None)]
+
+
+@pytest.mark.parametrize(
+    ("verb", "hides", "already"),
+    [
+        # The grid hid the alert of the investigation from the press.
+        ("ack", True, None),
+        ("ack", False, True),
+        ("escalate", True, None),
+        # The press skipped the acknowledged alert. The alert is on no case.
+        ("escalate", False, None),
+    ],
+)
+def test_a_press_that_wrote_another_alert_of_the_group_claims_no_write(
+    client: TestClient,  # noqa: F811
+    verb: str,
+    hides: bool,
+    already: bool | None,
+) -> None:
+    """Another person acknowledged the alert of the investigation. The press wrote r-2 only."""
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    events = [_event("r-1", acknowledged=True), _event("r-2")]
+    _res, wrote = _press(client, run, verb, events, hides=hides)
+    assert wrote == ["r-2"]
+    assert _claims(client, run) == [(already, None)]
+
+
+@pytest.mark.parametrize("verb", ["ack", "escalate"])
+def test_a_press_claims_its_write_beside_an_alert_that_another_person_handled(
+    client: TestClient,  # noqa: F811
+    verb: str,
+) -> None:
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    events = [_event("r-1"), _event("r-2", acknowledged=True)]
+    _res, wrote = _press(client, run, verb, events, hides=False)
+    assert wrote == ["r-1"]
+    assert _claims(client, run) == [(False, "case-r-1" if verb == "escalate" else None)]
+
+
+@pytest.mark.parametrize("verb", ["ack", "escalate"])
+def test_a_press_claims_no_write_that_security_onion_refused(
+    client: TestClient,  # noqa: F811
+    verb: str,
+) -> None:
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    events = [_event("r-2"), _event("r-1")]
+    _res, wrote = _press(client, run, verb, events, refuses="r-1")
+    assert wrote == ["r-2"]
+    assert _claims(client, run) == [(None, None)]
+
+
+def test_an_acknowledge_of_an_alert_on_a_case_does_not_say_who_acknowledged_it(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """The press skips an escalated alert, and the alert holds no acknowledge."""
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    events = [_event("r-1", escalated=True), _event("r-2")]
+    _press(client, run, "ack", events, hides=False)
+    assert _claims(client, run) == [(None, None)]
+
+
+def test_a_write_with_no_answer_claims_no_acknowledge(client: TestClient) -> None:  # noqa: F811
+    """The read after the write found the alert acknowledged. It does not say by whom."""
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    report = AckReport(done=["r-1"], rechecked={"r-1": True}, cause="grid", no_answer=True)
+    with patch("soc_ai.webui.bulk_writes.ack_bounded", AsyncMock(return_value=report)):
+        _press(client, run, "ack", [_event("r-1")])
+    assert _claims(client, run) == [(None, None)]
+
+
+def test_the_second_escalate_finds_the_case_of_the_first(client: TestClient) -> None:  # noqa: F811
+    """The first press opens the case. The second press finds it, and wrote nothing."""
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    wrote = [_press(client, run, "escalate", [_event("r-1")])[1] for _ in range(2)]
+    assert wrote == [["r-1"], []]
+    # The newest act comes first.
+    assert _claims(client, run) == [(True, "case-r-1"), (False, "case-r-1")]
+
+
+@pytest.mark.parametrize("flag", [True, False])
+def test_an_escalate_finds_a_case_that_another_person_opened(
+    client: TestClient,  # noqa: F811
+    flag: bool,
+) -> None:
+    """Security Onion knows the case by the flag of the alert, or by the link of the case."""
+    _seed_hosts(client)
+    run = _seed_run(client, "r-1")
+    events = [_event("r-1", escalated=flag), _event("r-2")]
+    links = {} if flag else {"r-1": "case-9"}
+    _res, wrote = _press(client, run, "escalate", events, hides=False, links=links)
+    assert wrote == ["r-2"]
+    assert _claims(client, run) == [(True, None)]
 
 
 def test_a_press_for_another_rule_records_nothing(client: TestClient) -> None:  # noqa: F811
     """NEGATIVE CONTROL: the record names the investigation of the same rule only."""
     _seed_hosts(client)
     run = _seed_run(client, "r-1")
-    res = _ack_press(client, run, rule="ET EXPLOIT Another Rule")
-    assert res.status_code == 200, res.text
+    _press(client, run, "ack", [_event("r-1")], rule="ET EXPLOIT Another Rule")
     assert _settled(client, run) == []
     assert _surfaces(client, run) == (True, True)
 

@@ -407,6 +407,50 @@ def test_the_first_write_and_a_new_failure_class_drop_the_cached_preflight(
     assert summary() == 3
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        # A destination goes on.
+        {"oracle_enabled": True},
+        # Only the detail of a row names the model.
+        {"analyst_model": "another-model"},
+        # Another gateway.
+        {"litellm_base_url": "http://192.0.2.9:4000"},
+    ],
+)
+def test_a_change_of_the_egress_settings_drops_the_cached_preflight(
+    admin_client_with_fake_preflight: TestClient,
+    run_counter: Callable[[], int],
+    change: dict[str, Any],
+) -> None:
+    """Panel of 1.6.2, F11: Diagnostics kept "zero egress: yes" for up to 10 minutes
+    beside an Egress policy page that read the live settings."""
+    c = admin_client_with_fake_preflight
+
+    def summary() -> int:
+        assert c.get("/api/v1/health/preflight").status_code == 200
+        return run_counter()
+
+    assert summary() == 1
+    assert summary() == 1  # the control: the same settings keep the cache
+    state = c.app.state
+    state.settings = state.settings.model_copy(update=change)
+    assert summary() == 2
+    assert summary() == 2
+
+
+def test_an_egress_policy_that_does_not_answer_keeps_the_preflight(
+    admin_client_with_fake_preflight: TestClient, run_counter: Callable[[], int]
+) -> None:
+    c = admin_client_with_fake_preflight
+    with patch(
+        "soc_ai.api.webui.routes_config._egress_destinations", side_effect=RuntimeError("x")
+    ):
+        assert c.get("/api/v1/health/preflight").status_code == 200
+        assert c.get("/api/v1/health/preflight").status_code == 200
+    assert run_counter() == 1
+
+
 def test_the_first_landed_write_drops_the_cached_preflight(
     admin_client_with_fake_preflight: TestClient, run_counter: Callable[[], int]
 ) -> None:

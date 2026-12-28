@@ -39,7 +39,7 @@ describe('NotificationsPanel store hint', () => {
     render(<NotificationsPanel />);
 
     expect(await screen.findByTestId('webhook-store-hint')).toHaveTextContent(HINT);
-    expect(screen.getByRole('button', { name: 'Set' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Set the URL' })).toBeDisabled();
   });
 
   it('keeps Set enabled when the server can store the URL', async () => {
@@ -47,14 +47,14 @@ describe('NotificationsPanel store hint', () => {
     getNotifyWebhookMock.mockResolvedValue({ isSet: false, source: 'unset' });
     render(<NotificationsPanel />);
 
-    expect(await screen.findByRole('button', { name: 'Set' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Set the URL' })).toBeEnabled();
     expect(screen.queryByTestId('webhook-store-hint')).toBeNull();
   });
 
   it('does not claim the webhook is the one egress path', async () => {
     getNotifyWebhookMock.mockResolvedValue({ isSet: false, source: 'unset', can_store: true });
     render(<NotificationsPanel />);
-    await screen.findByRole('button', { name: 'Set' });
+    await screen.findByRole('button', { name: 'Set the URL' });
     expect(screen.queryByText(/the one outbound egress path/)).toBeNull();
     expect(screen.getByText(/one of the outbound egress paths/)).toBeInTheDocument();
   });
@@ -63,7 +63,7 @@ describe('NotificationsPanel store hint', () => {
     getNotifyWebhookMock.mockResolvedValue({ isSet: false, source: 'unset', can_store: true });
     saveNotifyWebhookMock.mockRejectedValue(new Error('The save failed.'));
     render(<NotificationsPanel />);
-    fireEvent.click(await screen.findByRole('button', { name: 'Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Set the URL' }));
     fireEvent.change(screen.getByPlaceholderText(/hooks.example.com/), {
       target: { value: 'https://hooks.example.test/x' },
     });

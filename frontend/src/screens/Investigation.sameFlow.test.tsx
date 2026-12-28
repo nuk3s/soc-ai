@@ -12,6 +12,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getChatThread: vi.fn().mockResolvedValue({ messages: [], pending: false }),
   getMe: vi.fn().mockResolvedValue({ username: 'analyst' }),
   getInvestigationSiblings: vi.fn(),
+  // The read of the count of the settled bar.
+  getAckGroupScope: vi.fn().mockResolvedValue({ scope: 'group', count: 2, sentence: 'S.' }),
 }));
 
 import { getInvestigationSiblings } from '../lib/api';
@@ -72,7 +74,7 @@ describe('the same-flow block of a report (R2-D9)', () => {
     const panel = await screen.findByTestId('same-flow-panel');
     expect(getInvestigationSiblings).toHaveBeenCalledWith('INV-WMI');
     expect(panel.textContent).toContain(NTLM);
-    expect(panel.textContent).toContain('A false positive shares this flow.');
+    expect(panel.textContent).toContain('A false positive is between the same two machines.');
   });
 
   it('the drawer hands Show to the screen around it', async () => {
@@ -128,7 +130,7 @@ describe('the same-flow block of a report (R2-D9)', () => {
 
 // Review of the design refresh, N2 (the open half of R15). On a false
 // positive in the drawer, the write buttons of the decision stood above the
-// line "A true positive shares this flow.". The block of the flow then comes
+// line "A true positive is between the same two machines.". The block of the flow then comes
 // before the decision, with the one read that it makes. The decision does not
 // wait for the read.
 describe('the same-flow block before the decision in the drawer (N2)', () => {
@@ -153,24 +155,24 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue(tpSibling);
     drawer(fp());
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel).toHaveTextContent('A true positive shares this flow.');
-    expect(follows(panel, screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' }))).toBe(true);
+    expect(panel).toHaveTextContent('A true positive is between the same two machines.');
+    expect(follows(panel, await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' }))).toBe(true);
     expect(screen.getAllByTestId('same-flow-panel')).toHaveLength(1);
     expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
   });
 
-  it('shows the decision while the read of the flow is on its way', () => {
+  it('shows the decision while the read of the flow is on its way', async () => {
     vi.mocked(getInvestigationSiblings).mockReturnValue(new Promise(() => {}));
     drawer(fp());
-    expect(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' })).toBeEnabled();
     expect(screen.queryByTestId('same-flow-panel')).toBeNull();
   });
 
   it('NEGATIVE CONTROL: a flow with no true positive keeps the block after the decision', async () => {
     drawer(fp());
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel).not.toHaveTextContent('A true positive shares this flow.');
-    expect(follows(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' }), panel)).toBe(true);
+    expect(panel).not.toHaveTextContent('A true positive is between the same two machines.');
+    expect(follows(await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' }), panel)).toBe(true);
   });
 
   it('NEGATIVE CONTROL: the page keeps the block in its column, with one read', async () => {
@@ -181,7 +183,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
       </MemoryRouter>,
     );
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(follows(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' }), panel)).toBe(true);
+    expect(follows(await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' }), panel)).toBe(true);
     expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
   });
 

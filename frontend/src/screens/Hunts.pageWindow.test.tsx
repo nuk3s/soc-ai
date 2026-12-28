@@ -196,7 +196,7 @@ describe('the time filter of the Hunts page', () => {
     renderHunts('/hunts?range=24h&lead_entity=192.0.2.10&leads=all');
     await waitFor(() => expect(getLeadsMock).toHaveBeenCalled());
     expect(getLeadsMock).toHaveBeenCalledWith('all', { entity: '192.0.2.10' });
-    await waitFor(() => expect(screen.getByTestId('leads-scope').textContent).toBe('all time'));
+    await waitFor(() => expect(screen.getByTestId('leads-scope').textContent).toBe('at any age'));
   });
 });
 

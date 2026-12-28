@@ -53,6 +53,7 @@ beforeEach(() => {
 
 describe('CampaignHeader: the remaining alerts of a close wait on the analyst', () => {
   it('puts the button in the row Waits on the analyst when the acknowledgement failed', async () => {
+    vi.mocked(getCampaignCloseScope).mockResolvedValue({ alerts: 2, rules: 1, capped: false });
     mount(closedWith(true, { alerts: 1081, failed: 2 }));
     const button = await within(waitsRow()).findByTestId('campaign-acknowledge-rest');
     expect(button).toHaveTextContent('Acknowledge the remaining alerts');

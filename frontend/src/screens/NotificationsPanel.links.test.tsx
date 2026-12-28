@@ -34,7 +34,7 @@ describe('NotificationsPanel section links', () => {
         <NotificationsPanel />
       </MemoryRouter>,
     );
-    await screen.findByRole('button', { name: 'Set' });
+    await screen.findByRole('button', { name: 'Set the URL' });
     expect(container.textContent).not.toMatch(/\babove\b/);
     // The panel has no row for two paths, so this text cannot say "every path".
     expect(container.textContent).not.toContain('every path');

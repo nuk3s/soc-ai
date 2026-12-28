@@ -82,7 +82,7 @@ and a printed disclosure. The installer now offers no cloud route. The
 The doctor checks for the setup faults that used to take an afternoon to find.
 The faults are the audit write grant, a narrowed index pattern, and DNS and TLS inside the container. The
 doctor names the fix on every failing line. The console opens as an analyst tool. The config
-page shows 8 day-1 decisions, and each section hides the rest behind a reveal.
+page shows 10 day-1 decisions, and each section hides the rest behind a reveal.
 An Operate hub holds the tools that measure trust. A setup-health card says
 what is broken.
 

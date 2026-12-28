@@ -11,7 +11,7 @@ The data is synthetic.
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
@@ -19,9 +19,14 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import needs_you_facts as ny_facts
 from soc_ai.api.webui import routes_meta
+from soc_ai.api.webui import routes_rule_decisions as rules_route
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
+from soc_ai.store import investigations as inv_svc
 from soc_ai.store import rule_decisions as rd_store
 from soc_ai.store.auth import utcnow
+from soc_ai.store.models import Investigation
 from soc_ai.webui import rule_decisions as rd
+from sqlalchemy import update
 
 from tests.test_rule_decision_api import client, run, seed  # noqa: F401 - the shared fixture
 from tests.test_rule_decision_selection import OTHER_RULE, RULE
@@ -33,8 +38,8 @@ THIRD_RULE = "ET SCAN ws-1 port sweep"
 def groups(monkeypatch: pytest.MonkeyPatch) -> None:
     """The alert part, fixed: the fake grid answers no aggregation."""
 
-    async def two(_request: Any) -> tuple[int, bool]:
-        return 2, False
+    async def two(_request: Any) -> UntriagedGroups:
+        return UntriagedGroups(2)
 
     monkeypatch.setattr(routes_meta, "_cached_untriaged_groups", two)
 
@@ -148,6 +153,87 @@ def test_a_decision_takes_the_rule_out_of_the_count(
     count = client.get("/api/v1/needs-you").json()
     assert count["rules_waiting"] == 0
     assert all(i["type"] != "rule" for i in client.get("/api/v1/needs-you/items").json()["items"])
+
+
+def _set_times(c: TestClient, run_id: str, **hours_ago: float) -> None:
+    """Set the time columns of an investigation, in hours before now."""
+
+    async def go(maker: Any) -> None:
+        async with maker() as db:
+            values = {k: utcnow() - timedelta(hours=h) for k, h in hours_ago.items()}
+            await db.execute(update(Investigation).where(Investigation.id == run_id).values(values))
+            await db.commit()
+
+    run(c, go)
+
+
+def _rule(c: TestClient) -> dict[str, Any]:
+    (item,) = [i for i in c.get("/api/v1/needs-you/items").json()["items"] if i["type"] == "rule"]
+    return item
+
+
+def _hours_ago(value: str) -> float:
+    return (datetime.now(UTC) - datetime.fromisoformat(value)).total_seconds() / 3600
+
+
+def test_the_wait_of_a_rule_starts_at_the_end_of_its_oldest_investigation(
+    client: TestClient,  # noqa: F811
+    groups: None,
+) -> None:
+    """M10: the wait counted from the oldest event. The span keeps that event."""
+    first = seed(client, "ev-w1")
+    second = seed(client, "ev-w2", src_ip="192.0.2.21")
+    _set_times(client, first, event_at=30, created_at=5, finished_at=4)
+    _set_times(client, second, event_at=9, created_at=2, finished_at=1)
+
+    item = _rule(client)
+
+    assert _hours_ago(item["since"]) == pytest.approx(4, abs=0.1)
+    assert _hours_ago(item["oldestEventAt"]) == pytest.approx(30, abs=0.1)
+    assert _hours_ago(item["eventAt"]) == pytest.approx(9, abs=0.1)
+
+
+def test_the_wait_of_an_investigation_with_no_end_starts_at_its_creation(
+    client: TestClient,  # noqa: F811
+    groups: None,
+) -> None:
+    only = seed(client, "ev-w1")
+    _set_times(client, only, event_at=30, created_at=5)
+
+    async def no_end(maker: Any) -> None:
+        async with maker() as db:
+            await db.execute(
+                update(Investigation).where(Investigation.id == only).values(finished_at=None)
+            )
+            await db.commit()
+
+    run(client, no_end)
+    assert _hours_ago(_rule(client)["since"]) == pytest.approx(5, abs=0.1)
+
+
+def test_the_wait_of_a_held_alert_starts_at_the_alert_and_not_at_its_older_source(
+    client: TestClient,  # noqa: F811
+    groups: None,
+) -> None:
+    """The source investigation can end days before the alert that inherits its verdict."""
+    now = utcnow()
+
+    def held(alert_id: str, *, source_h: float, event_h: float | None) -> Any:
+        return inv_svc.HeldInheritedAlert(
+            alert_es_id=alert_id,
+            reason="ioc_hit",
+            rule_name=RULE,
+            created_at=now - timedelta(hours=source_h),
+            event_at=now - timedelta(hours=event_h) if event_h is not None else None,
+        )
+
+    late = held("ev-late", source_h=48, event_h=3)
+    early = held("ev-early", source_h=2, event_h=20)
+    untimed = held("ev-untimed", source_h=6, event_h=None)
+    # The later of the two times decides.
+    assert rules_route.wait_start(late) == late.event_at
+    assert rules_route.wait_start(early) == early.created_at
+    assert rules_route.wait_start(untimed) == untimed.created_at
 
 
 def test_inside_the_group_the_confident_count_decides_then_the_newest_event() -> None:

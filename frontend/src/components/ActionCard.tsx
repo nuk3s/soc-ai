@@ -4,9 +4,13 @@ import { NavArrow } from './ui/NavArrow';
 import { getActionScope, type ActionScope, type InvestigationCampaign } from '../lib/api';
 import { campaignHolds } from '../lib/campaignDecision';
 import { dismissScopeNote, useDismissScope } from '../lib/dismissScope';
+import { useHeldHeight } from '../lib/useHeldHeight';
+import { useInlineConfirmFocus } from '../lib/useInlineConfirmFocus';
 import { ACTION_CAMPAIGN_NOTE, CASE_LINK, OPEN_CAMPAIGN, campaignDecidedNoWait } from '../lib/campaignWords';
+import { FOUND_ACKNOWLEDGED, FOUND_ON_CASE } from '../lib/repeatedWrite';
+import { ESCALATE_NEXT, ESCALATE_ONE_ALERT, ESCALATE_SCOPE } from '../lib/escalateScope';
 import { utcStamp } from '../lib/timeRange';
-import type { ActionTag, CaseLink, RecommendedAction } from '../lib/types';
+import type { ActionTag, CaseLink, RecommendedAction, Verdict } from '../lib/types';
 import type { InvestigationRuleDecision } from '../lib/api';
 import { DECIDE_ON_RULE, OPEN_RULE_DECISION, ruleOpenWords, ruleReceiptWords } from '../lib/ruleDecision';
 import { NO_UNDO } from '../lib/writeWords';
@@ -70,16 +74,20 @@ function contentWords(t: string): string[] {
  *  out. An override wrote "Open a Security Onion case for this alert." over
  *  the scope line "Open one Security Onion case for this alert." (review of
  *  triage-16). A sentence repeats the scope when it starts with the same
- *  verb and holds no word that the scope does not hold. Exported for tests. */
+ *  verb and holds no word that the scope does not hold. A stored report can
+ *  hold the earlier sentence of the scope line of an escalate, so that
+ *  sentence counts as the scope too (AL-05). Exported for tests. */
 export function rationaleWithoutScope(rationale: string, scope: string): string {
-  const scopeWords = contentWords(scope);
-  if (scopeWords.length === 0) return rationale;
-  const inScope = new Set(scopeWords);
+  const scopes = (scope.startsWith(ESCALATE_SCOPE) ? [scope, ESCALATE_ONE_ALERT] : [scope])
+    .map(contentWords)
+    .filter((words) => words.length > 0);
+  if (scopes.length === 0) return rationale;
   const kept = rationale
     .split(/(?<=[.!?])\s+/)
     .filter((sentence) => {
       const words = contentWords(sentence);
-      const repeats = words.length >= 2 && words[0] === scopeWords[0] && words.every((w) => inScope.has(w));
+      const repeats =
+        words.length >= 2 && scopes.some((s) => words[0] === s[0] && words.every((w) => s.includes(w)));
       return !repeats;
     });
   return kept.join(' ').trim();
@@ -131,11 +139,11 @@ export const ACTION_VERB: Record<ActionTag, string> = {
   comment: 'Add comment',
 };
 
-/** What a write does, when the server did not say. Escalate and comment have
- *  one target each, so the card can state it without a round trip. */
+/** What a write does, when the server did not say. The escalate is the write
+ *  of a press that knows no other alert of the rule. */
 const DEFAULT_SCOPE: Record<ActionTag, string> = {
   ack: 'Acknowledge this alert in Security Onion.',
-  escalate: 'Open one Security Onion case for this alert.',
+  escalate: ESCALATE_ONE_ALERT,
   comment: 'Add a comment to a Security Onion case.',
 };
 
@@ -151,7 +159,20 @@ export const FINDING_CASE_COUNT_FAILED =
  *  The confirm adds the queue effect of the press, which it reads from the
  *  server when it opens (lib/dismissScope). */
 export const DISMISS_CONFIRM_TEXT =
-  'Dismiss this recommended action. soc-ai records your name and the time. You can undo it.';
+  'The press dismisses this recommended action. soc-ai records your name and the time. You can undo it.';
+
+/** The dismiss confirm for the verdict of the investigation. The question of a
+ *  true positive says why it asks (WK-19). */
+export function dismissConfirmText(verdict: string | null | undefined): string {
+  return verdict === 'true_positive'
+    ? `This investigation is a true positive. ${DISMISS_CONFIRM_TEXT}`
+    : DISMISS_CONFIRM_TEXT;
+}
+
+/** The button that opens the question. "Dismiss" alone did not tell the action
+ *  from the investigation (CI-28). */
+export const DISMISS_THIS_ACTION = 'Dismiss this action';
+
 /** What an escalate does when the alert is already on a case. The execute
  *  route opens no second case and records the action as done. */
 export const NO_SECOND_CASE =
@@ -273,6 +294,21 @@ export function commentScopeWords(
   };
 }
 
+/** The text that a comment writes to its case. The analyst approved a text that
+ *  no surface showed, and the write has no undo (CI-31). An older server sends
+ *  no text, and the block is then absent. */
+export function CommentText({ text, className }: { text: string | null | undefined; className?: string }) {
+  if (!text?.trim()) return null;
+  return (
+    <div data-testid="comment-text" className={className}>
+      <div className="text-meta text-dim">Text of the comment</div>
+      <div className="mt-0.5 max-w-[80ch] whitespace-pre-wrap border-l border-border-2 pl-2.5 text-body leading-[1.5] text-text-2 [overflow-wrap:anywhere]">
+        {text}
+      </div>
+    </div>
+  );
+}
+
 /** The step of a comment that waits on the escalate of the same page. */
 export const ESCALATE_FIRST = 'Escalate to case';
 
@@ -300,6 +336,52 @@ export function CasesLine({
     </div>
   );
 }
+
+/** The case of another alert with the same rule on the same machines. It is
+ *  information beside an escalate that still writes: nothing named the case,
+ *  so a second one was easy to open (panel 1.6.2, M8). */
+export function PairCasesLine({ cases, className }: { cases: readonly CaseLink[]; className?: string }) {
+  return (
+    <div data-testid="pair-cases" className={className}>
+      {cases.length === 1
+        ? 'Another alert of this rule on the same machines is on case '
+        : 'Other alerts of this rule on the same machines are on cases '}
+      {cases.map((c, i) => (
+        <span key={c.id}>
+          {i > 0 && ', '}
+          <CaseId c={c} />
+        </span>
+      ))}
+      .
+    </div>
+  );
+}
+
+/** What the server knows of an earlier escalate on the same machines with no
+ *  confirmed case. Information beside an escalate that still writes. */
+export function PairNoteLine({ note, className }: { note: string; className?: string }) {
+  return (
+    <div data-testid="pair-note" className={className}>
+      {note}
+    </div>
+  );
+}
+
+/** The label of a press that writes nothing to Security Onion. */
+export const RECORD_ESCALATE = 'Record as done';
+
+/** Whether the card of an escalate has no press left: the alert is on a case.
+ *  A press that opens no case stays while it has a use. It ends a wait of
+ *  Needs you when only the grid names the case, and `record` says that a
+ *  comment of the page needs the receipt. */
+export function escalateSpent(
+  action: Pick<RecommendedAction, 'tag' | 'waits'>,
+  cases: readonly CaseLink[] | null | undefined,
+  record: boolean,
+): boolean {
+  return action.tag === 'escalate' && (cases?.length ?? 0) > 0 && action.waits !== true && !record;
+}
+
 /** The ack scope while the server counts, and when it could not count. The
  *  server answers the same words as `_ACK_GROUP_UNREAD` when the grid did not
  *  answer the group read (soc_ai/api/webui/routes_actions.py). */
@@ -369,6 +451,18 @@ export const ACK_RULE_WINDOW = 'Acknowledge rule takes the unacknowledged alerts
  *  2026-12-19, finding 6). */
 export const ACK_RULE_PLAIN = 'Acknowledge rule';
 
+/** The age of a count after which the pointer or the focus on the rule
+ *  button reads it again, in ms. The label read the count once, when the
+ *  row came into view, and a page that stayed open stated an old count
+ *  (review of the bar 2026-12-19, finding 3). The press also sends the
+ *  count of the label, and the server writes nothing when its plan holds
+ *  another count. */
+export const ACK_COUNT_FRESH_MS = 15_000;
+
+/** The reason of the server for a group ack whose plan holds another count
+ *  than the label stated. The row reads the count again. */
+export const ACK_COUNT_CHANGED = 'ack_count_changed';
+
 /** The label of the rule button. It keeps the width of the longest form, so
  *  the alert button and Dismiss beside it do not move when the count lands
  *  (the rule .stable-label of index.css). The text of the button is the
@@ -422,13 +516,15 @@ export function confirmLabel(tag: ActionTag, scope: ActionScope | null, onCase =
     return scope?.scope === 'alert' ? 'Acknowledge this alert' : ACK_RULE_LABEL;
   }
   if (tag === 'escalate') {
-    if (onCase) return 'Record as done';
+    if (onCase) return RECORD_ESCALATE;
     // The case of a finding also attaches and marks the alerts it cites.
     if (scope?.scope === 'finding' && scope.count) {
       return scope.count === 1
         ? 'Open the case and attach 1 alert'
         : `Open the case and attach ${scope.count} alerts`;
     }
+    // The case takes the other alerts of the rule on the same machines too.
+    if (scope?.pairAlerts) return `Open the case and attach ${scope.pairAlerts + 1} alerts`;
     return 'Open the case';
   }
   return 'Add the comment';
@@ -447,6 +543,7 @@ export function ActionCard({
   invId,
   decision,
   message,
+  wroteNothing = false,
   executedBy,
   dismissal,
   dismissError,
@@ -458,15 +555,19 @@ export function ActionCard({
   confirmRequest,
   cases,
   casesComplete = false,
+  pairCases,
+  recordCase = false,
   findingCase = false,
   campaign = null,
   ruleDecision = null,
+  ruleInHead = false,
   onEscalateFirst,
   framed = true,
   headline,
   primary = true,
   overriddenBy = null,
   waitsBlocked = false,
+  verdict,
 }: {
   action: RecommendedAction;
   /** The position of the action in the report. The server keys on it. */
@@ -474,6 +575,8 @@ export function ActionCard({
   invId: string;
   decision?: ActionDecision;
   message?: string;
+  /** The press of this tab found its work done and wrote nothing. */
+  wroteNothing?: boolean;
   /** The current user name, for the record of a write made from this tab. */
   executedBy?: string;
   /** The standing dismissal: the server's, or the one this tab just made. */
@@ -482,7 +585,7 @@ export function ActionCard({
   dismissError?: string | null;
   /** `expected`: the count of alerts that the rule button of an ack
    *  stated. The server writes nothing when its plan holds another count. */
-  onExecute: (scope: 'group' | 'alert', opts?: { retry?: boolean; expected?: number }) => void;
+  onExecute: (scope: 'group' | 'alert', opts?: { retry?: boolean; expected?: number; pairAlerts?: number }) => void;
   onDismiss: () => void;
   onUndoDismiss: () => void;
   /** Set when the action has no Security Onion target (a promoted finding).
@@ -497,6 +600,10 @@ export function ActionCard({
   cases?: readonly CaseLink[];
   /** False when the grid did not confirm the case list. */
   casesComplete?: boolean;
+  /** The cases of other alerts with the same rule and machines. */
+  pairCases?: readonly CaseLink[];
+  /** A comment of the page needs the receipt of this escalate. */
+  recordCase?: boolean;
   /** The run is a promoted finding. Its escalate opens a case from the
    *  finding, and the card says so. */
   findingCase?: boolean;
@@ -507,6 +614,8 @@ export function ActionCard({
    *  Acknowledge states the open false positives of its rule and links the
    *  rule page. */
   ruleDecision?: InvestigationRuleDecision | null;
+  /** The head above the cards states the rule decision, so the card does not. */
+  ruleInHead?: boolean;
   /** Opens the confirm of the escalate card of the same page. Set when that
    *  card can write. A comment that waits on the case of the escalate then
    *  offers the step as a link. */
@@ -530,12 +639,20 @@ export function ActionCard({
   /** The analyst of an override on the page. The card then drops the
    *  sentence of the server that states the override again. */
   overriddenBy?: string | null;
+  /** The verdict in force. The Dismiss question names a true positive. */
+  verdict?: Verdict;
 }) {
   const WriteIcon = writeIconOf(action.tag);
   const rationaleRepeats = (Array.isArray(headline) ? headline : [headline]).some(
     (h) => typeof h === 'string' && sameSentence(action.rationale ?? '', h),
   );
   const [confirm, setConfirm] = useState<'write' | 'dismiss' | null>(null);
+  // Each press here takes its own button away. The focus fell to the body,
+  // and the next Tab started at the top of the drawer (panel 1.6.2, M4).
+  const focus = useInlineConfirmFocus(confirm, () => setConfirm(null));
+  // The receipt of a dismissal is shorter than its question. The card keeps
+  // its height, so no button of the next block moves under the pointer (AL-19).
+  const held = useHeldHeight(focus.rootRef, !!dismissError);
   const [scope, setScope] = useState<ActionScope | null>(null);
   const [scopeState, setScopeState] = useState<'idle' | 'loading' | 'error'>('idle');
   // What the Dismiss does to Needs you, read while its confirm is open. The
@@ -546,11 +663,18 @@ export function ActionCard({
   // The system already carried this out (e.g. auto-ack). Render it done — never
   // offer the analyst an Approve/Execute button for an already-applied action.
   const applied = action.applied === true && !decision;
+  // A press that found its work done wrote nothing. The receipt then names the
+  // person of the stored write, and nobody when the page did not read that
+  // record or when the stored press wrote nothing either (NY-06).
+  const stored = applied || (decision === 'approved' && wroteNothing);
+  const foundCase = action.appliedNote === FOUND_ON_CASE;
+  const nobody =
+    stored && (foundCase || action.appliedNote === FOUND_ACKNOWLEDGED || (!applied && !action.appliedBy));
   // A closed action: the server closed it with a note and nobody executed it.
   // A backtest replay closes every action this way ("Not executable. This run
   // is a backtest replay."). It reads grey, never as a green write.
   const closedNote =
-    applied && action.appliedNote && action.appliedNote !== 'Already acknowledged' && !action.appliedBy
+    applied && action.appliedNote && action.appliedNote !== FOUND_ACKNOWLEDGED && !action.appliedBy
       ? action.appliedNote
       : null;
   const dismissed = !!dismissal && !applied && decision !== 'approved';
@@ -621,18 +745,34 @@ export function ActionCard({
   // button at all. A blocked action that does wait shows its write, off,
   // beside the reason: the page states the wait, and the step it names is
   // on the card (outside review 1, F2).
-  const writeShown = !campaignCase && (!blockedReason || waitsBlocked || demoPress);
+  // The alert is already on a case. The card states it and links each case.
+  // The execute route opens no second case, so the card offers no escalate
+  // (panel 1.6.2, M8).
+  const onCases = action.tag === 'escalate' && cases && cases.length > 0 ? cases : null;
+  const spent = escalateSpent(action, onCases, recordCase);
+  const writeShown = !campaignCase && !spent && (!blockedReason || waitsBlocked || demoPress);
+  // A card with nothing left to write holds no wait, so its Dismiss had no
+  // effect (CI-28). A blocked card that Needs you still holds keeps it.
+  const dismissShown = !spent || waitsBlocked;
+  const pairs =
+    action.tag === 'escalate' && !onCases && writeShown && !lockedReason && pairCases && pairCases.length > 0
+      ? pairCases
+      : null;
 
   useEffect(() => {
     // An ack opens no confirm: its two buttons write at once (owner
     // decision B). The page brings the card into view.
-    if (confirmRequest != null && canWrite && action.tag !== 'ack') setConfirm('write');
+    if (confirmRequest != null && canWrite && !spent && action.tag !== 'ack') {
+      // The page scrolls the card into view.
+      focus.noteOpener(true);
+      setConfirm('write');
+    }
     // canWrite is read at the time of the request.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [confirmRequest]);
 
-  // State the scope before the click. Only an ack needs the server: its plan
-  // depends on the grid. The other two have one target each.
+  // State the scope before the click. An ack and the case of a finding need
+  // the server for it. The other two state it without a count.
   useEffect(() => {
     // An ack and the case of a finding write to more than one alert. The
     // server states how many before the click.
@@ -656,11 +796,35 @@ export function ActionCard({
     // server then answers the blocked state, so the read runs again.
   }, [canWrite, action.tag, findingCase, invId, index, decision]);
 
-  // The alert is already on a case. The escalate states it and links each
-  // case. The execute route opens no second case.
-  const onCases = action.tag === 'escalate' && cases && cases.length > 0 ? cases : null;
+  // The escalate of an alert reads the other alerts of the rule on the same
+  // machines when its confirm opens. The press writes what the confirm states
+  // at that moment: one alert before the answer and after a failed read.
+  const pairRead = action.tag === 'escalate' && !findingCase && !onCases && !demoPress && confirm === 'write';
+  useEffect(() => {
+    if (!pairRead) return;
+    let live = true;
+    setScopeState('loading');
+    Promise.resolve()
+      .then(() => (live ? getActionScope(invId, index) : null))
+      .then((s) => {
+        if (!live) return;
+        setScope(s ?? null);
+        setScopeState('idle');
+      })
+      .catch(() => {
+        if (!live) return;
+        setScope(null);
+        setScopeState('idle');
+      });
+    return () => {
+      live = false;
+    };
+  }, [pairRead, invId, index]);
+  const pairScope = action.tag === 'escalate' && !findingCase && scopeState === 'idle' && !!scope?.pairAlerts;
+
   // The one case that the press of a comment writes to, from the server.
   const commentCase = action.tag === 'comment' && action.case ? action.case : null;
+  const commentText = action.tag === 'comment' ? action.commentText : null;
   const commentWords = commentCase ? commentScopeWords(action.caseFrom, campaign?.title) : null;
   const commentSentence =
     commentCase && commentWords ? `${commentWords.before}${commentCase.id}${commentWords.after}` : null;
@@ -680,13 +844,29 @@ export function ActionCard({
             : scopeState === 'error'
               ? FINDING_CASE_COUNT_FAILED
               : FINDING_CASE_SCOPE)
-        : commentSentence ?? DEFAULT_SCOPE[action.tag];
+        : // The demo reads no count, so each of its steps states the whole write (NY-09).
+          commentSentence ?? (demoPress ? ESCALATE_SCOPE : DEFAULT_SCOPE[action.tag]);
+  const ackTwo = action.tag === 'ack';
+  // The card of an escalate of an alert states the whole write before the
+  // press, with no count and no read (AL-05, CI-07, decision D-06). The confirm
+  // reads the count, and it states the write of the press at that moment.
+  const pairEscalate = action.tag === 'escalate' && !findingCase && !onCases && !demoPress;
+  const withNext = `${ESCALATE_SCOPE} ${ESCALATE_NEXT}`;
+  // The next step of an open Dismiss question is the dismissal, and it states
+  // no count (WK-19).
+  const cardSentence = pairEscalate
+    ? canWrite && confirm !== 'dismiss'
+      ? withNext
+      : ESCALATE_SCOPE
+    : scopeSentence;
+  // The line keeps the height of its longest form, so no button moves.
+  const scopeReserve = ackTwo ? ACK_COUNT_FAILED : pairEscalate && canWrite ? withNext : undefined;
   // The scope line shows on a pending card. The rationale then does not state
   // the same effect a second time.
   const scopeShown = pending && !campaignCase && !noAlert;
   const rationaleScoped =
     scopeShown && !commentSentence
-      ? rationaleWithoutScope(action.rationale ?? '', scopeSentence)
+      ? rationaleWithoutScope(action.rationale ?? '', cardSentence)
       : action.rationale;
   const rationaleShown =
     overriddenBy && rationaleScoped ? rationaleWithoutOverride(rationaleScoped, overriddenBy) : rationaleScoped;
@@ -695,7 +875,6 @@ export function ActionCard({
   // with the count of the scope read. The confirm asked "the rule or this
   // alert" before. A read on its way holds the rule button, and a failed
   // read states that the count is not known (R22, N3).
-  const ackTwo = action.tag === 'ack';
   // A card with a reason to write nothing reads no scope, so its rule button
   // states no count. A card whose write runs keeps its label.
   const ruleButton = ackRuleButton(scope, scopeState, !writeOffReason);
@@ -715,9 +894,14 @@ export function ActionCard({
 
   return (
     <div
+      ref={focus.rootRef}
+      tabIndex={-1}
+      role="group"
+      aria-label={action.title}
       data-testid={`action-card-${index}`}
       data-framed={framed}
-      className={`transition-opacity ${framed ? `rounded-panel border p-4 ${frame}` : 'py-1'} ${dismissed ? 'opacity-70' : ''}`}
+      style={held.style}
+      className={framed ? `rounded-panel border p-4 ${frame}` : 'py-1'}
     >
       <div className="flex items-start gap-3">
         {/* A neutral icon: the action is a thing to do, not a threat. The
@@ -728,7 +912,9 @@ export function ActionCard({
         <div className="min-w-0 flex-1" data-tag={action.tag}>
           {/* The title names the action. The tag word beside it repeated the
               title ("Escalate to case escalate"), so it is gone (triage-16). */}
-          <div className="text-body font-semibold">{action.title}</div>
+          {/* A dismissed card dims its title alone: an opacity on the card
+              put its small grey text under 4.5 to 1 (panel 1.6.2, L7). */}
+          <div className={`text-body font-semibold ${dismissed ? 'text-dim' : ''}`}>{action.title}</div>
           {!rationaleRepeats && rationaleShown && (
             <div data-testid="action-rationale" className="mt-1 max-w-[80ch] text-body [overflow-wrap:anywhere] leading-[1.5] text-dim">
               {rationaleShown}
@@ -761,7 +947,9 @@ export function ActionCard({
               // The press does nothing while the undo is held, also where a
               // disabled fieldset still lets a click through.
               onUndo: () => {
-                if (!undoHeld) onUndoDismiss();
+                if (undoHeld) return;
+                focus.holdFocus();
+                onUndoDismiss();
               },
               title: lockedReason,
               testId: 'action-undo-dismiss',
@@ -788,11 +976,13 @@ export function ActionCard({
               from the first paint: the sentence of a failed count. The line
               grew when the scope read answered, and each button under it
               moved down, by 72 px at 390 px (round 2 integration, point 2). */}
-          {!campaignCase && !noAlert && !lockedReason && (
+          {/* The confirm of an escalate states the write with its count, so the
+              line of the card goes while the confirm is open. */}
+          {!campaignCase && !noAlert && !lockedReason && !spent && !(pairEscalate && confirm === 'write') && (
             <div
               data-testid="action-scope"
-              data-reserve={ackTwo ? ACK_COUNT_FAILED : undefined}
-              className={`${onCases ? 'mt-1' : 'mt-2.5'} pl-7 text-meta leading-[1.5] text-text-2 ${ackTwo ? 'stable-block' : ''}`}
+              data-reserve={scopeReserve}
+              className={`${onCases ? 'mt-1' : 'mt-2.5'} pl-7 text-meta leading-[1.5] text-text-2 ${scopeReserve ? 'stable-block' : ''}`}
             >
               {commentCase && commentWords ? (
                 <>
@@ -800,12 +990,14 @@ export function ActionCard({
                   <CaseId c={commentCase} />
                   {commentWords.after}
                 </>
-              ) : ackTwo ? (
-                <span>{scopeSentence}</span>
               ) : (
-                scopeSentence
+                <span>{ackTwo ? scopeSentence : cardSentence}</span>
               )}
             </div>
+          )}
+          {confirm !== 'write' && !lockedReason && <CommentText text={commentText} className="mt-2 pl-7" />}
+          {pairs && confirm !== 'write' && (
+            <PairCasesLine cases={pairs} className="mt-1 pl-7 text-meta leading-[1.5] text-text-2" />
           )}
           {/* An escalate states the case of an earlier press with no answer.
               The error of a press on this page states the same fact, so the
@@ -818,8 +1010,9 @@ export function ActionCard({
               {action.pendingNote}
             </div>
           )}
-          {/* An open false positive: one decision for the whole rule. */}
-          {action.tag === 'ack' && ruleDecision && ruleDecision.count > 0 && (
+          {/* An open false positive: one decision for the whole rule. The head
+              of the actions can state it, and then the card does not. */}
+          {action.tag === 'ack' && !ruleInHead && ruleDecision && ruleDecision.count > 0 && (
             <div
               data-testid="action-rule-decision"
               className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-7 text-meta leading-[1.5] text-text-2"
@@ -907,7 +1100,7 @@ export function ActionCard({
                   onClick={onEscalateFirst}
                   className="ml-2"
                 >
-                  {ESCALATE_FIRST}
+                  {cases && cases.length > 0 ? RECORD_ESCALATE : ESCALATE_FIRST}
                 </Button>
               )}
             </div>
@@ -923,26 +1116,33 @@ export function ActionCard({
                     ? scope?.retrySentence ?? scopeSentence
                     : onCases
                       ? `${casesSentence(onCases, casesComplete)} ${scopeSentence}`
-                      : `This writes to Security Onion. ${scopeSentence}`}
+                      : `This writes to Security Onion. ${pairScope ? scope?.sentence : scopeSentence}`}
                   {/* An escalate of an alert on a case writes nothing. */}
                   {!onCases && <span data-testid="action-no-undo"> {NO_UNDO}</span>}
+                  {pairs && <PairCasesLine cases={pairs} className="mt-1 text-text-2" />}
+                  {pairRead && scopeState === 'idle' && scope?.pairNote && (
+                    <PairNoteLine note={scope.pairNote} className="mt-1 text-text-2" />
+                  )}
                 </span>
               </div>
+              <CommentText text={commentText} className="mb-2.5" />
               <div className="flex flex-wrap gap-2">
                 <Button
                   variant="primary"
                   size="md"
                   icon={<WriteIcon size={14} />}
                   onClick={() => {
+                    focus.holdFocus();
                     setConfirm(null);
                     if (demoPress) setDemoResult(DEMO_ESCALATE_RESULT);
                     else if (retryCase) onExecute('group', { retry: true });
+                    else if (pairScope) onExecute('group', { pairAlerts: scope?.pairAlerts });
                     else onExecute('group');
                   }}
                 >
                   {retryCase ? 'Try again' : confirmLabel(action.tag, scope, !!onCases)}
                 </Button>
-                <Button variant="quiet" size="md" onClick={() => setConfirm(null)}>
+                <Button ref={focus.cancelRef} variant="quiet" size="md" onClick={focus.cancel}>
                   Cancel
                 </Button>
               </div>
@@ -952,7 +1152,7 @@ export function ActionCard({
               <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-warn">
                 <AlertTriangle size={13} className="mt-px flex-none" />
                 <span>
-                  {DISMISS_CONFIRM_TEXT}
+                  {dismissConfirmText(verdict)}
                   {dismissNote && <span data-testid="dismiss-scope"> {dismissNote}</span>}
                 </span>
               </div>
@@ -961,7 +1161,9 @@ export function ActionCard({
                 <Button
                   size="md"
                   icon={<X size={14} />}
-                  onClick={() => {
+                  onClick={(e) => {
+                    held.hold(e);
+                    focus.holdFocus();
                     setConfirm(null);
                     // The demo sends no write and says so in the neutral tone.
                     if (actionsClosed(demo)) setDemoResult(DEMO_DISMISS_NOTE);
@@ -971,12 +1173,12 @@ export function ActionCard({
                 >
                   Confirm dismiss
                 </Button>
-                <Button variant="quiet" size="md" onClick={() => setConfirm(null)}>
+                <Button ref={focus.cancelRef} variant="quiet" size="md" onClick={focus.cancel}>
                   Cancel
                 </Button>
               </div>
             </div>
-          ) : lockedReason ? null : (
+          ) : lockedReason || !(writeShown || dismissShown) ? null : (
             <div className="mt-3 flex flex-wrap gap-2 pl-7">
               {writeShown && ackTwo && (
                 <>
@@ -985,7 +1187,10 @@ export function ActionCard({
                     variant={primary && !ruleButton.shown ? 'primary' : 'secondary'}
                     size="md"
                     icon={<WriteIcon size={14} />}
-                    onClick={() => onExecute('alert')}
+                    onClick={() => {
+                      focus.holdFocus();
+                      onExecute('alert');
+                    }}
                     // The grid no longer holds the alert: the press has
                     // nothing to write (range, ACK2-1).
                     disabled={!canWrite || scope?.alertGone === true}
@@ -1002,7 +1207,11 @@ export function ActionCard({
                       className="wrap-label shrink max-w-full"
                       size="md"
                       icon={<WriteIcon size={14} />}
-                      onClick={() => (statedCount != null ? onExecute('group', { expected: statedCount }) : onExecute('group'))}
+                      onClick={() => {
+                        focus.holdFocus();
+                        if (statedCount != null) onExecute('group', { expected: statedCount });
+                        else onExecute('group');
+                      }}
                       disabled={!canWrite || ruleButton.off}
                       title={writeOffReason ?? `${ruleButton.title} ${NO_UNDO}`}
                     >
@@ -1020,21 +1229,31 @@ export function ActionCard({
                   variant={primary && !noAnswerNote ? 'primary' : 'secondary'}
                   size="md"
                   icon={<WriteIcon size={14} />}
+                  data-confirm-opener="write"
                   onClick={() => setConfirm('write')}
                   disabled={!canWrite}
                   title={writeOffReason}
                 >
-                  {retryCase ? 'Try again' : decision === 'failed' ? 'Retry' : ACTION_VERB[action.tag]}
+                  {retryCase
+                    ? 'Try again'
+                    : onCases
+                      ? RECORD_ESCALATE
+                      : decision === 'failed'
+                        ? 'Retry'
+                        : ACTION_VERB[action.tag]}
                 </Button>
               )}
-              <Button
-                size="md"
-                icon={<X size={14} />}
-                onClick={() => setConfirm('dismiss')}
-                disabled={decision === 'dismissing'}
-              >
-                Dismiss
-              </Button>
+              {dismissShown && (
+                <Button
+                  size="md"
+                  icon={<X size={14} />}
+                  data-confirm-opener="dismiss"
+                  onClick={() => setConfirm('dismiss')}
+                  disabled={decision === 'dismissing'}
+                >
+                  {DISMISS_THIS_ACTION}
+                </Button>
+              )}
             </div>
           )}
         </>
@@ -1056,13 +1275,15 @@ export function ActionCard({
             <Receipt testId="action-record">
               <TimeText text={ruleReceiptWords(action.ruleDecisionReceipt.at ?? action.appliedAt)} />
             </Receipt>
-          ) : applied && action.appliedNote === 'Already acknowledged' ? (
+          ) : applied && action.appliedNote === FOUND_ACKNOWLEDGED ? (
             <Receipt testId="action-record">The alert is already acknowledged in Security Onion.</Receipt>
-          ) : (
+          ) : applied && foundCase && !action.appliedDetail ? (
+            <Receipt testId="action-record">The alert is already on a Security Onion case.</Receipt>
+          ) : nobody ? null : (
             <Receipt
               testId="action-record"
-              who={applied ? action.appliedBy ?? 'auto-ack' : executedBy ?? 'You'}
-              at={applied ? action.appliedAt : wroteAt}
+              who={stored ? action.appliedBy ?? 'auto-ack' : executedBy ?? 'You'}
+              at={stored ? action.appliedAt : wroteAt}
             >
               {EXECUTED_WORDS}
             </Receipt>

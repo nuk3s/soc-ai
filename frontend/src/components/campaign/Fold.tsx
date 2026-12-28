@@ -53,7 +53,10 @@ export function Fold({
       data-tone={tone}
       data-waits={waits ? true : undefined}
       data-tour={tour}
-      className="border-t border-border-2 first:border-t-0"
+      // A write on a row can move the row to another fold. The fold stays, so it
+      // takes the focus of the form.
+      tabIndex={-1}
+      className="border-t border-border-2 outline-none first:border-t-0"
     >
       {/* The head is the framed SectionHead with a fold: one section recipe
           on every object page (review 2026-12-06, round 4, fC). The name of

@@ -121,6 +121,32 @@ describe('HuntDetail outcome', () => {
     expect(screen.queryByText(/No threat observed/i)).toBeNull();
   });
 
+  // O9: the page drew "Visual summary" with an empty map for a hunt whose
+  // one finding names no host.
+  describe('the visual summary', () => {
+    const NO_HOST = { ...RUN_FAILURE, title: 'DNS lookups', category: 'observation' as const };
+    const show = async (over: Partial<HuntDetailData>) => {
+      vi.mocked(getHunt).mockResolvedValue(hunt({ findings: [NO_HOST], outcome: 'no_answer', ...over }));
+      mount();
+      await screen.findByTestId('hunt-findings-section');
+    };
+
+    it('does not show with no host and no chart', async () => {
+      await show({ charts: [{ kind: 'bar', title: 'Empty', xLabel: '', yLabel: '', series: [] }] });
+      expect(screen.queryByText('Visual summary')).toBeNull();
+      expect(screen.queryByTestId('hunt-visuals-band')).toBeNull();
+    });
+
+    it.each([
+      ['a host that a finding names', { findings: [{ ...NO_HOST, hosts: ['10.1.10.5'] }] }],
+      ['an affected host that no finding names', { affectedHosts: ['10.1.10.5'] }],
+      ['a chart', { charts: [{ kind: 'bar', title: 'Types', xLabel: '', yLabel: '', series: [{ x: 'a', y: 1 }] }] }],
+    ] as [string, Partial<HuntDetailData>][])('NEGATIVE CONTROL: shows with %s', async (_name, over) => {
+      await show(over);
+      expect(screen.getByText('Visual summary')).toBeInTheDocument();
+    });
+  });
+
   it('NEGATIVE CONTROL: a hunt with a failed query and a finding keeps its findings', async () => {
     vi.mocked(getHunt).mockResolvedValue(
       hunt({
@@ -240,5 +266,30 @@ describe('HuntDetail outcome', () => {
     ).toBe('threat_found');
     // Negative control: a threat titled with the suffix is still a threat.
     expect(isRunFailure({ title: 'x: could not run', category: 'threat' })).toBe(false);
+  });
+});
+
+// HHC-02: a stopped manual hunt printed the window line of the gate, which is
+// about other machines, inside the reason of its stop.
+describe('HuntDetail: the window line of a stopped hunt', () => {
+  it('states the line once, under the reason', async () => {
+    const line =
+      '**Confirmed activity in the window.** soc-ai holds 1 true positive verdict from the window of this hunt that this ' +
+      'report does not name: "ET EXPLOIT Example Attempt" on "192.0.2.30". Read the report below against them.';
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({
+        status: 'error',
+        findings: [],
+        outcome: 'could_not_run',
+        outcome_headline: 'The hunt did not query the network.',
+        narrative: `**No grid reads.**\n\n${line}\n\nThe host is quiet.`,
+      }),
+    );
+    mount();
+    expect((await screen.findByTestId('hunt-failure-reason')).textContent).toBe('The hunt did not query the network.');
+    expect(screen.getByTestId('hunt-window-line').textContent).toBe(
+      'Also in this time range: 1 true positive verdict. "ET EXPLOIT Example Attempt" on "192.0.2.30".',
+    );
+    expect(screen.queryByText(/The host is quiet/)).toBeNull();
   });
 });

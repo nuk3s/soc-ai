@@ -355,7 +355,7 @@ describe('the "?" menu', () => {
       'About soc-ai',
       'Keyboard shortcuts',
       'Glossary',
-      'Open the guide',
+      'Open the guide on the docs site',
       'Release notes',
       'Copy test report',
     ]);
@@ -380,7 +380,7 @@ describe('the "?" menu', () => {
   it('opens the guide in a new tab and the shortcut sheet', async () => {
     mount('/alerts');
     fireEvent.click(screen.getByRole('button', { name: 'Help' }));
-    const guide = screen.getByRole('menuitem', { name: 'Open the guide' });
+    const guide = screen.getByRole('menuitem', { name: 'Open the guide on the docs site' });
     expect(guide.getAttribute('href')).toBe('https://nuk3s.github.io/soc-ai/WEBUI_GUIDE/');
     expect(guide.getAttribute('target')).toBe('_blank');
     // L4: the release notes are their own entry. The guide link opened the

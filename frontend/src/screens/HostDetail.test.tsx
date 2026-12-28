@@ -2053,7 +2053,7 @@ describe('HostDetail — the KPI strip', () => {
 
   // Walk 2026-12-06, shell-w10: "24 2026-12-06 14:17:01 UTC" ran a count and
   // a time together with no label, and "1 detections" had no plural rule.
-  it('labels the logons of each user and counts one detection in the singular', async () => {
+  it('labels the logons of each user and counts one alert in the singular', async () => {
     vi.mocked(getDossier).mockResolvedValue(rich());
     vi.mocked(getHostActivity).mockResolvedValue({ ...busy(), alerts_7d: 1 });
     mount();
@@ -2062,8 +2062,8 @@ describe('HostDetail — the KPI strip', () => {
       '12 logons · last 2026-08-07 09:12 UTC',
       '3 logons · last 2026-08-07 08:40 UTC',
     ]);
-    expect(await screen.findByTestId('kpi-alerts')).toHaveTextContent('detection naming this host');
-    expect(screen.getByTestId('kpi-alerts')).not.toHaveTextContent('detections');
+    expect(await screen.findByTestId('kpi-alerts')).toHaveTextContent('alert that names this host');
+    expect(screen.getByTestId('kpi-alerts')).not.toHaveTextContent(/alerts that name|detection/);
   });
 
   it('shows a dash, never a zero, for the numbers the grid could not answer', async () => {
@@ -2241,7 +2241,7 @@ describe('HostDetail — the activity row', () => {
     expect(screen.queryByTestId('host-peer-graph')).toBeNull();
   });
 
-  it('keeps the last good read when a refresh fails, and says it is old', async () => {
+  it('keeps the last read when a refresh fails, and says it is old', async () => {
     vi.mocked(getDossier).mockResolvedValue(dossier());
     vi.mocked(getHostActivity).mockResolvedValueOnce(seeded());
     mount();

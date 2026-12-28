@@ -17,6 +17,7 @@ import { getLeads, huntLead, type Lead } from '../lib/api';
 import { resolveLeadKey } from '../lib/triageKeys';
 import { LEAD_KEYS_SENTENCE } from './HowLeadsWork';
 import { LEAD_ACTION, LeadsStrip } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 import { ShellProvider } from '../shell/ShellContext';
 import { ShortcutSheet } from '../shell/ShortcutSheet';
 import { flushEffects } from '../test/flushEffects';
@@ -148,8 +149,8 @@ describe('the row keys of the lead list', () => {
   it('holds one primary in each row, and the rail marks the keyboard place', async () => {
     mount();
     await ready();
-    const read = within(screen.getByTestId('lead-14')).getByRole('link', { name: LEAD_ACTION.readHunt });
-    const hunt = within(screen.getByTestId('lead-15')).getByRole('button', { name: LEAD_ACTION.hunt });
+    const read = within(screen.getByTestId('lead-14')).getByRole('link', { name: onRow(LEAD_ACTION.readHunt) });
+    const hunt = within(screen.getByTestId('lead-15')).getByRole('button', { name: onRow(LEAD_ACTION.hunt) });
     expect(read.getAttribute('data-variant')).toBe('primary');
     expect(hunt.getAttribute('data-variant')).toBe('primary');
     for (const id of ['lead-14', 'lead-15']) {
@@ -161,7 +162,7 @@ describe('the row keys of the lead list', () => {
     expect(screen.getByTestId('lead-14').getAttribute('data-active')).toBeNull();
     // NEGATIVE CONTROL: the row off the keyboard place keeps its primary.
     expect(
-      within(screen.getByTestId('lead-14')).getByRole('link', { name: LEAD_ACTION.readHunt }).getAttribute('data-variant'),
+      within(screen.getByTestId('lead-14')).getByRole('link', { name: onRow(LEAD_ACTION.readHunt) }).getAttribute('data-variant'),
     ).toBe('primary');
   });
 

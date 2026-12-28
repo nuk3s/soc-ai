@@ -102,8 +102,8 @@ beforeEach(() => {
  *  and the write of the one alert writes nothing (bulk-chat round 2). */
 async function ackNothing() {
   const line = await screen.findByTestId('waiting-action-INV-ACK-0');
-  await waitFor(() => expect(within(line).getByRole('button', { name: 'Acknowledge rule · 0 alerts' })).toBeDisabled());
-  fireEvent.click(within(line).getByRole('button', { name: 'Acknowledge this alert' }));
+  await waitFor(() => expect(within(line).getByRole('button', { name: /^Acknowledge rule · 0 alerts: / })).toBeDisabled());
+  fireEvent.click(within(line).getByRole('button', { name: /^Acknowledge this alert: / }));
   await waitFor(() => expect(executeAction).toHaveBeenCalledWith('INV-ACK', 0, 'alert'));
   // The line leaves until the list reads again.
   await waitFor(() => expect(screen.queryByTestId('waiting-action-INV-ACK-0')).toBeNull());
@@ -125,7 +125,7 @@ describe('the line of an ack that wrote nothing on the pending-action list', () 
     await act(async () => answer(list([{ ...row }])));
     const back = await screen.findByTestId('waiting-action-INV-ACK-0');
     expect(screen.getByTestId('inv-name-INV-ACK')).toBeTruthy();
-    expect(within(back).getByRole('button', { name: 'Acknowledge this alert' })).toBeEnabled();
+    expect(within(back).getByRole('button', { name: /^Acknowledge this alert: / })).toBeEnabled();
     expect(within(back).getByRole('button', { name: /Dismiss/ })).toBeEnabled();
     expect(screen.getByTestId('investigations-count').textContent).toContain('1 investigation ');
   });
@@ -157,7 +157,7 @@ describe('the line of an ack that wrote nothing on the pending-action list', () 
     executeAction.mockReturnValue(new Promise((resolve) => (wrote = resolve)));
     mount();
     const line = await screen.findByTestId('waiting-action-INV-ACK-0');
-    fireEvent.click(within(line).getByRole('button', { name: 'Acknowledge this alert' }));
+    fireEvent.click(within(line).getByRole('button', { name: /^Acknowledge this alert: / }));
     await waitFor(() => expect(executeAction).toHaveBeenCalledTimes(1));
     // The tab regains the focus while the ack waits: a list read starts
     // before the answer of the ack.

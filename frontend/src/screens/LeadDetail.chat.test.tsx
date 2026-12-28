@@ -94,8 +94,10 @@ describe('the lead scope', () => {
   it('a starter asks the lead thread on click', async () => {
     mount();
     fireEvent.click(await screen.findByRole('button', { name: 'Ask soc-ai about this lead' }));
+    // The questions show after the read of the thread.
+    const starter = await screen.findByRole('button', { name: 'Why did this lead form?' });
     await act(async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'Why did this lead form?' }));
+      fireEvent.click(starter);
     });
     await waitFor(() => expect(postLeadChat).toHaveBeenCalledWith('12', 'Why did this lead form?'));
   });
@@ -127,6 +129,7 @@ describe('the lead scope', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Ask soc-ai about this lead' }));
     await screen.findByText('An answer.');
     vi.mocked(getLeadChat).mockResolvedValue(thread([]));
+    fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
     fireEvent.click(screen.getByRole('button', { name: 'Clear conversation' }));
     await waitFor(() => expect(clearLeadChat).toHaveBeenCalledWith('12'));
   });

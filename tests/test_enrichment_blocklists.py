@@ -546,7 +546,9 @@ def test_all_feeds_empty_fires_the_startup_warning(
     caplog.set_level("WARNING")
     ctx = build_local_enrichment_context(settings)  # type: ignore[arg-type]
     assert ctx.blocklist.loaded_sources == []
-    assert any("local IOC reputation is DISABLED" in rec.message for rec in caplog.records)
+    [line] = [r.message for r in caplog.records if "local IOC reputation is DISABLED" in r.message]
+    # A host with no internet access cannot run the refresh (panel 1.6.2, Medium 8).
+    assert "On a host with no internet access, copy the feed files to that directory." in line
 
 
 def test_a_name_with_a_trailing_dot_matches_with_and_without_the_dot(tmp_path: Path) -> None:
@@ -575,3 +577,203 @@ def test_a_name_with_a_trailing_dot_matches_with_and_without_the_dot(tmp_path: P
         assert len(db.lookup_domain(f"{name}.")) == 1
         assert db.lookup_domain(f"sub.{name}") == []
     assert db.lookup_domain("") == db.lookup_domain(".") == []
+
+
+# ---------------------------------------------------------------------------
+# An entry that soc-ai cannot use is counted.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("filename", "body", "source", "entries", "skipped"),
+    [
+        pytest.param(
+            "tor_exits.txt",
+            "# exits\n\n198.51.100.1\n198.51.100.2\n198.51.100.3\n203.0.113.0/24\nword\n",
+            "tor",
+            3,
+            2,
+            id="tor",
+        ),
+        pytest.param(
+            "feodo.csv",
+            "first_seen_utc,dst_ip,dst_port,c2_status,last_online,malware\n"
+            "2026-01-01 00:00:00,203.0.113.9,443,online,2026-01-02,Example\n"
+            "2026-01-01 00:00:00,203.0.113.0/24,443,online,2026-01-02,Example\n"
+            "2026-01-01 00:00:00,,443,online,2026-01-02,Example\n"
+            "203.0.113.10\n",
+            "feodo",
+            1,
+            3,
+            id="feodo",
+        ),
+        pytest.param(
+            "urlhaus.csv",
+            '"id","dateadded","url","url_status","threat","tags","urlhaus_link","reporter"\n'
+            "\n"
+            '"1","2026-01-01 00:00:00","http://198.51.100.5/a","online","x","y","z","r"\n'
+            '"2","2026-01-01 00:00:00","http://198.51.100.6/a","offline","x","y","z","r"\n'
+            '"3","2026-01-01 00:00:00","no-scheme","online","x","y","z","r"\n'
+            "198.51.100.7\n",
+            "urlhaus",
+            1,
+            2,
+            id="urlhaus",
+        ),
+        pytest.param(
+            "threatfox.json",
+            json.dumps(
+                {
+                    "1": [{"ioc_value": "198.51.100.77:443", "ioc_type": "ip:port"}],
+                    "2": [{"ioc_value": "http://listed.example.com/a", "ioc_type": "url"}],
+                    "3": [{"ioc_value": None, "ioc_type": "domain"}],
+                    "4": [{"ioc_value": "no address", "ioc_type": "ip:port"}],
+                    "5": ["198.51.100.78"],
+                }
+            ),
+            "threatfox",
+            1,
+            3,
+            id="threatfox",
+        ),
+        pytest.param(
+            "spamhaus_drop.txt",
+            "; Spamhaus\n192.0.2.0/24 ; SBL1\nword ; SBL2\n",
+            "spamhaus_drop",
+            1,
+            1,
+            id="spamhaus",
+        ),
+    ],
+)
+def test_a_feed_counts_the_entries_that_soc_ai_cannot_use(
+    tmp_path: Path, filename: str, body: str, source: str, entries: int, skipped: int
+) -> None:
+    """A tester wrote 7 lines, and soc-ai said "Tor 3" with no word on the others.
+
+    A comment, a blank line, an offline URLhaus row and a ThreatFox type that
+    soc-ai does not index are normal in a download, so they do not count.
+    """
+    (tmp_path / filename).write_text(body, encoding="utf-8")
+    db = BlocklistDB.from_dir(tmp_path, sources=[source], spamhaus_license_acknowledged=True)
+    assert db.entry_counts == {source: entries}
+    assert db.skipped_counts == {source: skipped}
+
+
+def test_a_feed_with_no_bad_entry_has_no_skipped_count(tmp_path: Path) -> None:
+    (tmp_path / "tor_exits.txt").write_text("# exits\n\n198.51.100.1\n", encoding="utf-8")
+    db = BlocklistDB.from_dir(tmp_path, sources=["tor"])
+    assert db.skipped_counts == {}
+
+
+def test_a_seed_range_is_skipped_and_not_an_entry(tmp_path: Path) -> None:
+    """A lookup probes one address, so an indexed range counted and never matched."""
+    (tmp_path / "internal_seed.yaml").write_text(
+        "ips:\n"
+        "  - indicator: 198.51.100.0/24\n"
+        "  - indicator: 203.0.113.7\n"
+        "  - 203.0.113.8\n"
+        "  - tags: [no_indicator]\n"
+        "addresses:\n"
+        "  - indicator: 203.0.113.9\n"
+        "note: a text belongs in a comment\n",
+        encoding="utf-8",
+    )
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.entry_counts == {"internal_seed": 1}
+    assert db.skipped_counts == {"internal_seed": 5}
+    assert list(db.ips) == ["203.0.113.7"]
+
+
+@pytest.mark.parametrize("value", ["198.51.100.1", "{indicator: 198.51.100.1}", "5"])
+def test_a_seed_key_with_no_list_is_one_skipped_entry(tmp_path: Path, value: str) -> None:
+    (tmp_path / "internal_seed.yaml").write_text(f"ips: {value}\n", encoding="utf-8")
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.missing_sources == ["internal_seed"]
+    assert db.skipped_counts == {"internal_seed": 1}
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "ip: 198.51.100.1",
+        "addresses: {indicator: 198.51.100.1}",
+        "note: a text belongs in a comment",
+    ],
+)
+def test_a_seed_value_under_an_unknown_key_is_one_skipped_entry(tmp_path: Path, line: str) -> None:
+    """A slip in the key gave no entry, and nothing said so."""
+    good = "domains:\n  - indicator: known-bad.example.org\n"
+    (tmp_path / "internal_seed.yaml").write_text(f"{good}{line}\n", encoding="utf-8")
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.entry_counts == {"internal_seed": 1}
+    assert db.skipped_counts == {"internal_seed": 1}
+
+
+@pytest.mark.parametrize("value", ["", "[]", "{}", "''"])
+def test_an_empty_unknown_seed_key_is_no_entry(tmp_path: Path, value: str) -> None:
+    (tmp_path / "internal_seed.yaml").write_text(f"addresses: {value}\n", encoding="utf-8")
+    assert BlocklistDB.from_dir(tmp_path, sources=["internal_seed"]).skipped_counts == {}
+
+
+@pytest.mark.parametrize(
+    ("key", "indicator"),
+    [
+        ("domains", "198.51.100.1"),
+        ("domains", "198.51.100.0/24"),
+        ("domains", "http://bad.example.org/x"),
+        ("domains", "bad.example.org:8080"),
+        ("domains", "'*.example.org'"),
+        ("domains", "bad[.]example[.]org"),
+        ("domains", "two words"),
+        ("domains", "[bad.example.org]"),
+        ("domains", "'a.example.org,b.example.org'"),
+        ("domains", "'a.example.org;b.example.org'"),
+        ("domains", "198.51.100.1-9"),
+        ("domains", "198.51.100.1-198.51.100.9"),
+        ("domains", "a..b"),
+        ("hashes", "word"),
+        ("hashes", "a" * 63),
+        ("hashes", "g" * 64),
+    ],
+)
+def test_a_seed_indicator_that_never_matches_is_skipped(
+    tmp_path: Path, key: str, indicator: str
+) -> None:
+    (tmp_path / "internal_seed.yaml").write_text(
+        f"{key}:\n  - indicator: {indicator}\n", encoding="utf-8"
+    )
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.missing_sources == ["internal_seed"]
+    assert db.skipped_counts == {"internal_seed": 1}
+
+
+@pytest.mark.parametrize("length", [32, 40, 64, 128])
+def test_a_seed_hash_of_each_algorithm_still_matches(tmp_path: Path, length: int) -> None:
+    """The lookup probes each hash of a file, and a match holds the acknowledge."""
+    (tmp_path / "internal_seed.yaml").write_text(
+        f"hashes:\n  - indicator: {'AB' * (length // 2)}\n", encoding="utf-8"
+    )
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.lookup_hash("ab" * (length // 2))
+    assert db.skipped_counts == {}
+
+
+@pytest.mark.parametrize(
+    "name", ["host-1", "_ldap._tcp.example.org", "Bad.Example.org.", "198.51.100.1-9.example.org"]
+)
+def test_a_seed_name_of_each_usual_shape_still_matches(tmp_path: Path, name: str) -> None:
+    (tmp_path / "internal_seed.yaml").write_text(
+        f"domains:\n  - indicator: {name}\n", encoding="utf-8"
+    )
+    db = BlocklistDB.from_dir(tmp_path, sources=["internal_seed"])
+    assert db.lookup_domain(name)
+    assert db.skipped_counts == {}
+
+
+def test_a_feed_that_does_not_parse_has_no_skipped_count(tmp_path: Path) -> None:
+    """The load stopped part of the way, so a count is no fact about the file."""
+    (tmp_path / "tor_exits.txt").write_bytes(b"word\n" * 5000 + b"\xff\xfe\n")
+    db = BlocklistDB.from_dir(tmp_path, sources=["tor"])
+    assert "tor" in db.load_errors
+    assert db.skipped_counts == {}

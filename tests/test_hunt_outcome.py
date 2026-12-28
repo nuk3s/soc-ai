@@ -16,9 +16,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.agent.hunt import HuntReport
+from soc_ai.api import hunt_runner
 from soc_ai.config import Settings
 from soc_ai.hunting import earlier, outcome
-from soc_ai.hunting.hunt_words import hunt_title, window_phrase
+from soc_ai.hunting.hunt_words import hunt_title, plain_marks, window_phrase
 from soc_ai.hunting.outcome import (
     bottom_line_undecided,
     outcome_headline,
@@ -345,6 +347,67 @@ def _catalog_failure(client: TestClient, *, finished_at: datetime | None = None)
     )
 
 
+@pytest.mark.parametrize(
+    ("mark", "words"),
+    [
+        (lambda r: hunt_runner._mark_grid_outage(r, 2), "Grid unavailable."),
+        (lambda r: hunt_runner._mark_queries_rejected(r, 2), "The grid rejected every query."),
+        (hunt_runner._mark_no_grid_reads, "No grid reads."),
+    ],
+    ids=["outage", "rejected", "no-reads"],
+)
+def test_the_headline_of_a_blind_hunt_holds_no_marks(mark: Any, words: str) -> None:
+    """The brief, the list and the bell print the headline as text (panel 1.6.2, L3)."""
+    report = mark(HuntReport(narrative="## Result\nThe index `.ds-logs-*-so-*` gave **no** row."))
+    assert report.narrative.startswith("**")
+    headline = outcome_headline("could_not_run", "error", [], report.narrative)
+    assert headline is not None
+    assert headline.startswith(words)
+    assert "**" not in headline and "`" not in headline and "#" not in headline
+    # NEGATIVE CONTROL: the star of an index pattern is no mark.
+    assert ".ds-logs-*-so-* gave no row." in headline
+
+
+def test_the_gap_sentence_of_a_no_answer_hunt_holds_no_marks() -> None:
+    text = "It read `event_id`. **The answer cannot be confirmed or ruled out.** It is so."
+    assert outcome_headline("no_answer", "complete", [], text) == (
+        "The answer cannot be confirmed or ruled out."
+    )
+
+
+def test_the_gap_sentence_does_not_stop_at_an_abbreviation() -> None:
+    gap = "The purpose of approx. 40 requests cannot be confirmed or ruled out."
+    assert outcome_headline("no_answer", "complete", [], f"It read 3 logs. {gap} So it is.") == gap
+
+
+def test_plain_marks_keeps_a_star_and_an_underscore() -> None:
+    text = "# Head\n  ### Next\n.ds-logs-*-so-* and __init__ with C# and #4 of `a_b`, ***strong***"
+    assert plain_marks(text) == (
+        "Head\nNext\n.ds-logs-*-so-* and __init__ with C# and #4 of a_b, strong"
+    )
+
+
+def test_the_report_step_of_a_hunt_prints_no_marks(client: TestClient) -> None:
+    narrative = "**Grid unavailable.** The pattern `.ds-logs-*-so-*` gave no row."
+    hunt_id = _seed(
+        client, objective="Find it", report={"findings": []}, narrative=narrative, status="error"
+    )
+
+    async def report_event() -> None:
+        async with client.app.state.db_sessionmaker() as db:
+            await hunt_svc.add_event(
+                db, hunt_id, "hunt_report", {"narrative": narrative, "findings": []}
+            )
+
+    asyncio.run(report_event())
+    detail = client.get(f"/api/v1/hunts/{hunt_id}").json()
+    step = next(t for t in detail["timeline"] if t["title"].startswith("Hunt report"))
+    assert step["detail"] == "Grid unavailable. The pattern .ds-logs-*-so-* gave no row."
+    assert detail["outcome_headline"] == step["detail"]
+    # The store and the Narrative fold keep the Markdown.
+    assert detail["narrative"] == narrative
+
+
 def test_a_catalog_run_that_failed_reads_could_not_run_everywhere(client: TestClient) -> None:
     hunt_id = _catalog_failure(client)
     detail = client.get(f"/api/v1/hunts/{hunt_id}").json()
@@ -573,3 +636,29 @@ def test_a_hunt_that_stopped_states_its_steps_on_the_list_and_the_page(
     clean = _seed(client, objective="read ws-1", report={"findings": []})
     assert client.get(f"/api/v1/hunts/{clean}").json()["steps"] is None
     assert {r["id"]: r for r in client.get("/api/v1/hunts").json()}[clean]["steps"] is None
+
+
+def test_the_reason_of_a_stopped_hunt_leaves_out_the_window_line() -> None:
+    """HHC-02: the window line of the gate names other machines. It stood in
+    the reason of a hunt that read nothing."""
+    fact = earlier.Confirmed(phrase="a true positive on 10.20.30.5", hosts=("10.20.30.5",))
+    line = earlier.all_clear_line([fact])
+    banner = "**No grid reads. The hunt did not query the network.** No grid query ran."
+    answer = "The model wrote this text.\n\nIt has two paragraphs."
+    reason = outcome.could_not_run_reason("error", [], f"{banner}\n\n{line}\n\n{answer}")
+    assert reason == f"{banner}\n\n{answer}"
+    headline = outcome_headline("could_not_run", "error", [], f"{banner}\n\n{line}\n\n{answer}")
+    assert headline is not None
+    assert "10.20.30.5" not in headline
+    assert "No grid query ran." in headline
+    # The line alone is no reason.
+    assert outcome.could_not_run_reason("error", [], line) == (
+        "The hunt ended in an error. The server recorded no reason."
+    )
+    # Negative controls: a text with no line stays whole, and a sentence that
+    # quotes the label inside a paragraph is no line of the gate.
+    assert outcome.could_not_run_reason("error", [], f"{banner}\n\n{answer}") == (
+        f"{banner}\n\n{answer}"
+    )
+    quoted = f"{banner} The label is {outcome._WINDOW_LINE_MARK}"
+    assert outcome.could_not_run_reason("error", [], quoted) == quoted

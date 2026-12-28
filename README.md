@@ -108,7 +108,7 @@ The [hunting guide](docs/HUNTING.md#settings) lists the settings of hunts, basel
 ## You stay in charge
 
 - **The model has read-only tools.** None of them writes to Security Onion. The model recommends an action, and you press the button.
-- **Three writes to an alert or a case can happen without a click.** soc-ai comments on a campaign case that you opened, when that campaign grows. If you turn on auto-acknowledge, soc-ai also acknowledges a confident false positive, and the similar alerts that share its verdict. Auto-acknowledge is off by default.
+- **Three writes to an alert or a case can happen without a click.** soc-ai comments on a campaign case that you opened, when that campaign grows. If you turn on automatic acknowledge, soc-ai also acknowledges a confident false positive, and the similar alerts that share its verdict. Automatic acknowledge is off by default.
 - **soc-ai also keeps its own records in the grid.** It writes its audit log there. The nightly quality check writes a few test documents and removes them, and it is off by default.
 - **Each write to an alert or a case is audited.** The audit log is a hash chain, so a changed record shows.
 - **The rules are open.** You can read the code that overrules the model.
@@ -123,7 +123,7 @@ Try its built-in Onion AI first. It triages alerts and can use a local model too
 
 | Install | Use | Understand |
 | --- | --- | --- |
-| [Quickstart](docs/quickstart.md) | [Console guide](docs/WEBUI_GUIDE.md) | [Architecture](docs/ARCHITECTURE.md) |
+| [Quickstart](docs/quickstart.md) and [update](docs/quickstart.md#7-update) | [Console guide](docs/WEBUI_GUIDE.md) | [Architecture](docs/ARCHITECTURE.md) |
 | [Security Onion setup](docs/SECURITY-ONION-SETUP.md) | [Hunting](docs/HUNTING.md) | [Safety model](docs/SAFETY_MODEL.md) |
 | [Docker](docs/DOCKER.md) and [bare metal](docs/DEPLOYMENT.md) | [Agent tools](docs/AGENT_TOOLS.md) | [Audit chain](docs/AUDIT-CHAIN.md) |
 | [Blocklists](docs/BLOCKLISTS.md) | [OQL primer](docs/OQL_PRIMER.md) and [examples](docs/OQL_HUNT_EXAMPLES.md) | [Small and slow models](docs/LESSER_MODELS.md) |

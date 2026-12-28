@@ -183,7 +183,7 @@ describe('HostObservations', () => {
     mount();
     const line = await screen.findByTestId('observation-statistic-6');
     expect(line.textContent).toBe(
-      '6 documents in the recent window. The set it is new to holds 2 members.',
+      '6 events in the recent window. The set it is new to holds 2 values.',
     );
     // Negative control: a row with no statistic states none.
     expect(screen.queryByTestId('observation-statistic-7')).toBeNull();
@@ -247,7 +247,7 @@ describe('a rate departure', () => {
     expect(row.textContent).not.toMatch(/residual z/);
     expect(screen.queryByTestId('observation-statistic-21')).toBeNull();
     expect(screen.getByTestId('observation-statistic-22').textContent).toBe(
-      '0 documents from the log source in the hours it stopped. The baseline expects 412 in those hours.',
+      '0 events from the log source in the hours it stopped. The baseline expects 412 in those hours.',
     );
   });
 });

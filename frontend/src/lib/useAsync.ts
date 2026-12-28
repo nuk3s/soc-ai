@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 export interface AsyncState<T> {
   data: T | null;
@@ -13,11 +13,18 @@ export interface AsyncState<T> {
    * silently-stale poll.
    */
   failCount: number;
+  /** The error of the newest BACKGROUND poll, null after a success. `error`
+   *  stays null there, so a page can name what did not answer: soc-ai (no HTTP
+   *  status) or the grid. */
+  pollError?: Error | null;
 }
 
 export interface UseAsyncResult<T> extends AsyncState<T> {
   /** Re-run the loader now (foreground semantics; keeps prior data on failure). */
   refetch: () => void;
+  /** Re-run the loader now as a background poll: no loading state, and the data
+   *  stays after a failure. It does nothing while a read is open. */
+  poll?: () => void;
 }
 
 export interface UseAsyncOptions {
@@ -53,11 +60,14 @@ export function useAsync<T>(
     error: null,
     lastUpdated: null,
     failCount: 0,
+    pollError: null,
   });
   // Bumping this re-runs the effect (foreground). Replaces the per-screen
   // hand-rolled reloadKey pattern; `refetch` is stable across renders.
   const [reloadTick, setReloadTick] = useState(0);
   const refetch = useCallback(() => setReloadTick((t) => t + 1), []);
+  const pollRef = useRef(() => {});
+  const poll = useCallback(() => pollRef.current(), []);
 
   useEffect(() => {
     let alive = true;
@@ -87,14 +97,16 @@ export function useAsync<T>(
               error: null,
               lastUpdated: Date.now(),
               failCount: 0,
+              pollError: null,
             }));
         })
-        .catch((error: unknown) => {
+        .catch((e: unknown) => {
           if (!fresh()) return;
+          const error = e instanceof Error ? e : new Error(String(e));
           if (!foreground) {
             // A background poll failed — keep the last good data, don't flap,
             // and count toward staleness.
-            setState((s) => ({ ...s, loading: false, failCount: s.failCount + 1 }));
+            setState((s) => ({ ...s, loading: false, failCount: s.failCount + 1, pollError: error }));
             return;
           }
           // Foreground failure — surface the error. Keep prior data (null on the
@@ -104,12 +116,15 @@ export function useAsync<T>(
           setState((s) => ({
             ...s,
             loading: false,
-            error: error instanceof Error ? error : new Error(String(error)),
+            error,
           }));
         });
     };
 
     run(true);
+    pollRef.current = () => {
+      if (alive && !inFlight) run(false);
+    };
 
     let timer: ReturnType<typeof setInterval> | undefined;
     if (refetchInterval && refetchInterval > 0) {
@@ -133,5 +148,5 @@ export function useAsync<T>(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, reloadTick]);
 
-  return { ...state, refetch };
+  return { ...state, refetch, poll };
 }

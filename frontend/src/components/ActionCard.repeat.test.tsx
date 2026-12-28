@@ -40,7 +40,7 @@ describe('the action card body (triage-16)', () => {
       HEADLINE,
     ]);
     expect(screen.queryByTestId('action-rationale')).toBeNull();
-    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case for this alert.');
+    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.');
   });
 
   it('keeps a rationale that says more than the headline (negative control)', () => {
@@ -63,7 +63,7 @@ describe('the action card body (triage-16)', () => {
       rationale: 'anonymous set the verdict to true positive. Open a Security Onion case for this alert.',
     });
     expect(screen.getByTestId('action-rationale').textContent).toBe('anonymous set the verdict to true positive.');
-    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case for this alert.');
+    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.');
   });
 
   it('keeps a sentence that names more than the scope (negative control)', () => {

@@ -59,9 +59,12 @@ describe('host context panels', () => {
     // The host sits at the right of the head, outside the fold button: a
     // link inside a button is no valid control (review 2026-12-06, round 4).
     const headers = screen
-      .getAllByRole('heading', { name: 'Host context' })
+      .getAllByRole('heading', { name: /^Host context/ })
       .map((h) => h.closest('[data-section-head]')?.textContent?.replace(/\s+/g, ' ').trim());
     expect(headers).toEqual(['Host contextsource192.0.2.20', 'Host contextdestination192.0.2.40']);
+    // The two fold buttons say which host they fold (panel of 1.6.2, L15).
+    expect(screen.getByRole('button', { name: 'Host context: source 192.0.2.20' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Host context: destination 192.0.2.40' })).toBeTruthy();
     // The destination's alert sits under the destination's own list only.
     expect(screen.getAllByText('ET SCAN probe')).toHaveLength(1);
     expect(screen.getByText('Alerts with this host as source')).toBeTruthy();
@@ -76,5 +79,57 @@ describe('host context panels', () => {
     );
     expect(screen.getByText('Both ends')).toBeTruthy();
     expect(screen.getByText('Alerts on either end of this alert')).toBeTruthy();
+  });
+
+  // Panel 1.6.2, F4: a cluster did not answer, and the panel said twice that
+  // the host had no other alerts.
+  const GAP = 'soc-ai could not read all alerts on this host.';
+  const ABSENT = 'No other alerts on this host in the window.';
+
+  it('claims no absence when soc-ai could not read all alerts', () => {
+    render(
+      <MemoryRouter>
+        <Investigation
+          layout="page"
+          inv={baseInv({
+            hostContextGap: true,
+            hostContexts: [
+              { ip: '192.0.2.20', end: 'source', asSource: [], asDestination: [] },
+              { ip: '192.0.2.40', end: 'destination', asSource: [], asDestination: [sig('ET SCAN probe')] },
+            ],
+          })}
+        />
+      </MemoryRouter>,
+    );
+    // The end with alerts states it too: its counts are minimums.
+    expect(screen.getAllByText(GAP)).toHaveLength(2);
+    expect(screen.queryByText(ABSENT)).toBeNull();
+    expect(screen.getByText('ET SCAN probe')).toBeTruthy();
+  });
+
+  it('keeps the panel when the read failed and gave no list', () => {
+    render(
+      <MemoryRouter>
+        <Investigation layout="page" inv={baseInv({ hostContextGap: true, hostContext: [], hostContexts: [] })} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('heading', { name: 'Host context' })).toBeTruthy();
+    expect(screen.getByText('soc-ai could not read the alerts on the hosts of this alert.')).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: a whole read with no alert still states the absence', () => {
+    render(
+      <MemoryRouter>
+        <Investigation
+          layout="page"
+          inv={baseInv({
+            hostContextGap: false,
+            hostContexts: [{ ip: '192.0.2.20', end: 'source', asSource: [], asDestination: [] }],
+          })}
+        />
+      </MemoryRouter>,
+    );
+    expect(screen.getByText(ABSENT)).toBeTruthy();
+    expect(screen.queryByText(GAP)).toBeNull();
   });
 });

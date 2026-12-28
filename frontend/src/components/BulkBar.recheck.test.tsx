@@ -107,7 +107,9 @@ describe('BulkBar after the recheck of round 2', () => {
     api.previewBulk.mockResolvedValueOnce(preview([plan('archive', 0)]));
     api.previewBulk.mockReturnValue(new Promise(() => {}));
     const { rerender } = render(bar('inv-1'));
-    await screen.findByText('Archive 0 investigations');
+    await waitFor(() =>
+      expect(screen.getByTestId('bulk-archive')).toHaveAttribute('title', 'No selected item can go to the archive.'),
+    );
     rerender(bar('inv-2'));
     const archive = screen.getByTestId('bulk-archive');
     expect(archive).toHaveTextContent(/^Archive$/);

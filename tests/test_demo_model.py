@@ -925,10 +925,15 @@ def test_the_answer_on_the_next_check_does_not_deny_its_own_step() -> None:
 def test_the_texts_name_only_what_the_page_shows() -> None:
     """The answers named an "Evidence section", and a refusal named a list of another page."""
     page = (REPO / "frontend/src/screens/Investigation.tsx").read_text()
-    assert 'label="Cited evidence"' in page
+    assert "analystVerdict ? 'Evidence that soc-ai cited' : 'Cited evidence'}" in page
     report = {"summary": "One. Two.", "citations": ["a"]}
     [_, evidence, _] = suggested_questions("false_positive")
     assert '"Cited evidence"' in str(report_reply("false_positive", report, evidence))
+    # After an override the page has another label (CI-49).
+    changed = {**report, "resolution": {"resolved_via": "manual"}}
+    told = str(report_reply("false_positive", changed, evidence))
+    assert told.endswith('The page lists each one under "Evidence that soc-ai cited".')
+    assert '"Cited evidence"' not in told
     bare = str(report_reply("false_positive", {**report, "citations": []}, evidence))
     assert bare.endswith("The report cites no record.")
     # The page shows the label for a report with a citation only.
@@ -951,6 +956,28 @@ def test_the_texts_name_only_what_the_page_shows() -> None:
     assert not re.search(r"^\s*New hunt\s*$|>New hunt<", hunt, re.MULTILINE)
     assert "Open the Hunts page and press New hunt" in DEMO_NO_HUNT_HINT
     assert "of the list" not in DEMO_NO_HUNT_HINT
+
+
+@pytest.mark.parametrize("mode", ["replay", "interactive"])
+def test_a_recorded_answer_names_the_label_of_the_page(mode: str, demo: Demo) -> None:
+    """The recorded answer held the old label, also on the page of an analyst verdict (CI-49)."""
+    state = SimpleNamespace(demo_fixtures=FIXTURES, settings=None)
+    if mode == "interactive":
+        state = demo.registry.reader.state
+    [_, evidence, _] = suggested_questions("false_positive")
+    seen = set()
+    for row in FIXTURES["investigations"]:
+        report = row["report"] or {}
+        if not report.get("citations"):
+            continue
+        changed = "resolved_via" in (report.get("resolution") or {})
+        seen.add(changed)
+        told = page_reply(
+            state, "investigation", row["id"], evidence, verdict=row["verdict"], report=report
+        )
+        assert ('"Evidence that soc-ai cited"' in told) is changed, told
+        assert ('"Cited evidence"' in told) is not changed, told
+    assert seen == {True, False}
 
 
 @pytest.mark.asyncio(loop_scope="module")

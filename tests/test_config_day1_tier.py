@@ -22,9 +22,13 @@ from soc_ai.store import config_overrides as cfg
 # notify_enabled, is the outbound-webhook master toggle (final-review I6) —
 # hot, non-danger, non-secret, so it passes the invariant test below, and the
 # one opt-in egress decision worth a day-one look rather than a trip behind
-# Advanced.
+# Advanced. The last two are decisions about writes with no press and about the
+# names that a cloud model reads: auto_ack_fp_enabled and analyst_cloud_redaction
+# (panel of 1.6.2, U3). The tier is full with them.
 DAY1_EXPECTED = {
     "analyst_model",
+    "analyst_cloud_redaction",
+    "auto_ack_fp_enabled",
     "events_index_pattern",
     "webui_alerts_query",
     "auto_triage_schedule_enabled",
@@ -35,7 +39,7 @@ DAY1_EXPECTED = {
 }
 
 
-def test_day1_set_is_exactly_the_curated_eight() -> None:
+def test_day1_set_is_exactly_the_curated_ten() -> None:
     """Pins the curation: adding a day1 flag elsewhere must be a deliberate,
     test-updating act, not a drive-by."""
     day1 = {s.key for s in cfg.WHITELIST if s.day1}
@@ -87,3 +91,5 @@ def test_config_api_serializes_day1(client: TestClient) -> None:
     flags = {i["key"]: i["day1"] for i in items}
     assert flags["analyst_model"] is True
     assert flags["oracle_enabled"] is False
+    assert flags["auto_ack_fp_enabled"] is True
+    assert flags["analyst_cloud_redaction"] is True

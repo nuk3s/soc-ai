@@ -5,7 +5,8 @@
 // One cache for the whole console. Each FlowBadge asks for its two addresses;
 // the asks of one render pass go out as ONE read of /hosts/names, and a
 // later render reads the cache. A list poll re-renders the rows and sends
-// nothing until an entry ages out.
+// nothing until an entry ages out. The lists of Alerts carry the names with
+// their rows (keepHostNames), so those rows send no read.
 import { useEffect, useState } from 'react';
 import { getHostNames, type HostName } from './api';
 import { roleLabel } from './hostDossier';
@@ -29,6 +30,10 @@ const pending = new Set<string>();
 let queue: string[] = [];
 let scheduled = false;
 const listeners = new Set<() => void>();
+/** Called when a read ended, with or without a new label. */
+const ended = new Set<() => void>();
+/** A list waits this long for the names of its rows. */
+export const NAMES_WAIT_MS = 2_000;
 
 const V4 = /^(\d{1,3}(?:\.\d{1,3}){3})(?::\d{1,5})?$/;
 const V6 = /^\[?([0-9a-f:]*:[0-9a-f:.]*)\]?$/i;
@@ -49,7 +54,7 @@ function fresh(ip: string): boolean {
 }
 
 /** Store the answers. True when a label changed, so a row must re-render. */
-function store(ips: string[], hosts: Record<string, HostName> | null, ttl: number): boolean {
+function store(ips: string[], hosts: Record<string, HostName | null> | null, ttl: number): boolean {
   const now = Date.now();
   let changed = false;
   for (const ip of ips) {
@@ -59,6 +64,19 @@ function store(ips: string[], hosts: Record<string, HostName> | null, ttl: numbe
     cache.set(ip, { at: now, ttl, value });
   }
   return changed;
+}
+
+/** Keep the machines that came with a list, before its rows paint. The names
+ *  of a later read add a line to a row, and the rows then move under the
+ *  pointer. An address with an absent answer is left for the read. */
+export function keepHostNames(hosts: Record<string, HostName | null | undefined> | null | undefined): void {
+  const known = Object.fromEntries(
+    Object.entries(hosts ?? {}).flatMap(([value, host]) => {
+      const ip = bareAddress(value);
+      return ip && host !== undefined ? [[ip, host]] : [];
+    }),
+  );
+  if (store(Object.keys(known), known, TTL_MS)) listeners.forEach((l) => l());
 }
 
 function flush() {
@@ -82,6 +100,7 @@ function flush() {
       })
       .then((changed) => {
         for (const ip of part) pending.delete(ip);
+        ended.forEach((l) => l());
         if (changed) listeners.forEach((l) => l());
       });
   }
@@ -99,6 +118,34 @@ function want(values: (string | null | undefined)[]) {
     // After the effects of this render pass, so one read carries every row.
     queueMicrotask(flush);
   }
+}
+
+/** Ask for the machines of the rows of a list, and resolve when each address
+ *  has its first answer. The read of a list waits for it before the rows show.
+ *  The names landed after the rows and wrapped their flow to more lines, so
+ *  each row below moved: by 134 px on Alerts, and by 17 px at the Acknowledge
+ *  buttons of an investigation (pipeline repair 2026-12-27). A cached address
+ *  waits for nothing, so a poll is as fast as before. The wait ends after
+ *  NAMES_WAIT_MS: a slow read of the names must not hold the list. */
+export function hostNamesRead(values: (string | null | undefined)[]): Promise<void> {
+  want(values);
+  const waits = values.flatMap((v) => {
+    const ip = bareAddress(v);
+    return ip && !cache.has(ip) ? [ip] : [];
+  });
+  if (waits.length === 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    const finish = () => {
+      ended.delete(check);
+      clearTimeout(timer);
+      resolve();
+    };
+    const check = () => {
+      if (waits.every((ip) => cache.has(ip))) finish();
+    };
+    const timer = setTimeout(finish, NAMES_WAIT_MS);
+    ended.add(check);
+  });
 }
 
 /** The machine of an address, from the cache. An aged entry still answers

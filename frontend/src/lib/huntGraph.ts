@@ -3,7 +3,8 @@
 //
 // The question the map answers: how do the entities in the findings connect,
 // and which link does a threat finding sit on. So a finding is a node, every
-// host it names is a node, and a line joins the two. A finding that names two
+// host it names is a node, and a line joins the two. An address that only the
+// title of a finding names is a node too, on a neutral line. A finding that names two
 // hosts sits between them, on the link the analyst follows. A threat finding
 // draws its lines in red. A host that several findings name grows, and a line
 // grows with the documents its finding cites.
@@ -68,6 +69,42 @@ const ROLE_WORD: Record<HostRole, string> = {
   name: 'Host name.',
 };
 
+const words = (items: string[]): string =>
+  items.length < 3 ? items.join(' and ') : `${items.slice(0, -1).join(', ')}, and ${items[items.length - 1]}`;
+
+// A run of address characters with no word character, dot, colon or hyphen
+// before it, so "ws-10.0.0.1" and "v10.0.0.1" start no address.
+const IPV4_RE = /(?<![\w.:-])\d{1,3}(?:\.\d{1,3}){3}(?!\.?\w|-\w|\/\d{1,3}(?![\d.]))/g;
+const IPV6_RE = /(?<![\w.:-])[0-9a-f]{0,4}(?::[0-9a-f]{0,4}){2,7}(?!\.?\w|:\w|-\w|\/\d)/gi;
+
+/** An IPv6 address with 8 groups, or with one "::". isIpKey is looser: it
+ *  takes a time of day and a MAC address. */
+function isWholeIpv6(text: string): boolean {
+  const halves = text.split('::');
+  if (halves.length > 2) return false;
+  const groups = halves.flatMap((h) => (h ? h.split(':') : []));
+  if (!groups.every((g) => /^[0-9a-f]{1,4}$/i.test(g))) return false;
+  return halves.length === 2 ? groups.length > 0 && groups.length < 8 : groups.length === 8;
+}
+
+/** The whole addresses that a finding title names, each once, in its order.
+ *  A network such as 10.0.0.0/24, a version and a time are no address. */
+export function titleAddresses(title: string): string[] {
+  const found = [
+    ...[...title.matchAll(IPV4_RE)].filter((m) => isIpKey(m[0])),
+    ...[...title.matchAll(IPV6_RE)].filter((m) => isWholeIpv6(m[0])),
+  ].sort((a, b) => a.index - b.index);
+  return [...new Set(found.map((m) => m[0].toLowerCase()))];
+}
+
+/** The addresses of the title that the host list of the finding leaves out.
+ *  The hunt asks the model for internal hosts only, so the list held no
+ *  external address (HHC-12). */
+export function extraTitleAddresses(f: HuntFinding): string[] {
+  const listed = new Set(f.hosts.map((h) => h.trim().toLowerCase()));
+  return titleAddresses(f.title || '').filter((a) => !listed.has(a));
+}
+
 export interface HuntMap {
   view: GraphView;
   /** Findings the map draws. */
@@ -76,6 +113,12 @@ export interface HuntMap {
   hosts: number;
   /** Hosts the cap left off the map. */
   hostsCut: number;
+  /** Drawn addresses that only a finding title names. They are no hosts of
+   *  the hunt: huntHosts leaves them out, so no list marks one affected. */
+  internalAddresses: number;
+  externalAddresses: number;
+  /** Such addresses that the cap left off the map. */
+  addressesCut: number;
 }
 
 export interface HostStat {
@@ -142,20 +185,41 @@ export function huntGraphView(
   const ranked = huntHosts(findings, affectedHosts);
   const drawn = ranked.slice(0, MAX_MAP_HOSTS);
   const hostsCut = ranked.length - drawn.length;
+  // The findings whose title names an address that their host list leaves
+  // out, by address, as card numbers. The key is the name on the host list
+  // when the address is a host of the hunt.
+  const hostNames = new Map(ranked.map((s) => [s.host.trim().toLowerCase(), s.host]));
+  const titled = new Map<string, string[]>();
+  const extras = findings.map((f, at) =>
+    extraTitleAddresses(f).map((address) => {
+      const name = hostNames.get(address) ?? address;
+      titled.set(name, [...(titled.get(name) ?? []), `F${(ordinals?.[at] ?? at) + 1}`]);
+      return name;
+    }),
+  );
+  const added = [...titled.keys()].filter((a) => !hostNames.has(a.toLowerCase()));
+  const addedDrawn = added.slice(0, MAX_MAP_HOSTS - drawn.length);
   const empty: HuntMap = {
     view: { nodes: [], edges: [], legend: [], layout: { mode: 'force' } },
     findings: findings.length,
     hosts: 0,
     hostsCut: 0,
+    internalAddresses: 0,
+    externalAddresses: 0,
+    addressesCut: 0,
   };
-  // No host to map: the panel says so in words.
-  if (drawn.length === 0) return empty;
-  const onMap = new Set(drawn.map((s) => s.host));
+  // No host and no address to map: HuntVisuals draws no map panel.
+  if (drawn.length + addedDrawn.length === 0) return empty;
+  const onMap = new Set([...drawn.map((s) => s.host), ...addedDrawn]);
 
   const maxCount = drawn.reduce((m, s) => Math.max(m, s.count), 0);
 
   const nodes: GraphNodeView[] = [];
   const edges: GraphEdgeView[] = [];
+  // True when a line comes from the title of a finding alone.
+  let fromTitle = false;
+  // True when a neutral line goes to a host that the finding lists.
+  let fromList = false;
 
   findings.forEach((f, at) => {
     // The number of the card, so the map and the cards read one F number.
@@ -165,6 +229,7 @@ export function huntGraphView(
     const color =
       cat === 'threat' ? SEVERITY[sev].color : cat === 'visibility_gap' ? HUNT_COLOR.gap : HUNT_COLOR.observation;
     const hosts = [...new Set(f.hosts)];
+    const extra = extras[at];
     nodes.push({
       id: findingNodeId(i),
       glyph: `F${i + 1}`,
@@ -180,18 +245,21 @@ export function huntGraphView(
         ...wrapLabel(f.title || `Finding ${i + 1}`, 28).map((text) => ({ text, tone: 'primary' as const, prose: true })),
         { text: `${sev} · ${CATEGORY_WORD[cat]}`, tone: 'secondary' as const },
       ],
-      dim: !hosts.some((h) => onMap.has(h)),
+      dim: ![...hosts, ...extra].some((h) => onMap.has(h)),
       href: `#${findingCardId(i)}`,
       tooltip: [
         `F${i + 1}: ${f.title}`,
         `${SEVERITY[sev].label} severity. Category: ${CATEGORY_WORD[cat]}.`,
-        hosts.length ? `Names ${plural(hosts.length, 'host')}: ${hosts.join(', ')}.` : 'Names no host.',
-        `Cites ${plural(f.citations.length, 'document')}.`,
+        ...(hosts.length ? [`Names ${plural(hosts.length, 'host')}: ${hosts.join(', ')}.`] : []),
+        ...(extra.length ? [`The title${hosts.length ? ' also' : ''} names ${words(extra)}.`] : []),
+        ...(hosts.length + extra.length === 0 ? ['Names no host.'] : []),
+        `Cites ${plural(f.citations.length, 'event')}.`,
         'Select it to go to its card.',
       ],
     });
     for (const h of hosts) {
       if (!onMap.has(h)) continue;
+      if (cat !== 'threat') fromList = true;
       edges.push({
         id: `${findingNodeId(i)}->${h}`,
         source: findingNodeId(i),
@@ -207,15 +275,61 @@ export function huntGraphView(
         tooltip: [
           `F${i + 1} names ${h}.`,
           `${SEVERITY[sev].label} ${CATEGORY_WORD[cat]}.`,
-          `The finding cites ${plural(f.citations.length, 'document')}.`,
+          `The finding cites ${plural(f.citations.length, 'event')}.`,
         ],
       });
     }
+    // The title names the address, and the finding does not list it as a
+    // host. So the line is neutral, also for a threat finding.
+    for (const a of extra) {
+      if (!onMap.has(a)) continue;
+      fromTitle = true;
+      edges.push({
+        id: `${findingNodeId(i)}->${a}`,
+        source: findingNodeId(i),
+        target: hostNodeId(a),
+        width: 1,
+        color: HUNT_COLOR.line,
+        threat: false,
+        arrows: 'none',
+        tooltip: [`The title of F${i + 1} names ${a}.`],
+      });
+    }
+  });
+
+  const titledLine = (names: string[]) =>
+    names.length === 1 ? `in the title of ${names[0]}` : `in ${names.length} finding titles`;
+  const titledTip = (names: string[]) =>
+    names.length === 1
+      ? `The title of ${names[0]} names this address.`
+      : `The titles of ${words(names)} name this address.`;
+  const addressNode = (host: string, names: string[], affected: boolean): GraphNodeView => ({
+    id: hostNodeId(host),
+    shape: 'circle',
+    size: 18,
+    color: HUNT_COLOR[hostRole(host)],
+    lines: [
+      { text: host, tone: 'primary' },
+      { text: titledLine(names), tone: 'secondary' },
+    ],
+    href: entityHref(host, guessEntityType(host)),
+    tooltip: [
+      host,
+      ROLE_WORD[hostRole(host)],
+      ...(affected ? ['The hunt marked this host affected.'] : []),
+      titledTip(names),
+      'Select it to open its page.',
+    ],
   });
 
   for (const s of drawn) {
     const role = hostRole(s.host);
     const named = s.count > 0;
+    const inTitles = titled.get(s.host) ?? [];
+    if (!named && inTitles.length > 0) {
+      nodes.push(addressNode(s.host, inTitles, true));
+      continue;
+    }
     nodes.push({
       id: hostNodeId(s.host),
       shape: 'circle',
@@ -233,12 +347,15 @@ export function huntGraphView(
             ROLE_WORD[role],
             `Named in ${plural(s.count, 'finding')}.`,
             ...(s.threats ? [`Named in ${plural(s.threats, 'threat finding')}.`] : []),
-            `Worst severity: ${s.worst}.`,
+            `Highest severity: ${s.worst}.`,
+            ...(inTitles.length ? [titledTip(inTitles)] : []),
             'Select it to open its page.',
           ]
         : [s.host, 'The hunt marked this host affected. No finding names it.', 'Select it to open its page.'],
     });
   }
+
+  for (const a of addedDrawn) nodes.push(addressNode(a, titled.get(a) ?? [], false));
 
   const legend: LegendItem[] = [];
   const cats = new Set(findings.map(category));
@@ -251,15 +368,24 @@ export function huntGraphView(
   if (cats.has('observation')) {
     legend.push({ kind: 'node', label: 'observation', color: HUNT_COLOR.observation, shape: 'square' });
   }
-  const roles = new Set(drawn.filter((s) => s.count > 0).map((s) => hostRole(s.host)));
+  const unnamed = (s: HostStat) => s.count === 0 && !titled.has(s.host);
+  const roles = new Set([...drawn.filter((s) => !unnamed(s)).map((s) => s.host), ...addedDrawn].map(hostRole));
   if (roles.has('internal')) legend.push({ kind: 'node', label: 'internal address', color: HUNT_COLOR.internal, shape: 'circle' });
   if (roles.has('external')) legend.push({ kind: 'node', label: 'external address', color: HUNT_COLOR.external, shape: 'circle' });
   if (roles.has('name')) legend.push({ kind: 'node', label: 'host name', color: HUNT_COLOR.name, shape: 'circle' });
-  if (drawn.some((s) => s.count === 0)) {
+  if (drawn.some(unnamed)) {
     legend.push({ kind: 'node', label: 'affected, no finding names it', color: HUNT_COLOR.unnamed, shape: 'circle' });
   }
   if (edges.some((e) => e.threat)) {
-    legend.push({ kind: 'line', label: 'a threat finding names this host', color: HUNT_COLOR.threat, width: 2 });
+    legend.push({ kind: 'line', label: 'a threat finding lists this host', color: HUNT_COLOR.threat, width: 2 });
+  }
+  if (fromTitle) {
+    // An observation or a visibility gap draws the same neutral line to a host
+    // that it lists, so the entry is true for both lines.
+    const label = fromList
+      ? 'a finding lists this host, or its title names this address'
+      : 'the title of a finding names this address';
+    legend.push({ kind: 'line', label, color: HUNT_COLOR.line, width: 1 });
   }
   legend.push({ kind: 'note', label: 'Select a finding to go to its card' });
   legend.push({ kind: 'note', label: 'Host size: findings that name it' });
@@ -269,5 +395,8 @@ export function huntGraphView(
     findings: findings.length,
     hosts: drawn.length,
     hostsCut,
+    internalAddresses: addedDrawn.filter((a) => hostRole(a) === 'internal').length,
+    externalAddresses: addedDrawn.filter((a) => hostRole(a) === 'external').length,
+    addressesCut: added.length - addedDrawn.length,
   };
 }

@@ -129,6 +129,10 @@ below reports a missing grant. For the detail, see [SO prerequisites](SECURITY-O
 ./setup.sh
 ```
 
+The installer asks about 20 questions. Have these values ready: the Security Onion URL, an
+analyst user name with its password, the gateway URL and the gateway API key. Most other
+questions show a default, and Enter accepts it.
+
 The installer does the following:
 
 1. The installer validates the Security Onion and Elasticsearch credentials
@@ -156,7 +160,10 @@ The installer does the following:
 release version. Set `SOC_AI_IMAGE_TAG=<x.y.z>` to pin another version. The
 versions are on [the releases page](https://github.com/nuk3s/soc-ai/releases).
 If the registry refuses the pull, `setup.sh` says so. Then the installer offers to
-build from source in the same run.
+build from source in the same run. Enter answers no. With `--auto`, it builds with no question.
+
+For a host that cannot reach the internet, see
+[Install on a host with no internet](DOCKER.md#install-on-a-host-with-no-internet).
 
 The doctor prints a pass and fail table over every dependency. The doctor checks
 the config, the local store and the store migrations, and connectivity at the DNS,
@@ -198,9 +205,22 @@ the grid look the same.
 ## 6. Backup
 
 `soc-ai backup` writes the live store into a portable tar.gz file. The store
-holds the investigations, the audit history, the runbooks and the config. The
-backup is safe while the app runs. `soc-ai restore` puts the data back. See
+holds the investigations, the runbooks and the settings saved in the console.
+The archive does not hold `.env`. Keep a copy of `.env` too. The backup is safe
+while the app runs. `soc-ai restore` puts the data back. See
 [Backup and restore](DOCKER.md#backup-and-restore).
+
+## 7. Update
+
+Make a backup before each update. Read the section "Upgrade" of the
+[release note](https://github.com/nuk3s/soc-ai/releases) too. Then do the steps for the type
+of the install:
+
+- **Image built by `./setup.sh`:** [Update](DOCKER.md#update).
+- **Image pulled by `./setup.sh --prebuilt`:**
+  [Update of a prebuilt install](DOCKER.md#update-of-a-prebuilt-install). The line
+  `SOC_AI_IMAGE_TAG` in `.env` pins the release. A pull with the old pin gets the old release.
+- **Systemd install:** [Update](DEPLOYMENT.md#11-update).
 
 ## Next steps
 

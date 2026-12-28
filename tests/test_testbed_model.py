@@ -30,7 +30,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from pydantic_ai import Agent, NativeOutput, PromptedOutput
-from scripts.demo import mock_es
+from scripts.demo import mock_es, story
 from scripts.testbed import mock_llm
 from soc_ai.agent.hunt import HuntReport
 from soc_ai.agent.models import build_synthesizer_model
@@ -41,7 +41,7 @@ from soc_ai.oracle.client import ORACLE_SYSTEM_PROMPT, _parse_oracle_verdict
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.db import make_engine, make_sessionmaker
 from soc_ai.store.leads import evidence_block_for
-from soc_ai.store.models import EntityObservation
+from soc_ai.store.models import EntityObservation, HostMachine
 from soc_ai.triage_models import Impact, InvestigationTranscript, TriageReport, WriteToolName
 from soc_ai.webui.probes import probe_model_fitness
 
@@ -62,8 +62,28 @@ RECORDED = ("8N6cTp8BwxVkvmc70vrZ", "giGnNJ8BHgFdQVgfxbFA", "5yePpRXR01bekZLrFVt
 NEVER_OFFERED = {"t_beacon_profile", "t_get_playbooks"}
 # The prompt of these two alerts holds the text of the rule, so soc-ai drops the tool.
 RULE_IN_PROMPT = {"giGnNJ8BHgFdQVgfxbFA", "2CZJNZ8BHgFdQVgfPqK2"}
-# An evidence gate of soc-ai lowers these two recorded verdicts.
-LOWERED = {"BrFAqUE5xphNCjf3as4J", "KP8NUInJQOwf0XzOJxHY"}
+# An evidence gate of soc-ai lowers these recorded verdicts. The last five made one
+# kind of lookup, and soc-ai refused it. A refused call is no evidence and resolves no
+# citation (F2 and F3 of the 1.6.2 panel). In the four alerts of NO_REASON_LEFT, each
+# sentence of the recorded summary names a machine, and no record of a copy holds a name.
+NO_REASON_LEFT = {
+    "0yUv6WAMg6o2BrM6Gdtu",
+    "2VoGT5YC551nh84C3k80",
+    "6ddy5HXJwx936RC7RJ6o",
+    "iX0aY8OMjgpi6HSyZljK",
+}
+LOWERED = NO_REASON_LEFT | {
+    "BrFAqUE5xphNCjf3as4J",
+    "KP8NUInJQOwf0XzOJxHY",
+    "5yePpRXR01bekZLrFVtN",
+    "BK8SVmwbAbHaEgSq57ps",
+    "XvDRLPU7COGGpU1nT4Ug",
+    "jDB1CTlIjzjydUDyXWHG",
+    "wBNHh2s4DB1EM2CndVTm",
+}
+# Three alerts whose recorded summary names a machine. The last one keeps no sentence
+# when no record holds the name.
+NAMED = ("8N6cTp8BwxVkvmc70vrZ", "0yUv6WAMg6o2BrM6Gdtu", "BrFAqUE5xphNCjf3as4J")
 # A true positive, and a false positive on the same network session. After the first
 # one, soc-ai lowers the verdict of the second one.
 SAME_SESSION = ("4N6cTp8BwxVkvmc70vqu", "GhvZ9SLmlg8eboJf5JiD")
@@ -328,6 +348,18 @@ def test_a_bad_script_file_stops_the_start(
     script = tmp_path / "script.json"
     script.write_text(text)
     assert mock_llm.main(["--port", "0", "--script", str(script)]) == 2
+
+
+def test_the_last_script_file_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[dict[str, Any]] = []
+    monkeypatch.setattr(
+        mock_llm.ScriptedModel, "serve_forever", lambda self: seen.append(self.script)
+    )
+    first, last = tmp_path / "first.json", tmp_path / "last.json"
+    first.write_text('{"a": {"verdict": "true_positive"}, "b": {"verdict": "true_positive"}}')
+    last.write_text('{"a": {"verdict": "false_positive"}}')
+    mock_llm.main(["--port", "0", "--script", str(first), "--script", str(last)])
+    assert seen == [{"a": {"verdict": "false_positive"}, "b": {"verdict": "true_positive"}}]
 
 
 def test_an_accepted_script_entry_fits_the_report_of_soc_ai(tmp_path: Path) -> None:
@@ -1106,6 +1138,11 @@ def test_a_model_with_a_broken_format_ends_on_the_retry_limit(
     assert "status_code: 500" not in errors
 
 
+def _model_text(inv: Any) -> str:
+    """The text of the model. A gate that changes the verdict moves it out of the summary (D-38)."""
+    return str((inv.report or {}).get("model_summary") or inv.summary)
+
+
 @pytest.mark.parametrize(
     ("app_client", "alert_id"),
     [(True, alert_id) for alert_id in _recorded_alerts()] + [(False, i) for i in RECORDED],
@@ -1133,7 +1170,41 @@ def test_a_real_investigation_replays_its_recording(
         assert int(span[1]) <= model.stats()["answered"] <= int(span[2]), f"Correct {GUIDE}."
     report = recordings[alert_id].report
     assert inv.verdict == ("needs_more_info" if alert_id in LOWERED else report["verdict"])
-    assert inv.summary == report["summary"]
+    # The copy holds no name of a machine. The recording names the machines of the
+    # demo network, so soc-ai takes each name out (F3 of the 1.6.2 panel).
+    corrected = [e.payload["names"] for e in events if e.kind == "machine_name_grounding"]
+    names = [entry["name"] for payload in corrected for entry in payload]
+    said = _model_text(inv)
+    assert not [name for name in names if name in f"{inv.summary} {said}"]
+    sentences = re.split(r"(?<=[.!?]) ", report["summary"])
+    kept = [s for s in sentences if not any(name in s for name in names)]
+    assert not [s for s in kept if s not in said]
+    if not names:
+        assert said == report["summary"]
+
+
+@pytest.mark.parametrize("app_client", [True], indirect=True)
+@pytest.mark.parametrize("alert_id", NAMED)
+def test_a_name_of_the_hosts_data_stays_in_the_report(
+    alert_id: str,
+    app_client: tuple[TestClient, Settings],
+    model: mock_llm.ScriptedModel,
+    recordings: dict[str, mock_llm.Recording],
+) -> None:
+    """The control of the test above: soc-ai knows the machines of the demo network."""
+
+    async def seed() -> None:
+        engine = make_engine(app_client[1])
+        async with make_sessionmaker(engine)() as db:
+            db.add_all(HostMachine(machine_key=f"ip:{m.ip}", name=m.name) for m in story.MACHINES)
+            await db.commit()
+        await engine.dispose()
+
+    asyncio.run(seed())
+    model.recordings = recordings
+    inv, events = _investigate(*app_client, alert_id)
+    assert _model_text(inv) == recordings[alert_id].report["summary"]
+    assert "machine_name_grounding" not in [e.kind for e in events]
 
 
 @pytest.mark.parametrize("app_client", [True], indirect=True)

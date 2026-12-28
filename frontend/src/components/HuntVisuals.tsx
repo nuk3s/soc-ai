@@ -2,8 +2,8 @@
 // breakdown, a host-involvement chart, and a map that links each finding to
 // the hosts it names (components/Graph.tsx, shaped by lib/huntGraph.ts). Pure
 // presentational — every aggregation is computed here from the findings the
-// page already fetched; the parent only mounts this when the hunt is complete
-// AND has findings, so a chart can never render from nothing.
+// page already fetched; the parent only mounts this when the report is
+// complete AND has findings, so a chart can never render from nothing.
 
 import {
   Bar,
@@ -22,7 +22,7 @@ import {
 import { useMemo, useState, type ReactNode } from 'react';
 import type { HuntChart, HuntFinding, Severity } from '../lib/types';
 import { SEVERITY } from '../lib/tokens';
-import { HUNT_COLOR, huntGraphView } from '../lib/huntGraph';
+import { HUNT_COLOR, extraTitleAddresses, huntGraphView } from '../lib/huntGraph';
 import { mapCountLabel } from '../lib/tooltips';
 import { Fold } from './campaign/Fold';
 import { Graph } from './Graph';
@@ -315,7 +315,7 @@ function HostTip({ active, payload }: TooltipProps<number, string>) {
         named in {row.count} finding{row.count === 1 ? '' : 's'}
       </div>
       <div className="flex items-center gap-1.5 text-dim">
-        worst severity
+        highest severity
         <span className="inline-flex items-center gap-1.5 font-medium capitalize text-text">
           <span aria-hidden className="h-1.5 w-1.5 flex-none" style={{ background: color }} />
           {row.worst}
@@ -532,6 +532,11 @@ export function HuntVisuals({ findings, affectedHosts = [], charts = [], ordinal
   // finding names, up to MAX_MAP_HOSTS. lib/huntGraph.ts shapes it, and it
   // numbers each finding as its card does.
   const map = useMemo(() => huntGraphView(findings, affectedHosts, ordinals), [findings, affectedHosts, ordinals]);
+  // The addresses that only a title names, apart from the hosts. They are no
+  // hosts of the hunt.
+  const addressCount = (n: number, type: string) => (n > 0 ? ` · ${n} ${type} address${n === 1 ? '' : 'es'}` : '');
+  const titleAddressRows = findings.map(extraTitleAddresses);
+  const anyTitleAddress = titleAddressRows.some((r) => r.length > 0);
   const number = (i: number) => (ordinals?.[i] ?? i) + 1;
 
   const gaps = sevRows.reduce((n, r) => n + r.visibility_gap, 0);
@@ -554,34 +559,42 @@ export function HuntVisuals({ findings, affectedHosts = [], charts = [], ordinal
 
   return (
     <div className="flex flex-col gap-4">
-      <Panel>
-        <PanelHeader
-          title="Host and finding map"
-          note={mapCountLabel(map.findings, map.hosts)}
-        />
-        <Graph
-          view={map.view}
-          ariaLabel="Host and finding map of this hunt"
-          emptyText="No hosts to map. No finding names a host."
-        />
-        {map.hostsCut > 0 && (
-          <div className="border-t border-border px-3.5 py-2 text-micro text-faint">
-            The map draws the {map.hosts} hosts that the most findings name. It leaves off {map.hostsCut} more.
-          </div>
-        )}
-        {map.hosts > 0 && (
+      {/* A map needs a host or an address. With none, the panel held only an empty frame
+          (panel, O9). */}
+      {map.view.nodes.length > 0 && (
+        <Panel>
+          <PanelHeader
+            title="Host and finding map"
+            note={`${mapCountLabel(map.findings, map.hosts)}${addressCount(map.internalAddresses, 'internal')}${addressCount(map.externalAddresses, 'external')}`}
+          />
+          <Graph
+            view={map.view}
+            ariaLabel="Host and finding map of this hunt"
+            emptyText="No hosts to map. No finding names a host."
+          />
+          {map.hostsCut > 0 && (
+            <div className="border-t border-border px-3.5 py-2 text-micro text-faint">
+              The map draws the {map.hosts} hosts that the most findings name. It leaves off {map.hostsCut} more.
+            </div>
+          )}
+          {map.addressesCut > 0 && (
+            <div className="border-t border-border px-3.5 py-2 text-micro text-faint">
+              The map leaves off {map.addressesCut} {map.addressesCut === 1 ? 'address' : 'addresses'} that only a finding title names.
+            </div>
+          )}
           <TableDisclosure
             caption="Host and finding map · each finding and the hosts it names"
-            columns={['Finding', 'Severity', 'Category', 'Hosts']}
+            columns={['Finding', 'Severity', 'Category', 'Hosts', ...(anyTitleAddress ? ['Other addresses in the title'] : [])]}
             rows={findings.map((f, i) => [
               `F${number(i)}: ${f.title}`,
               sevKey(f.severity),
               f.category ?? 'threat',
               f.hosts.length ? f.hosts.join(', ') : 'No host',
+              ...(anyTitleAddress ? [titleAddressRows[i].join(', ') || 'None'] : []),
             ])}
           />
-        )}
-      </Panel>
+        </Panel>
+      )}
 
       {/* Agent-authored charts — series the model pulled from tool results that a
           deterministic chart can't guess. Every chart here already traced its
@@ -652,7 +665,7 @@ export function HuntVisuals({ findings, affectedHosts = [], charts = [], ordinal
                 <LegendRow items={hostLegend} testId="hunt-legend-hosts" />
                 <TableDisclosure
                   caption="Host involvement · findings per host"
-                  columns={['Host', 'Findings', 'Worst severity']}
+                  columns={['Host', 'Findings', 'Highest severity']}
                   rows={hostR.map((r) => [r.host, r.count, r.worst])}
                 />
               </>

@@ -63,17 +63,15 @@ const mount = () =>
     </ToastProvider>,
   );
 
-/** The header's count line and the footer's, by their own prose. */
-const headerLine = () => screen.getByText(/untriaged ·/).textContent ?? '';
+/** The header's count line, by its test id, and the footer's. */
+const headerLine = () => screen.getByTestId('alerts-scope').textContent ?? '';
 // The line under the rows states no count (review 2026-12-06, triage-w7).
 const footerLine = () => screen.queryByTestId('alerts-footer')?.textContent ?? null;
 
 /**
  * The view chips, read off the toolbar. They are the text-bearing
  * `aria-pressed` buttons outside the time filter (the density pair is
- * icon-only), and a
- * chip's text is its label with its badge appended — "All6", or just "All" when
- * it carries no badge.
+ * icon-only). A chip states no count (panel 1.6.2, O6).
  */
 const chipTexts = (): string[] =>
   screen
@@ -109,7 +107,7 @@ describe('Alerts on a grid that refused the query (D2)', () => {
     mount();
     await screen.findByText("Could not load the alerts");
 
-    expect(screen.queryByText(/untriaged ·/)).toBeNull();
+    expect(screen.queryByTestId('alerts-scope')).toBeNull();
     // One sentence with no number and no dash, the same on each list page
     // (review 2026-12-06, shell-y5).
     const line = screen.getByTestId('alerts-count-failed').textContent ?? '';
@@ -132,7 +130,7 @@ describe('Alerts on a grid that refused the query (D2)', () => {
     await screen.findByText("Could not load the alerts");
 
     expect(footerLine()).toBeNull();
-    expect(screen.queryByText(/^0 detections/)).toBeNull();
+    expect(screen.queryByText(/^0 alert groups/)).toBeNull();
   });
 });
 
@@ -321,8 +319,8 @@ describe('Alerts whose refresh failed on top of rows it already has (D2 control)
     await screen.findByText("Could not load the alerts");
 
     expect(screen.getByText('ET SCAN Test Detection')).toBeTruthy();
-    expect(headerLine()).toContain('1 detection');
-    expect(headerLine()).toContain('3 events');
+    expect(headerLine()).toContain('1 alert group');
+    expect(headerLine()).toMatch(/^1 alert group in window/);
     expect(headerLine()).not.toContain('—');
     // The stale row stays, so the line under the rows stays.
     expect(footerLine()).toBe(ALERTS_FOOTER);
@@ -336,11 +334,11 @@ describe('Alerts on a healthy grid with nothing in the window (D2 control)', () 
 
   it('still says zero, because a quiet shift is a real answer', async () => {
     mount();
-    await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups.');
+    await screen.findByText('No open alert group in this window. The list hides acknowledged and escalated alert groups.');
 
-    expect(headerLine()).toBe('0 untriaged · 0 detections · 0 events in window · acknowledged and escalated alerts hidden');
+    expect(headerLine()).toBe('0 alert groups in window · acknowledged and escalated alerts hidden');
     expect(footerLine()).toBeNull();
-    expect(chipTexts()).toEqual(['Mine0', 'In review0', 'Critical0', 'Needs decision0', 'All0']);
+    expect(chipTexts()).toEqual(['Mine', 'In review', 'Critical', 'Needs decision', 'All']);
     expect(screen.queryByText("Could not load this view")).toBeNull();
   });
 });
@@ -389,7 +387,7 @@ describe('Alerts telling a quiet grid apart from a filter that matched nothing',
       hint: 'No alert in this window matches an alert label. The grid is quiet.',
     });
     mount();
-    await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups.');
+    await screen.findByText('No open alert group in this window. The list hides acknowledged and escalated alert groups.');
     await waitFor(() => expect(getAlertsEmptyReason).toHaveBeenCalled());
     flushEffects();
     expect(screen.queryByText(literal(MISMATCH))).toBeNull();
@@ -406,7 +404,7 @@ describe('Alerts telling a quiet grid apart from a filter that matched nothing',
     // show would still leave the sentence on screen.
     vi.mocked(getAlertsEmptyReason).mockRejectedValue(gridDown());
     mount();
-    const zero = await screen.findByText('No open detection in this window. The list hides acknowledged and escalated groups.');
+    const zero = await screen.findByText('No open alert group in this window. The list hides acknowledged and escalated alert groups.');
     expect(screen.queryByText("Could not load this view")).toBeNull();
     // The sentence sits in the shared EmptyState inside the marked box
     // (review 2026-12-05, shell-f11).

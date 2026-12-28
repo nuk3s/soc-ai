@@ -178,6 +178,13 @@ function bodyAfter(sum: string, first: string): string {
   return /^\s/.test(after) ? after.trim() : sum;
 }
 
+/** The text with no space before a sign that ends a word. A space before a
+ *  sign that starts a word stays: the rule name "DNS Query for .click TLD"
+ *  read "for.click TLD" (visual dogfood, CI-46). */
+export function closeSigns(text: string): string {
+  return text.replace(/\s+([.,;:])(?!\w)/g, '$1');
+}
+
 /** The headline with its field paths and tool ids out. `paths` holds the
  *  paths it took out, for the cited evidence chips.
  *
@@ -215,5 +222,5 @@ export function plainHeadline(
     return whole;
   });
   out = plainText(out);
-  return { text: out.replace(/\s+([.,;:])/g, '$1').trim(), paths };
+  return { text: closeSigns(out).trim(), paths };
 }

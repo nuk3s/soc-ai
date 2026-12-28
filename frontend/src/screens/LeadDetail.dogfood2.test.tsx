@@ -239,7 +239,7 @@ describe('W7: the lead title names the machine', () => {
     } as never);
     mount();
     expect((await screen.findByTestId('observation-measures-1')).textContent).toBe(
-      'It counts the network connections that this host starts in one hour.',
+      'The baseline counts the network connections that this host starts in one hour.',
     );
   });
 });

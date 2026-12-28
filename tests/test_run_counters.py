@@ -18,7 +18,14 @@ from soc_ai.agent.context import StepEvent
 from soc_ai.api.hunt_runner import hunt_recorded_run
 from soc_ai.api.runner import recorded_run
 from soc_ai.config import Settings
-from soc_ai.run_meter import RunMeter, SearchMeter, count_search, start_search_meter
+from soc_ai.run_meter import (
+    RunMeter,
+    SearchMeter,
+    count_search,
+    grid_read_failures,
+    note_partial_read,
+    start_search_meter,
+)
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from soc_ai.store.models import Hunt, Investigation
@@ -224,3 +231,194 @@ def test_a_non_dict_payload_never_breaks_the_meter(kind: str) -> None:
     meter.observe(kind, None)
     meter.observe(kind, "garbage")
     assert meter.finish().model_requests == 0
+
+
+# The reads of the grid that failed, from the stored events (panel 1.6.2, F4).
+
+_SKIPPED = "1 of 2 clusters did not answer in full (sensor-b skipped)"
+_DOWN = {"error": True, "type": "ConnectionTimeout", "reason": "grid_unavailable"}
+
+
+@pytest.mark.parametrize(
+    ("kind", "payload", "failed"),
+    [
+        ("tool_result", {"tool_name": "t_query_zeek_logs", "result": _DOWN}, 1),
+        # A follow-up check stores the text of its exception.
+        (
+            "targeted_tool_result",
+            {
+                "tool_name": "t_query_events_oql",
+                "result": "targeted dispatch error: ConnectionTimeout: Connection timed out",
+            },
+            1,
+        ),
+        (
+            "targeted_tool_result",
+            {
+                "tool_name": "t_query_cases",
+                "result": "targeted dispatch error: ApiError: ApiError(503, 'x')",
+            },
+            1,
+        ),
+        # The grid answered: a bad query, and a query that it rejected.
+        (
+            "targeted_tool_result",
+            {
+                "tool_name": "t_query_cases",
+                "result": "targeted dispatch error: ApiError: ApiError(413, 'x')",
+            },
+            0,
+        ),
+        (
+            "targeted_tool_result",
+            {
+                "tool_name": "t_query_events_oql",
+                "result": "targeted dispatch error: OqlValidationError: x",
+            },
+            0,
+        ),
+        (
+            "targeted_tool_result",
+            {
+                "tool_name": "t_query_events_oql",
+                "result": "targeted dispatch error: GridQueryRejectedError: partial",
+            },
+            0,
+        ),
+        # A tool that catches its own exception stores its class and no reason.
+        (
+            "tool_result",
+            {
+                "tool_name": "t_prevalence",
+                "result": {
+                    "error": True,
+                    "type": "ConnectionTimeout",
+                    "message": "Connection timeout",
+                },
+            },
+            1,
+        ),
+        (
+            "tool_result",
+            {
+                "tool_name": "t_analytic",
+                "result": {"error": True, "type": "ApiError", "message": "ApiError(429, 'x')"},
+            },
+            1,
+        ),
+        (
+            "tool_result",
+            {
+                "tool_name": "t_analytic",
+                "result": {"error": True, "type": "BadRequestError", "message": "x"},
+            },
+            0,
+        ),
+        ("tool_result", {"tool_name": "t_query_zeek_logs", "result": {"error": True}}, 0),
+        ("tool_result", {"tool_name": "t_query_zeek_logs", "result": {"total": 0}}, 0),
+        # The pivots of the prefetch land in ``prefetch_gaps`` only. A skip, a
+        # coverage answer and an incomplete read are no failed read.
+        (
+            "enriched_alert_context",
+            {
+                "prefetch_gaps": {
+                    "network.community_id": "ConnectionTimeout",
+                    "host.alerts": "ConnectionTimeout",
+                    "host.name": "skipped_field_absent",
+                    "endpoint.coverage": "no_endpoint_documents_for_host",
+                }
+            },
+            2,
+        ),
+        ("enriched_alert_context", {"prefetch_gaps": {"host.alerts": "incomplete_read"}}, 0),
+        ("enriched_alert_context", {"prefetch_gaps": None}, 0),
+        ("tool_result", None, 0),
+    ],
+)
+def test_the_failed_reads_of_one_event(kind: str, payload: Any, failed: int) -> None:
+    assert grid_read_failures([(kind, payload)]) == failed
+
+
+def test_the_prefetch_counts_once_when_two_events_hold_it() -> None:
+    gaps = {"prefetch_gaps": {"network.community_id": "ConnectionTimeout"}}
+    events = [("alert_context", gaps), ("enriched_alert_context", gaps)]
+    assert grid_read_failures(events) == 1
+
+
+def test_the_type_names_cover_each_transport_error_of_the_client() -> None:
+    """A follow-up check stores a name only, so the list must follow the client library."""
+    from elastic_transport import TransportError
+    from soc_ai import run_meter
+
+    def names(cls: type) -> set[str]:
+        # The subclasses of the libraries and of soc-ai, not those of a test double.
+        own = {cls.__name__} if not cls.__module__.startswith("tests") else set()
+        return own.union(*(names(c) for c in cls.__subclasses__()))
+
+    assert names(TransportError) - {"GridQueryRejectedError"} == run_meter.TRANSPORT_ERROR_NAMES
+
+
+@pytest.mark.parametrize("report", [True, False])
+async def test_the_report_records_the_incomplete_reads(
+    settings_kratos: Settings, report: bool
+) -> None:
+    """The mark goes on a report that exists. An investigation with no report stays an error."""
+    engine, state = _state(settings_kratos)
+    await run_migrations(engine)
+
+    async def stream() -> AsyncIterator[StepEvent]:
+        def ev(seq: int, kind: str, payload: dict[str, Any]) -> StepEvent:
+            return StepEvent(kind=kind, session_id="s", sequence=seq, payload=payload)
+
+        note_partial_read(_SKIPPED)
+        yield ev(1, "tool_result", {"tool_name": "t_query_zeek_logs", "result": _DOWN})
+        if report:
+            yield ev(
+                2,
+                "triage_report",
+                {"verdict": "needs_more_info", "confidence": 0.4, "summary": "s"},
+            )
+        yield ev(3, "done", {})
+
+    inv_id = ""
+    async for name, data in recorded_run(
+        state, alert_id="a-1", started_by="analyst", event_stream=stream()
+    ):
+        if name == "investigation_created":
+            inv_id = data["investigation_id"]
+    async with state.db_sessionmaker() as db:
+        row = await db.get(Investigation, inv_id)
+    await engine.dispose()
+    assert row is not None
+    if report:
+        assert row.status == "complete"
+        assert row.report["grid_reads"] == {"failed": 1, "partial": [_SKIPPED]}
+    else:
+        assert row.status == "error"
+        assert not row.report
+
+
+async def test_a_whole_investigation_records_no_mark(settings_kratos: Settings) -> None:
+    """Negative control: a healthy grid adds no key to the report."""
+    engine, state = _state(settings_kratos)
+    await run_migrations(engine)
+
+    async def stream() -> AsyncIterator[StepEvent]:
+        yield StepEvent(
+            kind="triage_report",
+            session_id="s",
+            sequence=1,
+            payload={"verdict": "false_positive", "confidence": 0.9, "summary": "Benign."},
+        )
+
+    async for name, data in recorded_run(
+        state, alert_id="a-1", started_by="analyst", event_stream=stream()
+    ):
+        if name == "investigation_created":
+            inv_id = data["investigation_id"]
+    async with state.db_sessionmaker() as db:
+        row = await db.get(Investigation, inv_id)
+    await engine.dispose()
+    assert row is not None
+    assert row.report is not None
+    assert "grid_reads" not in row.report

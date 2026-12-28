@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { UNKNOWN_TONE } from './components/Kpi';
 import { TONE } from './lib/labels';
 
 type Rgb = [number, number, number];
@@ -56,6 +57,33 @@ describe('the contrast of the field border and of the untriaged grey', () => {
   it('NEGATIVE CONTROL: the old values fail the same checks', () => {
     expect(contrast(hex('#232b37'), token('surface-card'))).toBeLessThan(1.4);
     expect(contrast(hex('#6b7484'), token('surface-card'))).toBeLessThan(4.5);
+  });
+
+  // Panel of 1.6.2, L7: two small grey texts read under 4.5 to 1.
+  const TEXT = SURFACES.flatMap((s) => [['dim', s], ['faint', s]]);
+  it.each(TEXT)('gives the grey text --%s 4.5 to 1 against --%s', (text, surface) => {
+    expect(contrast(token(text), token(surface))).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it('keeps the color of a separator off the words, and no opacity on the faintest grey', () => {
+    // NEGATIVE CONTROL: the separator color fails as text on each surface.
+    for (const s of SURFACES) expect(contrast(token('ghost'), token(s))).toBeLessThan(3);
+    const read = (file: string) => readFileSync(resolve(process.cwd(), 'src', file), 'utf8');
+    const lineOf = (file: string, words: string) => {
+      const lines = read(file).split('\n');
+      const at = lines.findIndex((l) => l.includes(words));
+      expect(at, `${file}: ${words}`).toBeGreaterThan(0);
+      return lines.slice(at - 1, at + 1).join('\n');
+    };
+    expect(lineOf('components/Graph.tsx', 'Drag to move. Hold')).not.toContain('text-ghost');
+    expect(lineOf('components/campaign/AttackGraph.tsx', '{c.count}</span>')).not.toContain('text-ghost');
+    expect(UNKNOWN_TONE).toBe('text-faint');
+    expect(read('components/NewHuntDrawer.tsx')).not.toContain('opacity-70');
+    expect(read('screens/Investigations.tsx')).not.toContain('opacity-70');
+    // A read hit, a dismissed action card, and the cards over a searched list.
+    for (const file of ['AnalyticHits', 'ActionCard', 'HostsSummary']) {
+      expect(read(`components/${file}.tsx`), file).not.toContain('opacity-70');
+    }
   });
 
   it('computes the ratios of WCAG', () => {

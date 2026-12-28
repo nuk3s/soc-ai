@@ -1,11 +1,12 @@
-"""Introspect the TOOLS available to the triage/chat agent for the config console.
+"""Introspect the TOOLS of soc-ai for the config console.
 
 Companion to :mod:`soc_ai.api.data_sources`: where that surfaces the enrichment
-DATA an analyst can see, this surfaces the agent's CAPABILITIES — every tool the
-agent can call, a one-line description, whether it reads or writes, and the
-config/resources it depends on (Elasticsearch, PCAP, an API key, the online-
-enrichment switch, …) so an operator can see at a glance what's available and
-what a given tool needs turned on.
+DATA an analyst can see, this surfaces the CAPABILITIES: the registered tools, a
+one-line description, whether each reads or writes, and the config/resources it
+depends on (Elasticsearch, PCAP, an API key, the online-enrichment switch, …) so
+an operator can see at a glance what's available and what a tool needs turned on.
+The model can call the read tools only. A write tool runs through
+``execute_write_tool``.
 
 The catalogue is curated (not pure registry reflection) so each tool carries an
 accurate human description + its real dependency predicates. A test cross-checks
@@ -113,7 +114,8 @@ _CATALOG: tuple[_ToolDef, ...] = (
         "get_alert_context",
         "Query",
         True,
-        "Load the full enriched context of an alert. This is the first evidence.",
+        "Load the full enriched context of an alert. soc-ai runs it before the model starts. "
+        "This is the first evidence.",
         (_ES,),
     ),
     _ToolDef(
@@ -353,7 +355,8 @@ _CATALOG: tuple[_ToolDef, ...] = (
         "ack_alert",
         "Action",
         False,
-        "Acknowledge an alert in Security Onion. The analyst runs this action.",
+        "Acknowledge an alert in Security Onion. The analyst runs this action. "
+        "Automatic acknowledge also runs it when it is on.",
         (_SO,),
     ),
     _ToolDef(
@@ -367,7 +370,8 @@ _CATALOG: tuple[_ToolDef, ...] = (
         "add_case_comment",
         "Action",
         False,
-        "Add a comment to a Security Onion case. The analyst runs this action.",
+        "Add a comment to a Security Onion case. The analyst runs this action. "
+        "soc-ai also runs it when a campaign with a case grows.",
         (_SO,),
     ),
     _ToolDef(
@@ -382,6 +386,22 @@ _CATALOG: tuple[_ToolDef, ...] = (
         "Action",
         False,
         "Open one Security Onion case for a campaign. The analyst runs this action.",
+        (_SO,),
+    ),
+    _ToolDef(
+        "open_group_case",
+        "Action",
+        False,
+        "Open one Security Onion case for the alerts of a rule on one pair of machines. "
+        "The analyst runs this action.",
+        (_SO,),
+    ),
+    _ToolDef(
+        "attach_to_case",
+        "Action",
+        False,
+        "Attach more alerts of the rule to the open case of the same pair of machines. "
+        "The analyst runs this action.",
         (_SO,),
     ),
 )

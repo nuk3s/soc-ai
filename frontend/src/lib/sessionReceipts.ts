@@ -5,7 +5,7 @@
 // the decision (review 2026-12-06, decide-f1). The page now keeps each
 // receipt in sessionStorage, under one key for each UTC day. A reload in the
 // same browser session reads them again. The page shows a receipt whose item
-// the list read no longer holds in the fold "Decided in this session".
+// the list read no longer holds in the fold "Decided from this list".
 //
 // An entry holds only what the receipt needs: the headline, the link, the
 // receipt sentence, and the type and the ids of the undo. The server decides
@@ -35,6 +35,9 @@ export interface StoredReceipt {
   action?: string;
   /** The headline of the row at the decision. */
   headline: string;
+  /** The name of the row for the undo in the fold. Absent on a receipt of an
+   *  older console: the headline then names the row. */
+  name?: string;
   /** The route of the item. */
   href: string;
   /** The receipt sentence: who, what, and when in UTC. */

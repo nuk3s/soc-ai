@@ -5,7 +5,8 @@ import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { getAbout, getAlerts, getCampaigns, getConfig, getHealth, getInvestigations, getLeads, listMachines, searchEntityIndex, signOut } from '../lib/api';
 import type { CampaignRow, Lead } from '../lib/api';
-import { adminRead } from '../lib/adminRead';
+import { adminRead, seesAdminControls } from '../lib/adminRead';
+import { groupOutcome } from '../lib/alertFilters';
 import { releaseNotesUrl } from '../lib/docsSite';
 import { buildConfigLayout, keyToSectionId } from '../lib/configLayout';
 import type { ConfigParent } from '../lib/configLayout';
@@ -185,6 +186,8 @@ const SWEEP_SEVERITIES = new Set(['critical', 'high', 'unknown']);
 interface BulkCheck {
   /** Untriaged alert groups in the sweep band, or null while unknown. */
   groups: number | null;
+  /** The grid did not answer in full, so `groups` is a floor. */
+  atLeast: boolean;
   /** The count read failed. */
   countFailed: boolean;
   /** Why the sweep cannot run now, one sentence each. */
@@ -195,11 +198,15 @@ interface BulkCheck {
 /** Why the confirm offers no Investigate when the count is zero. */
 const BULK_NOTHING = 'No alert group of these severities waits for a verdict.';
 
+/** The count line when the part of the grid that answered holds no group. */
+const BULK_NOT_COUNTED = 'A part of the grid did not answer. soc-ai cannot count the alert groups.';
+
 /** The count line of the confirm step. */
 function bulkCountLine(check: BulkCheck): string {
+  if (check.groups === 0 && check.atLeast) return BULK_NOT_COUNTED;
   if (check.groups !== null) {
     const n = check.groups;
-    return `${n.toLocaleString()} alert group${n === 1 ? '' : 's'} of these severities ${n === 1 ? 'has' : 'have'} no verdict.`;
+    return `${check.atLeast ? 'At least ' : ''}${n.toLocaleString()} alert group${n === 1 ? '' : 's'} of these severities ${n === 1 ? 'has' : 'have'} no verdict.`;
   }
   return check.countFailed ? 'soc-ai could not count the alert groups.' : 'Counting the alert groups.';
 }
@@ -236,7 +243,10 @@ export function CommandPalette() {
   } = useShell();
   // With sign-in off there is no session to end. Sign out stranded the analyst
   // on a login page with no credentials to use (RD2).
-  const signedOut = isSignedOut(useSession().me);
+  const { me } = useSession();
+  const signedOut = isSignedOut(me);
+  // A known role that cannot open Settings gets no entry for it. About stays.
+  const noAdmin = me != null && !seesAdminControls(me.role);
   const navigate = useNavigate();
   const [q, setQ] = useState('');
   // The selected row, by its key. An index did not follow its row: a late
@@ -274,7 +284,11 @@ export function CommandPalette() {
       { group: 'Go to', label: 'Notifications', icon: <Bell size={15} />, run: go('/notifications') },
       { group: 'Go to', label: 'Runbooks', icon: <BookOpen size={15} />, run: go('/runbooks') },
       { group: 'Go to', label: 'Backtest', icon: <History size={15} />, run: go('/backtest') },
-      { group: 'Go to', label: 'Settings', icon: <Settings size={15} />, run: go('/config') },
+      ...(noAdmin
+        ? []
+        : ([
+            { group: 'Go to', label: 'Settings', icon: <Settings size={15} />, run: go('/config') },
+          ] satisfies Command[])),
       { group: 'Go to', label: 'About soc-ai', icon: <Info size={15} />, run: go('/config#about') },
       {
         group: 'Action',
@@ -282,7 +296,7 @@ export function CommandPalette() {
         detail: 'The Bulk Investigate sweep of the Alerts page',
         icon: <Zap size={15} />,
         // The entry opens a confirm step. The sweep starts from its button.
-        run: () => setBulk({ groups: null, countFailed: false, blocked: [], checking: true }),
+        run: () => setBulk({ groups: null, atLeast: false, countFailed: false, blocked: [], checking: true }),
       },
       {
         group: 'Help',
@@ -295,7 +309,7 @@ export function CommandPalette() {
       },
       {
         group: 'Help',
-        label: 'Open the guide',
+        label: 'Open the guide on the docs site',
         icon: <BookOpen size={15} />,
         run: () => {
           closePalette();
@@ -352,7 +366,7 @@ export function CommandPalette() {
           ] satisfies Command[])),
     ];
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [collapsed, drawer, navigate, closePalette, toggleNav, signedOut, openShortcuts, version]);
+  }, [collapsed, drawer, navigate, closePalette, toggleNav, signedOut, noAdmin, openShortcuts, version]);
 
   // Entity corpus for the search half of "Search or jump to": fetched once per
   // palette open (fail-soft — a fetch error just means command-only results).
@@ -595,7 +609,11 @@ export function CommandPalette() {
       if (!alive) return;
       const rows = alerts.status === 'fulfilled' ? alerts.value?.groups : undefined;
       const groups = Array.isArray(rows)
-        ? rows.filter((g) => SWEEP_SEVERITIES.has(g.sev) && g.verdict === 'untriaged' && !g.triaging).length
+        ? // A pipeline error reached no verdict, and the sweep takes it. This
+          // is the rule of the Untriaged filter of Alerts (M24).
+          rows.filter(
+            (g) => SWEEP_SEVERITIES.has(g.sev) && (groupOutcome(g) ?? 'untriaged') === 'untriaged' && !g.triaging,
+          ).length
         : null;
       // An unread health answer blocks nothing. The sweep reports its own
       // failure on Alerts.
@@ -607,7 +625,8 @@ export function CommandPalette() {
       if (h?.llm && upstreamState(h.llm) === 'down') {
         blocked.push('The model gateway does not answer. The investigations cannot run.');
       }
-      setBulk({ groups, countFailed: groups === null, blocked, checking: false });
+      const atLeast = alerts.status === 'fulfilled' && !!alerts.value?.incomplete;
+      setBulk({ groups, atLeast, countFailed: groups === null, blocked, checking: false });
     });
     return () => {
       alive = false;
@@ -619,7 +638,7 @@ export function CommandPalette() {
   // (dogfood 2026-10-19, V1-S3).
   const bulkBlocked = (bulk?.blocked.length ?? 0) > 0;
   const bulkChecking = bulk?.checking ?? false;
-  const bulkEmpty = bulk?.groups === 0;
+  const bulkEmpty = bulk?.groups === 0 && !bulk.atLeast;
   useEffect(() => {
     if (!bulkOpen) return;
     (bulkBlocked || bulkChecking || bulkEmpty ? cancelRef : confirmRef).current?.focus();
@@ -740,8 +759,8 @@ export function CommandPalette() {
                 ref={confirmRef}
                 type="button"
                 onClick={startBulk}
-                disabled={bulk.checking || bulk.blocked.length > 0 || bulk.groups === 0}
-                title={bulk.groups === 0 ? BULK_NOTHING : undefined}
+                disabled={bulk.checking || bulk.blocked.length > 0 || bulkEmpty}
+                title={bulkEmpty ? BULK_NOTHING : undefined}
               >
                 Investigate
               </Button>
@@ -761,7 +780,7 @@ export function CommandPalette() {
               setSelKey(null);
             }}
             placeholder="Search commands, screens, hosts"
-            className="flex-1 border-none bg-transparent text-lead text-text outline-none"
+            className="flex-1 border-none bg-transparent text-lead text-text"
             role="combobox"
             aria-autocomplete="list"
             aria-controls="palette-listbox"

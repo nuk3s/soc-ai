@@ -154,3 +154,37 @@ def test_the_lead_page_dates_an_observation_by_its_investigation(client: TestCli
     # time" line.
     assert by_id[ids["bare"]]["observed_at"] is None
     assert by_id[ids["other_finding"]]["observed_at"] is None
+
+
+def test_the_list_and_the_page_send_the_same_times(client: TestClient) -> None:
+    """Panel 1.6.2, L4: one lead read "in 1 hour" in the list and "in 2 days" on its page."""
+    seeded = _seed(client)
+    window = {"first_seen": "2026-12-01T00:00:00Z", "last_seen": "2026-12-01T03:00:00Z"}
+    query = "event.dataset:conn AND @timestamp:[2026-12-01T00:00:00Z TO 2026-12-01T03:00:00Z]"
+
+    async def dated() -> None:
+        async with client.app.state.db_sessionmaker() as db:
+            row = await db.get(EntityObservation, seeded["ids"]["own"])
+            row.evidence_json = {**window, "samples": ["the list sends no other key"]}
+            row.rerun_query = query
+            await db.commit()
+
+    asyncio.run(dated())
+    page = client.get(f"/api/v1/hunts/leads/{seeded['lead']}").json()
+    rows = client.get("/api/v1/leads").json()
+    [listed] = [lead for lead in rows if lead["id"] == seeded["lead"]]
+
+    def times(observations: list[dict[str, Any]]) -> list[tuple[Any, ...]]:
+        out = []
+        for o in observations:
+            evidence = o["evidence"] or {}
+            ends = (evidence.get("first_seen"), evidence.get("last_seen"))
+            out.append((o["observed_at"] or "", o["born_at"], o["rerun_query"], ends))
+        return sorted(out, key=str)
+
+    assert times(listed["observations"]) == times(page["observations"])
+    # The seed holds three observations with an event time.
+    assert sum(1 for o in listed["observations"] if o["observed_at"]) == 3
+    [own] = [o for o in listed["observations"] if o["rerun_query"]]
+    assert own["evidence"] == window
+    assert all(o["evidence"] is None for o in listed["observations"] if o is not own)

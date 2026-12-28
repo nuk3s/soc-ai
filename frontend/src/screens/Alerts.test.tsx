@@ -185,7 +185,7 @@ describe('alerts grid background poll (F38)', () => {
       );
 
       // Initial foreground fetch, then the row is on screen.
-      await screen.findByRole('button', { name: 'Open investigation' });
+      await screen.findByRole('button', { name: /^Open investigation: / });
       expect(getAlerts).toHaveBeenCalledTimes(1);
 
       const pollCall = intervalSpy.mock.calls.find((c) => c[1] === 10000);
@@ -197,7 +197,7 @@ describe('alerts grid background poll (F38)', () => {
       expect(getAlerts).toHaveBeenCalledTimes(2);
 
       // Open the drawer (no dep of the outer useAsync effect changes).
-      fireEvent.click(screen.getByRole('button', { name: 'Open investigation' }));
+      fireEvent.click(screen.getByRole('button', { name: /^Open investigation: / }));
       await screen.findByLabelText('Close');
 
       // A poll tick while the drawer is open must be skipped.
@@ -226,8 +226,14 @@ describe('assignAlert write paths surface a failure instead of failing silently 
       </ToastProvider>,
     );
 
+    // A closed row with no owner holds no owner control. The open row has it
+    // (panel 1.6.2, U1).
+    const row = await screen.findByRole('button', { name: `Show the events of ${POLL_GROUP.name}` });
+    expect(screen.queryByRole('button', { name: `Assign ${POLL_GROUP.name} to me` })).toBeNull();
+    expect(screen.queryByText('Owner')).toBeNull();
+    fireEvent.click(row);
     const assignBtn = await screen.findByTitle('Assign to me');
-    // The button shows "+". Its accessible name must say what it does (P13).
+    // The name of the control says which group it assigns (P13).
     expect(assignBtn).toHaveAccessibleName(`Assign ${POLL_GROUP.name} to me`);
     fireEvent.click(assignBtn);
 
@@ -253,6 +259,7 @@ describe('assignAlert write paths surface a failure instead of failing silently 
         </ToastProvider>,
       );
 
+      fireEvent.click(await screen.findByRole('button', { name: `Show the events of ${POLL_GROUP.name}` }));
       fireEvent.click(await screen.findByTitle('Assign to me'));
       const notice = await screen.findByText(`Could not assign ${POLL_GROUP.name}`);
       const toast = notice.closest('[role="status"]');

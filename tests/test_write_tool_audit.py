@@ -237,3 +237,30 @@ async def test_non_string_arg_is_returned_not_raised(settings_kratos: Settings) 
     assert error is not None
     assert "AttributeError" in error
     auth.request.assert_not_called()  # the SO write never started
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "args",
+    [{"alert_id": "short"}, {"alert_id": "abcdefgh", "case_title": None, "case_description": "w"}],
+)
+async def test_a_write_that_the_tool_refuses_has_a_result_record(
+    settings_kratos: Settings, args: dict[str, Any]
+) -> None:
+    """Panel of 1.6.2, F5 part c: the real tool refused the arguments, and the
+    audit trail kept an intent with no result."""
+    es = _ES(index_fails=False)
+    auth = AsyncMock()
+    tool = "escalate_to_case" if "case_title" in args else "ack_alert"
+    _result, error = await execute_write_tool(
+        tool, args, auth=auth, settings=settings_kratos, audit=_audit(es, settings_kratos)
+    )
+    assert error is not None
+    auth.request.assert_not_called()
+    assert [d["payload"]["phase"] for d in es.indexed] == ["intent", "result"]
+    result = es.indexed[1]["payload"]
+    assert result["ok"] is False
+    assert result["error"] == error
+    # The cause can be an answer that soc-ai cannot decode, so the record
+    # does not say that the write never left soc-ai.
+    assert "sent" not in result

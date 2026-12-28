@@ -35,7 +35,7 @@ export interface SituationLine {
 }
 
 /** The scope words of the lead lines. A backlog keeps its full scope. */
-export const SCOPE_OPEN_LEADS = 'all open leads';
+export const SCOPE_OPEN_LEADS = 'at any age';
 /** The scope words of the verdict lines. The observations read is 7 days,
  *  the window of the Alerts card. */
 export const VERDICT_DAYS = 7;
@@ -213,7 +213,7 @@ export function waitingInCampaignWords(n: number, campaignId: number | null, cam
 
 /** The scope words of the investigation line. The count covers every
  *  investigation of the machine. */
-export const SCOPE_INVESTIGATIONS = 'all time';
+export const SCOPE_INVESTIGATIONS = 'at any age';
 
 /** The investigation line: the true positives of the machine, over all
  *  time, with the filtered list as its proof. No line without a true
@@ -306,7 +306,7 @@ export function investigationLines(
   }
   return [
     {
-      text: `${plural(truePositives, 'investigation')} of this host reached a true-positive verdict.`,
+      text: `${plural(truePositives, 'investigation')} of this host reached a true positive verdict.`,
       to,
       tone: 'alarm',
       scope: SCOPE_INVESTIGATIONS,
@@ -318,10 +318,10 @@ export function investigationLines(
 /** The sentence on the true positives among the investigations of a machine
  *  when none of them waits. */
 function noneWaitsWords(tp: number): string {
-  if (tp === 0) return 'None reached a true-positive verdict.';
+  if (tp === 0) return 'None reached a true positive verdict.';
   return tp === 1
-    ? '1 reached a true-positive verdict, and it does not wait.'
-    : `${tp.toLocaleString()} reached a true-positive verdict, and none of them waits.`;
+    ? '1 reached a true positive verdict, and it does not wait.'
+    : `${tp.toLocaleString()} reached a true positive verdict, and none of them waits.`;
 }
 
 /** The count of the investigations of all time beside a lead line or a
@@ -349,17 +349,21 @@ export function investigationCountLine(
   };
 }
 
-/** "today", "1 day ago", "5 days ago". */
+/** "in the last 24 hours", "1 day ago", "5 days ago". An age under one day is
+ *  not "today": the event can be of the day before. */
 export function daysAgo(iso: string | null | undefined, now = Date.now()): string {
   if (!iso) return 'at an unknown time';
   const ms = now - new Date(iso).getTime();
   if (!Number.isFinite(ms)) return 'at an unknown time';
   const days = Math.floor(ms / 86_400_000);
-  if (days <= 0) return 'today';
+  if (days <= 0) return 'in the last 24 hours';
   return days === 1 ? '1 day ago' : `${days} days ago`;
 }
 
-/** The alert verdicts the observations hold, one per alert. */
+/** The alert verdicts the observations hold, one per alert: the true positives
+ *  and the alerts that need more information. The server records no
+ *  observation for a false positive (observe_alert_verdict in
+ *  soc_ai/hunting/sources.py). */
 export function alertVerdicts(observations: readonly EntityObservation[]): EntityObservation[] {
   return observations.filter((o) => o.source === 'alert' && !!o.verdict);
 }
@@ -376,7 +380,7 @@ function whenPhrase(rows: readonly EntityObservation[], now: number): string {
 }
 
 /** The verdict lines: the true positives first, then the verdicts that need
- *  more information. "5 true-positive alerts, 5 days ago." */
+ *  more information. "5 true positive alerts, 5 days ago." */
 export function verdictLines(
   observations: readonly EntityObservation[],
   now = Date.now(),
@@ -387,7 +391,7 @@ export function verdictLines(
   const tp = verdicts.filter((o) => o.verdict === 'true_positive');
   if (tp.length > 0) {
     lines.push({
-      text: `${plural(tp.length, 'true-positive alert')}, ${whenPhrase(tp, now)}.`,
+      text: `${plural(tp.length, 'true positive alert')}, ${whenPhrase(tp, now)}.`,
       tone: 'alarm',
       scope,
     });
@@ -410,8 +414,10 @@ export interface Departure {
   id: number;
   /** The sentence of the observation. */
   summary: string;
-  /** The time of the departure, ISO-8601 UTC. Null when the row holds none. */
+  /** The start of the departure, ISO-8601 UTC. Null when the row holds none. */
   at: string | null;
+  /** The end of the departure. Absent when the server sends no window. */
+  end?: string | null;
   /** The lead that holds the observation, when one does. */
   leadId: number | null;
 }
@@ -450,11 +456,23 @@ export function windowEventsOf(
 /** The departures among the observations of a machine: each live
  *  observation of a profile analytic, newest first. A shadow observation is
  *  a trial of the analytic and no departure. The Hosts list counts the same
- *  rows. */
+ *  rows. The time is the start of the events. `born_at` is the time of the
+ *  sweep, and the mark of the chart stood hours after the spike (HHC-43). An
+ *  older server sends no window, and `born_at` then stands in. */
 export function departuresOf(
   observations: readonly Pick<
     EntityObservation,
-    'id' | 'source' | 'shadow' | 'summary' | 'born_at' | 'first_seen_at' | 'lead_id' | 'kind'
+    | 'id'
+    | 'source'
+    | 'shadow'
+    | 'summary'
+    | 'born_at'
+    | 'first_seen_at'
+    | 'lead_id'
+    | 'kind'
+    | 'verdict'
+    | 'event_start'
+    | 'event_end'
   >[],
 ): Departure[] {
   return observations
@@ -462,7 +480,8 @@ export function departuresOf(
     .map((o) => ({
       id: o.id,
       summary: (o.summary ?? '').trim() || o.kind,
-      at: o.born_at ?? o.first_seen_at ?? null,
+      at: o.event_start ?? o.born_at ?? o.first_seen_at ?? null,
+      end: o.event_end,
       leadId: o.lead_id,
     }))
     .sort((a, b) => (b.at ?? '').localeCompare(a.at ?? ''));
@@ -485,6 +504,11 @@ export function departuresOf(
  * because no event was there to measure. The claim of usual behavior waits
  * for the read of the events. A failed read of the events keeps the result
  * of the observations.
+ *
+ * `clear` is true when the Work box holds no true positive, no lead and no
+ * campaign (`workIsClear`). "The machine behaves as usual." stood above a true
+ * positive of today, an open lead and a campaign that waits (WK-07). The line
+ * then states only what soc-ai measured (decision D-25).
  */
 export function behaviorOf(
   observations: Parameters<typeof departuresOf>[0],
@@ -493,6 +517,7 @@ export function behaviorOf(
   loaded: boolean,
   failed = false,
   events: WindowEvents = 'unknown',
+  clear = false,
 ): BehaviorLine {
   if (!loaded && failed) {
     return { state: 'failed', text: 'soc-ai could not read the observations of this machine.', departures: [] };
@@ -525,9 +550,35 @@ export function behaviorOf(
   }
   return {
     state: 'usual',
-    text: `The machine behaves as usual. soc-ai measured no departure from the baseline in the ${scope}.`,
+    text: `${clear ? 'The machine behaves as usual. ' : ''}soc-ai measured no departure from the baseline in the ${scope}.`,
     departures,
   };
+}
+
+/** The work that the page knows of for a machine. */
+export interface WorkHeld {
+  leads: ReadState;
+  investigations: ReadState;
+  openLeads: number;
+  /** The true positives among the investigations at any age. */
+  truePositives: number;
+  /** The campaigns that hold the machine. */
+  campaigns: number;
+  observations: readonly Pick<EntityObservation, 'source' | 'verdict'>[];
+}
+
+/** Whether the machine has no true positive, no lead and no campaign. A read
+ *  in work or a failed read is not clear, so "The machine behaves as usual."
+ *  never shows first and then goes away. */
+export function workIsClear(w: WorkHeld): boolean {
+  return (
+    w.leads === 'read' &&
+    w.investigations === 'read' &&
+    w.openLeads === 0 &&
+    w.truePositives === 0 &&
+    w.campaigns === 0 &&
+    !w.observations.some((o) => o.source === 'alert' && o.verdict === 'true_positive')
+  );
 }
 
 // ── The Work row with no line that waits (review of the design refresh, R5) ──
@@ -545,8 +596,6 @@ export interface WorkReads {
   investigationCount: number;
   /** The true positives among them. */
   truePositives: number;
-  /** The alert verdicts of the page window, any verdict. */
-  verdictCount: number;
   /** The scope words of the page window: "last 7 days". */
   verdictScope: string;
 }
@@ -598,21 +647,16 @@ export function noWorkLine(r: WorkReads): NoWorkLine {
     // The count covers all time, and the page window can list none of them
     // (review V5). The sentence states the scope words of the investigation
     // lines of the hero.
-    sentences.push(`${plural(n, 'investigation')} of ${SCOPE_INVESTIGATIONS} ${n === 1 ? 'names' : 'name'} this machine.`);
+    sentences.push(`${plural(n, 'investigation')} ${SCOPE_INVESTIGATIONS} ${n === 1 ? 'names' : 'name'} this machine.`);
     sentences.push(noneWaitsWords(r.truePositives));
   }
   if (r.verdicts === 'read') {
-    const v = r.verdictCount;
-    if (v === 0) sentences.push(`The ${r.verdictScope} hold no alert verdict on this machine.`);
-    else {
-      sentences.push(`The ${r.verdictScope} hold ${plural(v, 'alert verdict')} on this machine.`);
-      // A true-positive or a needs-more-information verdict gives a line.
-      sentences.push(
-        v === 1
-          ? 'It is not a true positive, and it does not need more information.'
-          : 'None is a true positive, and none needs more information.',
-      );
-    }
+    // The server records an observation for a true positive and for an alert
+    // that needs more information, and each one gives a line. It records none
+    // for a false positive, so the read cannot tell that no verdict exists.
+    sentences.push(
+      `The ${r.verdictScope} hold no true positive alert and no alert that needs more information on this machine.`,
+    );
   }
   return { state: failed.length > 0 ? 'failed' : 'read', text: sentences.join(' ') };
 }

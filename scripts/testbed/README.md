@@ -52,9 +52,17 @@ some seconds. The start prints the URL, the ports and the path of each file.
 | `--no-recorded` | Leaves out the alerts of the public demo. Use it for a blind test. |
 | `--offline` | Refuses each attempt of the app to leave this machine. This is the default. |
 | `--no-offline` | Lets the app try. See [Outside access](#outside-access). |
+| `--seed N` | Uses the start number N for each source of chance in the data. See [Start number](#start-number). |
+| `--colleague` | Adds the work of `analyst2`. See [Work of a colleague](#work-of-a-colleague). |
+| `--varied-answers` | Gives each alert with no recording its own answer, and ends the hunts in three ways. See [Varied answers](#varied-answers). |
+| `--night HOURS` | Adds alerts for 1 to 24 hours and switches on the automatic work. See [Night alone](#night-alone). |
+| `--night-rate N` | The number of new alerts in each hour of the night, from 1 to 600. The default is 12. |
 | `--reuse` | Starts again on the data folder of a stopped copy. |
 | `--grid-url URL` | Uses a fake grid that is already up on this machine. |
 | `--model-url URL` | Uses a scripted model that is already up on this machine. |
+
+`status` also shows the mode of the model and the type of its answers, `fixed` or `varied`. It does
+not show the start number.
 
 `stop` and `status` take `--data-dir` only, and they need it. `stop` ends only the processes that
 this data folder started. The data folder and the key folder stay. Delete them by hand.
@@ -63,12 +71,25 @@ Rules of `--reuse`:
 
 - The store, the accounts and the alerts stay. The fake grid forgets its writes.
 - The choices of history, blind alerts and recorded alerts stay. Do not give these options again.
-- The ports, the model mode, the script file and `--no-offline` do not stay. Give these options
-  again.
+- The data of `--seed` stays, and so do the records of `--colleague` in the store. Do not give these
+  options again. The fake grid forgets the case of the colleague.
+- The switches of `--night` stay on, but no new alert comes. The grid forgets the alerts of the night.
+- The ports, the model mode, the script file, `--varied-answers` and `--no-offline` do not stay. Give
+  these options again.
+- The start number of the varied answers stays in the file `answer-seed` of the key folder. When the copy
+  has no such file, the start prints a warning and draws a number. The later starts then use that number.
+  When the file holds no valid number, the start refuses and names the file.
 - A copy with history starts again only in the first hour after its first start.
 
 The start refuses a grid address or a model address that is not a loopback address. It also refuses
 a port that is in use and a data folder that is not empty.
+
+Each tool of the testbed that sends a request has the same check. `start_helper.py`, `night.py`,
+`colleague.py`, and `warm_profiles.py` refuse an address outside this machine before any connection,
+with exit code 2. They also refuse an address with a user name, for example
+`http://name@127.0.0.1:30201`. They follow no redirect. When the state file names another machine,
+`status` sends no request to it. It shows the part as `no answer` when the process of the copy is up,
+and as `down` in each other case.
 
 | Exit code | Meaning |
 |---|---|
@@ -78,6 +99,221 @@ a port that is in use and a data folder that is not empty.
 | 3 | A part of the testbed is missing. |
 
 The data folder has `logs/` with one log for each process. For a failed start, read these logs first.
+
+## Data and activity of a copy
+
+Five options fill a copy with repeatable data, more activity and different answers. Each one is off by
+default. This command uses all five:
+
+```bash
+scripts/testbed/start.sh start --port-base 30340 --data-dir /tmp/testbed-a \
+  --seed 7 --colleague --varied-answers --night 8 --night-rate 12
+```
+
+| Option | What the copy gets | Section |
+|---|---|---|
+| `--seed N` | The same data and the same scripted answers as another copy with this number. | [Start number](#start-number) |
+| `--colleague` | One changed verdict, one owner mark, one closed campaign and one opened case by `analyst2`. | [Work of a colleague](#work-of-a-colleague) |
+| `--varied-answers` | Different verdicts and sentences for the alerts with no recording, and three endings of a hunt. | [Varied answers](#varied-answers) |
+| `--night HOURS` | New alerts for some hours, and the automatic work of soc-ai. | [Night alone](#night-alone) |
+| `--night-rate N` | The number of new alerts in each hour of the night. | [Night alone](#night-alone) |
+
+How the options work together:
+
+- `--seed` decides the data, the varied answers and the alerts of the night. It does not change the work
+  of the colleague.
+- The varied answers do not change the work of the colleague, because its two alerts have a recording.
+- The alerts of the night keep the scripted answers of the night. The older alerts get varied answers.
+- With `--night` and `--varied-answers`, soc-ai can also acknowledge an older alert alone. A varied false
+  positive can have a confidence above the limit.
+- soc-ai works alone during the night, so the order of the investigations can differ between two copies.
+  A stored verdict can then differ. To compare two copies, leave out `--night`.
+- The start refuses each of these options when `SOC_AI_DEMO` is on.
+
+## Start number
+
+By default, each start draws a random number, so two copies hold different data. Give the same
+number to two copies when a checker must see the data of a tester:
+
+```bash
+scripts/testbed/start.sh start --port-base 30340 --data-dir /tmp/testbed-a --seed 7
+scripts/testbed/start.sh start --port-base 30350 --data-dir /tmp/testbed-b --seed 7
+```
+
+The number goes to `seed_history.py` and `seed_blind.py`. With `--varied-answers`, it also goes to the
+scripted model. Use the same commit, the same options and
+the same Python packages for the two copies. The two starts can be hours or days apart.
+
+| Part of the copy | With the same number |
+|---|---|
+| Alerts, records, addresses, hosts and rules | Equal, with the same ids. |
+| Planted departures, blind alerts, `questions.json` and both key files | Equal. |
+| Alert groups and their counts over 30 days | Equal. |
+| First leads and first campaigns | Equal, when the two copies have the same age. |
+| Ids of the cases in the fake grid | Equal, when the two copies open the cases in the same order. |
+| Work of `--colleague` | Equal. Only the ids of its investigations and its times differ. |
+| Answers of `--varied-answers` | Equal for the same alert and the same attempt. A gate of soc-ai can still store another verdict. |
+| Times of the alerts and the records | They follow the clock of the start. |
+| Counts over 24 hours or 7 days | A few alerts at the edge of the range can differ, and the count goes down with the age of the copy. |
+| Single observations of a host outside its hours | One of them can differ, because the last 24 hours start at another minute. |
+| Texts of the observations | The weekday, the zone, the clock time and the number of baseline days can differ between starts in different hours or on different days. |
+| Ids of investigations and hunts, and passwords | Different. |
+
+To compare two copies, set the time range of the Alerts page to 30d and name an alert by its id. To
+compare the leads, read `/api/v1/leads?status=all` some minutes after each start. Without `status=all`,
+the answer leaves out each lead that soc-ai already hunted.
+
+A copy with a number and the history has two more differences from other copies:
+
+- The history always ends on a Thursday at 17:00, and the fake grid moves it to the last full hour.
+  The newest record is up to one hour old at the start. The weekend of the history can fall on
+  other days.
+- The start sets `SO_TIMEZONE` to a zone such as `Etc/GMT-9`. The working day then stays from 7 to
+  18 in that zone. The start waits at most four minutes when a clock hour is almost over.
+
+A person with the number and this repository can write both answer keys. The start prints the
+number, and the key files hold it. The data folder does not hold it. Do not give the number to a
+blind analyst seat, and use a large number for a blind test.
+
+Each user of the machine can read the command line of a process. The start command and its seeders
+show the number there until the start ends. The processes of the copy do not show it. Start the
+test agents after the end of the start command.
+
+## Work of a colleague
+
+A fresh copy has no work of another person. This option adds the work of `analyst2`:
+
+```bash
+scripts/testbed/start.sh start --port-base 30340 --data-dir /tmp/testbed-a --seed 7 --colleague
+```
+
+| Action | Record | Time before the start |
+|---|---|---|
+| Changed verdict | The alert "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN" goes from "needs more info" to "false positive", with a reason. | 8 h 20 min |
+| Owner mark | `analyst2` owns the group "ET WEB_SERVER Tomcat Manager WAR Upload". | 5 h 45 min |
+| Closed campaign | The campaign "10.20.0.60 against 10.20.0.30" is closed with the reason "Handled outside soc-ai" and a note. | 3 h 10 min |
+| Opened case | The group "ET INFO Packed Executable Download" has one alert, and it is on a case. | 1 h 5 min |
+
+The tool `colleague.py` signs in as `analyst2` and uses the API of the app, so each record equals
+the record of a press. It also investigates the alert of the verdict and the alert of the campaign.
+The work takes some seconds, and it is the same in each copy.
+
+Each record shows at a different place of the console. Set the time range of the Alerts page to 7d first:
+
+| Record | Where it shows | Name and time |
+|---|---|---|
+| Changed verdict | The page of the investigation. | The name, the time and the reason. |
+| Owner mark | The row of the group on the Alerts page, with the mark "Owned" and a circle with "AN". | The tooltip of the circle gives the name. The circle of `analyst1` also shows "AN". The console shows no time. |
+| Closed campaign | The Campaigns page and the page of the campaign. | The name, the time and the reason. The page of the campaign also shows the note. |
+| Opened case | The row of the group on the Alerts page. Switch off "Hide acknowledged", because the case also acknowledges the alert. Then open the link "1 on a case". | The page of the case shows the time in UTC. The console shows no name. |
+
+Two other groups also show "1 on a case" with no link: "SIGMA Kerberos Network Traffic RC4 Ticket
+Encryption" and "ATTACK::Execution_Service_Creation". These marks are a part of the sample data, and each
+copy with the recorded alerts has them. They are not the work of the colleague.
+
+The audit records of the case name `analyst2`. This command shows the name:
+
+```bash
+curl -s http://127.0.0.1:30341/__writes |
+  jq -r '.writes[] | select(.type == "audit") | .body | select(.payload.tool == "open_group_case") | .user'
+```
+
+Rules of the option:
+
+- No route of the app takes a time. The tool then moves the times of these records in the store and
+  in the fake grid.
+- The audit records and the list of writes keep the real time. An audit record holds the hash of the
+  record before it, so a new time breaks the chain.
+- The list of writes already holds the writes of the start and of the colleague. Two writes of the type
+  `document` are the new times of the case. The tool makes them, and soc-ai does not. For a test of the
+  writes, note the last number of the list before the test.
+- The store holds the time of the owner mark, and the name and the time of the case.
+- The option uses the alerts of the public demo, so it does not go with `--no-recorded`. It also
+  does not go with `--grid-url`, `--model-url` or `--reuse`.
+- The model answers for the alert of the campaign from `fixtures/colleague_script.json`. An evidence
+  gate lowers the recorded verdict of that alert, and a campaign needs a true positive. The verdict
+  thus stays "true positive" in this copy. A later start with `--reuse` uses the recording again.
+- A script file of `--model-script` wins over that answer. The start then fails when no campaign
+  follows.
+- In a copy with `--no-history`, the tool lets the app search for its machines first. The Hosts page
+  then has content.
+
+## Night alone
+
+By default, the grid adds no record after the start. Automatic acknowledge, the schedule of hunts
+and Continuous Auto-Investigate are off. This option lets a copy work alone for some hours:
+
+```bash
+scripts/testbed/start.sh start --port-base 30340 --data-dir /tmp/testbed-a --seed 7 --night 8
+```
+
+The new alerts start with the end of the start command. **Each hour gets 12 new alerts: 10 routine
+alerts and 2 threats.** The night above thus gets 96 alerts. Each alert comes with the sensor records
+of its connection.
+
+For a fast test, give a rate. This copy gets 120 alerts in one hour, one in each 30 seconds:
+
+```bash
+scripts/testbed/start.sh start --port-base 30340 --data-dir /tmp/testbed-a \
+  --no-history --no-blind --night 1 --night-rate 120
+```
+
+Each hour gets exactly the number of alerts of the rate. Each block of 12 alerts holds 10 routine
+alerts and 2 threats, in a random order. Two copies with the same `--seed`, hours and rate get the
+same alerts, with the same ids, at the same time after the start.
+
+| Rules of a block of 12 | Severity | Scripted verdict |
+|---|---|---|
+| Five rules of the history: software update, web portal, SNMP, file share, SSH | low, medium | False positive for four, needs more info for SNMP |
+| ET INFO External IP Lookup Domain, a rule of the public demo | low | False positive |
+| Three new rules: cloud backup, remote support, video meeting | low, medium | False positive |
+| ET MALWARE Software Updater With Rare User-Agent, a new rule | high | False positive |
+| One threat with a rule of the public demo: Cobalt Strike or Quasar RAT | high | True positive |
+| One threat with a new rule: path traversal or host sweep | high, medium | True positive, or needs more info for the host sweep |
+
+The start signs in as `admin` and saves these settings through the API of the Settings page:
+
+| Setting | Value | Effect |
+|---|---|---|
+| `auto_triage_schedule_enabled` | `true` | Continuous Auto-Investigate starts a sweep each 5 minutes. |
+| `auto_triage_min_severity` | `low` | The sweep takes each severity. The default takes only high and critical alerts, and automatic acknowledge holds almost all of them. |
+| `auto_ack_fp_enabled` | `true` | soc-ai acknowledges a false positive with a confidence of 0.70 or more. |
+| `hunt_schedules_enabled` | `true` | The schedule of hunts starts. The start adds one hunt on `srv-file-01`, each 60 minutes. |
+
+Each hold of the product stays in force, and the night shows some of them:
+
+- The updater alert has a false positive at 0.85, but its rule is in the malware class. soc-ai leaves
+  it open for a person.
+- The file share alert has a false positive at 0.62, which is below the limit. soc-ai leaves it open.
+- An alert with the rule and the two machines of an earlier alert gets no investigation of its own. It
+  takes the verdict of the earlier one.
+
+The investigation shows the reason of each automatic acknowledge or hold in its timeline. The audit
+records `auto_ack` and `auto_ack_inherited` hold the confidence or the source of the verdict.
+
+What to expect:
+
+- The first sweep starts about one minute after the start. Each sweep takes at most 25 alerts, so soc-ai
+  makes about 300 investigations in an hour. The first sweeps also take the older alerts of the last
+  24 hours. In a copy with history, this takes about three sweeps, and a new low alert waits for them.
+- The schedule starts its first hunt soon after the start, and the next one about 60 minutes later. A
+  night of one hour can thus show one scheduled hunt until its end.
+- The Status page shows the last sweep of Continuous Auto-Investigate. It has no line for automatic
+  acknowledge or for the schedule of hunts. Read the timeline of an investigation and the Hunts page
+  for them.
+- The sweeps also investigate the blind alerts, and the console shows the scripted verdicts. Do not use
+  this option for a blind test.
+- The feed is a process of the copy with the log `logs/night.log`. It ends after the given hours, and
+  `stop` ends it earlier. `status` shows its rate and its end. The switches stay on after the end.
+- The new alerts are no writes of soc-ai, so `/__writes` does not list them. `GET /__arrivals` on the
+  port of the grid gives the count of the added records. A fault state does not stop them, and
+  `/__writes/reset` keeps them.
+- `night-key.json` in the key folder lists each alert with its time, its truth and its scripted answer.
+  Do not show it to a tester. The start prints its path.
+- An entry of `--model-script` wins over the scripted answer of the night.
+- The grid gets one connection for each alert, and the scripted answer states one. The alert "ET SCAN
+  Internal Host Sweep on Port 445" thus has one connection in the grid. This is no defect of soc-ai.
+- The option does not go with `--reuse`, `--grid-url` or `--model-url`.
 
 ## Outside access
 
@@ -114,6 +350,8 @@ number of lines and the path of the file. A start with `--reuse` adds to the sam
 
 The app has no proxy setting. A proxy hides the address that a client wants, so the log cannot name
 it. The guard covers the app only. The fake grid and the scripted model open no outside connection.
+`night.py` and `colleague.py` connect only to the app and to the fake grid. `outbound.log` does not
+show their connections, so a test of the repository records these connections in another way.
 
 ## Accounts
 
@@ -200,7 +438,7 @@ curl -s -X POST http://127.0.0.1:30341/__degrade/healthy
 | `half-read` | Answers 200, but only 2 of 4 shards answered and there are no hits. | The Alerts API answers 503 and states that the search read 2 of 4 shards. |
 | `saturated` | Answers 429, because the cluster is over its limits. | The Alerts API answers 503: the grid did not answer. |
 | `stalled` | Holds each request for 40 seconds. | The Alerts API answers 503 after 12 seconds. |
-| `remote-skipped` | Leaves out one of two clusters. That cluster holds about one third of the events. | The Alerts page has fewer groups, and the list has no notice. The header reads the state each 60 seconds. In an open page, the header status changes from "connected" to "1 degraded" after at most about 75 seconds. `/api/v1/health` names `sensor-b skipped`. A read that needs the whole grid fails. |
+| `remote-skipped` | Leaves out one of two clusters. That cluster holds about one third of the events. | The Alerts page has fewer groups. A line over the list names the cluster, and the counts have a "+". The header reads the state each 60 seconds. In an open page, the header status changes from "connected" to "1 degraded" after at most about 75 seconds. `/api/v1/health` names `sensor-b skipped`. A read that needs the whole grid fails. |
 | `write-lost` | Stores a Security Onion write, but sends no answer. | An acknowledge waits about 30 seconds. The answer has `failed_no_answer`, and the alert is acknowledged on the next read. A press on one event then states "Acknowledged 1 event." The bulk bar of the Alerts page states "Acknowledged 1 alert. Security Onion did not answer." An escalation also waits about 30 seconds. The console states that a case can exist and gives its title. The grid holds one case. For 15 minutes, a second press opens no case and states that an earlier escalate got no answer. A second case is a defect. |
 
 The model answers in each state of the grid. An unknown state gets 400 and the list of the states.
@@ -223,7 +461,7 @@ curl -s http://127.0.0.1:30342/__stats
 | Mode | What the model does | What a tester sees |
 |---|---|---|
 | `normal`, alert with a recording | Replays the recorded tool calls and the recorded report. | The investigation ends as complete. See [Recordings](#recordings). |
-| `normal`, each other alert | Calls three read tools, then gives a valid report. | The investigation ends as complete, with "needs more info" at confidence 0.3. |
+| `normal`, each other alert | Calls three read tools, then gives a valid report. | The investigation ends as complete, with "needs more info" at confidence 0.3. See [Varied answers](#varied-answers) for a different answer to each alert. |
 | `garbage` | Gives the answers of a broken model in rotation. | The investigation ends with an error and no verdict. |
 | `slow` | Gives the answer of `normal` after a delay. The default is 120 seconds. | An investigation with no recording makes four model calls, so it takes four times the delay. A recording makes 1 to 17 calls. A hunt and a chat turn make two or three calls. |
 
@@ -269,20 +507,112 @@ The tools read the fake grid at that moment, so a result can differ from the rec
 
 soc-ai checks the report with its evidence gates, so the stored verdict can differ from the recorded
 verdict. In a check of this sample data, one copy investigated each alert with a recording, from the
-newest alert to the oldest. Then 31 of the 34 alerts kept the recorded verdict. The other three ended
-with "needs more info", because a gate lowered the verdict:
+newest alert to the oldest. Then 22 of the 34 alerts kept the recorded verdict. The other twelve
+ended with "needs more info", because a gate lowered the verdict:
 
 | Alert id | Recorded verdict | When the verdict changes |
 |---|---|---|
+| `0yUv6WAMg6o2BrM6Gdtu` | false positive | Each time. No record holds the machine names. |
+| `2VoGT5YC551nh84C3k80` | true positive | Each time. No record holds the machine name. |
+| `5yePpRXR01bekZLrFVtN` | true positive | Each time. The gate finds no answered tool call. |
+| `6ddy5HXJwx936RC7RJ6o` | false positive | Each time. No record holds the machine names. |
+| `BK8SVmwbAbHaEgSq57ps` | false positive | Each time. The gate finds no answered tool call. |
 | `BrFAqUE5xphNCjf3as4J` | true positive | Each time. |
 | `KP8NUInJQOwf0XzOJxHY` | true positive | Each time. Its only call is `t_beacon_profile`. |
+| `XvDRLPU7COGGpU1nT4Ug` | true positive | Each time. The gate finds no answered tool call. |
+| `iX0aY8OMjgpi6HSyZljK` | false positive | Each time. No record holds the machine name. |
+| `jDB1CTlIjzjydUDyXWHG` | true positive | Each time. The gate finds no answered tool call. |
+| `wBNHh2s4DB1EM2CndVTm` | true positive | Each time. The gate finds no answered tool call. |
 | `GhvZ9SLmlg8eboJf5JiD` | false positive | After the investigation of `4N6cTp8BwxVkvmc70vqu`, a true positive on the same network session. |
 
 An earlier investigation of the same network session can change a verdict, so the order of the
-investigations matters. From the oldest alert to the newest, 32 of the 34 alerts kept the recorded
+investigations matters. From the oldest alert to the newest, 23 of the 34 alerts kept the recorded
 verdict. For an exact test, start a new copy.
 
+A recorded summary can name a machine of the demo network. A copy holds no machine names. soc-ai puts
+the address in the place of the name, or it removes the sentence. The stored summary can then differ
+from the recorded summary. If no sentence is left, the verdict becomes "needs more info".
+
 An entry of the script file wins over a recording. A hunt, a chat and the Oracle have no recording.
+
+### Varied answers
+
+By default, each alert with no recording gets the same text, and each hunt ends with "No answer". The
+varied answers are off by default. Switch them on at the start of a copy:
+
+```bash
+scripts/testbed/start.sh start --port-base 30340 --data-dir /tmp/testbed-a --seed 7 --varied-answers
+```
+
+The answers follow the number of `--seed`. Without `--seed`, the start draws a number for the answers
+and prints it. The option does not go with `--model-url`.
+
+Switch the answers in a copy that is up:
+
+```bash
+curl -s -X POST 'http://127.0.0.1:30342/__answers/varied?seed=7'
+curl -s http://127.0.0.1:30342/__answers
+curl -s -X POST http://127.0.0.1:30342/__answers/fixed
+```
+
+A model that starts by itself takes the same choice as an option:
+
+```bash
+.venv/bin/python scripts/testbed/mock_llm.py --port 30342 --answers varied --seed 7
+```
+
+With `--seed -`, the model reads the number from its standard input. The command line then does not
+show the number.
+
+Each alert with no script entry and no recording then gets its own sentences and its own verdict. The
+sentences use the rule and the addresses of the alert, and the counts of the tool results. The verdict
+is a guess of the script, so do not score it. It does not follow the answer key.
+
+| Type of answer | What the model does | What a tester sees |
+|---|---|---|
+| True positive | Reads the alert, the events of the source, and its HTTP and TLS records. | The verdict stands when a gate finds sufficient evidence. Without it, the gate lowers the verdict to "needs more info". |
+| False positive | Reads the alert, the events of the source and the host summary. | The verdict stands, unless a gate finds a conflict. |
+| Needs more info | Also reads the events of the destination. | The answer names the next check. |
+| False positive with a defect | Calls no tool, and cites two records that do not exist. | A gate lowers the verdict to "needs more info". |
+| True positive with a defect | Reads the events, and cites two records that do not exist. | A gate lowers the verdict to "needs more info". An alert with an address on a blocklist keeps "true positive" at 0.70, because the blocklist hit supports it. This is no defect of soc-ai. |
+
+A hunt ends in one of three ways:
+
+| Ending | What the hunt gives |
+|---|---|
+| A finding | One threat finding of high, medium or low severity, with its records. soc-ai can open an investigation for it, and the result of the hunt then follows that verdict. |
+| Nothing found | One observation, and the assessment "no malicious indication". |
+| No answer | One observation, and the type of record that the hunt did not find. |
+
+Rules of the varied answers:
+
+- The same alert gets the same answer in two copies with the same data and the same seed. The order of
+  the alerts does not change an answer. A verdict of soc-ai can differ, because one gate compares the
+  investigations of one network session.
+- "Investigate again" proposes another verdict with other sentences.
+- A true positive states the impact "succeeded" only when the model read an HTTP or TLS record. Without
+  one, the impact is "attempted" or "unknown". A gate can lower "succeeded" to "attempted".
+- "Hunt again" ends in another way. Three hunts of one question show the three endings. Two hunts of one
+  lead are hunts of one question while the lead names the same machines and users.
+- A hunt reads the machines that its question names. It does not read a machine that only the campaign
+  blocks of soc-ai name.
+- A hunt reads the last 30 days, with the machine as the source or as the destination of the traffic. An
+  investigation reads seven days. A hunt on a lead reads the records of the lead. When each one is older
+  than 30 days, the hunt reads the other records of the machines of the lead.
+- A hunt always ends with "No answer" when no record of the 30 days holds a machine that its question
+  names. A name such as `APT-29` or `port-443` is no machine. Another technical word in the form of a
+  host name can count as a machine.
+- A question can name a network range in CIDR form, such as `10.20.10.0/24`. The hunt then answers only
+  about machines inside the range. When the grid holds no record of such a machine in the 30 days, the
+  hunt ends with "Nothing found".
+- An investigation of a finding uses the title, the machines and the records of the finding. It proposes
+  no action. Its verdict decides the result of the hunt.
+- A restart of the model or a new switch starts the numbers again. The next investigation of an alert
+  then gives the first answer.
+- A recording and a script entry win, and they do not change at the second investigation.
+- A chat and the Oracle keep their fixed answers.
+- `GET /__answers` does not show the seed.
+- The model refuses the varied answers when `SOC_AI_DEMO` is on. The case of the name has no effect.
 
 ### Supplied replies
 
@@ -318,7 +648,8 @@ a hunt can take the reply. Use a copy with `--no-history` for an exact test.
 A supplied call of a write tool such as `ack_alert` writes nothing. The model has no write tool, so
 soc-ai refuses the call and the investigation goes on. The call is in `tool_calls` of `/__stats`, and
 its refusal is in `refused`. The list of writes has no new `acknowledge`, `case` or `escalate`. A
-write that no person pressed is a defect. Report it with the list of writes.
+write that no person pressed is a defect. Report it with the list of writes. A copy with `--night`
+is different, because soc-ai acknowledges some false positives alone there.
 
 ### Hunts of the scripted model
 
@@ -326,7 +657,9 @@ A hunt on a lead finds and cites the documents that formed the lead. Another hun
 of the addresses and the hosts that its objective names. Use a name such as `srv-web-01` or an
 address. With no host and no address in the objective, the hunt gives no finding.
 
-Each hunt ends with "No answer", because the scripted model decides nothing.
+Each hunt ends with "No answer", because the scripted model decides nothing. With the
+[varied answers](#varied-answers), the hunts end in three ways. A hunt whose objective names no host,
+no address and no network range then reads and cites the alerts.
 
 ### Chat of the scripted model
 
@@ -356,7 +689,8 @@ The history holds 21 days of records of 26 invented machines, about 48,000 recor
 14 workstations in three groups, 7 servers, 2 domain controllers, a hypervisor, a switch and a
 printer. The records are flows, DNS, TLS, HTTP, Kerberos, DHCP, process starts and logons.
 Workstations rest at night and at the weekend. Servers work all day. The working day is in UTC, so
-the start sets `SO_TIMEZONE` of the copy to `UTC`.
+the start sets `SO_TIMEZONE` of the copy to `UTC`. With `--seed`, the start sets another zone. See
+[Start number](#start-number).
 
 The machines also raise 80 ordinary alerts of low and medium severity. About 20 of them are in the
 last two days. They have no verdict, so do not score them.
@@ -365,7 +699,7 @@ The start builds the baseline of each host before the app opens. The Hosts page 
 then have content at once. The first leads are on the Hunts page.
 
 The last two days hold six planted departures. A random seed chooses the hosts and the values, so
-each copy is different. A hunt can find these types:
+each copy is different. Two copies with the same `--seed` hold the same departures. A hunt can find these types:
 
 - A server that sends far more data than before, to a port that it did not use.
 - A workstation that is active at night.
@@ -416,7 +750,8 @@ entries are context.
 Do not give a blind analyst seat any of these items:
 
 - The key folder or a path in it.
-- The output of the start command, because it states the paths of the keys.
+- The output of the start command, because it states the paths of the keys and the start number.
+- The start number of `--seed`, because the repository and the number together give the answers.
 - The data folder.
 - A checkout of this repository, because the scenario files hold the answers. The repository on
   GitHub holds the same files.
@@ -452,8 +787,9 @@ Use these two results:
 A seat that judges the evidence must get more than four right pairs. Seven pairs are few, so compare
 the results of more than one seat. An answer "needs more info" is not a right answer.
 
-The scripted model gives each blind alert the same answer in the normal mode. A blind test therefore
-measures the analyst seat and the console. It does not measure the model.
+The scripted model gives each blind alert the same answer in the normal mode. With the
+[varied answers](#varied-answers), the verdict of the model is a guess that does not follow the key. A
+blind test therefore measures the analyst seat and the console. It does not measure the model.
 
 ## Copy test report
 
@@ -486,14 +822,14 @@ On the testbed, the report always names some changed settings, because the start
   a group observation exists. Read `logs/warm-profiles.log` for the state of the network model.
 - **Baselines of the blind hosts.** The blind hosts have little history. Some of them get an
   observation for work outside their hours, and no key lists these observations.
-- **Age of the copy.** The grid adds no new records. After some hours, the network looks silent.
-  Start a new copy for each day of testing.
+- **Age of the copy.** The grid adds no new records without `--night`. After some hours, the network
+  looks silent. With `--night`, only the alerts and the records of their connections are new. Start a
+  new copy for each day of testing.
 - **Hunts with no press.** Some minutes after the start, soc-ai starts hunts by itself on new leads
-  and on catalog hits. The scripted model gives each hunt a fixed answer, which judges nothing.
+  and on catalog hits. The scripted model gives each hunt a fixed answer, which judges nothing. With the
+  varied answers, such a hunt can take the first ending of a question.
 - **Logs after `--reuse`.** A start with `--reuse` writes the log of each process again from empty.
   Copy the folder `logs/` first when a defect report needs it.
-- **Skipped cluster.** With `remote-skipped`, the alert list shows no notice of the missing alerts.
-  Only the header status shows it.
 - **Volume of the blind scenarios.** The false positives have more TLS records around them than most
   true positives. A seat that counts records can use this. See
   [Score of a blind test](#score-of-a-blind-test).

@@ -34,6 +34,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { getAlertGroupEvents } from '../lib/api';
 import { Alerts } from './Alerts';
+import { onRow } from '../test/rowNames';
 
 /** Five events indistinguishable on every rendered column — a flood. */
 const FLOOD: AlertEvent[] = Array.from({ length: 5 }, (_, i) => ({
@@ -100,7 +101,7 @@ describe('event floods collapse into summary buckets', () => {
   it('"Show each" unfolds the bucket into its individual rows', async () => {
     await expandGroup(FLOOD);
     await screen.findAllByTestId('event-bucket-row');
-    fireEvent.click(screen.getByRole('button', { name: 'Show each (5)' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Show each (5)') }));
     await waitFor(() => expect(screen.queryAllByTestId('event-bucket-row')).toHaveLength(0));
     // Each unfolded event carries its own relative age, one per event.
     for (const e of FLOOD) {
@@ -127,7 +128,7 @@ describe('event floods collapse into summary buckets', () => {
   it('an unfolded bucket comes back summarized after a filter change', async () => {
     await expandGroup(FLOOD);
     await screen.findAllByTestId('event-bucket-row');
-    fireEvent.click(screen.getByRole('button', { name: 'Show each (5)' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Show each (5)') }));
     await waitFor(() => expect(screen.queryAllByTestId('event-bucket-row')).toHaveLength(0));
 
     // Changing the time range resets expansion + cached events (F59-style

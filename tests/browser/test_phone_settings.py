@@ -284,3 +284,33 @@ def test_a_fix_control_of_diagnostics_shows_its_whole_label(
         }"""
     )
     assert cut == []
+
+
+@pytest.mark.parametrize("width", [390, 1440])
+def test_the_bar_of_the_unsaved_changes_leaves_the_staged_row_in_view(
+    page: Page, settings_stack: dict[str, Any], width: int
+) -> None:
+    """The bar is sticky at the bottom of the view (L8 of the 1.6.2 panel)."""
+    panel = _open(page, settings_stack, "triage-automation", width)
+    expect(panel.locator("[data-setting-key]").first).to_be_visible(timeout=_WAIT_MS)
+    panel.get_by_role("button", name="Advanced", exact=False).first.click()
+    page.evaluate("() => document.fonts.ready.then(() => null)")
+    # Put a low row at the bottom edge of the view, where the bar comes.
+    toggle = panel.locator("[data-setting-key='hunt_schedules_enabled'] [role='switch']")
+    row = panel.locator("[data-setting-key='hunt_schedules_enabled']")
+    expect(row).to_be_visible(timeout=_WAIT_MS)
+    row.evaluate("e => e.scrollIntoView({block: 'end'})")
+    start = row.bounding_box()
+    assert start
+    assert start["y"] + start["height"] > 800, "the row must start under the place of the bar"
+    # The DOM click, because a mouse click of the test tool can scroll by itself.
+    toggle.evaluate("e => e.click()")
+    bar = page.get_by_test_id("apply-bar")
+    expect(bar).to_be_visible(timeout=_WAIT_MS)
+    row_box, bar_box = row.bounding_box(), bar.bounding_box()
+    assert row_box
+    assert bar_box
+    assert row_box["y"] + row_box["height"] <= bar_box["y"], (row_box, bar_box)
+    bar.get_by_role("button", name="Discard", exact=True).click()
+    expect(bar).to_have_count(0)
+    assert page.locator("main").evaluate("e => e.style.scrollPaddingBottom") == ""

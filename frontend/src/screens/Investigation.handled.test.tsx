@@ -290,7 +290,7 @@ describe('the card Work by hand for a write that the promotion blocks', () => {
   it('keeps the Dismiss of the blocked card and states the reason with no write button', () => {
     mount(lead('A'));
     const action = screen.getByTestId('action-card-0');
-    expect(within(action).getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+    expect(within(action).getByRole('button', { name: 'Dismiss this action' })).toBeEnabled();
     // The blocked write is no button, so the block holds one primary: Mark as
     // handled (review 2026-12-05, shell-f1).
     expect(within(action).queryByRole('button', { name: 'Escalate to case' })).toBeNull();
@@ -440,7 +440,7 @@ describe('the page while a mark of the work by hand stands', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
     expect(toggle.textContent).toBe('Hide the locked action');
     expect(within(fold).getByTestId('action-card-0')).toBeTruthy();
-    expect(within(fold).getByRole('button', { name: 'Dismiss' })).toBeEnabled();
+    expect(within(fold).getByRole('button', { name: 'Dismiss this action' })).toBeEnabled();
   });
 
   it('names the step of the strip Work by hand, with no Security Onion claim', () => {

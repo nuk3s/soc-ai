@@ -4,7 +4,7 @@
 // drawer renders the chart and prints one definition for each box under it, so
 // a reader who cannot see the picture still gets the words. These tests pin the
 // chart, its words, its alt text, the definition lines and the close.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -14,9 +14,11 @@ import {
   DEFINE_CAMPAIGN_DECISION,
   DEFINE_NEEDS_YOU,
   DEFINE_SCHEDULE,
+  DEFINE_VERDICT,
 } from '../lib/tooltips';
 import { ShellProvider } from '../shell/ShellContext';
-import { FLOW_ALT, FLOW_SCROLL_HINT, FLOW_SENTENCES, FlowLink, HowThisFlowsDrawer, ShellFlowDrawer, flowChartSvg, loadFlowChart } from './HowThisFlows';
+import { FLOW_ALT, FLOW_SCROLL_HINT, FLOW_SENTENCES, FlowLink, HowThisFlowsDrawer, flowChartSvg, loadFlowChart } from './HowThisFlows';
+import { ShellFlowDrawer } from './ShellFlowDrawer';
 
 const FLOW_CHART_SVG = flowChartSvg(chartSvg);
 
@@ -41,6 +43,11 @@ const mount = (onClose = () => {}) =>
   );
 
 describe('HowThisFlowsDrawer', () => {
+  // F13 of the 1.6.2 panel: the verdict line named the held alerts with no exception.
+  it('names the standing rule decision in the verdict line', () => {
+    expect(DEFINE_VERDICT).toContain('standing rule decision');
+  });
+
   it('names itself and renders the chart at the full width of the drawer', async () => {
     mount();
     // The drawer and the link read one name for one thing.
@@ -150,6 +157,9 @@ describe('HowThisFlowsDrawer', () => {
 
   it('draws the campaign and Needs you, and uses no banned word', () => {
     expect(chartWords).toContain('Campaign');
+    // The switch has the name of the Settings page (T-11).
+    expect(chartWords).toContain('automatic acknowledge');
+    expect(chartWords).not.toMatch(/auto-acknowledge/i);
     expect(chartWords).toContain('Needs you');
     expect(chartWords).toContain('Your decision on a campaign');
     // The three decisions on a campaign, the case first (part C, 2026-11-16).
@@ -240,15 +250,19 @@ describe('ShellFlowDrawer', () => {
     expect(screen.getByTestId('address').textContent).toBe('/needs-you?type=rule');
   });
 
-  it('stays off on the Hunts page, which mounts its own drawer', () => {
+  it('stays off on the Hunts page, which mounts its own drawer', async () => {
     shellAt('/hunts?flow=1');
+    // The drawer is a lazy part: give it the time to show.
+    await act(async () => {
+      await import('./HowThisFlows');
+    });
     expect(screen.queryByTestId('hunting-flow-chart')).toBeNull();
     // Control: the same address on another page opens the shell drawer.
   });
 
-  it('opens from the address on any other page', () => {
+  it('opens from the address on any other page', async () => {
     shellAt('/hosts?flow=1');
-    expect(screen.getByTestId('hunting-flow-chart')).toBeTruthy();
+    expect(await screen.findByTestId('hunting-flow-chart')).toBeTruthy();
   });
 });
 

@@ -947,6 +947,24 @@ def test_alerts_last_attempt_none_when_standing_is_fallback(client: TestClient) 
     assert g["lastAttempt"] is None
 
 
+def test_a_standing_fallback_is_a_failure_until_a_dismiss() -> None:
+    """The mark that Needs you counts. A running investigation is no failure."""
+    from soc_ai.api.webui.routes_alerts import _attempt_failed
+
+    def _inv(id_: str, status: str, **over: Any) -> Any:
+        row = {"id": id_, "status": status, "report": None, "error_dismissed_at": None}
+        return SimpleNamespace(**(row | over))
+
+    fallback = _inv("FB", "complete", report=_FALLBACK_REPORT)
+    genuine = _inv("OK", "complete", report={"verdict": "false_positive"})
+    gone = _inv("FB", "complete", report=_FALLBACK_REPORT, error_dismissed_at=datetime.now(UTC))
+    assert _attempt_failed(fallback, fallback, None) is True
+    assert _attempt_failed(_inv("RUN", "running"), fallback, None) is False
+    assert _attempt_failed(gone, gone, None) is False
+    # A failed retry on a genuine verdict leaves the group with its verdict.
+    assert _attempt_failed(_inv("ERR", "error"), genuine, None) is False
+
+
 def test_last_attempt_helper_unit() -> None:
     """Direct unit coverage of the `_last_attempt` reducer over SimpleNamespace
     rows (no DB) — the four gate conditions."""
@@ -957,7 +975,9 @@ def test_last_attempt_helper_unit() -> None:
             id=id_,
             status=status,
             report=report,
-            created_at=datetime(2026, 7, 7, 12, 0, tzinfo=UTC),
+            created_at=datetime(2026, 7, 7, 12, 0),
+            event_at=None,
+            error_dismissed_at=None,
         )
 
     standing = _inv("STAND", "complete", {"verdict": "false_positive"})
@@ -976,9 +996,55 @@ def test_last_attempt_helper_unit() -> None:
     assert _last_attempt(_inv("RUN", "running"), standing) is None
     # standing itself a fallback → None (E1.2 owns it).
     assert _last_attempt(errored, _inv("STAND", "complete", _FALLBACK_REPORT)) is None
-    # missing either side → None.
+    # no investigation → None.
     assert _last_attempt(None, standing) is None
-    assert _last_attempt(errored, None) is None
+
+
+@pytest.mark.parametrize("status", ["error", "interrupted", "cancelled"])
+def test_a_failed_investigation_with_no_verdict_is_named(client: TestClient, status: str) -> None:
+    """The first failed investigation of a rule showed nowhere on its row (panel 1.6.2, M24)."""
+    from soc_ai.store import investigations as inv_svc
+
+    rule = f"ET TEST first {status}"
+
+    async def _seed() -> str:
+        async with client.app.state.db_sessionmaker() as db:
+            inv = await inv_svc.create(db, alert_es_id="ev-1", started_by="t", rule_name=rule)
+            await inv_svc.finalize(db, inv.id, status=status)
+            return inv.id
+
+    inv_id = asyncio.run(_seed())
+    g = _alerts_for_rule(client, rule)
+    assert g["verdict"] == "untriaged"
+    assert g["invId"] is None
+    assert (g["lastAttempt"]["status"], g["lastAttempt"]["id"]) == (status, inv_id)
+    # The mark that Needs you counts stays on the server.
+    assert "attemptFailed" not in g
+
+
+def test_a_failure_with_no_verdict_obeys_the_window_and_the_dismiss() -> None:
+    from soc_ai.api.webui_api import _last_attempt
+
+    since, until = datetime(2026, 7, 1), datetime(2026, 7, 8)
+
+    def attempt(**over: Any) -> Any:
+        row = {
+            "id": "RUN",
+            "status": "error",
+            "report": None,
+            "created_at": datetime(2026, 7, 7),
+            "event_at": None,
+            "error_dismissed_at": None,
+        }
+        return _last_attempt(SimpleNamespace(**(row | over)), None, since, until)
+
+    assert attempt() is not None
+    assert attempt(status="running") is None
+    assert attempt(error_dismissed_at=since) is None
+    # The time of the event decides, else the start of the investigation.
+    assert attempt(event_at=datetime(2026, 6, 1)) is None
+    assert attempt(created_at=datetime(2026, 7, 9)) is None
+    assert attempt(created_at=datetime(2026, 7, 9), event_at=since) is not None
 
 
 def test_group_events(client: TestClient) -> None:
@@ -1014,10 +1080,9 @@ def test_group_events(client: TestClient) -> None:
 def test_group_events_provenance_direct_and_inherited(client: TestClient) -> None:
     """GET /alerts/events annotates events with investigated/inherited provenance.
 
-    Three tiers verified in one request:
+    Verified in one request:
     - ev-direct: es_id directly investigated → investigated=True, invId set, inheritedReason=None
-    - ev-rule:   no direct or pair match → rule-level fallback, investigated=False, reason present
-    - ev-direct also asserts the direct inv id matches (not the rule-level one)
+    - ev-rule:   no direct or pair match → no verdict, although the rule has one (panel 1.6.2, F9)
 
     A separate request against a rule with NO investigations verifies the
     no-match case → investigated=False, invId=None, inheritedReason=None.
@@ -1047,8 +1112,8 @@ def test_group_events_provenance_direct_and_inherited(client: TestClient) -> Non
             direct_inv.dest_ip = "1.2.3.4"
             await db.commit()
 
-            # Rule-level investigation on a different alert (ev-other) — will be the
-            # rule fallback for events without a direct or pair match.
+            # An investigation of the same rule on other machines (ev-other).
+            # It answers for no event of another pair.
             rule_inv = await inv_svc.create(db, alert_es_id="ev-other", started_by="tester")
             await inv_svc.finalize(
                 db,
@@ -1065,11 +1130,7 @@ def test_group_events_provenance_direct_and_inherited(client: TestClient) -> Non
 
             return direct_inv.id, rule_inv.id
 
-    direct_inv_id, rule_inv_id = asyncio.run(_seed())
-
-    # Determine which is "latest" for the rule — it's the most recently created one.
-    # Both are complete; latest_for_rules returns the most recent by created_at/id.
-    # rule_inv was created after direct_inv so it will be latest_for_rules result.
+    direct_inv_id, _rule_inv_id = asyncio.run(_seed())
 
     fake_events = [
         AlertEvent(
@@ -1115,13 +1176,13 @@ def test_group_events_provenance_direct_and_inherited(client: TestClient) -> Non
     assert d["invId"] == direct_inv_id
     assert d["inheritedReason"] is None
 
-    # ev-rule: no direct or pair hit → tier-3 rule-level fallback
+    # ev-rule: no direct or pair hit → no verdict of another machine
     r = ev_map["ev-rule"]
     assert r["investigated"] is False
-    assert r["invId"] == rule_inv_id
-    assert r["inheritedReason"] is not None
-    assert "Inherited" in r["inheritedReason"]
-    assert "10.0.0.9" in r["inheritedReason"]
+    assert r["invId"] is None
+    assert r["verdict"] is None
+    assert r["conf"] is None
+    assert r["inheritedReason"] is None
 
     # Separate request for a rule that has NEVER been investigated → no badge
     empty_events = [
@@ -1155,7 +1216,7 @@ def test_group_events_provenance_direct_and_inherited(client: TestClient) -> Non
 def test_group_events_rerun_clears_inherited_pill(client: TestClient) -> None:
     """FIX #3: after re-running ON a specific alert, that alert's event must show
     investigated=True (NOT inherited) even when the group's STANDING verdict came
-    from a DIFFERENT alert. A different event in the same group still inherits.
+    from a DIFFERENT alert. An event of another pair in the group has no verdict.
 
     Reproduces the operator's report: opened a specific alert, re-ran the
     investigation, but the pill for THAT alert still said 'inherited'.
@@ -1168,7 +1229,7 @@ def test_group_events_rerun_clears_inherited_pill(client: TestClient) -> None:
         maker = client.app.state.db_sessionmaker
         async with maker() as db:
             # The group's STANDING verdict was investigated on a DIFFERENT alert
-            # ("ev-other") — this is the rule-level fallback source.
+            # ("ev-other"), between other machines.
             other = await inv_svc.create(db, alert_es_id="ev-other", started_by="t")
             await inv_svc.finalize(
                 db,
@@ -1237,10 +1298,11 @@ def test_group_events_rerun_clears_inherited_pill(client: TestClient) -> None:
     assert ev["ev-target"]["invId"] == target_id
     assert ev["ev-target"]["inheritedReason"] is None
 
-    # ev-sibling: a DIFFERENT event → inherits the rule's standing verdict
+    # ev-sibling: another pair → no verdict of its own and none to inherit
     assert ev["ev-sibling"]["investigated"] is False
-    assert ev["ev-sibling"]["inheritedReason"] is not None
-    assert "Inherited" in ev["ev-sibling"]["inheritedReason"]
+    assert ev["ev-sibling"]["invId"] is None
+    assert ev["ev-sibling"]["verdict"] is None
+    assert ev["ev-sibling"]["inheritedReason"] is None
 
 
 def test_group_events_ignore_a_promoted_hunt_anchored_on_the_alert(
@@ -1333,7 +1395,7 @@ def _seed_pair_and_rule_verdicts(
 
     The two tiers must be distinguishable: whichever id the event reports tells us
     whether it resolved through the PAIR tier (the older, endpoint-matched run) or
-    fell through to the rule-level standing verdict (the newer, unrelated one).
+    took the standing verdict of the rule (the newer, unrelated one).
     ``created_at`` is set explicitly because SQLite's ``CURRENT_TIMESTAMP`` has
     second resolution and both rows would otherwise be written in the same tick.
     """
@@ -1444,7 +1506,7 @@ def test_group_events_no_ip_verdict_does_not_reach_another_machine(
     same, so one machine's verdict answered for all of them.
     """
     RULE = "Active Directory Replication from Non Machine Account"
-    pair_id, rule_id = _seed_pair_and_rule_verdicts(
+    _seed_pair_and_rule_verdicts(
         client,
         rule=RULE,
         pair_alert_id="ev-dc-old",
@@ -1468,10 +1530,11 @@ def test_group_events_no_ip_verdict_does_not_reach_another_machine(
             "/api/v1/alerts/events", params={"rule_name": RULE, "kind": "sigma"}
         ).json()
 
-    assert body[0]["invId"] != pair_id
-    # It falls through to the rule-level standing verdict, which is a separate,
-    # explicitly-labelled tier and applies to flow alerts just the same.
-    assert body[0]["invId"] == rule_id
+    # Neither the verdict of the other machine nor the verdict of the rule on
+    # an unrelated flow is the verdict of this alert (panel 1.6.2, F9).
+    assert body[0]["invId"] is None
+    assert body[0]["verdict"] is None
+    assert body[0]["inheritedReason"] is None
 
 
 def test_group_events_ip_pair_tier_unchanged(client: TestClient) -> None:
@@ -1512,7 +1575,7 @@ def test_group_events_errored_direct_run_falls_through_to_inherited(
 ) -> None:
     """A DIRECT run that ended error/cancelled produced no verdict, so it must NOT
     claim the alert as investigated — the event falls through to the inherited
-    rule-level verdict (consistent with blocks_rehunt)."""
+    verdict of its pair (consistent with blocks_rehunt)."""
     from soc_ai.store import investigations as inv_svc
 
     RULE = "ET ERRORED DIRECT FALLS THROUGH"
@@ -1520,7 +1583,7 @@ def test_group_events_errored_direct_run_falls_through_to_inherited(
     async def _seed() -> None:
         maker = client.app.state.db_sessionmaker
         async with maker() as db:
-            # Rule-level standing verdict on a different alert.
+            # A verdict on another alert of the same pair.
             good = await inv_svc.create(db, alert_es_id="ev-good", started_by="t")
             await inv_svc.finalize(
                 db,
@@ -1531,8 +1594,8 @@ def test_group_events_errored_direct_run_falls_through_to_inherited(
                 rationale="benign",
             )
             good.rule_name = RULE
-            good.src_ip = "10.0.0.9"
-            good.dest_ip = "9.9.9.9"
+            good.src_ip = "10.0.0.1"
+            good.dest_ip = "1.2.3.4"
             await db.commit()
             # A DIRECT run on ev-x that ERRORED (no verdict).
             bad = await inv_svc.create(db, alert_es_id="ev-x", started_by="t")
@@ -1559,7 +1622,7 @@ def test_group_events_errored_direct_run_falls_through_to_inherited(
             "/api/v1/alerts/events", params={"rule_name": RULE, "kind": "suricata"}
         ).json()
     e = body[0]
-    # errored direct run → NOT investigated; inherits the standing verdict
+    # errored direct run → NOT investigated; inherits the verdict of the pair
     assert e["investigated"] is False
     assert e["inheritedReason"] is not None
     assert "Inherited" in e["inheritedReason"]
@@ -2093,7 +2156,9 @@ def test_egress_policy_analyst_redaction_posture_is_honest(settings_kratos: Sett
     best_effort = settings_kratos.model_copy(update={"analyst_cloud_redaction": True})
     for client in _egress_client(best_effort):
         d = _egress_dest(client, "analyst_cloud")
-        assert d["enabled"] is True
+        # The gateway is on this network. The redaction switch is no destination.
+        assert d["enabled"] is False
+        assert d["always_on"] is True
         assert d["redaction"] == (
             "pseudonymized. An identifier that the redaction misses still goes out."
         )
@@ -2184,8 +2249,8 @@ def test_egress_policy_oracle_count_reflects_audit(settings_kratos: Settings) ->
         with TestClient(app) as client:
             body = client.get("/api/v1/config/egress-policy").json()
             by_id = {d["id"]: d for d in body["destinations"]}
-            # Oracle sums both mapped kinds
-            assert by_id["oracle"]["count_7d"] == 5
+            # One review writes both records, so only the escalations count.
+            assert by_id["oracle"]["count_7d"] == 3
             # web search has no dedicated kind → honest null, not 0
             assert by_id["web_search"]["count_7d"] is None
             assert by_id["web_search"]["count_reason"]
@@ -4097,8 +4162,8 @@ def test_ack_group_passes_hide_acked_true(client: TestClient) -> None:
     assert mock_fetch.call_args_list[-1].kwargs.get("hide_acked") is False
 
 
-def test_escalate_group_calls_write_tool_per_event(client: TestClient) -> None:
-    """POST /alerts/escalate-group fetches events and calls escalate_to_case for each."""
+def test_escalate_group_calls_write_tool_per_machine_pair(client: TestClient) -> None:
+    """POST /alerts/escalate-group writes one case for the events of a machine pair."""
     from soc_ai.webui.alerts_query import AlertEvent
 
     fake_events = [
@@ -4130,9 +4195,9 @@ def test_escalate_group_calls_write_tool_per_event(client: TestClient) -> None:
         **_kwargs,
     ):
         write_tool_calls.append({"tool_name": tool_name, "tool_args": tool_args})
-        # alert_linked is what makes an escalate an escalate: a case Security
-        # Onion attached nothing to is counted as a failure, not a case opened.
-        return {"id": "case-1", "case_id": "case-1", "alert_linked": True}, None
+        # alerts_attached is what makes an escalate an escalate: an alert that
+        # Security Onion did not attach is counted as a failure.
+        return {"case_id": "case-1", "alerts_attached": list(tool_args["alert_ids"])}, None
 
     with (
         patch(
@@ -4155,11 +4220,10 @@ def test_escalate_group_calls_write_tool_per_event(client: TestClient) -> None:
     assert body["failed"] == 0
     assert body["total"] == 2
     assert body["capped"] is False
-    # one escalate_to_case per event, each carrying that event's id plus a
+    # One write for the two events of one pair (panel 1.6.2, M8), with a
     # synthesized (non-empty) title + description the write tool requires.
-    assert len(write_tool_calls) == 2
-    assert {c["tool_name"] for c in write_tool_calls} == {"escalate_to_case"}
-    assert {c["tool_args"]["alert_id"] for c in write_tool_calls} == {"ev-esc-1", "ev-esc-2"}
+    assert [c["tool_name"] for c in write_tool_calls] == ["open_group_case"]
+    assert write_tool_calls[0]["tool_args"]["alert_ids"] == ["ev-esc-1", "ev-esc-2"]
     for c in write_tool_calls:
         assert c["tool_args"]["case_title"].strip()
         assert c["tool_args"]["case_description"].strip()
@@ -6111,6 +6175,8 @@ def test_rehunt_reresolves_rule_name_when_stored_row_is_nameless(client: TestCli
         async with maker() as db:
             # rule_name stays None — the exact nameless row the fix targets.
             inv = await inv_svc.create(db, alert_es_id="ev-rh-null", started_by="tester")
+            # The run ended early. A running one takes no second start (L-08).
+            await inv_svc.finalize(db, inv.id, status="error")
             return inv.id
 
     inv_id = asyncio.run(_seed())
@@ -7123,10 +7189,10 @@ def test_tool_outcome_never_leaks_json_and_humanizes_known_shapes() -> None:
                 "summary": "online enrichment is off ...",
             },
         )
-        == "GreyNoise: skipped, online enrichment off"
+        == "GreyNoise look-up: skipped, online enrichment off"
     )
     assert title("t_shodan_host", {"available": False, "reason": "not_configured"}) == (
-        "Shodan host: skipped, not configured"
+        "Shodan look-up: skipped, not configured"
     )
     # error -> short, distinct failure phrase
     assert title("t_query_events_oql", {"error": True, "message": "timeout after 30s"}) == (
@@ -7136,7 +7202,7 @@ def test_tool_outcome_never_leaks_json_and_humanizes_known_shapes() -> None:
     assert title("t_query_events_oql", {"total": 0}) == "Event search: 0 matches"
     # an unknown dict shape must NOT dump JSON into the title
     weird = title("t_get_event_raw", {"weird": 1, "blob": {"nested": 2}})
-    assert "{" not in weird and weird == "Raw event: done"
+    assert "{" not in weird and weird == "Document: done"
 
 
 def test_final_result_pseudo_tool_excluded_from_timeline() -> None:
@@ -7198,10 +7264,19 @@ def test_timeline_reads_a_hunt_subject_as_a_hunt_subject() -> None:
         ),
     ]
     steps = {s.id: s for s in _build_timeline(events)[0]}
-    assert steps["e1"].title == "Loaded the hunt subject: 4 findings, 5 documents"
+    assert steps["e1"].title == "Loaded the hunt subject: 4 findings, 5 events"
+    assert steps["e1"].detail.startswith(
+        "soc-ai loaded the hunt's findings and the 5 events they cite."
+    )
     assert "alert" not in steps["e1"].detail.lower()
     assert steps["e2"].title == "Templates do not run on a hunt subject"
     assert "A decision template matches an alert rule class" in steps["e2"].detail
+
+    # One event reads in the singular, in the title and in the detail.
+    events[0].payload.update(subject_findings=1, subject_documents=[{}])
+    one = {s.id: s for s in _build_timeline(events)[0]}["e1"]
+    assert one.title == "Loaded the hunt subject: 1 finding, 1 event"
+    assert one.detail.startswith("soc-ai loaded the hunt's findings and the 1 event they cite.")
 
     # NEGATIVE CONTROL. An alert run reads as it did.
     alert_events = [
@@ -7214,7 +7289,7 @@ def test_timeline_reads_a_hunt_subject_as_a_hunt_subject() -> None:
     ]
     alert_steps = {s.id: s for s in _build_timeline(alert_events)[0]}
     assert alert_steps["e1"].title == "soc-ai loaded the alert and its enrichments"
-    assert alert_steps["e2"].title == "No pattern matched: a full investigation ran"
+    assert alert_steps["e2"].title == "No pattern matched. A full investigation follows."
     # triage-9: the unmatched template routes the run. It gives no verdict,
     # so it is not in the Decision group.
     assert alert_steps["e2"].group == "Routing"
@@ -7467,7 +7542,7 @@ def test_sweep_health_is_a_closed_projection_with_no_error_strings(client: TestC
     The route exists to disclose a degraded sweep to a non-privileged caller
     WITHOUT the failure strings the admin gate protects (index names, query
     text, whatever an exception said about the estate). Asserting the entire
-    response equal to a four-key literal means a fifth field added later fails
+    response equal to a six-key literal means a seventh field added later fails
     here and forces the boundary decision to be made out loud."""
     status = _dossier_sweep_status(client)
     status.running = False
@@ -7489,6 +7564,8 @@ def test_sweep_health_is_a_closed_projection_with_no_error_strings(client: TestC
         "degraded": True,
         "last_run": "2026-08-14T02:00:00+00:00",
         "error_count": 2,
+        "schedule_enabled": False,
+        "schedule_interval_hours": 24,
     }
     # Byte-level: no failure string, index pattern, counter or note leaks in
     # any spelling or nesting.
@@ -7507,6 +7584,8 @@ def test_sweep_health_fresh_install_reads_as_not_run(client: TestClient) -> None
         "degraded": False,
         "last_run": None,
         "error_count": 0,
+        "schedule_enabled": False,
+        "schedule_interval_hours": 24,
     }
 
 
@@ -7563,7 +7642,14 @@ def test_sweep_health_readable_by_an_analyst_while_the_full_status_stays_admin(
 
         resp = client.get("/api/v1/dossiers/sweep-health", headers=headers)
         assert resp.status_code == 200
-        assert set(resp.json()) == {"running", "degraded", "last_run", "error_count"}
+        assert set(resp.json()) == {
+            "running",
+            "degraded",
+            "last_run",
+            "error_count",
+            "schedule_enabled",
+            "schedule_interval_hours",
+        }
 
         full = client.get("/api/v1/dossiers/refresh", headers=headers)
         assert full.status_code == 403

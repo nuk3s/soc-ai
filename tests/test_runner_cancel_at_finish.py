@@ -157,3 +157,78 @@ async def test_an_operator_cancel_at_the_finish_keeps_the_verdict() -> None:
     assert store.finalized == [("complete", "false_positive")]
     assert "error" not in store.events
     assert notes == ["verdict", "notify"]
+
+
+async def _operator_cancel(events: list[StepEvent]) -> tuple[_Store, list[str]]:
+    """An operator cancel while the stream waits after *events*.
+
+    The real pipeline waits there for the automatic acknowledge and for the
+    audit write of ``done``, both after the report.
+    """
+    store = _Store(None)
+    notes: list[str] = []
+    waits = asyncio.Event()
+    token = runner.CancelToken()
+    state = SimpleNamespace(
+        db_sessionmaker=_Session, settings=SimpleNamespace(investigation_run_timeout_s=60)
+    )
+
+    async def stream() -> AsyncIterator[StepEvent]:
+        for ev in events:
+            yield ev
+        waits.set()
+        await asyncio.Event().wait()
+
+    async def notify(*_a: Any, **_k: Any) -> None:
+        notes.append("notify")
+
+    async def consume() -> None:
+        async for _ in runner.recorded_run(
+            state, alert_id="a-m19", started_by="tester", event_stream=stream(), cancel_token=token
+        ):
+            pass
+
+    with (
+        patch.object(runner.inv_svc, "create", store.create),
+        patch.object(runner.inv_svc, "append_events", store.append_events),
+        patch.object(runner.inv_svc, "set_alert_fields", store.set_alert_fields),
+        patch.object(runner.inv_svc, "finalize", store.finalize),
+        patch.object(runner, "_note_verdict", lambda *_a, **_k: notes.append("verdict")),
+        patch.object(runner, "_maybe_notify_investigation", notify),
+        patch.object(runner.authorized_activity, "RunMarker", _Marker),
+    ):
+        task = asyncio.create_task(consume())
+        await asyncio.wait_for(waits.wait(), 10)
+        token.requested = True
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        await asyncio.sleep(0.3)  # a shielded write ends after the cancel
+    return store, notes
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra", [{}, {"is_fallback": True}])
+async def test_an_operator_cancel_after_the_report_keeps_the_verdict(extra: dict[str, Any]) -> None:
+    """Panel of 1.6.2, M19: the row held "cancelled" and a verdict at once.
+
+    A fallback report ends in the same way as with no cancel: the row is
+    complete, and the mark of the fallback stays in the report.
+    """
+    report = {"verdict": "true_positive", "confidence": 0.9, "summary": "a beacon", **extra}
+    store, notes = await _operator_cancel(
+        [StepEvent(kind="triage_report", session_id="s", sequence=1, payload=report)]
+    )
+    assert store.finalized == [("complete", "true_positive")]
+    assert "error" not in store.events
+    assert notes == ["verdict", "notify"]
+
+
+@pytest.mark.asyncio
+async def test_an_operator_cancel_before_the_report_is_cancelled() -> None:
+    """The control: with no report there is no verdict to keep."""
+    store, notes = await _operator_cancel(
+        [StepEvent(kind="session_start", session_id="s", sequence=1, payload={})]
+    )
+    assert store.finalized == [("cancelled", None)]
+    assert notes == []

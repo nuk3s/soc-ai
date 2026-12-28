@@ -358,7 +358,7 @@ def test_each_surface_names_an_oracle_answer_of_another_verdict() -> None:
     ]
     note = _ack_pending_note(held)
     assert note == (
-        "Auto-ack is on. The Oracle gave a verdict that is not a false positive. "
+        "The automatic acknowledge is on. The Oracle gave a verdict that is not a false positive. "
         "A person must acknowledge it."
     )
     dissent = [

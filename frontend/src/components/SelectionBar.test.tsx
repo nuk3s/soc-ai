@@ -24,7 +24,7 @@ const api = vi.hoisted(() => ({
 
 vi.mock('../lib/bulkApi', () => api);
 
-function plan(verb: BulkPlan['verb'], applies: number): BulkPlan {
+function plan(verb: BulkPlan['verb'], applies: number, extra: Partial<BulkPlan> = {}): BulkPlan {
   return {
     verb,
     applies,
@@ -34,6 +34,7 @@ function plan(verb: BulkPlan['verb'], applies: number): BulkPlan {
     can_undo: verb !== 'acknowledge',
     skips: [],
     options: {},
+    ...extra,
   };
 }
 
@@ -251,11 +252,39 @@ describe('the one bar at the bottom of the window', () => {
   // "Acknowledge 0 campaigns · 0 alerts" beside the outline "Archive 1
   // campaign".
   it('gives the emphasis to the first verb that applies to the selection', async () => {
-    api.previewBulk.mockResolvedValue(preview([plan('acknowledge', 0), plan('dismiss', 2), plan('archive', 2)]));
+    api.previewBulk.mockResolvedValue({
+      ...preview([plan('acknowledge', 0), plan('dismiss', 2, { by_type: { rule: 2 } }), plan('archive', 2)]),
+      by_type: { rule: 2 },
+    });
     render(<Shell bar={{ targets: TWO, selection: { count: 2, onClear: vi.fn() } }} />);
     await waitFor(() => expect(screen.getByTestId('bulk-dismiss').getAttribute('data-variant')).toBe('primary'));
     expect(screen.getByTestId('bulk-acknowledge').getAttribute('data-variant')).toBe('secondary');
     expect(screen.getByTestId('bulk-archive').getAttribute('data-variant')).toBe('secondary');
+  });
+
+  // Panel 1.6.2, M1: the one blue button of a selection of true positives was
+  // Dismiss. Two testers cleared their queue with it.
+  it('fills no button when the first verb is a Dismiss of investigations', async () => {
+    api.previewBulk.mockResolvedValue(
+      preview([
+        plan('acknowledge', 0),
+        plan('dismiss', 2, { by_type: { investigation: 2 }, options: { true_positives: 1 } }),
+        plan('archive', 2),
+      ]),
+    );
+    render(<Shell bar={{ targets: TWO, selection: { count: 2, onClear: vi.fn() } }} />);
+    const select = await screen.findByTestId('bulk-dismiss-reason');
+    const variants = () =>
+      ['acknowledge', 'dismiss', 'archive'].map((v) => screen.getByTestId(`bulk-${v}`).getAttribute('data-variant'));
+    expect(variants()).toEqual(['secondary', 'secondary', 'secondary']);
+    // A picked reason does not fill the button either.
+    fireEvent.change(select, { target: { value: 'expected' } });
+    expect(screen.getByTestId('bulk-dismiss')).toBeEnabled();
+    expect(variants()).toEqual(['secondary', 'secondary', 'secondary']);
+    // The line of the Dismiss names the true positive before the press.
+    expect(screen.getByTestId('bulk-line')).toHaveTextContent(
+      'Takes 2 investigations out of Needs you, 1 of them a true positive, and declines their waiting actions.',
+    );
   });
 
   it('control: an Acknowledge that applies keeps the emphasis', async () => {

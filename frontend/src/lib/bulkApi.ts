@@ -130,6 +130,9 @@ export interface BulkPress {
   at: string;
   reason: string;
   note: string;
+  /** The reason of the leads of a Dismiss that holds leads and other items.
+   *  Null for each other press. Absent on an older server. */
+  lead_reason?: string | null;
   done: number;
   skipped: BulkItem[];
   failed: BulkItem[];
@@ -157,6 +160,9 @@ export interface BulkPress {
   /** The alerts that got no write: after a stop, or never reached. */
   alerts_no_write?: number | null;
   alerts_planned: number | null;
+  /** The part of `alerts` of each rule, for an Acknowledge of two or more
+   *  rules. `id` is the rule name. Absent on an older server. */
+  rule_alerts?: { id: string; alerts: number }[];
   /** The alerts of rules that the press left open for a feed hit, and the
    *  words of the fact. Absent on an older server. */
   held_feed?: number;

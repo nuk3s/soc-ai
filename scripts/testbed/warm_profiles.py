@@ -19,9 +19,10 @@ start. This tool runs the same functions at once, in this order:
 5. the profile sweep. It compares the last 24 hours with the baselines, writes
    the observations and forms the leads.
 
-The tool calls no model endpoint and writes nothing to the grid. It refuses a
-grid address or a store that is not on this machine. It can run before the app
-starts or while the app runs. A second call is safe.
+The tool calls no model endpoint, starts no program and writes nothing to the
+grid. It refuses a grid address or a store that is not on this machine, and a
+grid address with a user name. It can run before the app starts or while the
+app runs. A second call is safe.
 
 Set ``ENTITY_PROFILES_ENABLED=true`` for the app. With the setting off, the
 app does not renew the baselines. Set ``ESTATE_MODEL_ENABLED=true`` also when
@@ -35,29 +36,25 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-import ipaddress
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+from scripts.testbed import start_helper  # noqa: E402
+
 EXIT_OK, EXIT_REFUSED, EXIT_UNMEASURED, EXIT_ERROR = 0, 2, 3, 5
 
-
-def is_loopback(url: str) -> bool:
-    """Whether the host of ``url`` is an address of this machine only."""
-    host = urlsplit(url).hostname or ""
-    if host == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(host).is_loopback
-    except ValueError:
-        return False
+# scikit-learn counts the physical processors at its first fit, and joblib starts the
+# program lscpu for that count. With OMP_NUM_THREADS, scikit-learn does not count.
+# LOKY_MAX_CPU_COUNT stops the program for a direct call of joblib, on a machine with two
+# or more processors. start.sh gives the app the same two values.
+ONE_PROCESSOR = {"OMP_NUM_THREADS": "1", "LOKY_MAX_CPU_COUNT": "1"}
 
 
 def refusal(settings: Any) -> str | None:
@@ -66,9 +63,11 @@ def refusal(settings: Any) -> str | None:
 
     if settings.soc_ai_demo:
         return "this is a demo deployment."
-    far = [str(u) for u in settings.es_hosts if not is_loopback(str(u))]
-    if far or not settings.es_hosts:
-        return "ES_HOSTS names a grid that is not on this machine."
+    hosts = [str(url) for url in settings.es_hosts]
+    far = "names a grid that is not on this machine"
+    fault = start_helper.address_fault(hosts, far=far) if hosts else far
+    if fault is not None:
+        return f"ES_HOSTS {fault}."
     if sqlite_store_file(store_url(settings)) is None:
         return "the store is not a SQLite file."
     return None
@@ -241,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
     if reason is not None:
         print(f"Refused: {reason} This tool is for a throwaway copy only.", file=sys.stderr)
         return EXIT_REFUSED
+    for name, value in ONE_PROCESSOR.items():
+        os.environ.setdefault(name, value)  # before the import of scikit-learn
     return report(asyncio.run(_run(settings)), as_json=args.json)
 
 

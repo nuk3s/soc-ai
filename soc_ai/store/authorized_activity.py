@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -282,13 +282,87 @@ _DENIAL_TERM = re.compile(
 # A sentence ends at . ! or ? and any closing marks, before whitespace or the
 # end of the line. The splitter of narrative grounding reads text the same way.
 _SENTENCE_END = re.compile(r"[.!?]+(?:\*\*|__|[*_`\"')\]])*(?=\s|$)")
-# A list bullet, a list number, a heading mark or a quote mark before the text.
-_LINE_LEAD = re.compile(r"^\s*(?:[-*+\u2022]\s+|\d+[.)]\s+|#{1,6}\s+|>\s+)?")
+# A list bullet, a list number, a heading mark or a quote mark before the text,
+# or the label of the author (soc_ai.agent.model_answer.MODEL_WROTE). The label
+# stays when its first sentence goes, so the rest of the text keeps its author.
+_LINE_LEAD = re.compile(r"^\s*(?:[-*+\u2022]\s+|\d+[.)]\s+|#{1,6}\s+|>\s+|The model wrote:\s+)?")
 
 
 def denies_authorization(sentence: str) -> bool:
     """True when a sentence denies an authorization: a negation and an authorization term."""
     return bool(_DENIAL_TERM.search(sentence) and _DENIAL_NEGATION.search(sentence))
+
+
+# A word of the activity: what was done, or the test that did it.
+_ACTIVITY = (
+    r"(?:scan|test|sweep|prob(?:e|ing)|traffic|activit|source|assessment|exercise|engagement"
+    r"|connection|exploit|attack|enumerat|recon|brute|spray|payload|malware|nmap|tool|script"
+    r"|command|download|upload|transfer|action|operation|campaign|maintenance|change|cover|approv)"
+)
+_ACTIVITY_WORD = re.compile(rf"\b{_ACTIVITY}", re.IGNORECASE)
+# The words "authorized" and "authorization" also describe an account, a key or
+# a record of a login. Such a phrase says nothing of the activity. "Which
+# authorized account" asks for the account. "Which authorized test" and "which
+# authorized user or test" ask for the authorization of the activity.
+_ACCESS_TERM = re.compile(
+    r"\bauthori[sz]ed[_ -]keys?\b"
+    r"|\b(?:which|whose|what) authori[sz]ed (?:account|user|log(?:in|on))s?\b"
+    rf"(?!\s+(?:(?:or|and)\s+)?{_ACTIVITY})"
+    r"|\bauthori[sz]ation (?:header|token|code)s?\b"
+    r"|\b(?:kerberos|oauth|ldap|sudo) authori[sz]ation\b"
+    r"|\bauthori[sz]ation (?:records?|data|logs?|tickets?) (?:of|from|in)"
+    r" (?:kerberos|oauth|ldap|sudo)\b",
+    re.IGNORECASE,
+)
+# These say nothing of the activity only in a sentence about access
+# (:func:`_is_about_access`): "No authorized user ran nmap." denies the
+# authorization of the activity.
+_LOGIN_TERM = re.compile(
+    r"\bauthori[sz]ed log(?:in|on)s?\b|\bauthori[sz]ation logs?\b", re.IGNORECASE
+)
+_ACCOUNT_TERM = re.compile(r"\bauthori[sz]ed (?:accounts?|users?)\b", re.IGNORECASE)
+_ACCESS_WORD = re.compile(
+    r"\b(?:log-?(?:in|on)s?|logged (?:in|on)|sign(?:ed)?[ -]in|sessions?|accounts?"
+    r"|credentials?|passwords?|keys?|authenticat\w*)\b",
+    re.IGNORECASE,
+)
+# A verb: each word that ends in "ed", and the usual verbs of an act that do not.
+_VERB = re.compile(
+    r"\b(?:\w{2,}ed|r[au]n|runs|running|made|makes?|making|sent|sends?|sending|did|does|doing"
+    r"|done|began|took|wrote|launch(?:es|ing)?|perform(?:s|ing)?|execut(?:es?|ing))\b",
+    re.IGNORECASE,
+)
+# The verbs that a sentence about a login or its record uses.
+_ACCESS_VERB = re.compile(
+    r"(?:un)?authori[sz]ed|logged|signed|opened|started|closed|ended|used|owned|shared"
+    r"|authenticated|recorded|listed|indexed|collected|failed|expired|does|did",
+    re.IGNORECASE,
+)
+
+
+def _is_about_access(sentence: str) -> bool:
+    """True when a sentence names no activity, and each verb of it fits a login."""
+    return not _ACTIVITY_WORD.search(sentence) and all(
+        _ACCESS_VERB.fullmatch(verb) for verb in _VERB.findall(sentence)
+    )
+
+
+def denies_activity_authorization(sentence: str) -> bool:
+    """True when a sentence denies an authorization of the activity.
+
+    Narrower than :func:`denies_authorization`, for the open questions: "The
+    authorized_keys file was not read." is a gap of the evidence, and an
+    authorization of the activity does not close it. A sentence that this rule
+    cannot place is a denial.
+    """
+    rest = _ACCESS_TERM.sub(" ", sentence)
+    if _is_about_access(rest):
+        rest = _LOGIN_TERM.sub(" login ", rest)
+        # "No authorized user is on file." names no login and no session.
+        without = _ACCOUNT_TERM.sub(" ", rest)
+        if _ACCESS_WORD.search(without):
+            rest = without
+    return bool(_DENIAL_TERM.search(rest)) and denies_authorization(sentence)
 
 
 def _sentences(line: str) -> list[str]:
@@ -305,7 +379,9 @@ def _sentences(line: str) -> list[str]:
 _CLAUSE_JOIN = re.compile(r",\s+(?:and|but|so)\s+|;\s+")
 
 
-def _without_denying_clauses(sentence: str) -> str:
+def _without_denying_clauses(
+    sentence: str, denies: Callable[[str], bool] = denies_authorization
+) -> str:
     """One sentence without its clauses that deny an authorization.
 
     A sentence that denies nothing comes back as it was. A sentence that is a
@@ -313,15 +389,58 @@ def _without_denying_clauses(sentence: str) -> str:
     sentence with evidence in one clause and the denial in another keeps the
     evidence: the headline of a run is often one such sentence.
     """
-    if not denies_authorization(sentence):
+    if not denies(sentence):
         return sentence
     clauses = _CLAUSE_JOIN.split(sentence)
-    kept = [c for c in clauses if not denies_authorization(c)]
+    kept = [c for c in clauses if not denies(c)]
     if not kept or len(kept) == len(clauses):
         return ""
     body = ", and ".join(c.strip().rstrip(".!?") for c in kept)
     # The clause that now opens the sentence takes the capital letter.
     return f"{body[:1].upper()}{body[1:]}."
+
+
+def _without_denials(
+    text: str,
+    *,
+    questions_stay: bool = False,
+    denies: Callable[[str], bool] = denies_authorization,
+) -> str:
+    """``text`` without each sentence that denies an authorization.
+
+    Empty when every sentence goes. Text with nothing to drop comes back as it
+    was. With ``questions_stay`` a sentence that ends in a question mark stays
+    whole: it asks, and it states no denial. ``denies`` names a denial.
+    """
+    if not text or not _DENIAL_TERM.search(text):
+        return text
+    lines: list[str] = []
+    changed = False
+    for line in text.split("\n"):
+        if not line.strip():
+            lines.append("")
+            continue
+        lead = _LINE_LEAD.match(line)
+        prefix = lead.group(0) if lead else ""
+        sentences = _sentences(line[len(prefix) :])
+        kept = [
+            c
+            for s in sentences
+            if (
+                c := s
+                if questions_stay and s.endswith("?")
+                else _without_denying_clauses(s, denies)
+            )
+        ]
+        if kept == sentences:
+            lines.append(line)
+            continue
+        changed = True
+        if kept:
+            lines.append(prefix + " ".join(kept))
+    if not changed:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
 def drop_authorization_denials(text: str) -> str:
@@ -335,30 +454,7 @@ def drop_authorization_denials(text: str) -> str:
     line, so a list keeps its shape. When every sentence would go, the text
     comes back whole. Text with nothing to drop comes back as it was.
     """
-    if not text or not _DENIAL_TERM.search(text):
-        return text
-    lines: list[str] = []
-    changed = False
-    kept_any = False
-    for line in text.split("\n"):
-        if not line.strip():
-            lines.append("")
-            continue
-        lead = _LINE_LEAD.match(line)
-        prefix = lead.group(0) if lead else ""
-        sentences = _sentences(line[len(prefix) :])
-        kept = [c for s in sentences if (c := _without_denying_clauses(s))]
-        if kept:
-            kept_any = True
-        if kept == sentences:
-            lines.append(line)
-            continue
-        changed = True
-        if kept:
-            lines.append(prefix + " ".join(kept))
-    if not changed or not kept_any:
-        return text
-    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return _without_denials(text) or text
 
 
 def run_text_for_mark(text: str, mark: Mark | None) -> str:
@@ -371,6 +467,34 @@ def run_text_for_mark(text: str, mark: Mark | None) -> str:
     if mark is None or not mark.holds:
         return text
     return drop_authorization_denials(text)
+
+
+def text_left_by_mark(text: str, mark: Mark | None) -> str:
+    """The text without its denials of an authorization that holds, empty when it only denies.
+
+    For a reader that looks for a gap in several texts. A text that only denies
+    then hides no later text. A gap about an account or a key stays
+    (:func:`denies_activity_authorization`).
+    """
+    if mark is None or not mark.holds:
+        return text
+    return _without_denials(text, denies=denies_activity_authorization)
+
+
+def questions_for_mark(questions: Sequence[str], mark: Mark | None) -> list[str]:
+    """The open questions of a run under its mark.
+
+    A mark that holds drops each statement that denies an authorization of the
+    activity (:func:`denies_activity_authorization`). A question of the model
+    stays, and an entry with no text left goes.
+    """
+    if mark is None or not mark.holds:
+        return list(questions)
+    return [
+        left
+        for q in questions
+        if (left := _without_denials(q, questions_stay=True, denies=denies_activity_authorization))
+    ]
 
 
 def _naive(value: datetime) -> datetime:

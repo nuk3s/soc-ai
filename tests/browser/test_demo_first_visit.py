@@ -173,10 +173,10 @@ def test_the_first_ten_minutes(arrive: Callable[[str], Visitor], width: str) -> 
 
     # Dismiss an action and undo it. Then change the verdict.
     visitor.open(f"investigation/{EMOTET}")
-    visitor.press("Dismiss")
+    visitor.press("Dismiss this action")
     visitor.press("Confirm dismiss")
     visitor.press(re.compile("^Undo"))
-    expect(page.get_by_role("button", name="Dismiss", exact=True).first).to_be_visible()
+    expect(page.get_by_role("button", name="Dismiss this action").first).to_be_visible()
     visitor.press("Override verdict")
     dialog = page.get_by_role("dialog")
     dialog.get_by_role("combobox").select_option(label="False positive")

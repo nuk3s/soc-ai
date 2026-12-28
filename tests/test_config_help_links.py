@@ -124,6 +124,36 @@ def test_the_investigation_model_label_keeps_the_key() -> None:
     )
 
 
+# F11 of the 1.6.2 panel: a switch that sends data out says so in its help.
+@pytest.mark.parametrize(
+    "key",
+    [
+        "oracle_enabled",
+        "analyst_model",
+        "web_search_enabled",
+        "crawl4ai_enabled",
+        "allow_online_enrichment",
+        "notify_enabled",
+        "rag_embed_model",
+        "rag_rerank_model",
+    ],
+)
+def test_a_setting_that_sends_data_out_says_that_it_leaves_this_network(key: str) -> None:
+    text = _help(key)
+    assert "this network" in text, text
+    assert "leave" in text or "out of" in text, text
+
+
+def test_the_misp_help_says_what_goes_to_the_instance() -> None:
+    text = _help("misp_url")
+    assert "sends indicators and the MISP API key to this instance" in text
+    assert "leave this network" in text
+
+
+def test_the_webhook_help_says_that_the_notice_has_no_redaction() -> None:
+    assert "with no redaction" in _help("notify_enabled")
+
+
 def test_the_oracle_model_has_help() -> None:
     assert "Oracle" in _help("oracle_model")
 
@@ -147,11 +177,11 @@ def test_the_severity_floor_is_a_select_of_the_four_values() -> None:
         cfg.coerce("auto_triage_min_severity", "med")
 
 
-@pytest.mark.parametrize(
-    "key", ["auto_triage_max_targets", "auto_triage_min_severity", "auto_triage_retry_limit"]
-)
-def test_an_auto_investigate_setting_does_not_call_a_run_a_sweep(key: str) -> None:
-    spec = cfg.WHITELIST_BY_KEY[key]
+def test_the_retry_limit_does_not_call_an_investigation_a_sweep() -> None:
+    """A sweep is one pass of Auto-Investigate over the alerts, and the other settings
+    of this section use the word (tests/test_p162_settings_panels.py). A retry is the
+    investigation of one alert."""
+    spec = cfg.WHITELIST_BY_KEY["auto_triage_retry_limit"]
     assert "sweep" not in spec.label.lower()
     assert "sweep" not in spec.help.lower()
 
@@ -163,9 +193,9 @@ def test_the_retry_limit_help_states_the_runs_past_the_limit() -> None:
     assert "at most" not in spec.help
     assert spec.help.startswith(
         "Auto-Investigate retries a failed alert this many times after a short wait. "
-        "After the last short retry, the alert runs again once each 6 hours."
+        "After the last short retry, soc-ai investigates the alert again once each 6 hours."
     )
-    assert "pipeline fallback" in spec.help
+    assert "pipeline fallback" not in spec.help
     assert "pipeline error" not in spec.help
 
 

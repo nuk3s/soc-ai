@@ -133,6 +133,81 @@ describe('RuleDecision', () => {
     expect(weak).toHaveTextContent('No open false positive of this rule has weak evidence.');
   });
 
+  // Pilot item 3: a false positive on a machine with a confirmed infection
+  // gave no warning, because the page read the true positives of this rule.
+  it('warns above the decision when a true positive of another rule stands on a machine', async () => {
+    const threat = {
+      machine: '192.0.2.10',
+      name: 'ws-1',
+      address: '192.0.2.10',
+      role: 'workstation',
+      ruleName: 'ET MALWARE Example RAT CnC Checkin',
+      investigationId: 'inv-rat',
+      eventAt: '2026-11-13T08:00:00Z',
+    };
+    const second = { ...threat, ruleName: 'ET MALWARE Example Beacon', investigationId: 'inv-beacon' };
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ machineThreats: [threat, second], machineThreatMachines: 1 }),
+    );
+    mount();
+    const box = await screen.findByTestId('rule-machine-threats');
+    expect(box).toHaveTextContent(
+      'True positives of other rules stand on 1 of these machines. Read them before you acknowledge.',
+    );
+    const rows = within(box).getAllByTestId('rule-machine-threat');
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent('ws-1 (workstation) 192.0.2.10: ET MALWARE Example RAT CnC Checkin');
+    expect(within(rows[0]).getByRole('link', { name: /Open the investigation/ })).toHaveAttribute(
+      'href',
+      '/investigation/inv-rat',
+    );
+    expect(before(box, screen.getByTestId('rule-decision-section'))).toBe(true);
+    // The list is whole, so no line states a bound.
+    expect(screen.queryByTestId('rule-machine-threats-bound')).toBeNull();
+    // The warning names no true positive of this rule.
+    expect(screen.queryByTestId('rule-true-positives')).toBeNull();
+  });
+
+  it('states the bound of the list when the server left rows out', async () => {
+    const machineThreats = Array.from({ length: 10 }, (_, n) => ({
+      machine: `192.0.2.${n}`,
+      name: null,
+      address: `192.0.2.${n}`,
+      role: null,
+      ruleName: 'ET MALWARE Example',
+      investigationId: `i-${n}`,
+      eventAt: null,
+    }));
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({ machineThreats, machineThreatMachines: 12, machineThreatTotal: 14 }),
+    );
+    mount();
+    expect(await screen.findByTestId('rule-machine-threats-bound')).toHaveTextContent(
+      'The list shows the newest 10 of 14.',
+    );
+  });
+
+  it('states one true positive in the singular, and nothing with no match', async () => {
+    vi.mocked(getRuleDecision).mockResolvedValue(
+      ruleDetail({
+        machineThreats: [
+          { machine: 'ws-2', name: 'ws-2', address: null, role: null, ruleName: 'ET MALWARE Example', investigationId: 'i', eventAt: null },
+        ],
+        machineThreatMachines: 1,
+      }),
+    );
+    const { unmount } = mount();
+    expect(await screen.findByTestId('rule-machine-threats')).toHaveTextContent(
+      'A true positive of another rule stands on 1 of these machines. Read it before you acknowledge.',
+    );
+    unmount();
+    // NEGATIVE CONTROL: an empty answer and an older server give no warning.
+    vi.mocked(getRuleDecision).mockResolvedValue(ruleDetail({ machineThreats: [], machineThreatMachines: 0 }));
+    mount();
+    await screen.findByTestId('rule-name');
+    expect(screen.queryByTestId('rule-machine-threats')).toBeNull();
+  });
+
   it('states a true positive of the rule at the top in the danger color with the link', async () => {
     vi.mocked(getRuleDecision).mockResolvedValue(
       ruleDetail({ truePositives: [{ id: 'inv-tp', eventAt: '2026-11-09T22:00:00Z', title: 'ET POLICY Example TLS client' }] }),

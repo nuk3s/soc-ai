@@ -1,7 +1,7 @@
 import { Plus } from 'lucide-react';
 import { Button } from './ui/Button';
 import { StateChip } from './ui/Chip';
-import { useState, type KeyboardEvent } from 'react';
+import { Fragment, useState, type KeyboardEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 
 import {
@@ -14,11 +14,13 @@ import {
   type PriorCoverage,
 } from '../lib/api';
 import {
-  BLIND_MEANS,
+  BLIND_MEANS_SENTENCE,
+  BLIND_NO_DATA,
   BLIND_RUN_TITLE,
   FAILED_MEANS,
   type RunState,
   appliesWord,
+  blindWords,
   failureLine,
   liveCoverage,
   liveCoverageWords,
@@ -39,11 +41,12 @@ import { CHIP_HELD_BY_SYSTEM } from '../lib/tooltips';
 import type { Severity } from '../lib/types';
 import { SeverityTag } from './Badges';
 import { useAsync, type UseAsyncResult } from '../lib/useAsync';
+import { useSettingsLinks } from '../shell/settingsLinks';
 import { AnalyticActions, COVERAGE_TITLE, StatusDot } from './AnalyticDrawer';
 import { AnalyticDrawer } from './AnalyticDrawer';
 import { Checkbox, Select } from './Controls';
 import { Definition } from './Definition';
-import { HIT_COUNTS_TITLE, unreadAnyAgeWords, windowHitWords } from '../lib/hitCounts';
+import { HIT_COUNTS_TITLE, unreadAnyAgeWords } from '../lib/hitCounts';
 import { LeadQualityPanel } from './LeadQualityPanel';
 import { ListToolbar } from './ListToolbar';
 import { Panel, PanelHeader } from './Panel';
@@ -169,8 +172,8 @@ const LEGEND =
   'Rejected: the analytic is retired, and the reason is on record. ' +
   // The two words of a newest run that read no document (lab round
   // 2026-11-22, AN2).
-  `blind on the last run: ${BLIND_MEANS} ` +
-  `last run failed: ${FAILED_MEANS}`;
+  `blind on the last sweep: ${BLIND_NO_DATA} ${BLIND_MEANS_SENTENCE} ` +
+  `last sweep failed: ${FAILED_MEANS}`;
 
 /** True when an analytic that is not shadow has no hit, lead, hunt or
  *  dismissal in 7 days. */
@@ -178,6 +181,20 @@ function quietWeek(a: AnalyticRow): boolean {
   if (a.status === 'shadow') return false;
   const hits = a.hit_counts ? a.hit_counts.new + a.hit_counts.seen_again === 0 : !a.observations_7d;
   return hits && !a.leads_7d && !a.hunted_7d && !a.dismissed_7d;
+}
+
+/** The counts of the window, one part for each count. A part does not wrap and
+ *  holds the comma after it, so no line starts or ends with a loose separator
+ *  (dogfood of 1.6.2, HHC-40). */
+function weekParts(a: AnalyticRow): string[] {
+  return [
+    ...(a.hit_counts
+      ? [`${a.hit_counts.new.toLocaleString()} new`, `${a.hit_counts.seen_again.toLocaleString()} seen again`]
+      : [plural(a.observations_7d, 'observation')]),
+    plural(a.leads_7d, 'lead'),
+    `${a.hunted_7d} hunted`,
+    `${a.dismissed_7d} dismissed`,
+  ];
 }
 
 const TIER_TITLE =
@@ -208,11 +225,11 @@ export function capNote(coverage: PriorCoverage): string {
 /** The coverage column. A learned detector reads no stored host profile, so
  *  the build time of those profiles says nothing about it. The cell read
  *  "baseline 13 h old" on a detector that builds its own baseline. */
-function coverageCell(coverage: PriorCoverage | null | undefined, evaluator?: string): string {
+function coverageCell(coverage: PriorCoverage | null | undefined, evaluator?: string, scope?: string): string {
   // A query analytic reads no baseline. The cell said a dash (K2).
   if (!coverage) return 'not measured';
   const baseline = evaluator === 'model' ? '' : baselineNote(coverage);
-  return `${coverage.measured} measured · ${coverage.blind} blind${capNote(coverage)}${baseline}`;
+  return `${coverage.measured} measured · ${blindWords(coverage.blind, scope)}${capNote(coverage)}${baseline}`;
 }
 
 /** The count a blind reason opens with. The sweep states it on every reason. */
@@ -233,6 +250,7 @@ function blindReason(coverage: PriorCoverage | null | undefined): string | null 
  *  the catalog sweep on. The only sign used to be "last sweep never". */
 function SweepsNotice({ catalog }: { catalog: HuntCatalog | null | undefined }) {
   const demo = useDemo();
+  const settingsLinks = useSettingsLinks();
   const lines = sweepsNotice(catalog);
   if (!lines.length) return null;
   return (
@@ -249,7 +267,10 @@ function SweepsNotice({ catalog }: { catalog: HuntCatalog | null | undefined }) 
           lead.{' '}
         </span>
       )}
-      {catalog && !catalog.sweeps_enabled && !demo && (
+      {catalog && !catalog.sweeps_enabled && !demo && !settingsLinks && (
+        <span>An admin can turn on Analytic sweeps in Settings.</span>
+      )}
+      {catalog && !catalog.sweeps_enabled && !demo && settingsLinks && (
         <Link to="/config#triage-automation" className="font-semibold text-accent hover:underline">
           Turn on Analytic sweeps in Settings, under Triage automation.
         </Link>
@@ -503,12 +524,17 @@ function Row({
             {`No hits in the ${windowLabel}`}
           </span>
         ) : (
-          <>
-            {analytic.hit_counts ? windowHitWords(analytic.hit_counts) : plural(analytic.observations_7d, 'observation')}{' '}
-            · {plural(analytic.leads_7d, 'lead')} ·{' '}
-            {analytic.hunted_7d} hunted ·{' '}
-            {analytic.dismissed_7d} dismissed
-          </>
+          <span data-testid={`week-${analytic.id}`}>
+            {weekParts(analytic).map((part, i, all) => (
+              <Fragment key={i}>
+                {i > 0 && ' '}
+                <span className="whitespace-nowrap">
+                  {part}
+                  {i < all.length - 1 && ','}
+                </span>
+              </Fragment>
+            ))}
+          </span>
         )}
         {analytic.status === 'shadow' && (
           <div>
@@ -521,17 +547,17 @@ function Row({
         )}
       </td>
       <td className="px-2 py-2.5 text-meta text-dim" title={COVERAGE_TITLE}>
-        {coverageCell(coverage, analytic.evaluator)}
+        {coverageCell(coverage, analytic.evaluator, analytic.scope_kind)}
         {blindReason(coverage) && (
           <div
             data-testid={`analytic-blind-reason-${analytic.id}`}
             className="text-dim"
-            title="Why the blind entities could not be measured on the newest sweep."
+            title="Why the blind entities could not be measured on the last sweep."
           >
             {blindReason(coverage)}
           </div>
         )}
-        {/* The status cell states "blind on the last run" already. The word
+        {/* The status cell states "blind on the last sweep" already. The word
             showed in two cells of one row (review 2026-12-06, hunt-14). */}
         {blind && running !== 'blind' && (
           <div data-testid={`analytic-blind-${analytic.id}`} title={BLIND_RUN_TITLE}>
@@ -544,7 +570,7 @@ function Row({
             every row, with or without Hunt with this (review 2026-12-05,
             hunt-f15). */}
         <div className="flex justify-end">
-          <AnalyticActions analytic={analytic} onChanged={onChanged} onRefused={setRefused} />
+          <AnalyticActions analytic={analytic} onChanged={onChanged} onRefused={setRefused} rowName={analytic.title} />
         </div>
       </td>
     </tr>

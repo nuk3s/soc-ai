@@ -30,6 +30,7 @@ import {
   ApiError,
   RequestTimeoutError,
   emitHealthChanged,
+  emitHealthSuspect,
   emitNeedsYouChanged,
   getHealth,
   getNeedsYouCount,
@@ -38,8 +39,9 @@ import {
   type NeedsYouCount,
 } from '../lib/api';
 import { SECOND_CLOCK_OFF, reloadSecondClock, setSecondClock } from '../lib/clock';
+import { SystemStateProvider } from '../lib/systemState';
 import { ShellProvider, useShell } from './ShellContext';
-import { BELL_READ_FAILED, HEALTH_FAILED_LABEL, HEALTH_RETRY_MS, HUNT_CRUMB_CHARS, Topbar, healthFailure, notificationSummary } from './Topbar';
+import { BELL_READ_FAILED, HEALTH_CHECK_FAILED_LABEL, HEALTH_FAILED_LABEL, HEALTH_RETRY_MS, HUNT_CRUMB_CHARS, Topbar, healthFailure, notificationSummary } from './Topbar';
 import { ago, localTitle } from '../lib/timeRange';
 
 const NOTIF_MS = 15_000;
@@ -163,7 +165,7 @@ describe('Topbar health pill covers every upstream it claims', () => {
     });
     const { getByTitle } = mount();
     await flush();
-    const pill = getByTitle('Upstream health');
+    const pill = getByTitle('Dependencies');
     expect(pill.textContent).not.toContain('connected');
     // A dependency that does not answer is down. "Degraded" is for one that
     // answers late or in part (dogfood 2026-10-19, H1-D8).
@@ -180,9 +182,9 @@ describe('Topbar health pill covers every upstream it claims', () => {
     const { getByTitle, getByText } = mount();
     await flush();
     act(() => {
-      getByTitle('Upstream health').click();
+      getByTitle('Dependencies').click();
     });
-    expect(getByText('Grid: Security Onion API')).toBeTruthy();
+    expect(getByText('Security Onion')).toBeTruthy();
     expect(getByText(/answered HTTP 403/)).toBeTruthy();
   });
 
@@ -199,7 +201,7 @@ describe('Topbar health pill covers every upstream it claims', () => {
     });
     const { getByTitle, getByText } = mount();
     await flush();
-    const pill = getByTitle('Upstream health');
+    const pill = getByTitle('Dependencies');
     expect(pill.textContent).not.toContain('connected');
     expect(pill.textContent).not.toContain('down');
     expect(pill.textContent).toContain('1 unknown');
@@ -208,7 +210,7 @@ describe('Topbar health pill covers every upstream it claims', () => {
     });
     const row = getByText('Audit trail').closest('div') as HTMLElement;
     expect(row.textContent).toContain('unknown');
-    expect(row.textContent).not.toContain('ok');
+    expect(row.textContent).not.toContain('up');
   });
 
   // Walk 2026-12-13, state 4b: after a manual acknowledge that Security Onion
@@ -217,7 +219,7 @@ describe('Topbar health pill covers every upstream it claims', () => {
   it('reads health again when a write answers, before its next poll', async () => {
     const { getByTitle } = mount();
     await flush();
-    expect(getByTitle('Upstream health').textContent).toContain('connected');
+    expect(getByTitle('Dependencies').textContent).toContain('connected');
     vi.mocked(getHealth).mockResolvedValue({
       es: { ok: true, detail: 'ok' },
       llm: { ok: true, detail: 'ok' },
@@ -227,21 +229,21 @@ describe('Topbar health pill covers every upstream it claims', () => {
     act(() => emitHealthChanged());
     await flush();
     expect(getHealth).toHaveBeenCalledTimes(2);
-    expect(getByTitle('Upstream health').textContent).toContain('1 degraded');
+    expect(getByTitle('Dependencies').textContent).toContain('1 degraded');
   });
 
   it('still says connected when every upstream is healthy', async () => {
     const { getByTitle } = mount();
     await flush();
-    expect(getByTitle('Upstream health').textContent).toContain('connected');
+    expect(getByTitle('Dependencies').textContent).toContain('connected');
   });
 });
 
-// The bell states the needs-you count: the number on the Dashboard tile and the
-// sum of the sidebar badges. It counted its own rows, with a 24 h window on
+// The name and the panel of the bell state the needs-you count, and its mark is
+// a red "!" for a fault only (decision D-30, 2026-12-25). The bell counted its own rows, with a 24 h window on
 // leads and only shadow leads in warn, and said "None need attention" while 10
 // leads waited (dogfood 2026-10-06).
-describe('Topbar badge states the needs-you count', () => {
+describe('Topbar bell states the needs-you count', () => {
   const hunts = Array.from({ length: 8 }, (_, i) => ({
     id: `hunt-done:${i}`,
     tone: 'accent' as const,
@@ -254,16 +256,12 @@ describe('Topbar badge states the needs-you count', () => {
     { id: 'lead-more', tone: 'warn' as const, title: '10 more leads are open. Open Hunts to decide.', when: '', href: '/hunts#leads', dismissible: false },
   ];
 
-  it('badges the needs-you total and states it beside the events', async () => {
+  it('states the needs-you total in its name and in its panel, and no number on the bell', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(needsYou(11));
     vi.mocked(getNotifications).mockResolvedValue([...leads, ...hunts]);
     const { container } = mount();
     await flush();
-    expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('11');
-    // A decision count waits on the analyst: amber, as the sidebar count
-    // (design system 2026-12-05, queue-12).
-    expect(container.querySelector('[data-testid="notif-badge"]')).toHaveAttribute('data-tone', 'waits');
-    expect(container.querySelector('[data-testid="notif-badge"]')?.className).toContain('bg-warn');
+    expect(container.querySelector('[data-testid="notif-badge"]')).toBeNull();
     act(() => bell().click());
     // The block of the parts states the count under the header. The header
     // states the other rows only (shell-w7).
@@ -291,21 +289,20 @@ describe('Topbar badge states the needs-you count', () => {
     const { container } = mount();
     await flush();
     expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('!');
-    // NEGATIVE CONTROL: a fault stays red.
-    expect(container.querySelector('[data-testid="notif-badge"]')).toHaveAttribute('data-tone', 'threat');
-    expect(bell()).toHaveAccessibleName('Notifications, 1 urgent');
+    expect(container.querySelector('[data-testid="notif-badge"]')?.className).toContain('bg-danger');
+    expect(bell()).toHaveAccessibleName('Notifications, 1 fault');
   });
 
   it('marks a count that misses a part the server could not read', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(
       needsYou(4, { untriaged_groups: null, unknown: ['untriaged_groups'] }),
     );
-    const { container } = mount();
+    mount();
     await flush();
-    expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('4+');
+    expect(bell()).toHaveAccessibleName('Notifications, 4 or more need you');
   });
 
-  it('falls back to the danger and warn rows when the count cannot be read', async () => {
+  it('says that the count cannot be read, and counts no row in its place', async () => {
     vi.mocked(getNotifications).mockResolvedValue([
       { id: 'inv-done:1', tone: 'accent', title: 'Verdict false_positive: ET INFO X', when: '2m', href: null },
       { id: 'inv-done:2', tone: 'danger', title: 'Verdict true_positive: ET MALWARE Z', when: '3m', href: null },
@@ -313,7 +310,8 @@ describe('Topbar badge states the needs-you count', () => {
     ]);
     const { container } = mount();
     await flush();
-    expect(container.querySelector('[data-testid="notif-badge"]')?.textContent).toBe('2');
+    expect(container.querySelector('[data-testid="notif-badge"]')).toBeNull();
+    expect(bell()).toHaveAccessibleName('Notifications, could not read what needs you');
     act(() => bell().click());
     expect(screen.getByTestId('notif-summary').textContent).toBe('Could not read what needs you · 3 notifications');
   });
@@ -466,7 +464,7 @@ describe('Topbar dropdowns close like the account menu', () => {
     expect(b).toHaveAttribute('aria-expanded', 'false');
     act(() => b.click());
     expect(b).toHaveAttribute('aria-expanded', 'true');
-    // The badge states the needs-you count and the panel shows three other
+    // The name states the needs-you count and the panel shows three other
     // rows: the header says so.
     expect(screen.getByTestId('notif-summary').textContent).toBe('3 notifications');
   });
@@ -509,10 +507,10 @@ describe('Topbar dropdowns close like the account menu', () => {
     act(() => pill.click());
     expect(pill).toHaveAttribute('aria-expanded', 'true');
     fireEvent.keyDown(document, { key: 'Escape' });
-    expect(screen.queryByRole('dialog', { name: 'Upstream health' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Dependencies' })).toBeNull();
     act(() => pill.click());
     fireEvent.mouseDown(document.body);
-    expect(screen.queryByRole('dialog', { name: 'Upstream health' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Dependencies' })).toBeNull();
   });
 
   it('puts the bell panel before Help in the Tab order', async () => {
@@ -603,7 +601,7 @@ describe('Topbar help', () => {
     mount();
     await flush();
     act(() => screen.getByRole('button', { name: 'Help' }).click());
-    const help = screen.getByRole('menuitem', { name: 'Open the guide' });
+    const help = screen.getByRole('menuitem', { name: 'Open the guide on the docs site' });
     expect(help.getAttribute('href')).toBe('https://nuk3s.github.io/soc-ai/WEBUI_GUIDE/');
     expect(help.getAttribute('target')).toBe('_blank');
   });
@@ -829,7 +827,7 @@ describe('Topbar health pill: one retry before a failure', () => {
     so: { ok: true, detail: 'ok' },
     pcap: null,
   };
-  const pill = () => screen.getByRole('button', { name: /^(Upstream health|connected|checking|soc-ai)/ });
+  const pill = () => screen.getByRole('button', { name: /^(Dependencies|connected|checking|soc-ai)/ });
 
   it('reads once more after a failed read and shows no failure when the retry answers', async () => {
     vi.mocked(getHealth).mockRejectedValueOnce(new Error('Network error')).mockResolvedValue(healthy);
@@ -846,7 +844,7 @@ describe('Topbar health pill: one retry before a failure', () => {
   });
 
   it('marks a long health label, so that the second clock gives its room (round 4)', async () => {
-    // "soc-ai API unreachable" is longer than "connected". With a second
+    // "soc-ai does not answer" is longer than "connected". With a second
     // clock the bar had no room for both at 1100 px (index.css hides the
     // second clock of the bar on this mark; its panel keeps it).
     vi.mocked(getHealth).mockRejectedValue(new RequestTimeoutError(20_000));
@@ -857,7 +855,7 @@ describe('Topbar health pill: one retry before a failure', () => {
     expect(screen.getByTestId('topbar').getAttribute('data-health-long')).toBe('on');
   });
 
-  it('names the soc-ai API and the reason after two failed reads', async () => {
+  it('names soc-ai and the reason after two failed reads', async () => {
     // NEGATIVE CONTROL: a real outage still shows. The retry delays it by
     // one short wait and does not hide it.
     vi.mocked(getHealth).mockRejectedValue(new RequestTimeoutError(20_000));
@@ -867,15 +865,80 @@ describe('Topbar health pill: one retry before a failure', () => {
     expect(screen.getByText(HEALTH_FAILED_LABEL)).toBeTruthy();
     fireEvent.click(pill());
     expect(screen.getByTestId('health-failed').textContent).toBe(
-      'The soc-ai API did not answer two reads in 20 s. The console reads it again in 1 minute.',
+      'soc-ai does not answer. Two reads got no answer in 20 s. The console reads it again in 15 seconds.',
     );
   });
 
-  it('words each failure', () => {
-    expect(healthFailure(new ApiError('Bad gateway', 502))).toBe('The soc-ai API answered two reads with HTTP 502.');
-    expect(healthFailure(new Error('Network error'))).toBe(
-      'The browser could not reach the soc-ai API on two reads.',
+  // Panel of 1.6.2, M12: "connected" stood for up to 65 s over a page whose
+  // reads failed.
+  it('leaves "connected" within 5 s of a failed page read', async () => {
+    vi.mocked(getHealth).mockResolvedValue(healthy);
+    mount();
+    await flush();
+    expect(screen.getByText('connected')).toBeTruthy();
+    vi.mocked(getHealth).mockRejectedValue(new Error('Network error'));
+    act(() => emitHealthSuspect());
+    await tick(5_000);
+    expect(screen.getByText(HEALTH_FAILED_LABEL)).toBeTruthy();
+    expect(screen.queryByText('connected')).toBeNull();
+  });
+
+  it('lists no dependency while the health read has failed', async () => {
+    vi.mocked(getHealth).mockResolvedValue(healthy);
+    mount();
+    await flush();
+    fireEvent.click(pill());
+    // NEGATIVE CONTROL: the rows show for a good read.
+    expect(screen.getByText('Elasticsearch')).toBeTruthy();
+    vi.mocked(getHealth).mockRejectedValue(new Error('Network error'));
+    act(() => emitHealthSuspect());
+    await tick(HEALTH_RETRY_MS);
+    // An older "ok" is no state of now.
+    expect(screen.getByTestId('health-failed')).toBeTruthy();
+    expect(screen.queryByText('Elasticsearch')).toBeNull();
+  });
+
+  it('shares the one health read of the shell', async () => {
+    vi.mocked(getHealth).mockResolvedValue(healthy);
+    render(
+      <MemoryRouter>
+        <SystemStateProvider enabled>
+          <ShellProvider>
+            <Topbar />
+          </ShellProvider>
+        </SystemStateProvider>
+      </MemoryRouter>,
     );
+    await flush();
+    expect(screen.getByText('connected')).toBeTruthy();
+    expect(getHealth).toHaveBeenCalledTimes(1);
+  });
+
+  // Review 1 of the lane shell-health: the pill said "soc-ai does not answer"
+  // over "soc-ai answered two reads with HTTP 502." A proxy answers 502, 503 or
+  // 504 for a soc-ai that is stopped.
+  it.each([
+    [new ApiError('Bad gateway', 502), HEALTH_FAILED_LABEL, 'soc-ai does not answer. Two reads got HTTP 502.'],
+    [new ApiError('Unavailable', 503), HEALTH_FAILED_LABEL, 'soc-ai does not answer. Two reads got HTTP 503.'],
+    [new ApiError('Timeout', 504), HEALTH_FAILED_LABEL, 'soc-ai does not answer. Two reads got HTTP 504.'],
+    [new RequestTimeoutError(20_000), HEALTH_FAILED_LABEL, 'soc-ai does not answer. Two reads got no answer in 20 s.'],
+    [new Error('Network error'), HEALTH_FAILED_LABEL, 'soc-ai does not answer. The browser could not reach it on two reads.'],
+    [new ApiError('Server error', 500), HEALTH_CHECK_FAILED_LABEL, 'The health check failed. Two reads got HTTP 500.'],
+    [new ApiError('Too many', 429), HEALTH_CHECK_FAILED_LABEL, 'The health check failed. Two reads got HTTP 429.'],
+    // A page of a proxy in place of the JSON answer.
+    [new SyntaxError('Unexpected token <'), HEALTH_CHECK_FAILED_LABEL, 'The health check failed. The console could not read the answers to two reads.'],
+  ])('says the same on the pill, in its hover text and in its panel: %s', async (error, label, sentence) => {
+    vi.mocked(getHealth).mockRejectedValue(error);
+    mount();
+    await flush();
+    await tick(HEALTH_RETRY_MS);
+    const button = screen.getByText(label).closest('button') as HTMLElement;
+    expect(button.getAttribute('title')).toBe(`Dependencies. ${sentence}`);
+    expect(button.querySelector('span')?.getAttribute('style')).toContain('--danger');
+    expect(screen.getByTestId('topbar').getAttribute('data-health-long')).toBe('on');
+    fireEvent.click(button);
+    expect(screen.getByTestId('health-failed').textContent).toBe(`${sentence} The console reads it again in 15 seconds.`);
+    expect(healthFailure(error)).toBe(sentence);
   });
 });
 
@@ -992,5 +1055,80 @@ describe('the bell panel after a failed read of the events', () => {
     act(() => bell().click());
     expect(screen.getByText('No other notifications.')).toBeInTheDocument();
     expect(screen.queryByText(BELL_READ_FAILED)).toBeNull();
+  });
+});
+
+// Dogfood 2026-12-25, SS-16: the panel printed the raw error as its only line,
+// with other names, another order and other state words than Status.
+describe('the health panel shows the rows of Status', () => {
+  const down = {
+    es: { ok: false, detail: 'the grid could not be reached: ClientOSError([Errno 104])', kind: 'refused' },
+    llm: { ok: false, detail: 'ConnectError: All connection attempts failed' },
+    so: { ok: true, detail: 'https://so.example: /api/info 200 OK', elapsed_ms: 7 },
+    pcap: null,
+    audit: { ok: false, detail: 'The last 2 audit writes failed.', kind: 'failing' },
+  };
+  const open = async (health: unknown) => {
+    vi.mocked(getHealth).mockResolvedValue(health as never);
+    mount();
+    await flush();
+    act(() => screen.getByTitle('Dependencies').click());
+    return screen.getByRole('dialog', { name: 'Dependencies' });
+  };
+
+  it('uses the names, the order, the states and the sentences of Status', async () => {
+    const panel = await open(down);
+    const rows = within(panel).getAllByTestId('health-row');
+    expect(rows.map((r) => r.querySelector('[data-part="name"]')?.textContent)).toEqual([
+      'Security Onion',
+      'Elasticsearch',
+      'Model gateway',
+      'Audit trail',
+    ]);
+    expect(rows.map((r) => r.querySelector('[data-part="state"]')?.textContent)).toEqual(['up', 'down', 'down', 'down']);
+    // The sentence is above the error text, and the error text is smaller.
+    const lines = [...rows[1].querySelectorAll('[data-part="reason"], [data-part="detail"]')];
+    expect(lines.map((l) => l.textContent)).toEqual([
+      'soc-ai cannot connect to it.',
+      'the grid could not be reached: ClientOSError([Errno 104])',
+    ]);
+    expect(rows[0].textContent).toContain('It answered in 7 ms.');
+    expect(rows[2].textContent).toContain(
+      'soc-ai cannot investigate, hunt or answer a question until the model gateway answers.',
+    );
+    expect(panel.textContent).not.toMatch(/Upstream|Grid:|pcap_enabled/);
+  });
+
+  it('keeps the row of the sensor PCAP while PCAP is on', async () => {
+    const probe = 'timed out on the connection to 192.0.2.5. The sensor may be down.';
+    const panel = await open({ ...down, pcap: { ok: false, detail: probe } });
+    const last = within(panel).getAllByTestId('health-row').slice(-1)[0];
+    expect(last.textContent).toContain('Sensor PCAP');
+    expect(last.querySelector('[data-part="state"]')?.textContent).toBe('down');
+    // A sentence first and the text of the probe below it, as in each other row.
+    expect(last.querySelector('[data-part="reason"]')?.textContent).toBe('soc-ai cannot read packets from the sensor.');
+    expect(last.querySelector('[data-part="detail"]')?.textContent).toBe(probe);
+  });
+
+  it('shows no text of the probe while the sensor PCAP is up', async () => {
+    const panel = await open({ ...down, pcap: { ok: true, detail: 'the sensor is reachable: tcpdump version 4.99' } });
+    const last = within(panel).getAllByTestId('health-row').slice(-1)[0];
+    expect(last.querySelector('[data-part="reason"]')?.textContent).toBe('It answers.');
+    expect(last.querySelector('[data-part="detail"]')).toBeNull();
+  });
+
+  it('shows no row for a dependency that an older server does not report', async () => {
+    const panel = await open({ es: down.so, llm: down.so, pcap: null });
+    expect(within(panel).getAllByTestId('health-row')).toHaveLength(2);
+  });
+
+  // SS-18: a dependency that is down was red, and soc-ai itself was amber.
+  it('makes the dot red when soc-ai does not answer', async () => {
+    vi.mocked(getHealth).mockRejectedValue(new Error('Network error'));
+    mount();
+    await flush();
+    await tick(HEALTH_RETRY_MS);
+    const pill = screen.getByText('soc-ai does not answer').closest('button') as HTMLElement;
+    expect(pill.querySelector('span')?.getAttribute('style')).toContain('--danger');
   });
 });

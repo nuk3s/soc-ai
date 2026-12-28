@@ -110,7 +110,7 @@ describe('Notifications: Dismiss all in this window', () => {
     renderNotifications();
     await screen.findByText('Investigation A running');
     expect(screen.queryByText('Investigation B needs info')).toBeTruthy();
-    const dismissAll = await screen.findByRole('button', { name: 'Dismiss all 2 in this window' });
+    const dismissAll = await screen.findByRole('button', { name: 'Dismiss all 2 of the last 24 hours' });
     // The press hides the rows and then reads the list again. The empty state
     // can show for one render before that read starts, and "Loading" then takes
     // its place until the answer. The test holds the answer, so the empty state
@@ -128,13 +128,13 @@ describe('Notifications: Dismiss all in this window', () => {
     await screen.findByText('Loading');
     answer();
     const empty = await screen.findByTestId('notifications-empty-read');
-    expect(empty).toHaveTextContent(/^Read at .* UTC\.$/);
+    expect(empty).toHaveTextContent(/^Checked at .* UTC\.$/);
     expect(empty.querySelector('time')?.title).toMatch(/^Local time: \d{4}-/);
     expect(screen.queryByText('Investigation A running')).toBeNull();
     expect(screen.queryByText('Investigation B needs info')).toBeNull();
     // No shadow hit was unread, so the server was not asked to read any.
     expect(markAllShadowHitsRead).not.toHaveBeenCalled();
     // With nothing left to dismiss, the press goes.
-    expect(screen.queryByRole('button', { name: /in this window/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /of the last 24 hours/ })).toBeNull();
   });
 });

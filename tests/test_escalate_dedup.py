@@ -19,6 +19,7 @@ what the operator is told about it.
 
 from __future__ import annotations
 
+import dataclasses
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -72,6 +73,7 @@ class _Grid:
     def __init__(self, events: list[AlertEvent], *, link_lag: bool = False) -> None:
         self.events = events
         self.escalated: list[str] = []
+        self.creates = 0
         self.case_links: dict[str, list[str]] = {}
         # The case index is a refreshed read. Within the refresh window a case
         # opened seconds ago is not visible yet, so a press that close behind
@@ -90,12 +92,14 @@ class _Grid:
     async def write(
         self, tool: str, tool_args: dict[str, Any], **_kwargs: Any
     ) -> tuple[dict[str, Any], None]:
-        assert tool == "escalate_to_case"
-        alert_id = tool_args["alert_id"]
-        case_id = f"case-{len(self.escalated) + 1}"
-        self.escalated.append(alert_id)
-        self.case_links.setdefault(alert_id, []).append(case_id)
-        return {"case_id": case_id, "case_created": True, "alert_linked": True}, None
+        assert tool == "open_group_case"
+        ids = tool_args["alert_ids"]
+        self.creates += 1
+        case_id = f"case-{self.creates}"
+        self.escalated.extend(ids)
+        for alert_id in ids:
+            self.case_links.setdefault(alert_id, []).append(case_id)
+        return {"case_id": case_id, "case_created": True, "alerts_attached": list(ids)}, None
 
     async def links(self, _elastic: Any, _settings: Any, alert_ids: list[str]) -> dict[str, str]:
         if self.link_lag:
@@ -288,6 +292,12 @@ def test_an_alert_escalated_from_an_investigation_is_not_escalated_again(
         patch("soc_ai.api.webui_api.aq.count_group_events", grid.count),
         patch("soc_ai.api.webui.routes_alert_actions.execute_write_tool", grid.write),
         patch("soc_ai.api.webui.routes_alert_actions.case_ids_for_alerts", unreadable),
+        # The case of ev-0 is not open now, so ev-1 gets a new case. With no
+        # read of that state the press opens none (test_escalate_pair_case).
+        patch(
+            "soc_ai.api.webui.routes_alert_actions.shown_cases",
+            AsyncMock(side_effect=lambda _es, _settings, ids: dict.fromkeys(ids, False)),
+        ),
     ):
         body = client.post(
             "/api/v1/alerts/escalate-group", json={"rule_name": _RULE, "range": "7d"}
@@ -438,7 +448,7 @@ _EMPTY_CASE = {
     "events_attached": 0,
     "marked_escalated": False,
     "link_error": (
-        "case case-empty was created but Security Onion attached no event for "
+        "Security Onion opened the case case-empty but attached no event for "
         "alert ev-0: the alert is not on the grid, and the case is empty"
     ),
 }
@@ -555,11 +565,10 @@ def test_the_group_escalate_does_not_count_a_case_that_attached_nothing(
         _tool: str, tool_args: dict[str, Any], **_kw: Any
     ) -> tuple[dict[str, Any], None]:
         return {
-            "alert_id": tool_args["alert_id"],
             "case_id": "case-empty",
             "case_created": True,
-            "alert_linked": False,
-            "events_attached": 0,
+            "alerts_attached": [],
+            "alerts_unattached": dict.fromkeys(tool_args["alert_ids"], "not on the grid"),
         }, None
 
     with (
@@ -705,11 +714,10 @@ def test_a_stranded_claim_reaches_an_operator_surface(client: TestClient) -> Non
         _tool: str, tool_args: dict[str, Any], **_kw: Any
     ) -> tuple[dict[str, Any], None]:
         return {
-            "alert_id": tool_args["alert_id"],
             "case_id": "case-empty",
             "case_created": True,
-            "alert_linked": False,
-            "events_attached": 0,
+            "alerts_attached": [],
+            "alerts_unattached": dict.fromkeys(tool_args["alert_ids"], "not on the grid"),
         }, None
 
     with (
@@ -855,8 +863,8 @@ def test_a_claim_the_grid_disproves_does_not_strand_the_alert(client: TestClient
 def test_the_escalate_response_names_the_cases_it_opened(client: TestClient) -> None:
     """RL7. The toast said "Opened 2 cases" and named none, so the operator went
     searching Security Onion for them. The response carries each case id and the
-    console link built from ``so_host``."""
-    grid = _Grid([_event(0), _event(1)])
+    console link built from ``so_host``. Two machines give two cases."""
+    grid = _Grid([_event(0), dataclasses.replace(_event(1), host="wks-2")])
 
     out = grid.press(client).json()
 

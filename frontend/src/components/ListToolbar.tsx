@@ -90,6 +90,9 @@ export interface ListToolbarMatching {
   onSelectAll: () => void;
   /** "investigations", "items". The default is "items". */
   noun?: string;
+  /** The whole words of the offer and of the line after the press, for a page
+   *  with no filter in force. The default words name a filter. */
+  whole?: { offer: string; selected: string };
 }
 
 export interface ListToolbarProps {
@@ -558,10 +561,12 @@ export function SelectionSummary({
     <>
       <span className={`text-body text-dim ${countClassName}`.trim()}>
         {selection.matching?.active ? (
-          <>
-            All <span className="font-mono text-accent">{selection.matching.total.toLocaleString('en-US')}</span>{' '}
-            {selection.matching.noun ?? 'items'} that match the filter are selected.
-          </>
+          (selection.matching.whole?.selected ?? (
+            <>
+              All <span className="font-mono text-accent">{selection.matching.total.toLocaleString('en-US')}</span>{' '}
+              {selection.matching.noun ?? 'items'} that match the filter are selected.
+            </>
+          ))
           ) : (
             selection.summary ?? (
               <>
@@ -576,7 +581,8 @@ export function SelectionSummary({
           selection.matching.allVisibleSelected &&
           selection.matching.total > selection.count && (
             <Button variant="quiet" data-testid="select-all-matching" onClick={selection.matching.onSelectAll}>
-              Select all {selection.matching.total.toLocaleString('en-US')} that match the filter
+              {selection.matching.whole?.offer ??
+                `Select all ${selection.matching.total.toLocaleString('en-US')} that match the filter`}
             </Button>
           )}
         {/* Selection outlives a filter change on purpose — but silently, it is

@@ -73,7 +73,7 @@ _SEV_ORDER: tuple[str, ...] = ("info", "low", "medium", "high", "critical")
 _SEV_RANK: dict[str, int] = {s: i for i, s in enumerate(_SEV_ORDER)}
 
 _UNRESOLVED_NOTE = (
-    "The citations did not resolve to gathered evidence, so soc-ai lowered the severity to low."
+    "The citations are not in the evidence of this hunt, so soc-ai lowered the severity to low."
 )
 _HIGH_NO_CITE_NOTE = (
     "This high-severity finding has no citations, so soc-ai lowered the severity to medium."

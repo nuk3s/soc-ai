@@ -2,14 +2,13 @@ import { AlertTriangle, Link2, ListTree } from 'lucide-react';
 import { Link } from 'react-router-dom';
 
 import { getInvestigationSiblings, type InvestigationSiblings } from '../lib/api';
-import { plural } from '../lib/plural';
 import type { AlertSibling, Verdict } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
 import { VerdictPill } from './Badges';
 import { NavArrow } from './ui/NavArrow';
 import { AboutFold } from './AboutFold';
 import { Panel } from './Panel';
-import { PARTIAL_NOTE, oppositeVerdictSentence, shareSentence, signalWords } from './SameFlowChip';
+import { PARTIAL_NOTE, moreSentence, oppositeVerdictSentence, shareSentence, signalWords } from './SameFlowChip';
 
 const MINUTE_MS = 60_000;
 
@@ -120,8 +119,8 @@ export function SameFlowBlock({
   const count = data?.siblingCount ?? siblings.length;
   if (!siblings.length || count <= 0) return null;
   const partial = !!data?.partial;
-  const opposite = oppositeVerdictSentence(verdict, siblings);
   const more = count - siblings.length;
+  const opposite = oppositeVerdictSentence(verdict, siblings, partial || more > 0);
   const showCls = 'inline-flex flex-none items-center gap-1 text-meta text-accent transition-colors duration-120 ease-out hover:underline';
   return (
     <Panel className={className}>
@@ -130,13 +129,13 @@ export function SameFlowBlock({
           <span className={`flex ${opposite ? 'text-warn' : 'text-dim'}`}>
             {opposite ? <AlertTriangle size={15} /> : <Link2 size={15} />}
           </span>
-          <div className="text-body font-semibold">Same flow</div>
+          <div className="text-body font-semibold">Same two machines</div>
           <span className="font-mono text-meta text-faint">
             {count}
             {partial ? '+' : ''}
           </span>
         </div>
-        <div className="text-meta text-dim">{shareSentence(count, partial, 'the flow of this alert')}</div>
+        <div className="text-meta text-dim">{shareSentence(count, partial, 'the two machines of this alert')}</div>
         {opposite && <div className="text-meta font-semibold text-warn">{opposite}</div>}
         {/* Dividers between the detections, and no box around each: one
             border depth (system-13). */}
@@ -183,16 +182,12 @@ export function SameFlowBlock({
             </li>
           ))}
         </ul>
-        {more > 0 && (
-          <div className="text-meta text-faint">
-            {plural(more, 'more detection')} {more === 1 ? 'shares' : 'share'} this flow.
-          </div>
-        )}
+        {more > 0 && <div className="text-meta text-faint">{moreSentence(more)}</div>}
         {partial && <div className="text-meta text-faint">{PARTIAL_NOTE}</div>}
         <AboutFold testId="same-flow-about">
-          Another detection shares this flow when one of its alerts has the same community ID within 1 hour of
-          this alert. It also shares it when one of its alerts runs between the same two hosts within 5 minutes of
-          this alert. soc-ai changes no verdict because of it.
+          soc-ai counts each alert group with an alert on the same connection, within 1 hour of this alert. It also
+          counts each alert group with an alert between the same two machines, within 5 minutes of this alert.
+          soc-ai changes no verdict because of the count.
         </AboutFold>
       </div>
     </Panel>

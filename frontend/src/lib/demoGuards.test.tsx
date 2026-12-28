@@ -29,6 +29,7 @@ import { NO_COPY, setDemoCopy } from './demoCopy';
 import { DEMO_CASE_NOTE } from './demoWords';
 import { ToastProvider } from './toast';
 import type { InvestigationRow } from './types';
+import { anyRow } from '../test/rowNames';
 
 const SOURCES = import.meta.glob<string>(['../**/*.tsx', '../**/*.ts', '!../**/*.test.*', '!./demo.tsx'], {
   query: '?raw',
@@ -69,7 +70,7 @@ describe('the table of the guards', () => {
       'components/campaign/RowWrite.tsx': 1,
       'components/queue/BulkPressFold.tsx': 1,
       'components/rule/RuleDecisionBar.tsx': 2,
-      'screens/Alerts.tsx': 6,
+      'screens/Alerts.tsx': 7,
       'screens/CampaignDetail.tsx': 1,
       'screens/Investigation.tsx': 5,
       'screens/Investigations.tsx': 1,
@@ -129,7 +130,7 @@ describe('an open action', () => {
     api.dismissAction.mockResolvedValue({ dismissed: true });
     mountLine();
     fireEvent.click(screen.getByRole('button', { name: /^Dismiss/ }));
-    const confirm = screen.queryByRole('button', { name: 'Confirm dismiss' });
+    const confirm = screen.queryByRole('button', { name: anyRow('Confirm dismiss') });
     if (confirm) await waitFor(() => expect(confirm).toBeEnabled());
     if (confirm) fireEvent.click(confirm);
     expect(await screen.findByText(DEMO_DISMISS_NOTE)).toBeInTheDocument();
@@ -139,7 +140,7 @@ describe('an open action', () => {
     open();
     mountLine();
     fireEvent.click(screen.getByRole('button', { name: /^Dismiss/ }));
-    const again = screen.queryByRole('button', { name: 'Confirm dismiss' });
+    const again = screen.queryByRole('button', { name: anyRow('Confirm dismiss') });
     if (again) await waitFor(() => expect(again).toBeEnabled());
     if (again) fireEvent.click(again);
     await waitFor(() => expect(api.dismissAction).toHaveBeenCalledWith('r1', 0));

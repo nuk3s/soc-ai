@@ -204,12 +204,12 @@ describe('an escalate where some writes failed', () => {
   it('names the empty case in a sentence, before the next step', () => {
     expect(escalateMessage(esc({ failed: 1, total: 1, empty_cases: ['case-9f3'] }), G)).toBe(
       `soc-ai opened no case for ${G}. The escalation of 1 alert failed. ` +
-        'Security Onion created case case-9f3 with no alert on it. The empty case stays in Security Onion. ' +
+        'Security Onion opened the case case-9f3 with no alert on it. The empty case stays in Security Onion. ' +
         'Press Escalate to try again.',
     );
     expect(escalateMessage(esc({ failed: 2, total: 2, empty_cases: ['e-1', 'e-2'] }), G)).toBe(
       `soc-ai opened no case for ${G}. The escalation of 2 alerts failed. ` +
-        'Security Onion created 2 cases with no alert on them: e-1, e-2. The empty cases stay in Security Onion. ' +
+        'Security Onion opened 2 cases with no alert on them: e-1, e-2. The empty cases stay in Security Onion. ' +
         'Press Escalate to try again.',
     );
   });

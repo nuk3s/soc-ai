@@ -66,7 +66,8 @@ def test_a_rule_with_weak_evidence_only_is_named_with_its_skip_and_the_option(
     assert weak["reason"] == "none_applies", weak
     assert weak["hint"] == (
         "1 rule matches the request. Acknowledge applies to none of them: 1 has weak evidence "
-        "only. The operator can ask to include the false positives with weak evidence."
+        "for each open false positive that the press can take. The operator can ask "
+        "to include the false positives with weak evidence."
     )
     absent, _ = _ask(
         client,

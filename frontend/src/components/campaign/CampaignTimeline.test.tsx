@@ -310,12 +310,12 @@ describe('CampaignTimeline', () => {
   it('states where the marks come from for the grid and for the stored events', () => {
     const { unmount } = mount();
     expect(screen.getByTestId('timeline-note')).toHaveTextContent(
-      'The marks count the alert events of the grid. Times are in UTC. Drag across the chart to zoom in.',
+      'The marks count the alerts of the grid. Times are in UTC. Drag across the chart to zoom in.',
     );
     unmount();
     mount({ ...EVENTS, source: 'stored', records: null });
     expect(screen.getByTestId('timeline-note')).toHaveTextContent(
-      'soc-ai could not read the grid. The marks count the alert events that its investigations hold. ' +
+      'soc-ai could not read the grid. The marks count the alerts that its investigations hold. ' +
         'Times are in UTC. Drag across the chart to zoom in.',
     );
   });

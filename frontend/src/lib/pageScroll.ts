@@ -54,6 +54,26 @@ export function sessionPlace(key: string): ScrollPlace {
   };
 }
 
+// A notice that lands after the rows scrolls the page by its height, so the
+// rows stay (components/LateNotice). That height is no move of the analyst. The
+// stored place leaves it out, and a restore adds it. The restore wrote the old
+// place over that scroll, and the rows moved after Back (pipeline repair
+// 2026-12-27, review 1). One page with late notices is on screen at a time.
+let noticeShift = 0;
+
+/** The notices above the rows grew by `by` px after the rows were shown. */
+export function shiftForNotice(by: number): void {
+  noticeShift = Math.max(0, noticeShift + by);
+}
+
+/** No late notice is on the page. */
+export function clearNoticeShift(): void {
+  noticeShift = 0;
+}
+
+/** The scroll place of the page without its late notices. */
+const placeOf = (box: HTMLElement): number => Math.max(0, box.scrollTop - noticeShift);
+
 /** The key of the place of a page: its path and its query. A filter of a
  *  list is in the query, so each filter keeps a place of its own. A query
  *  key in `ignore` is no filter: a drawer that opens over the list keeps the
@@ -111,7 +131,8 @@ function startRestore(
   let observer: ResizeObserver | null = null;
   const put = () => {
     if (done) return;
-    if (Math.abs(box.scrollTop - top) > 1) box.scrollTop = top;
+    const at = top + noticeShift;
+    if (Math.abs(box.scrollTop - at) > 1) box.scrollTop = at;
   };
   const stop = (keep: boolean) => {
     if (done) return;
@@ -123,7 +144,7 @@ function startRestore(
     // The place on screen is the place now: the page can be shorter than
     // it was. An unmount keeps the stored place: the page can leave before
     // it is long enough, and a clamp is no place.
-    if (keep) place.write(box.scrollTop);
+    if (keep) place.write(placeOf(box));
   };
   put();
   frame = requestAnimationFrame(put);
@@ -193,6 +214,8 @@ export function usePageScroll<T extends HTMLElement = HTMLDivElement>(
   const decided = useRef<string | null>(null);
   // Write the place on screen now. Set while the store listens.
   const storeNow = useRef<(() => void) | null>(null);
+  // The scroll place that the store saw last.
+  const seenTop = useRef(0);
 
   // Mount: watch for the analyst, and start a fresh open at the top.
   useLayoutEffect(() => {
@@ -205,6 +228,14 @@ export function usePageScroll<T extends HTMLElement = HTMLDivElement>(
       else storeNow.current?.();
     };
     for (const type of ANALYST_INPUT) window.addEventListener(type, moved, { capture: true, passive: true });
+    // A click can come with no press before it: a screen reader or a script
+    // opens a link that way. The click writes a move whose scroll event did
+    // not come yet. It is no move itself, so a restore in flight goes on.
+    const clicked = () => {
+      const box = scrollBoxOf(rootRef.current);
+      if (box && box.scrollTop !== seenTop.current) storeNow.current?.();
+    };
+    window.addEventListener('click', clicked, { capture: true, passive: true });
     // A page that shows again opens again. The router hides a page while
     // the page of a link loads, and a Back before that load shows the old
     // page again with no new render of its first state.
@@ -217,6 +248,7 @@ export function usePageScroll<T extends HTMLElement = HTMLDivElement>(
     }
     return () => {
       for (const type of ANALYST_INPUT) window.removeEventListener(type, moved, { capture: true });
+      window.removeEventListener('click', clicked, { capture: true });
       restoring.current?.(false);
       // A mount again decides again. React mounts a page twice in its strict
       // mode, and the second mount must restore too.
@@ -252,16 +284,18 @@ export function usePageScroll<T extends HTMLElement = HTMLDivElement>(
         });
       } else if (how !== 'POP') {
         // A fresh open: the old place of this address is gone.
-        current.write(box.scrollTop);
+        current.write(placeOf(box));
       }
     }
+    seenTop.current = box.scrollTop;
     const store = () => {
+      seenTop.current = box.scrollTop;
       // A restore is in flight: the scroll is the restore, or a clamp of a
       // page that is still short. The browser fires the event of a clamp a
       // frame later, when the page can be long again, so the place on screen
       // says nothing. The input of the analyst ends the restore.
       if (restoring.current) return;
-      current.write(box.scrollTop);
+      current.write(placeOf(box));
     };
     const target = eventTarget(box);
     target.addEventListener('scroll', store, { passive: true });

@@ -421,5 +421,5 @@ def test_hunt_agent_fabricated_citation_is_stripped_and_capped(settings_kratos: 
     finding = findings[0]
     assert finding["citations"] == [], "the fabricated citation must be stripped"
     assert finding["validator_note"], "the gate must leave a note explaining the cap"
-    assert "did not resolve" in finding["validator_note"].lower()
+    assert "not in the evidence" in finding["validator_note"].lower()
     assert finding["severity"] == "low", "an unresolved citation caps severity to low"

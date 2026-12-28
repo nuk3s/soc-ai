@@ -17,7 +17,7 @@ vi.mock('../lib/api', async () => {
   };
 });
 
-import { getHunts, getLead, getNeedsYou } from '../lib/api';
+import { getHunt, getHunts, getLead, getNeedsYou } from '../lib/api';
 import { forbiddenWords } from '../test/analystWords';
 import { LINK } from '../test/campaign';
 import { ShellProvider } from '../shell/ShellContext';
@@ -69,6 +69,30 @@ beforeEach(() => {
 });
 
 describe('the page of a lead of a campaign', () => {
+  // Decision D-21 (dogfood 2026-12-25, HHC-37).
+  it('opens the campaign that waits with the primary of a hunted lead', async () => {
+    const hunted = { ...LEAD, status: 'hunting', hunt_id: 'H-1', hunt_status: 'complete', hunt_outcome: 'no_answer' };
+    vi.mocked(getHunt).mockReturnValue(new Promise(() => {}));
+    vi.mocked(getLead).mockResolvedValue({ ...hunted, campaign: { ...LINK, decision: null } } as never);
+    mount();
+    const open = await screen.findByRole('link', { name: `Open campaign ${LINK.id}` });
+    expect(open).toHaveAttribute('data-variant', 'primary');
+    expect(open).toHaveAttribute('href', `/campaigns/${LINK.id}`);
+    const acts = within(document.querySelector('[data-tour="lead-actions"]') as HTMLElement);
+    expect(acts.getByRole('link', { name: 'Read hunt' })).not.toHaveAttribute('data-variant', 'primary');
+  });
+
+  // Panel of 1.6.2, L10: the page asked for a decision that the analyst had made.
+  it('states the decision of a decided campaign and asks for none', async () => {
+    vi.mocked(getLead).mockResolvedValue({ ...TAGGED, campaign: { ...LINK, decision: 'case', state: 'case' } } as never);
+    mount();
+    const sentence = await screen.findByTestId('lead-wait-sentence');
+    expect(sentence.textContent).toMatch(
+      /Part of the campaign actor-a against web-1\. The analyst opened a case for the campaign\. No action waits\.$/,
+    );
+    expect(document.body.textContent).not.toContain('Decide on the campaign.');
+  });
+
   it('names the campaign in the header and in the state line', async () => {
     mount();
     const sentence = await screen.findByTestId('lead-wait-sentence');

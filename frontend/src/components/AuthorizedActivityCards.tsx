@@ -25,12 +25,14 @@ import {
 } from '../lib/authorizedActivity';
 import { actionsClosed, useDemo } from '../lib/demo';
 import { plural } from '../lib/plural';
+import { rowName } from '../lib/rowName';
 import { useToast } from '../lib/toast';
-import { agoWords, withLocalTime } from '../lib/timeRange';
+import { agoWords, utcStamp, withLocalTime } from '../lib/timeRange';
 import { DEFINE_AUTHORIZED_ACTIVITY } from '../lib/tooltips';
 import { Spinner } from './States';
 import { TimeText } from './TimeText';
 import { useConsoleTimeZone } from '../lib/clock';
+import { useFormInPlace } from '../lib/useInlineConfirmFocus';
 import { PressError } from './PressError';
 
 // ---------------------------------------------------------------------------
@@ -109,22 +111,28 @@ function Card({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showRules, setShowRules] = useState(false);
+  const form = useFormInPlace(asking, () => setAsking(false), busy);
+  const refuse = (text: string) => {
+    setError(text);
+    form.refused();
+  };
 
   const revoke = () => {
     const blocked = actionsClosed(demo);
     if (blocked) {
-      setError(blocked);
+      refuse(blocked);
       return;
     }
     setBusy(true);
     setError(null);
     revokeAuthorizedActivity(record.id, reason.trim())
       .then((answer) => {
+        form.landed();
         setAsking(false);
         setReason('');
         onRevoked(answer.runs_returned ?? answer.runs_total);
       })
-      .catch((err: unknown) => setError(errorText(err, 'The revoke failed. Try again.')))
+      .catch((err: unknown) => refuse(errorText(err, 'The revoke failed. Try again.')))
       .finally(() => setBusy(false));
   };
 
@@ -133,9 +141,19 @@ function Card({
   const ofCampaign = isCampaignRecord(record);
   const scope = scopeWords(record);
   const control = revokeControl(record);
+  // Each button names its record: a list of controls reads the names alone.
+  const name = rowName(record.label, `from ${utcStamp(record.starts_at)}`);
+  const toggle = ofCampaign
+    ? showRules
+      ? 'Hide the details'
+      : 'Show the details'
+    : showRules
+      ? 'Hide the rules'
+      : `Show the ${plural(record.rule_names.length, 'rule')}`;
   return (
     <article
       data-testid={`authorized-card-${record.id}`}
+      tabIndex={-1}
       className="rounded-panel border border-border-2 bg-surface-2 px-3.5 py-2.5 text-body leading-[1.55] text-text-2"
     >
       {/* One row: the label, the state, the scope, the expiry, the runs and
@@ -181,22 +199,19 @@ function Card({
           data-testid="authorized-rules-toggle"
           aria-expanded={showRules}
           aria-controls={rulesId}
+          aria-label={`${toggle}: ${name}`}
           onClick={() => setShowRules((open) => !open)}
           className="inline-flex items-center gap-1 text-meta font-semibold text-dim hover:text-text"
         >
           {showRules ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-          {ofCampaign
-            ? showRules
-              ? 'Hide the details'
-              : 'Show the details'
-            : showRules
-              ? 'Hide the rules'
-              : `Show the ${plural(record.rule_names.length, 'rule')}`}
+          {toggle}
         </button>
         {control && !asking && (
           <button
+            ref={form.openerRef}
             type="button"
             data-testid="authorized-revoke"
+            aria-label={`${control.label}: ${name}`}
             title={control.note ? withLocalTime(control.note, { timeZone }) : undefined}
             onClick={() => {
               setAsking(true);
@@ -229,7 +244,7 @@ function Card({
         </div>
       )}
       {asking && control && (
-        <div data-testid="authorized-revoke-form" className="mt-2 flex flex-col gap-1.5">
+        <div ref={form.formRef} onKeyDown={form.onKeyDown} data-testid="authorized-revoke-form" className="mt-2 flex flex-col gap-1.5">
           <label htmlFor={`revoke-reason-${record.id}`} className="text-meta font-semibold text-dim">
             Reason for the revoke
           </label>
@@ -251,6 +266,7 @@ function Card({
               type="button"
               disabled={busy || !reason.trim()}
               onClick={revoke}
+              aria-label={`Confirm revoke: ${name}`}
               className="flex items-center gap-1.5 rounded-control border border-warn bg-[rgba(245,166,35,.12)] px-3 py-1 text-meta font-semibold text-warn hover:bg-[rgba(245,166,35,.2)] disabled:opacity-60"
             >
               {busy && <Spinner size={12} />}
@@ -258,7 +274,9 @@ function Card({
             </button>
             <button
               type="button"
-              onClick={() => setAsking(false)}
+              data-form-cancel
+              onClick={form.cancel}
+              aria-label={`Cancel: ${name}`}
               className="rounded-control border border-border-strong bg-surface-3 px-3 py-1 text-meta font-semibold text-text-2 hover:text-text"
             >
               Cancel

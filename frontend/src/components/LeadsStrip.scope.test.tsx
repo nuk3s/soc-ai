@@ -68,10 +68,10 @@ describe('the leads heading on the Hunts page', () => {
     );
   });
 
-  it('says all time on the tabs that hold closed leads', async () => {
+  it('says at any age on the tabs that hold closed leads', async () => {
     mountHunts('/hunts?leads=closed');
     await waitFor(() => expect(screen.getByTestId('leads-heading').textContent).toContain('73 closed leads'));
-    expect(screen.getByTestId('leads-scope').textContent).toBe('all time');
+    expect(screen.getByTestId('leads-scope').textContent).toBe('at any age');
   });
 
   it('counts the rows when the server cannot count', async () => {
@@ -94,7 +94,7 @@ describe('the leads heading on the Hunts page', () => {
 });
 
 describe('the leads heading on a host page', () => {
-  it('reads the host total from the server and says all time on the All tab', async () => {
+  it('reads the host total from the server and says at any age on the All tab', async () => {
     vi.mocked(getLeadCounts).mockResolvedValue(leadCountsOf(() => 4, { entity: '192.0.2.10' }));
     render(
       <MemoryRouter>
@@ -107,6 +107,6 @@ describe('the leads heading on a host page', () => {
     // One read answers every tab of the host (host page speed, 2026-11-24).
     expect(getLeadCounts).toHaveBeenCalledTimes(1);
     expect(getLeadCounts).toHaveBeenCalledWith({ entity: '192.0.2.10' });
-    expect(screen.getByTestId('leads-scope').textContent).toBe('all time');
+    expect(screen.getByTestId('leads-scope').textContent).toBe('at any age');
   });
 });

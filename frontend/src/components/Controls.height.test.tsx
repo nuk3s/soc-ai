@@ -3,7 +3,7 @@
 // tall, and a select names its choice at weight 500, as the filter controls.
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
-import { NumberField, Select } from './Controls';
+import { Checkbox, NumberField, Select } from './Controls';
 
 const classes = (el: Element) => el.className.split(/\s+/);
 
@@ -26,5 +26,19 @@ describe('the height of the form controls', () => {
     const field = screen.getByRole('spinbutton', { name: 'Limit' });
     expect(classes(field)).toContain('h-8');
     expect(field.className).not.toMatch(/\bpy-/);
+  });
+});
+
+// Dogfood 2026-12-25, CI-52: the outline of a clear checkbox was 1.5 to 1.
+// colorContrast.test.ts holds the token of the fields at 3 to 1 or more.
+describe('the outline of the checkbox', () => {
+  it('has the token of the form fields when it is clear', () => {
+    render(<Checkbox checked={false} aria-label="Pick" />);
+    expect(screen.getByRole('checkbox', { name: 'Pick' }).style.borderColor).toBe('rgb(var(--border-input))');
+  });
+
+  it('NEGATIVE CONTROL: a set checkbox keeps the accent', () => {
+    render(<Checkbox checked aria-label="Pick" />);
+    expect(screen.getByRole('checkbox', { name: 'Pick' }).style.borderColor).toBe('rgb(var(--accent))');
   });
 });

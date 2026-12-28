@@ -275,6 +275,63 @@ describe('HuntDetail lead decision', () => {
     expect(screen.getAllByRole('button', { name: 'Hunt again' })).toHaveLength(1);
   });
 
+  // M9: the line said "The hunt could not see the data. Hunt again after the
+  // gap closes" on a hunt that read records and named no gap.
+  describe('the gap of a hunt with no answer', () => {
+    const finding = (category: 'observation' | 'visibility_gap', title: string) => ({
+      title,
+      detail: 'd',
+      severity: 'info',
+      category,
+      hosts: [] as string[],
+      citations: [] as string[],
+    });
+    const OBSERVATION = finding('observation', 'The host sent DNS lookups');
+    const GAP = finding('visibility_gap', 'No process records for the host');
+    const RUN_FAILURE = finding('visibility_gap', 'Directory replication: could not run');
+    const sentence = async (findings: HuntDetailData['findings'], over: Record<string, unknown> = {}) => {
+      vi.mocked(getHunt).mockResolvedValue(hunt({ outcome: 'no_answer' as HuntDetailData['outcome'], findings }));
+      vi.mocked(getLead).mockResolvedValue({ ...lead('hunting'), ...over } as never);
+      mount();
+      return (await screen.findByTestId('hunt-lead-sentence')).textContent ?? '';
+    };
+
+    it('claims no gap when the hunt holds an observation only', async () => {
+      const text = await sentence([OBSERVATION]);
+      expect(text).toBe(LEAD_BAR_NO_ANSWER);
+      expect(text).not.toMatch(/gap|could not see/);
+    });
+
+    it('names the finding that holds the gap, with the number of its card', async () => {
+      const text = await sentence([OBSERVATION, GAP], { hunt_status: 'complete', hunt_outcome: 'no_answer' });
+      expect(text).toContain('Finding F2 names the gap.');
+    });
+
+    it('names the gap on a lead that opened again and holds no hunt', async () => {
+      const text = await sentence([OBSERVATION, GAP], {
+        status: 'open',
+        hunt_id: null,
+        hunt_status: null,
+        hunt_outcome: null,
+        hunt_queued: false,
+      });
+      expect(text).toContain('Finding F2 names the gap.');
+    });
+
+    it('NEGATIVE CONTROL: a failed query names no gap', async () => {
+      expect(await sentence([OBSERVATION, RUN_FAILURE])).toBe(LEAD_BAR_NO_ANSWER);
+    });
+
+    it('NEGATIVE CONTROL: the answer of another hunt names no finding of this page', async () => {
+      const text = await sentence([OBSERVATION, GAP], {
+        hunt_id: 'H-7',
+        hunt_status: 'complete',
+        hunt_outcome: 'no_answer',
+      });
+      expect(text).toBe(LEAD_BAR_NO_ANSWER);
+    });
+  });
+
   // Round 3, H5: the bar follows the newest hunt of the lead, from the one
   // function that the Leads row and the lead page call. An older hunt that
   // found no threat advised from its own result.
@@ -508,6 +565,12 @@ describe('HuntDetail lead decision', () => {
     expect(screen.queryByRole('button', { name: /^Delete/ })).toBeNull();
     fireEvent.click(screen.getByTestId('hunt-more'));
     fireEvent.click(screen.getByRole('menuitem', { name: /Delete hunt/ }));
+    // The focus goes to Cancel, and Cancel gives it back to the menu.
+    expect(screen.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.getByTestId('hunt-more')).toHaveFocus();
+    fireEvent.click(screen.getByTestId('hunt-more'));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Delete hunt/ }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm delete/ }));
     await waitFor(() => expect(deleteHunt).toHaveBeenCalledWith('H-6'));
   });
@@ -532,5 +595,45 @@ describe('HuntDetail lead decision', () => {
     fireEvent.mouseDown(screen.getByTestId('hunt-title'));
     await waitFor(() => expect(screen.queryByRole('menu')).toBeNull());
     expect(deleteHunt).not.toHaveBeenCalled();
+  });
+});
+
+// HHC-06: the next step of a stopped older hunt links the newer hunt of the
+// lead, and the toolbar kept Hunt again as a primary button beside it.
+describe('HuntDetail: Hunt again in the toolbar of a stopped hunt', () => {
+  const newest = { id: 'H-9', status: 'complete', outcome: 'no_threat', started_at: '2026-10-06T02:00:00Z' };
+  const stopped = { id: 'H-6', status: 'error', outcome: 'could_not_run', started_at: '2026-10-06T00:00:00Z' };
+  const show = (status: string, hunts: { id: string; status: string; outcome: string }[]) => {
+    vi.clearAllMocks();
+    vi.mocked(getAbout).mockResolvedValue(about);
+    vi.mocked(getHunt).mockResolvedValue(
+      hunt({ status: 'error', outcome: 'could_not_run' as HuntDetailData['outcome'], outcome_label: 'Could not run' }),
+    );
+    vi.mocked(getLead).mockResolvedValue({
+      ...lead(status),
+      hunt_id: hunts[0].id,
+      hunt_status: hunts[0].status,
+      hunt_outcome: hunts[0].outcome,
+      hunts,
+    } as never);
+    mount();
+  };
+
+  it.each(['hunting', 'dismissed'])('is secondary on an older hunt of a lead that is %s', async (status) => {
+    show(status, [newest, stopped]);
+    await screen.findAllByRole('link', { name: /Read the newe(st|r) hunt/ });
+    const [button, ...rest] = screen.getAllByRole('button', { name: 'Hunt again' });
+    expect(rest).toHaveLength(0);
+    expect(button).toHaveAttribute('data-variant', 'secondary');
+  });
+
+  it('NEGATIVE CONTROL: stays primary on the newest hunt of the lead', async () => {
+    show('hunting', [stopped]);
+    await screen.findByTestId('hunt-failure-reason');
+    // The colour follows the answer of getLead, which comes after the hunt.
+    await waitFor(() => {
+      const variants = screen.getAllByRole('button', { name: 'Hunt again' }).map((b) => b.getAttribute('data-variant'));
+      expect(variants).toContain('primary');
+    });
   });
 });

@@ -217,6 +217,7 @@ def test_the_campaign_lists_its_hunts_newest_first(client: TestClient) -> None:
         "findings": 0,
         "threatFindings": 0,
         "answer": None,
+        "outcome": "running",
         "steps": None,
     }
     assert hunts[1]["id"] == "01HUNT00"
@@ -231,6 +232,44 @@ def test_the_campaign_lists_its_hunts_newest_first(client: TestClient) -> None:
     # A lead of the campaign that had a hunt reads hunted.
     leads = {lead["id"]: lead for lead in detail["leads"]}
     assert leads[seeded["own"][0]]["hunted"] is True
+
+
+def test_a_campaign_hunt_states_the_outcome_of_the_hunt_page(client: TestClient) -> None:
+    """A hunt that cannot determine an answer read as a hunt with no threat finding (F8)."""
+    seeded = _seed(client)
+    campaign_id = seeded["campaign"]
+    finding = {"title": "Two log-ons", "category": "observation", "severity": "low"}
+    wanted = {
+        "cannot_determine": "no_answer",
+        "suspicious": "suspicious",
+        "no_malicious_indication": "no_threat",
+    }
+
+    async def work(db: Any) -> None:
+        for assessment in wanted:
+            db.add(
+                Hunt(
+                    id=f"01H{assessment[:20]}",
+                    objective="Hunt for new activity.",
+                    kind="campaign",
+                    starter="campaign",
+                    status="complete",
+                    campaign_id=campaign_id,
+                    findings_count=1,
+                    threat_findings_count=0,
+                    report={"findings": [finding], "assessment": assessment},
+                )
+            )
+        await db.commit()
+
+    _do(client, work)
+    hunts = client.get(f"/api/v1/campaigns/{campaign_id}").json()["hunts"]
+    assert {h["id"]: h["outcome"] for h in hunts} == {
+        f"01H{assessment[:20]}": outcome for assessment, outcome in wanted.items()
+    }
+    # The hunt list states the same outcome.
+    rows = {r["id"]: r["outcome"] for r in client.get("/api/v1/hunts").json()}
+    assert {h["id"]: h["outcome"] for h in hunts} == rows
 
 
 def test_a_hunt_names_its_campaign_and_the_type_filter_takes_campaign(client: TestClient) -> None:

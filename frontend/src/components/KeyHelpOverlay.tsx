@@ -16,14 +16,16 @@ import { Button } from './ui/Button';
  *  "Ctrl K" elsewhere. The list said "⌘K" on Linux (dogfood 2026-10-19). */
 const PALETTE_KEY = 'mod+K';
 
-/** The row keys of the Alerts page. They act on the highlighted row. */
+/** The row keys of the Alerts page. They act on the highlighted alert group:
+ *  the glossary has that name for a row, and the sheet had three others (visual
+ *  dogfood, AL-15). */
 export const ROW_KEY_HELP: KeyHelp[] = [
-  { keys: 'j / k', alt: '↓ / ↑', label: 'Move focus down / up' },
-  { keys: 'o  ↵', label: 'Open the focused detection' },
-  { keys: 'a', label: 'Acknowledge the focused group' },
-  { keys: 'e', label: 'Escalate the focused group to a case' },
-  { keys: 'i', label: 'Investigate the focused group' },
-  { keys: 'x', label: 'Select / deselect the focused group' },
+  { keys: 'j / k', alt: '↓ / ↑', label: 'Move the highlight down / up' },
+  { keys: 'o  ↵', label: 'Open the highlighted alert group' },
+  { keys: 'a', label: 'Acknowledge the highlighted alert group. A true positive asks first' },
+  { keys: 'e', label: 'Escalate the highlighted alert group to a case' },
+  { keys: 'i', label: 'Investigate the highlighted alert group' },
+  { keys: 'x', label: 'Select or clear the highlighted alert group' },
 ];
 
 /** The keys that work on every page. Two keys with one action share a line,
@@ -75,6 +77,12 @@ function KeyGroup({ title, keys, testId }: { title: string; keys: readonly KeyHe
   );
 }
 
+/** The note under the row keys of Alerts. It names no key that moves the
+ *  highlight: j and then a acts on another alert group, and an acknowledge
+ *  has no undo (item M5 of the panel of 1.6.2). */
+export const rowHelpNote =
+  'Row shortcuts act on the highlighted alert group. They do not act in a field. On a button outside the row, a, e and Enter do not act on the row.';
+
 /**
  * The sheet. It lists three groups: the row keys of the open page (when the
  * page has a key layer), the page keys ("g" then a letter), and the keys that
@@ -105,7 +113,7 @@ export function KeyHelpOverlay({
   const note = pageKeys && pageKeys.length
     ? (pageNote ?? 'Row shortcuts act on the row with the accent rail. The shortcuts do not fire while you type in a field.')
     : rowKeys
-      ? 'Row shortcuts act on the highlighted detection. The shortcuts do not fire while you type in a filter.'
+      ? rowHelpNote
       : 'The shortcuts do not fire while you type in a field.';
   return (
     <>

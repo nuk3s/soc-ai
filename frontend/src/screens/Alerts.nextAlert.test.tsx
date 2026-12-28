@@ -5,8 +5,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../lib/toast';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AlertGroup, Investigation as Inv } from '../lib/types';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { AlertEvent, AlertGroup, Investigation as Inv } from '../lib/types';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
@@ -243,5 +243,90 @@ describe('the drawer Cancel after Next', () => {
     await act(async () => cancels[0].resolve({ ok: true }));
     await waitFor(() => expect(cancel()).toHaveTextContent(/^Cancel the investigation$/));
     expect(cancel()).toBeEnabled();
+  });
+});
+
+// Panel 1.6.2, M21: the peek reads the events of its group.
+describe('the events of the peek on the walk', () => {
+  const PEEKS = [group(1, undefined), group(2, undefined), group(3, undefined)];
+  const list = () =>
+    render(
+      <ToastProvider>
+        <MemoryRouter initialEntries={['/alerts']}>
+          <ShellProvider>
+            <Alerts />
+          </ShellProvider>
+        </MemoryRouter>
+      </ToastProvider>,
+    );
+  const key = async (k: string) => {
+    await act(async () => {
+      fireEvent.keyDown(window, { key: k });
+    });
+    flushEffects();
+  };
+  const wait = (ms: number) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+  const event = (o: Partial<AlertEvent> = {}): AlertEvent =>
+    ({ id: 'ev-1', src: '192.0.2.10', dst: '198.51.100.7', port: 8443, host: 'sensor-a', ts: '2026-12-20T10:00:00Z', ...o });
+  let intervals: { mock: { calls: unknown[][] }; mockRestore: () => void };
+  beforeEach(() => {
+    intervals = vi.spyOn(window, 'setInterval');
+    vi.mocked(getAlerts).mockResolvedValue(queueOf(PEEKS));
+    vi.mocked(getAlertGroupEvents).mockResolvedValue([event()]);
+  });
+  afterEach(() => intervals.mockRestore());
+  /** One poll of the list that finds `groups`. */
+  const poll = async (groups: AlertGroup[]) => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf(groups));
+    const tick = intervals.mock.calls.filter((c) => c[1] === 10000).pop();
+    await act(async () => { (tick![0] as () => void)(); });
+    flushEffects();
+  };
+
+  it('sends one read for a fast walk over three groups', async () => {
+    list();
+    await screen.findByText('Rule 3');
+    flushEffects();
+    await key('j');
+    await key('o');
+    await key('j');
+    await key('j');
+    expect(screen.getByTestId('drawer-position').textContent).toBe('3 of 3');
+    await screen.findByTestId('peek-event');
+    await wait(350);
+    expect(getAlertGroupEvents).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(getAlertGroupEvents).mock.calls[0][0].name).toBe(screen.getByTestId('group-peek-title').textContent);
+  });
+
+  it('does not open again when the group leaves the list and returns', async () => {
+    list();
+    await screen.findByText('Rule 1');
+    flushEffects();
+    await key('j');
+    await key('o');
+    const name = screen.getByTestId('group-peek-title').textContent;
+    await poll(PEEKS.filter((g) => g.name !== name));
+    expect(screen.queryByTestId('group-peek')).toBeNull();
+    await poll(PEEKS);
+    expect(await screen.findByText(name!)).toBeTruthy();
+    expect(screen.queryByTestId('group-peek')).toBeNull();
+  });
+
+  it('reads the events again when the list shows a write on the group', async () => {
+    list();
+    await screen.findByText('Rule 1');
+    flushEffects();
+    await key('j');
+    await key('o');
+    const name = screen.getByTestId('group-peek-title').textContent;
+    expect((await screen.findByTestId('peek-event')).textContent).not.toContain('Acknowledged');
+    vi.mocked(getAlertGroupEvents).mockResolvedValue([event({ acknowledged: true })]);
+    await poll(PEEKS.map((g) => (g.name === name ? { ...g, ackedCount: 1, escalatedCount: 0 } : g)));
+    await waitFor(() => expect(screen.getByTestId('peek-event').textContent).toContain('Acknowledged'));
+    // NEGATIVE CONTROL: a poll with no change sends no read.
+    const reads = vi.mocked(getAlertGroupEvents).mock.calls.length;
+    await poll(PEEKS.map((g) => (g.name === name ? { ...g, ackedCount: 1, escalatedCount: 0 } : g)));
+    await wait(350);
+    expect(getAlertGroupEvents).toHaveBeenCalledTimes(reads);
   });
 });

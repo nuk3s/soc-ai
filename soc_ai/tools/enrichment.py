@@ -222,7 +222,9 @@ def build_local_enrichment_context(settings: Settings) -> EnrichmentContext:
             "no blocklist sources loaded from %s — local IOC reputation is DISABLED. "
             "Seed it with `soc-ai blocklists refresh` (Docker: "
             "`docker compose run --rm soc-ai soc-ai blocklists refresh`); some feeds "
-            "(abuse.ch urlhaus/threatfox/feodo) also require ABUSE_CH_AUTH_KEY.",
+            "(abuse.ch urlhaus/threatfox/feodo) also require ABUSE_CH_AUTH_KEY. On a host "
+            "with no internet access, copy the feed files to that directory. A running "
+            "soc-ai loads them within about one minute.",
             settings.blocklist_data_dir,
         )
     maxmind = MaxmindReader.from_dir(settings.maxmind_data_dir)
@@ -317,7 +319,8 @@ class MispClient:
 _NO_FEEDS_LOADED = (
     "blocklist: no sources loaded, so no reputation lookup ran. An empty "
     "blocklist_hits here is an absence of data, NOT a clean result. Refresh the "
-    "feeds with `soc-ai blocklists refresh`."
+    "feeds with `soc-ai blocklists refresh`. On a host with no internet access, "
+    "copy the feed files into BLOCKLIST_DATA_DIR."
 )
 
 _KIND_WORD: dict[IndicatorKind, str] = {

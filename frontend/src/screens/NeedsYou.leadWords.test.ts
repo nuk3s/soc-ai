@@ -37,6 +37,27 @@ describe('the sentence of a lead row on Needs you', () => {
     expect(leadRowWords(lead({ hunt_answer: '' }))).toBe('Hunt result: found a threat.');
   });
 
+  // The chip of the row states "Hunt stopped" (visual dogfood 2026-12-25,
+  // NY-25 and decision D-22).
+  it('drops the words of a stopped hunt that repeat the chip, and keeps a second fact', () => {
+    const failed = { hunt_status: 'error', hunt_outcome: 'could_not_run', hunt_answer: '' };
+    expect(leadRowWords(lead(failed))).toBe('');
+    expect(leadRowWords(lead({ ...failed, hunt_threat_count: 1 }))).toBe(
+      'The hunt stopped before it finished. An earlier hunt found a threat.',
+    );
+    const newest_hunt = {
+      id: 'h1',
+      status: 'error',
+      outcome: 'failed',
+      started_at: null,
+      steps: 5,
+      cause: 'The hunt could not read the grid.',
+    };
+    expect(leadRowWords(lead({ ...failed, newest_hunt }))).toBe(
+      'Stopped with an error after 5 steps. The hunt could not read the grid.',
+    );
+  });
+
   it('NEGATIVE CONTROL: an answer that fits stays with the result', () => {
     const words = leadRowWords(lead({ hunt_answer: 'The host ran a reverse shell.' }));
     expect(words).toContain('The host ran a reverse shell.');

@@ -196,11 +196,14 @@ def _step_target(
     type; otherwise the parameter ``step`` names it. ``group`` reads the
     alerts of the rule group that the acknowledge writes: the count goes to
     ``alerts``, and the sentence of the route is the sample title.
+
+    An escalate whose alert is on a case is no target. The execute route opens
+    no second case, so the note of the card was false (panel 1.6.2, M8).
     """
 
     async def resolve(
         ctx: Any, params: BaseModel, window: tuple[datetime | None, datetime | None]
-    ) -> Resolved:
+    ) -> Resolved | str:
         found: list[tuple[str, str]] = []
         times: dict[str, Any] = {}
         alerts: int | None = None
@@ -220,6 +223,8 @@ def _step_target(
                     continue
                 at = str(row.get("id") or "")
                 if at.startswith("a") and at[1:].isdigit():
+                    if tag_of == STEP_TAGS["escalate"] and body.get("alertCases"):
+                        return "alert_on_case"
                     # The card names the investigation and the time of its
                     # event. It read "Escalate to case", the label of the
                     # step, where the title belongs (dogfood 2026-12-15).
@@ -476,7 +481,7 @@ act(
     "investigation.reinvestigate",
     "POST",
     "/api/v1/investigations/rehunt",
-    label="Re-investigate {items}",
+    label="Investigate {items} again",
     note=(
         "Starts a new investigation of the same alert for each one, at most three. "
         f"The model works on each. {_AUTO_ACK}"

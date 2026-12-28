@@ -15,6 +15,7 @@ away, and the same race then gives two winners.
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
@@ -35,6 +36,8 @@ TOKEN = "proposal-token-c6"
 # The pause inside the resolve, after the check: long enough that the second
 # call reaches its check before the first call commits.
 PAUSE_S = 0.4
+# A test that waits for both calls fails after this time. No result depends on it.
+GUARD_S = 60.0
 
 
 @contextmanager
@@ -116,7 +119,18 @@ def _slow_resolve() -> Iterator[None]:
 
 @contextmanager
 def _no_locks() -> Iterator[None]:
-    """The negative control: the read with no row lock and no lock of the process."""
+    """The negative control: the read with no row lock and no lock of the process.
+
+    Each resolve waits until both calls passed the check. With a fixed pause,
+    a busy machine could send the second call after the commit of the first,
+    and the 409 of that call is correct.
+    """
+    both = threading.Barrier(2)
+    real = inv_svc.resolve
+
+    async def together(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.to_thread(both.wait, GUARD_S)
+        return await real(*args, **kwargs)
 
     async def unlocked(db: Any, message_id: int) -> ChatMessage | None:
         row: ChatMessage | None = await db.get(ChatMessage, message_id)
@@ -125,6 +139,7 @@ def _no_locks() -> Iterator[None]:
     with (
         patch.object(routes_actions, "_locked_proposal", unlocked),
         patch.object(routes_actions, "_resolve_lock", lambda _state, _mid: asyncio.Lock()),
+        patch.object(inv_svc, "resolve", together),
     ):
         yield
 
@@ -155,7 +170,7 @@ def test_without_the_locks_the_race_gives_two_winners(settings_kratos: Settings)
     """The negative control: the race of the test above is real."""
     with _app(settings_kratos) as client:
         inv_id, message_id = _seed(client)
-        with _slow_resolve(), _no_locks():
+        with _no_locks():
             statuses = _race([client, client], inv_id, message_id)
         # Both calls resolved. The second read the report before the first
         # commit, so it also wrote over the history of the first.
@@ -192,6 +207,6 @@ def test_two_workers_on_postgresql_give_one_winner(
         assert _resolutions(first, inv_id) == 1
         # The negative control: no row lock, and the two workers both win.
         inv_id, message_id = _seed(first)
-        with _slow_resolve(), _no_locks():
+        with _no_locks():
             statuses = _race([first, second], inv_id, message_id)
         assert statuses == [200, 200]

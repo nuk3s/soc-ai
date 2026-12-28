@@ -185,7 +185,7 @@ describe('ApiKeysPanel text', () => {
     getApiKeysMock.mockResolvedValue([MISP]);
     saveApiKeyMock.mockResolvedValue({ ok: true, isSet: true });
     renderInRouter();
-    fireEvent.click(await screen.findByRole('button', { name: 'Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Set the key' }));
     fireEvent.change(screen.getByPlaceholderText('Paste the key here'), { target: { value: 'k' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('soc-ai saved the key. Restart soc-ai to apply it.')).toBeTruthy();
@@ -196,7 +196,7 @@ describe('ApiKeysPanel text', () => {
     getApiKeysMock.mockResolvedValue([{ ...SHODAN, isSet: false, source: 'unset' }]);
     saveApiKeyMock.mockResolvedValue({ ok: true, isSet: true });
     renderInRouter();
-    fireEvent.click(await screen.findByRole('button', { name: 'Set' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Set the key' }));
     fireEvent.change(screen.getByPlaceholderText('Paste the key here'), { target: { value: 'k' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText('soc-ai saved the key. The key applies live.')).toBeTruthy();
@@ -217,7 +217,7 @@ describe('ApiKeysPanel store hint', () => {
     ]);
     renderInRouter();
     expect((await screen.findByTestId('api-keys-store-hint')).textContent).toBe(HINT);
-    const set = screen.getByRole('button', { name: 'Set' });
+    const set = screen.getByRole('button', { name: 'Set the key' });
     const replace = screen.getByRole('button', { name: 'Replace' });
     expect(set).toBeDisabled();
     expect(replace).toBeDisabled();
@@ -229,7 +229,7 @@ describe('ApiKeysPanel store hint', () => {
   it('keeps Set on for a server that can store, or one older than the field', async () => {
     getApiKeysMock.mockResolvedValue([{ ...SHODAN, isSet: false, source: 'unset' }]);
     renderInRouter();
-    expect(await screen.findByRole('button', { name: 'Set' })).toBeEnabled();
+    expect(await screen.findByRole('button', { name: 'Set the key' })).toBeEnabled();
     expect(screen.queryByTestId('api-keys-store-hint')).toBeNull();
   });
 });

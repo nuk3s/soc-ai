@@ -10,6 +10,7 @@ import { StageMeter } from '../components/campaign/StageMeter';
 import { UNKNOWN_TONE } from '../components/Kpi';
 import { Panel } from '../components/Panel';
 import { PageHeader } from '../components/ui/PageHeader';
+import { GlossaryButton, Term } from '../components/Term';
 import { Row } from '../components/ui/Row';
 import { Button, ButtonLink } from '../components/ui/Button';
 import { UtcTime } from '../components/UtcTime';
@@ -237,7 +238,8 @@ export function Campaigns() {
         stale && <StaleNotice since={null} onRefresh={list.refetch} className="mb-3" />
       )}
       <PageHeader
-        title="Campaigns"
+        title={<Term term="Campaign">Campaigns</Term>}
+        note={<GlossaryButton />}
         testId="campaigns-header"
         sentence={
           archivedOnly

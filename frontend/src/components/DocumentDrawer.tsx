@@ -424,11 +424,8 @@ export function DocumentChip({
   at,
   observationId,
   huntId,
-  struck = false,
 }: {
   id: string;
-  /** The record cites the document and the check did not resolve it. */
-  struck?: boolean;
   /** A time near the time of the document: the time of the observation or
    *  of the hunt. The read searches a window around it (lib/api.ts getEvent). */
   at?: string | null;
@@ -458,7 +455,7 @@ export function DocumentChip({
       <span
         data-testid="citation-words"
         title={`The record cites a tool result: ${id}`}
-        className={`font-sans text-meta ${struck ? 'text-faint line-through' : 'text-dim'}`}
+        className="font-sans text-meta text-dim"
       >
         {at > 0 ? (
           <>
@@ -480,7 +477,7 @@ export function DocumentChip({
       <span
         data-testid="citation-text"
         title="The record cites a query text. It is no document."
-        className={`block w-full break-words font-mono text-meta ${struck ? 'text-faint line-through' : 'text-dim'}`}
+        className="block w-full break-words font-mono text-meta text-dim"
       >
         {id}
       </span>
@@ -495,9 +492,7 @@ export function DocumentChip({
         className={
           className ??
           // The look of a DataToken that is a link (design system, 2026-12-05).
-          `rounded-chip bg-surface-3 px-1.5 font-mono text-meta transition-colors duration-120 ease-out hover:text-text ${
-            struck ? 'text-faint line-through' : 'text-text-2 hover:underline'
-          }`
+          'rounded-chip bg-surface-3 px-1.5 font-mono text-meta text-text-2 transition-colors duration-120 ease-out hover:text-text hover:underline'
         }
       >
         {label ?? id}

@@ -17,7 +17,8 @@
 // a question about unattended machinery with no other owner: the dependency
 // block (GET /health), the job list (GET /config, /auto-triage,
 // /dossiers/sweep-health, /discovery/scan, /audit/verify-schedule,
-// /quality/trend, /quality/eval/status, /maintenance), the hunt catalog
+// /quality/trend, /quality/eval/status, /maintenance, /hunts/needs-you,
+// /hunt-schedules, /hunts), the hunt catalog
 // (GET /hunt-catalog, and GET /hunts/hits for the 7-day hit total the Hunts
 // page counts) and the escalation ledger (GET /escalations/stranded).
 // StatusDependenciesPanel.test.tsx, StatusJobsPanel.test.tsx,
@@ -27,9 +28,10 @@
 // The guard below admits those reads by name. Each fires once on mount and
 // once per 5-minute tick, never faster: a panel that re-read on every render
 // or on a short timer fails it. Every other candidate still fails the test if
-// it fires. getHealth, getQualityTrend and getQualityEvalStatus moved from the
-// forbidden list to the admitted list on purpose (H1-D14, R5-I4): the job list
-// and the dependency block need them, and the cards still read nothing.
+// it fires. getQualityTrend and getQualityEvalStatus moved from the forbidden
+// list to the admitted list on purpose (H1-D14, R5-I4): the job list needs them,
+// and the cards still read nothing. getHealth moved back to the forbidden list
+// (panel of 1.6.2, M12): the dependency block shows the read of the shell.
 import { act, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,6 +56,9 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getDiscoveryScan: vi.fn(),
   getAuditVerifySchedule: vi.fn(),
   getMaintenance: vi.fn(),
+  getNeedsYou: vi.fn(),
+  getHuntSchedules: vi.fn(),
+  getHunts: vi.fn(),
   // The operator panels that came from the Dashboard (design refresh 2026-11-22).
   getMe: vi.fn(),
   listInvestigations: vi.fn(),
@@ -62,6 +67,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getDossierConflicts: vi.fn(),
 }));
 
+import { SystemStateProvider } from '../lib/systemState';
 import {
   getAnalyticHits,
   getAuditVerifySchedule,
@@ -75,10 +81,13 @@ import {
   getDossierSweepHealth,
   getHealth,
   getHuntCatalog,
+  getHuntSchedules,
+  getHunts,
   getMaintenance,
   getMe,
   getModelBattery,
   getModelFitness,
+  getNeedsYou,
   getPreflight,
   getPreflightDetail,
   getQualityEvalStatus,
@@ -107,13 +116,8 @@ beforeEach(() => {
     total: 0,
     settling_minutes: 15,
   });
-  // The dependency block and the job list. Their content is their own suites'
-  // business. Here each read only has to answer, so the count can be pinned.
-  vi.mocked(getHealth).mockReset().mockResolvedValue({
-    es: { ok: true, detail: 'es' },
-    llm: { ok: true, detail: 'llm' },
-    so: { ok: true, detail: 'so' },
-  });
+  // The job list. Its content is the business of its own suite. Here each read
+  // only has to answer, so the count can be pinned.
   vi.mocked(getConfig).mockReset().mockResolvedValue({ groups: [], tokens: [], users: [], dangerHost: '' });
   vi.mocked(getAutoTriageStatus).mockReset().mockResolvedValue({
     active: false,
@@ -172,6 +176,11 @@ beforeEach(() => {
     blocklists_refreshed: null,
     blocklist_files: 0,
   });
+  vi.mocked(getNeedsYou)
+    .mockReset()
+    .mockResolvedValue({ unread_shadow_hits: 0, leads_needing_decision: 0, total: 0, lead_auto_hunt: true });
+  vi.mocked(getHuntSchedules).mockReset().mockResolvedValue({ schedules: [], masterSwitchEnabled: false });
+  vi.mocked(getHunts).mockReset().mockResolvedValue([]);
   // The operator panels. An admin, with each check green: the admin detail
   // read never fires. The console sends the other admin reads for an admin
   // only (cloud review 1, D2), so the count of each read needs this role.
@@ -198,6 +207,8 @@ const FORBIDDEN = [
   // check fails or warns. The summary is a read of the Setup health panel.
   getPreflightDetail,
   refreshPreflight,
+  // The provider of the shell reads it, and mount() keeps that read off.
+  getHealth,
   getModelFitness,
   getModelBattery,
   getBacktest,
@@ -205,7 +216,6 @@ const FORBIDDEN = [
 
 // The reads the live panels make, by name. Each fires once per tick.
 const ADMITTED = {
-  getHealth,
   getConfig,
   getAutoTriageStatus,
   getDossierSweepHealth,
@@ -214,6 +224,10 @@ const ADMITTED = {
   getQualityTrend,
   getQualityEvalStatus,
   getMaintenance,
+  // The switches of the automatic hunts, and the hunts in progress (M11).
+  getNeedsYou,
+  getHuntSchedules,
+  getHunts,
   getHuntCatalog,
   getStrandedEscalations,
   getAnalyticHits,
@@ -242,7 +256,9 @@ const every = (n: number) =>
 function mount() {
   return render(
     <MemoryRouter>
-      <Operate />
+      <SystemStateProvider enabled={false}>
+        <Operate />
+      </SystemStateProvider>
     </MemoryRouter>,
   );
 }

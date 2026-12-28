@@ -65,9 +65,9 @@ describe('FlowBadge names each end', () => {
     expect(screen.queryByTestId('host-label')).toBeNull();
   });
 
-  it('marks a guessed role and prints a role with no name in brackets', async () => {
+  it('marks a guessed role and prints a role with no name in brackets after the address', async () => {
     render(<FlowBadge src="10.20.30.5" dst="10.40.50.7" />);
-    await waitFor(() => expect(screen.getByTestId('flow-dst').textContent).toBe('(server, guess)10.40.50.7'));
+    await waitFor(() => expect(screen.getByTestId('flow-dst').textContent).toBe('10.40.50.7(server, guess)'));
   });
 
   it('prints an address with no name alone, with no empty brackets', async () => {

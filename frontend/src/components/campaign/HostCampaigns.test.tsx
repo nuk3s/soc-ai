@@ -116,7 +116,7 @@ describe('the window of the campaigns block', () => {
   // 2026-11-23 (P12) found "every active campaign" above a campaign marked
   // Closed. The server lists each campaign of the machine that is not
   // withdrawn or merged, with any decision (soc_ai/campaigns/service.py,
-  // campaigns_of_machine). The window is the word "all time" beside the
+  // campaigns_of_machine). The window is the text "At any age" beside the
   // title, with the rule in its hover: the sentence repeated the fixed-window
   // rule of the facts line of the header (review 2026-12-06, objects-r5).
   const RULE =
@@ -125,7 +125,7 @@ describe('the window of the campaigns block', () => {
   it('states its fixed window in visible text, with the rule in the hover', () => {
     mount(<HostCampaigns campaigns={HOST_CAMPAIGNS} />);
     const scope = screen.getByTestId('host-campaigns-window');
-    expect(scope.textContent).toBe('All time');
+    expect(scope.textContent).toBe('At any age');
     expect(scope).toHaveAttribute('title', RULE);
     expect(screen.queryByText(/^Fixed window:/)).toBeNull();
   });

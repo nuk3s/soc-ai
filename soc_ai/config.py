@@ -401,10 +401,11 @@ class Settings(BaseSettings):
 
     Default True: soc-ai's audit log lands in a *shared* ES cluster, so any
     credential that leaks into audit content would be readable by everyone with
-    cluster access. Redaction fires only on secret *shapes* — ``scai_`` tokens,
-    ``Bearer`` headers, ``X-Session-Token``, ``password=``, AWS/GitHub keys, and
-    similar patterns — so normal audit content (verdicts, tool calls, alert ids,
-    reasoning) is untouched. Set False only if you need verbatim audit bodies and
+    cluster access. Redaction removes the credentials that it knows: the forms
+    of captured traffic in ``soc_ai/oracle/credentials.py``, the token shapes of
+    soc-ai, and email addresses. It also opens base64 and hex payloads and encodes
+    them again. Other audit content (verdicts, tool calls, alert ids, reasoning)
+    stays as it is. Set False only if you need verbatim audit bodies and
     accept the leak risk."""
     audit_fail_closed: bool = True
     """Abort SO-mutating actions (ack/escalate/comment/auto-ack) when their audit
@@ -2060,9 +2061,10 @@ class Settings(BaseSettings):
     to accept that (mirroring ``auto_triage_schedule_enabled``'s default-off
     posture). Even then both paths are gated by the confidence threshold AND
     the high-stakes guard (``_is_high_stakes_alert`` — a critical/high-severity
-    or malware/exploit-class alert is never auto-acked, whatever the verdict;
-    the one exception is a high-severity alert whose rule declares
-    ``signature_severity`` Informational), and every unattended write is audited.
+    or malware/exploit-class alert is never auto-acked, whatever the verdict,
+    unless a standing rule decision is in force for the rule; a high-severity
+    alert whose rule declares ``signature_severity`` Informational is not held
+    for its severity alone), and every unattended write is audited.
 
     The direct path additionally requires that the investigation RETRIEVED
     something: a successful tool call, a Phase-D targeted dispatch, or a tool
@@ -2076,7 +2078,8 @@ class Settings(BaseSettings):
 
     Note the severity interaction: the high-stakes guard never auto-acks a
     critical/high-severity (or malware/exploit-class) alert, a high-severity
-    alert of an Informational rule excepted, while
+    alert of an Informational rule excepted, unless a standing rule decision is
+    in force for the rule, while
     ``auto_triage_min_severity`` defaults to "high". If you want auto-ack to
     actually clear a backlog, lower the auto-triage floor to "medium"/"low" so
     the sweep investigates the low-severity FPs auto-ack is allowed to write.

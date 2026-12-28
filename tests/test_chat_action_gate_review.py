@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 from pydantic import BaseModel, ConfigDict
 from soc_ai.webui.chat_actions import catalog_bulk
+from soc_ai.webui.chat_actions.catalog_bulk import filter_lines
 from soc_ai.webui.chat_actions.grounding import (
     ground_kind,
     grounded,
@@ -120,6 +121,12 @@ def test_control_a_strict_verb_as_a_request_passes(question: str) -> None:
             {"item_types": ["investigation"]},
         ),
         ("Archive all of lead 12", {"item_types": ["lead"]}),
+        # The words of the reason chip on Needs you (panel of 1.6.2, L9).
+        (
+            "Acknowledge the rules where automatic acknowledge was off",
+            {"item_types": ["rule"]},
+        ),
+        ("Acknowledge the rules where auto ack was off", {"item_types": ["rule"]}),
     ],
 )
 def test_a_dropped_filter_is_refused(question: str, params: dict[str, Any]) -> None:
@@ -146,6 +153,10 @@ def test_a_dropped_filter_is_refused(question: str, params: dict[str, Any]) -> N
         (
             "Acknowledge the failed automatic acknowledges",
             {"reasons": ["auto_ack_failed"]},
+        ),
+        (
+            "Acknowledge the rules where automatic acknowledge was off",
+            {"item_types": ["rule"], "reasons": ["auto_ack_off"]},
         ),
         ("Acknowledge the critical alerts older than 30 days", {"severity": ["critical"]}),
         (
@@ -473,3 +484,8 @@ def test_a_huge_span_is_held_inside_the_bounds_of_a_stored_time(question: str) -
     assert window is not None
     for bound in window:
         assert bound is None or datetime(1970, 1, 1) <= bound <= datetime(9999, 12, 31, 23, 59, 59)
+
+
+def test_the_card_states_the_off_reason_in_the_past_tense() -> None:
+    lines = filter_lines({"reasons": ["auto_ack_off"]})
+    assert any("automatic acknowledge was off" in line for line in lines), lines

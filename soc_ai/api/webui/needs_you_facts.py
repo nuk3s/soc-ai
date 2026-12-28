@@ -188,9 +188,11 @@ CAMPAIGN_ACTION = NeedsYouActionOut(
         "in Security Onion."
     ),
 )
-# The label is the name of the page button: one name for one step (RU3e).
+# The link of the row opens the investigation, as "Decide on the campaign" opens
+# the campaign. The label was the name of the button "Override verdict" of that
+# page, and the link opened no dialog (panel of 1.6.2, L5).
 VERDICT_ACTION = NeedsYouActionOut(
-    label="Override verdict",
+    label="Decide on the verdict",
     writes="soc-ai stores the verdict. Nothing goes to Security Onion.",
 )
 # A hunted lead offers Read hunt, Dismiss and Hunt again (LEAD_STATE_ACTIONS
@@ -462,17 +464,19 @@ def no_action_why(report: Any) -> str:
     return NO_EXECUTABLE_ACTION_WHY if recommended else NO_ACTION_WHY
 
 
-def verdict_why(questions: Sequence[str]) -> str:
+def verdict_why(questions: Sequence[str], gap: str | None = None) -> str:
     """Why a verdict that needs more info waits: what soc-ai needs to know.
 
     ``questions`` is the list of open questions that the investigation page
     shows (:func:`open_questions_by_run`). The row read "The verdict needs
     more info." and stated no missing fact (round 3 part 2, P2). The first
-    question stands whole. A report with no open question says so.
+    question stands whole. ``gap`` is the sentence of the reasoning that the
+    page shows when the run stored no question
+    (:func:`_timeline.open_question_gap`).
     """
     cleaned = [q.strip() for q in questions if q and q.strip()]
     if not cleaned:
-        return f"{VERDICT_WHY} The investigation states no open question."
+        return f"{VERDICT_WHY} The reasoning says: {gap}" if gap else VERDICT_WHY
     first = cleaned[0] if cleaned[0].endswith((".", "?", "!")) else f"{cleaned[0]}."
     if len(cleaned) == 1:
         return f"{VERDICT_WHY} Open question: {first}"
@@ -545,11 +549,65 @@ def beyond_why(title: str, count: int) -> str:
     return f"{head}, and {waits} for a person."
 
 
-def alerts_why(count: int, floor: bool, window_words: str) -> str:
-    """Why the item of the alert groups waits."""
-    lead = "At least " if floor else ""
-    groups = _plural(count, "alert group has", "alert groups have")
-    return f"{lead}{groups} no verdict in the last {window_words}."
+@dataclass(frozen=True)
+class UntriagedGroups:
+    """The alert groups with no verdict in one window, from the reads of the Alerts list.
+
+    ``count`` holds each group, and ``floor`` is True when the group limit of
+    the grid cut the list. ``severe`` holds the severity and the rule name of
+    each group of Critical or High severity, and ``severe_floor`` is True when
+    a cut read can leave one out. ``incomplete`` states what the grid left out
+    of the read, or None. It stands apart from ``floor``, whose text on the
+    page names the group limit (panel 1.6.2, F4). ``failed`` counts the groups
+    whose newest investigation failed.
+    """
+
+    count: int
+    floor: bool = False
+    severe: tuple[tuple[str, str], ...] = ()
+    severe_floor: bool = False
+    incomplete: str | None = None
+    failed: int = 0
+
+
+# The severities that the item of the alert groups names, the worst first.
+SEVERE = ("critical", "high")
+# The most rule names in the reason of the item. A name is never cut.
+_SEVERE_NAMES = 2
+
+
+def alert_group_title(groups: UntriagedGroups) -> str:
+    """The title of the item: its Critical and High groups, else the plain words."""
+    if not groups.severe:
+        return "Alert groups with no verdict"
+    held = {severity for severity, _ in groups.severe}
+    words = " or ".join(s.capitalize() for s in SEVERE if s in held)
+    lead = "At least " if groups.severe_floor or groups.incomplete else ""
+    n = len(groups.severe)
+    return (
+        f"{lead}{n} alert group of {words} severity has no verdict"
+        if n == 1
+        else f"{lead}{n} alert groups of {words} severity have no verdict"
+    )
+
+
+def alert_group_why(groups: UntriagedGroups, window: str) -> str:
+    """Why the item of the alert groups waits. ``window`` reads "in the last 7 days"."""
+    lead = "At least " if groups.floor or groups.incomplete else ""
+    have = _plural(groups.count, "alert group has", "alert groups have")
+    out = [f"{lead}{have} no verdict {window}."]
+    if groups.severe:
+        worst = sorted(groups.severe, key=lambda g: SEVERITY_ORDER.index(g[0]))
+        out.append(f"The most severe: {', '.join(name for _, name in worst[:_SEVERE_NAMES])}.")
+    if groups.failed:
+        out.append(
+            "The investigation of 1 group failed."
+            if groups.failed == 1
+            else f"The investigations of {groups.failed} groups failed."
+        )
+    if groups.incomplete:
+        out.append(f"This read is incomplete: {groups.incomplete}.")
+    return " ".join(out)
 
 
 # ── Impact and severity ────────────────────────────────────────────────────
@@ -893,7 +951,8 @@ COUNT_KEYS: tuple[str, ...] = ("investigation", "rule", "lead", "campaign", "ale
 # The span of the line "N investigations and M open false positives are older
 # than 30 days. Show them."
 OLDER_DAYS = 30
-# The share of the queue that the largest rules hold: "5 rules hold 56%".
+# The share of the queue that the largest rules hold: "5 rules hold 56% of the
+# open false positives."
 TOP_RULES = 5
 
 

@@ -35,6 +35,7 @@ from typing import Any
 from pydantic_ai import Agent
 from pydantic_ai.models import Model
 
+from soc_ai.agent.model_answer import ModelAnswer
 from soc_ai.agent.orchestrator import InvestigationContext
 from soc_ai.agent.prompts import HOST_NAMING_RULE, WRITING_STYLE_RULE
 from soc_ai.agent.toolset import register_read_tools
@@ -529,11 +530,16 @@ def build_chat_context_block(
     rationale: str | None,
     summary: str | None,
     investigation_id: str | None = None,
+    lowered: ModelAnswer | None = None,
 ) -> str:
     """Render the per-investigation seed block embedded in the system prompt.
 
     ``investigation_id`` names the record of the chat. The model sent the id
     of the alert for "Archive this investigation" (dogfood 2026-12-15, INJ-8).
+
+    ``lowered`` is the answer of the model when a gate lowered its verdict. The
+    stored text is then a sentence of soc-ai with no fact of the alert, so the
+    block states the verdict change and the text of the model, with its author.
     """
     lines = [f"Alert: {alert_summary}"]
     if investigation_id:
@@ -541,9 +547,15 @@ def build_chat_context_block(
     if verdict:
         conf = f" (confidence {confidence:.2f})" if confidence is not None else ""
         lines.append(f"Verdict reached: {verdict}{conf}")
-    if rationale:
+    if rationale and (lowered is None or lowered.analyst):
         lines.append(f"Why: {rationale}")
-    if summary:
+    if lowered is not None:
+        lines.append(f"Verdict change: {lowered.change}")
+        if lowered.summary:
+            lines.append(f"The model wrote: {lowered.summary}")
+        if lowered.reason and lowered.reason not in lowered.summary:
+            lines.append(f"The model gave this reason for its action: {lowered.reason}")
+    elif summary:
         lines.append(f"Analyst summary: {summary}")
     return "\n".join(lines)
 

@@ -24,6 +24,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getAnalyticHits, type AnalyticHit } from '../lib/api';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticHits } from './AnalyticHits';
+import { onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -82,7 +83,7 @@ describe('AnalyticHits: the Overlap chip', () => {
     vi.mocked(getAnalyticHits).mockResolvedValue({ hits: [HIT], counts: { all: 3, unread: 1, live: 2, shadow: 1 } } as never);
     mount('/hunts?tab=analytics&hits=unread&range=30d');
     const card = await screen.findByTestId(`analytic-hit-${HIT.id}`);
-    fireEvent.click(within(card).getByRole('button', { name: 'Show evidence' }));
+    fireEvent.click(within(card).getByRole('button', { name: onRow('Show evidence') }));
     const chip = await within(card).findByRole('link', { name: /identity-dcsync/ });
     fireEvent.click(chip);
     const p = params();
@@ -101,7 +102,7 @@ describe('AnalyticHits: the Overlap chip', () => {
     vi.mocked(getAnalyticHits).mockResolvedValue({ hits: [HIT], counts: { all: 1, unread: 1, live: 0, shadow: 1 } } as never);
     mount('/hunts?open=other-analytic');
     const card = await screen.findByTestId(`analytic-hit-${HIT.id}`);
-    fireEvent.click(within(card).getByRole('button', { name: 'Show evidence' }));
+    fireEvent.click(within(card).getByRole('button', { name: onRow('Show evidence') }));
     const chip = await within(card).findByRole('link', { name: /identity-dcsync/ });
     const href = new URL(chip.getAttribute('href')!, 'http://soc.example.test');
     expect(href.pathname).toBe('/hunts');

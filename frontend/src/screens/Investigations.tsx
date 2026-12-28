@@ -11,7 +11,8 @@ import {
 } from "lucide-react";
 import { firstSentence, plainReason } from '../lib/alertReason';
 import { PageHeader } from '../components/ui/PageHeader';
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { useDeleteFocus } from "../lib/useInlineConfirmFocus";
 import {
   Link,
   useLocation,
@@ -67,9 +68,14 @@ import {
   verdictFilterFromSearch,
 } from "../lib/investigationFilters";
 import { plural } from "../lib/plural";
+import { INVESTIGATE_AGAIN } from "../lib/writeWords";
 import { ARCHIVED_CHIP, ARCHIVED_CHIP_TITLE } from "../lib/archiveViews";
 import { countWaitingInWindow } from "../lib/investigationCounts";
+import { DeleteScopeNote } from "../components/DeleteScopeNote";
+import { seesAdminControls } from "../lib/adminRead";
 import { useSession } from "../shell/Session";
+import { rowName } from "../lib/rowName";
+import { hostNamesRead } from "../lib/hostNames";
 import { partPhrases, partTone } from "../lib/truePositiveParts";
 import { CHIP_RUN_CLASS } from "../lib/tooltips";
 import { DEMO_ACTION_NOTE, DemoListNote, DemoWindowNote, actionsClosed, demoBlocked, demoRefusal, pageIsDemo, useDemo } from "../lib/demo";
@@ -86,6 +92,9 @@ import {
 } from "../lib/needsYou";
 import { type SortDir, useSort } from "../lib/useSort";
 import { WIDE_TABLE_QUERY, useMediaQuery } from "../lib/useMediaQuery";
+import { useOverflowsX } from "../lib/useOverflowsX";
+import { cn } from "../lib/cn";
+import { TABLE_SCROLL_CUE } from "../components/ui/SidewaysScroll";
 import type {
   InvestigationRow,
   RehuntResult,
@@ -97,6 +106,11 @@ import type { ThreatImpact } from "../lib/api";
 import { useChatActionRefresh } from '../lib/chatActions';
 import { useConsoleTimeZone } from "../lib/clock";
 
+/** A line under a row, on the width of the list in view: the waiting actions
+ *  and the confirm of a delete. It starts below the text of the row. */
+const ROW_LINE =
+  'sticky left-0 border-b border-border-faint bg-surface-2/30 py-2 pl-[46px] pr-3.5';
+
 // Raw rehunt skip-reason codes (routes_investigations.py::bulk_rehunt) → friendly
 // text. Unknown codes fall through to the raw code so a new backend reason is
 // never silently swallowed.
@@ -107,16 +121,18 @@ const REHUNT_SKIP_REASONS: Record<string, string> = {
   // Defense in depth — the checkbox for a promoted finding is disabled, so
   // this code should be unreachable from the UI, but a server refusal still
   // deserves a readable reason if it ever fires (e.g. a stale selection).
-  hunt_kind: "promoted finding. Use Re-run on the investigation of the finding",
+  hunt_kind: "promoted finding. Use Investigate again on the investigation of the finding",
   // A lead run, or a row over the anchor of a promoted lead. A lead run has
   // no Re-run. Resolve in chat on its page settles the verdict.
   lead_kind: "promoted lead. Use Resolve in chat on the investigation of the lead",
   // A new run can replace the analyst verdict. The page of the run asks
   // first and names the verdict. This list has no confirm.
-  analyst_verdict: "an analyst verdict stands on the alert. Re-run it from its page",
+  analyst_verdict: "an analyst verdict stands on the alert. Use Investigate again on its page",
   // A promotion uses the alert as its anchor, and the grid did not say
   // whether the alert feed holds it. A new run could write to Security Onion.
   anchor_unread: "soc-ai could not read the anchor document. Try again when the grid answers",
+  // Another press started an investigation of the alert first.
+  hunt_in_progress: "an investigation of the alert is in progress",
 };
 export const rehuntSkipReason = (code: string): string =>
   REHUNT_SKIP_REASONS[code] ?? code;
@@ -133,7 +149,7 @@ type WithLatestRun = InvestigationRow & {
   latestRunWhen?: string;
 };
 
-// How a run that reached no verdict is described when it is somebody ELSE's
+// How a run that did not finish is described when it is somebody ELSE's
 // newest run — the phrasing on the row that outlived it. One word for the
 // three stops, the word the Status column uses. The chip title names the
 // cause.
@@ -156,8 +172,10 @@ const LATEST_RUN_FAILURE: Record<string, string> = {
  * Null in the ordinary case — this run IS its alert's newest — and null on a
  * server that predates the fields, which is not the same as "nothing failed"
  * but is the only honest thing an older payload supports. The newest run can
- * only be a run that reached no verdict here: a running or complete one would
- * have taken primacy and be this row.
+ * only be a run that did not finish here: a running or complete one would
+ * have taken primacy and be this row. It can still hold a verdict: a run can
+ * fail after its report, and an analyst can set one. The row carries the
+ * status only, so its words state only that the run did not finish.
  */
 function latestRunFailure(
   row: InvestigationRow,
@@ -186,7 +204,7 @@ function latestRunFailure(
 // tags column before the delete gutter, so every name starts at the same x
 // (owner, 2026-10-07). The table fits a 1280px window and scrolls sideways
 // under the sum of the floors.
-// The When column holds the event time and, under it, "investigated 10d ago"
+// The Event column holds the event time and, under it, "investigated 10d ago"
 // when soc-ai investigated the event more than one hour later (owner,
 // 2026-11-15). 124 px holds that second line on one line. The narrow row
 // gives it 96 px, and the second line wraps after "investigated".
@@ -206,6 +224,22 @@ const GRID_MIN_WIDTH = 936;
 // 1100 px, and a headline took five lines (review 2026-12-06, triage-x10).
 const GRID_NARROW = "28px minmax(200px,1fr) 124px 44px 88px 104px 32px";
 const GRID_NARROW_MIN_WIDTH = 700;
+// Under 720 px the row is one column, as the row of Alerts is: the verdict,
+// the confidence, the status and the time stand under the name. The narrow
+// row was 700 px wide in a list of 340 px, and it cut each verdict.
+const GRID_PHONE = "28px minmax(0,1fr) 32px";
+const COLUMNS_QUERY = "(min-width: 720px)";
+
+/** The cells of a row after its name. A wide window gives each its column. A
+ *  phone puts them on lines under the name. */
+function RowFacts({ phone, testId, children }: { phone: boolean; testId?: string; children: ReactNode }) {
+  if (!phone) return children;
+  return (
+    <div data-testid={testId} className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      {children}
+    </div>
+  );
+}
 
 // One SQL page. The server clamps to its own cap and echoes what it used; this
 // is only the size the screen ASKS for.
@@ -504,7 +538,7 @@ export function windowPhrase(range: string): string {
  *  count of 24 hours (review of lane C, 2026-12-15). `pressRange` is the
  *  window that a press of the chip opens: the window of the badge. */
 export function needsYouChipWindowTitle(range: string, pressRange: string): string {
-  return `The investigations with an event in ${windowPhrase(range)} that need more info or have a recommended action that waits for you. A press opens the Needs you view for ${windowPhrase(pressRange)}.`;
+  return `The investigations with an event in ${windowPhrase(range)} that need more info or have a recommended action that waits on you. A press opens the Needs you view for ${windowPhrase(pressRange)}.`;
 }
 
 /** The count of the Needs you chip when the window of the page differs from
@@ -609,14 +643,19 @@ function hasFlow(r: InvestigationRow): boolean {
   return (r.findingHosts ?? []).length > 0 || !!hostLogMachine(r) || !blank(r.host) || !blank(r.dst);
 }
 
-function FlowCell({ r, dim = false, narrow = false }: { r: InvestigationRow; dim?: boolean; narrow?: boolean }) {
+/** The row prints its two addresses with the names of their machines. */
+function printsFlow(r: InvestigationRow): boolean {
+  return (r.findingHosts ?? []).length === 0 && !hostLogMachine(r);
+}
+
+function FlowCell({ r, narrow = false }: { r: InvestigationRow; narrow?: boolean }) {
   const findingHosts = r.findingHosts ?? [];
   if (findingHosts.length > 0) {
     return (
       <span
         data-testid={`finding-hosts-${r.id}`}
         title={FINDING_HOSTS_TITLE}
-        className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-meta ${dim ? "opacity-70" : ""}`}
+        className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 text-meta"
       >
         <span className="flex-none text-faint">hosts</span>
         {findingHosts.map((h) => (
@@ -633,7 +672,7 @@ function FlowCell({ r, dim = false, narrow = false }: { r: InvestigationRow; dim
       <span
         data-testid={`host-log-${r.id}`}
         title={`A host-log alert on ${machine}. It has no network flow.`}
-        className={`inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1 text-meta ${dim ? "opacity-70" : ""}`}
+        className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-x-1 text-meta"
       >
         <span className="flex-none text-faint">on</span>{" "}
         <span className="break-all font-mono text-text-2">{machine}</span>{" "}
@@ -642,13 +681,18 @@ function FlowCell({ r, dim = false, narrow = false }: { r: InvestigationRow; dim
     );
   }
   return (
-    <span className={dim ? "opacity-70" : ""}>
+    <span>
       {/* The narrow row shows the addresses. The names and the roles of
           the machines are in the hover (triage-w12). */}
       <FlowBadge src={r.host === "—" ? null : r.host} dst={r.dst} labels={!narrow} />
     </span>
   );
 }
+
+/** The longest form of the note over the Needs you view. The note keeps its
+ *  height while the count loads. */
+const NEEDS_YOU_NOTE_LONGEST =
+  "This view lists the investigations that wait on you. The Needs you page lists at least 10,000 decisions.";
 
 /** The impacts a row states with a chip. An unknown or a missing impact
  *  shows no chip: the row states nothing it does not know. */
@@ -703,7 +747,7 @@ export function handledWords(h: RowHandled): { word: string; title: string } {
 }
 
 // The words may wrap in the Status column of 88 px. "Escalated by r.patel"
-// kept one line and ran into the When cell (final review F16).
+// kept one line and ran into the Event cell (final review F16).
 function HandledChip({ handled }: { handled?: RowHandled | null }) {
   const timeZone = useConsoleTimeZone();
   if (!handled) return null;
@@ -782,11 +826,11 @@ function StatusCell({
   );
 }
 
-/** soc-ai investigated the event this much later, or more, before the When
+/** soc-ai investigated the event this much later, or more, before the Event
  *  cell states the time of the investigation on a second line. */
 const INVESTIGATED_LATER_MS = 3_600_000;
 
-/** The When cell: the time of the event, and the time of the investigation
+/** The Event cell: the time of the event, and the time of the investigation
  *  when it is more than one hour later (owner, 2026-11-15). A hunt and a
  *  Re-run judged events of 3 and 17 days ago, and the cell read "1h ago". The
  *  title states both times in UTC. The server's own label is the fallback for
@@ -830,6 +874,15 @@ export function WhenCell({
   );
 }
 
+/** "investigated 2026-12-05 14:02:09 UTC": two investigations of one rule
+ *  differ by this time. An earlier investigation can share the event time, and
+ *  a bulk start can put two rows in one minute. */
+const investigatedAt = (r: InvestigationRow): string | null =>
+  r.ts ? `investigated ${utcStamp(r.ts, { seconds: true })}` : null;
+
+/** The name of a row for its controls (lib/rowName.ts). */
+const investigationRowName = (r: InvestigationRow): string => rowName(r.name, investigatedAt(r));
+
 /** `?actions=pending`: the runs with a recommended action that waits. */
 function pendingActionsFromSearch(search: string): boolean {
   return new URLSearchParams(search).get("actions") === "pending";
@@ -867,7 +920,7 @@ const PRESET_LABEL: Record<PresetView, { label: string; title: string }> = {
   needs_you: {
     label: "Needs you",
     title:
-      "The investigations that need more info or have a recommended action that waits for you, at any age. The badge on Investigations counts these investigations.",
+      "The investigations that need more info or have a recommended action that waits on you, at any age. The badge on Investigations counts these investigations.",
   },
   true_positives: {
     label: "True positives",
@@ -1197,7 +1250,7 @@ export function Investigations() {
   // Shared sort mechanics; clicking a new column here starts it ascending.
   // Read before the list: the True positives view sends the impact order of
   // the server under the default time sort (WI7).
-  const { sort, toggleSort, caret, headerCls, ariaSort } = useSort<SortKey>(
+  const { sort, toggleSort, caret, headerCls, ariaSort, sortName } = useSort<SortKey>(
     { key: "when", dir: "desc" },
     "asc",
   );
@@ -1254,7 +1307,11 @@ export function Investigations() {
         sort: impactOrder(view, sort) ? "impact" : undefined,
         limit: PAGE_SIZE,
         offset,
-      }, archivedOnly ? { archived: "only" } : undefined)),
+      }, archivedOnly ? { archived: "only" } : undefined).then(async (list) => {
+        // The names of the machines are part of the rows (lib/hostNames).
+        await hostNamesRead(list.rows.flatMap((r) => (printsFlow(r) ? [r.host, r.dst] : [])));
+        return list;
+      })),
     [
       entityFilter?.value ?? "",
       authorizationFilter ?? 0,
@@ -1350,8 +1407,11 @@ export function Investigations() {
   }, []);
   // Under 1280 px a row folds its Tags into the detection cell (ui-core 12).
   const wideTable = useMediaQuery(WIDE_TABLE_QUERY);
-  const grid = wideTable ? GRID : GRID_NARROW;
-  const gridMinWidth = wideTable ? GRID_MIN_WIDTH : GRID_NARROW_MIN_WIDTH;
+  const phone = !useMediaQuery(COLUMNS_QUERY);
+  const grid = phone ? GRID_PHONE : wideTable ? GRID : GRID_NARROW;
+  const gridMinWidth = phone ? undefined : wideTable ? GRID_MIN_WIDTH : GRID_NARROW_MIN_WIDTH;
+  const tableRef = useRef<HTMLDivElement>(null);
+  const tableOver = useOverflowsX(tableRef);
   // Alert ids whose earlier (non-primary) runs are expanded inline.
   const [expandedAlerts, setExpandedAlerts] = useState<Record<string, boolean>>(
     {},
@@ -1382,6 +1442,7 @@ export function Investigations() {
   const [deleting, setDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const deleteFocus = useDeleteFocus(pendingDelete, () => setPendingDelete(null));
 
   // The waiting actions this tab executed or dismissed from the pending-action
   // list, as `run:index`, each with the number of the last list read that
@@ -1583,8 +1644,8 @@ export function Investigations() {
   const selCount = sel.count;
   const { me } = useSession();
   // The server holds the admin rule. A session the console cannot read
-  // keeps the button.
-  const canDelete = !me || me.role === "admin";
+  // keeps the button. The demo shows it, and the press shows the demo note.
+  const canDelete = !me || seesAdminControls(me.role);
 
   // Saved views. The filter state travels as one object, so a chip restores the
   // whole set at once — half-applying a view is how a "saved" view stops being
@@ -1806,7 +1867,7 @@ export function Investigations() {
     } catch (err) {
       setRehuntMsg(
         demoRefusal(err) ??
-          `Re-investigate failed: ${err instanceof Error ? err.message : String(err)}`,
+          `soc-ai did not start the investigations: ${err instanceof Error ? err.message : String(err)}`,
       );
     } finally {
       setRehunting(false);
@@ -1874,13 +1935,64 @@ export function Investigations() {
     <div role="columnheader" aria-sort={ariaSort("host")}>
       <button
         type="button"
-        aria-label="Sort by Source → Dest"
+        aria-label={sortName("host", "Source → Dest")}
         className={`text-left uppercase ${headerCls("host")}`}
         onClick={() => toggleSort("host")}
       >
         Source → Dest{caret("host")}
       </button>
     </div>
+  );
+
+  // The sort controls of the columns after the name.
+  const sortHeaders = (
+    <>
+          <div role="columnheader" aria-sort={ariaSort("verdict")}>
+            <button
+              type="button"
+              aria-label={sortName("verdict", "Verdict")}
+              className={`text-left uppercase ${headerCls("verdict")}`}
+              onClick={() => toggleSort("verdict")}
+            >
+              Verdict{caret("verdict")}
+            </button>
+          </div>
+          <div role="columnheader" aria-sort={ariaSort("conf")}>
+            <button
+              type="button"
+              aria-label={sortName("conf", "Conf")}
+              className={`text-left uppercase ${headerCls("conf")}`}
+              onClick={() => toggleSort("conf")}
+            >
+              Conf{caret("conf")}
+            </button>
+          </div>
+          <div role="columnheader" aria-sort={ariaSort("status")}>
+            <button
+              type="button"
+              aria-label={sortName("status", "Status")}
+              className={`text-left uppercase ${headerCls("status")}`}
+              onClick={() => toggleSort("status")}
+            >
+              Status{caret("status")}
+            </button>
+          </div>
+          <div role="columnheader" aria-sort={ariaSort("when")}>
+            <button
+              type="button"
+              aria-label={sortName("when", impactFirst ? "Impact" : "Event")}
+              onClick={() => toggleSort("when")}
+              title={impactFirst ? "Impact, then event time. The server sorts the true positives by impact, then the newest first, across every page." : undefined}
+              className={`whitespace-nowrap text-left uppercase ${headerCls("when")}`}
+            >
+              {/* The column holds the time of the event. "When" named no time
+                  (panel 1.6.2, L4). One line: "Impact, then when" wrapped in its column and the
+                  head row grew 16 px. The title holds the full words
+                  (review 2026-12-06, triage-x15). */}
+              {impactFirst ? "Impact" : "Event"}{caret("when")}
+            </button>
+          </div>
+    </>
   );
 
   // The place of the page on Back (lib/pageScroll.ts).
@@ -2241,10 +2353,10 @@ export function Investigations() {
               next.delete("actions");
               setSearchParams(next, { replace: true, state: FILTER_WRITE });
             }}
-            title="The list shows only the investigations with a recommended action that waits for you. Select to show every investigation."
+            title="The list shows only the investigations with a recommended action that waits on you. Select to show every investigation."
             className="rounded-control border border-accent px-3 py-1.5 text-body font-semibold text-accent"
           >
-            Action waits for you
+            Action waits on you
           </button>
         )}
         {clock === "investigated" && (
@@ -2265,15 +2377,25 @@ export function Investigations() {
 
       {/* The Needs you view holds the investigations. The Needs you page
           holds every decision, the campaigns first, and states the number
-          of the top bar. */}
-      {needsYouOnly && needsYou.data && (
-        <p data-testid="needs-you-page-note" className="mb-3 break-words text-body text-dim">
-          This view lists the investigations that wait on you. The{" "}
-          <Link to={NEEDS_YOU_PAGE} className="text-accent hover:underline">
-            Needs you page
-          </Link>{" "}
-          lists {decisionFloor(needsYou.data) ? "at least" : "all"}{" "}
-          {decisionCount(needsYou.data).toLocaleString()} decisions.
+          of the top bar. The number has its own read. The note waited for it,
+          and it pushed each row down by 32 px when that read landed after the
+          list. The note now stands from the first paint, at the height of its
+          longest form (.stable-block, index.css). */}
+      {needsYouOnly && (
+        <p
+          data-testid="needs-you-page-note"
+          data-reserve={NEEDS_YOU_NOTE_LONGEST}
+          className="stable-block mb-3 break-words text-body text-dim"
+        >
+          <span>
+            This view lists the investigations that wait on you. The{" "}
+            <Link to={NEEDS_YOU_PAGE} className="text-accent hover:underline">
+              Needs you page
+            </Link>{" "}
+            {needsYou.data
+              ? `lists ${decisionFloor(needsYou.data) ? "at least" : "all"} ${decisionCount(needsYou.data).toLocaleString()} decisions.`
+              : "lists every decision."}
+          </span>
         </p>
       )}
 
@@ -2324,7 +2446,7 @@ export function Investigations() {
                 }}
                 icon={<RefreshCw size={12} className={rehunting ? "animate-spin" : ""} />}
               >
-                {rehunting ? "Starting" : `Re-investigate (${selCount})`}
+                {rehunting ? "Starting" : `${INVESTIGATE_AGAIN} (${selCount})`}
               </Button>
               {canDelete &&
                 (confirmDelete ? (
@@ -2378,7 +2500,7 @@ export function Investigations() {
                   className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                 >
                   <span className="min-w-0 break-words font-semibold text-text-2">
-                    Started {started.length} re-investigation
+                    Started {started.length} new investigation
                     {started.length !== 1 ? "s" : ""}
                     {skipped.length > 0 ? ` · ${skipped.length} skipped` : ""}
                   </span>
@@ -2440,7 +2562,21 @@ export function Investigations() {
 
       <div
         data-tour="investigations-list"
-        className="overflow-x-auto overflow-y-hidden rounded-panel border border-border bg-surface-1"
+        className="overflow-hidden rounded-panel border border-border bg-surface-1"
+      >
+      {tableOver && (
+        <p data-testid="investigations-scroll-cue" className="border-b border-border-faint px-4 py-1.5 text-micro text-dim">
+          {TABLE_SCROLL_CUE}
+        </p>
+      )}
+      <div
+        ref={tableRef}
+        data-testid="investigations-table"
+        // A keyboard scrolls the list with the arrow keys when it has the focus.
+        tabIndex={tableOver ? 0 : undefined}
+        role={tableOver ? "region" : undefined}
+        aria-label={tableOver ? "Investigations. Scroll the table sideways." : undefined}
+        className="overflow-x-auto overflow-y-hidden"
       >
         <div
           role="row"
@@ -2459,7 +2595,7 @@ export function Investigations() {
               disabled={bulkEligible.length === 0}
               title={
                 bulkEligible.length === 0
-                  ? "A bulk re-investigation skips a promoted finding. Use Re-run on the investigation of the finding."
+                  ? "A bulk press skips a promoted finding. Use Investigate again on the investigation of the finding."
                   : "Select all visible"
               }
             />
@@ -2470,7 +2606,7 @@ export function Investigations() {
             <div role="columnheader" aria-sort={ariaSort("name")}>
               <button
                 type="button"
-                aria-label="Sort by Detection"
+                aria-label={sortName("name", "Detection")}
                 className={`text-left uppercase ${headerCls("name")}`}
                 onClick={() => toggleSort("name")}
               >
@@ -2478,51 +2614,9 @@ export function Investigations() {
               </button>
             </div>
             {flowHeader}
+            {phone && sortHeaders}
           </div>
-          <div role="columnheader" aria-sort={ariaSort("verdict")}>
-            <button
-              type="button"
-              aria-label="Sort by Verdict"
-              className={`text-left uppercase ${headerCls("verdict")}`}
-              onClick={() => toggleSort("verdict")}
-            >
-              Verdict{caret("verdict")}
-            </button>
-          </div>
-          <div role="columnheader" aria-sort={ariaSort("conf")}>
-            <button
-              type="button"
-              aria-label="Sort by Conf"
-              className={`text-left uppercase ${headerCls("conf")}`}
-              onClick={() => toggleSort("conf")}
-            >
-              Conf{caret("conf")}
-            </button>
-          </div>
-          <div role="columnheader" aria-sort={ariaSort("status")}>
-            <button
-              type="button"
-              aria-label="Sort by Status"
-              className={`text-left uppercase ${headerCls("status")}`}
-              onClick={() => toggleSort("status")}
-            >
-              Status{caret("status")}
-            </button>
-          </div>
-          <div role="columnheader" aria-sort={ariaSort("when")}>
-            <button
-              type="button"
-              aria-label="Sort by When"
-              onClick={() => toggleSort("when")}
-              title={impactFirst ? "Impact, then when. The server sorts the true positives by impact, then the newest first, across every page." : undefined}
-              className={`whitespace-nowrap text-left uppercase ${headerCls("when")}`}
-            >
-              {/* One line: "Impact, then when" wrapped in its column and the
-                  head row grew 16 px. The title holds the full words
-                  (review 2026-12-06, triage-x15). */}
-              {impactFirst ? "Impact" : "When"}{caret("when")}
-            </button>
-          </div>
+          {!phone && sortHeaders}
           {wideTable && <TagsHeader className="uppercase" />}
           <div />
         </div>
@@ -2586,8 +2680,8 @@ export function Investigations() {
                 : `No investigation waits on you in ${windowPhrase(range)}.`
               : pendingOnly
               ? range === ALL_TIME
-                ? "No recommended action waits for you."
-                : `No recommended action waits for you in ${windowPhrase(range)}.`
+                ? "No recommended action waits on you."
+                : `No recommended action waits on you in ${windowPhrase(range)}.`
               : !showReplays && replays > 0
               ? `Only ${plural(replays, "backtest replay")} ${replays === 1 ? "matches" : "match"}. Turn on "Show backtest replays" to see ${replays === 1 ? "it" : "them"}.`
               : debouncedQ
@@ -2669,7 +2763,7 @@ export function Investigations() {
                           state: { from: "/investigations" },
                         });
                       }}
-                      title={`A newer investigation of this alert reached no verdict. ${statusDetail(failedNewer.status)} Open the newer investigation.`}
+                      title={`A newer investigation of this alert did not finish. ${statusDetail(failedNewer.status)} Open the newer investigation.`}
                       // A failed investigation is no threat: dim words with
                       // a warning icon, and no red (triage-11).
                       className="flex flex-none items-center gap-1 text-meta text-dim hover:text-text hover:underline"
@@ -2708,6 +2802,27 @@ export function Investigations() {
               chatCount={r.chatCount}
             />
           );
+          const facts = (
+            <RowFacts phone={phone} testId={`inv-facts-${r.id}`}>
+              {/* Only a finished run has a verdict. For running/awaiting/error/
+                  cancelled/interrupted rows the Status column carries the state —
+                  an "untriaged" pill there reads as a contradiction. A pipeline
+                  fallback (E1.2) replaces the amber NMI pill with a distinct
+                  pipeline-error chip so infra failures aren't mistaken for
+                  genuine "needs more info". */}
+              <div>
+                <VerdictCell r={r} />
+              </div>
+              <div className={cn("font-mono text-body text-text-2", phone && "empty:hidden")}>
+                {confidenceText(r.conf, "")}
+              </div>
+              <div>
+                <StatusCell status={r.status} fallback={!!r.fallback} />
+                <HandledChip handled={r.handled} />
+              </div>
+              <WhenCell r={r} className="font-mono text-meta text-dim" />
+            </RowFacts>
+          );
           // A group of one investigation prints no group line: the line and
           // the row named the detection two times (triage-x10).
           const showHeader =
@@ -2715,6 +2830,7 @@ export function Investigations() {
             (groupCounts.get(groupName) ?? 0) >= 2 &&
             (i === 0 ||
               (displayRows[i - 1].name || "(unnamed detection)") !== groupName);
+          const name = investigationRowName(r);
           return (
             <Fragment key={r.id}>
               {showHeader && (
@@ -2756,10 +2872,10 @@ export function Investigations() {
                   <Checkbox
                     checked={sel.isSelected(r.id)}
                     disabled={r.kind === "hunt"}
-                    aria-label={`Select ${r.name}`}
+                    aria-label={`Select ${name}`}
                     title={
                       r.kind === "hunt"
-                        ? "A bulk re-investigation skips a promoted finding. Use Re-run on the investigation of the finding."
+                        ? "A bulk press skips a promoted finding. Use Investigate again on the investigation of the finding."
                         : "Select"
                     }
                   />
@@ -2839,59 +2955,61 @@ export function Investigations() {
                       {tagsCell}
                     </div>
                   )}
+                  {phone && <div className="mt-1.5">{facts}</div>}
                 </div>
-                {/* Only a finished run has a verdict. For running/awaiting/error/
-                  cancelled/interrupted rows the Status column carries the state —
-                  an "untriaged" pill there reads as a contradiction. A pipeline
-                  fallback (E1.2) replaces the amber NMI pill with a distinct
-                  pipeline-error chip so infra failures aren't mistaken for
-                  genuine "needs more info". */}
-                <div>
-                  <VerdictCell r={r} />
-                </div>
-                <div className="font-mono text-body text-text-2">
-                  {confidenceText(r.conf, "")}
-                </div>
-                <div>
-                  <StatusCell status={r.status} fallback={!!r.fallback} />
-                  <HandledChip handled={r.handled} />
-                </div>
-                <WhenCell r={r} className="font-mono text-meta text-dim" />
+                {!phone && facts}
                 {wideTable && tagsCell}
                 <div
                   className="flex justify-end"
                   onClick={(e) => e.stopPropagation()}
                 >
                   {pendingDelete === r.id ? (
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex items-center gap-1.5" onKeyDown={deleteFocus.onKeyDown}>
                       <button
                         onClick={() => {
                           void deleteOne(r.id);
                         }}
                         title="Confirm delete"
+                        aria-label={`Confirm delete: ${name}`}
+                        aria-describedby={`delete-note-${r.id}`}
                         className="flex text-danger hover:opacity-80"
                       >
                         <Check size={14} />
                       </button>
                       <button
-                        onClick={() => setPendingDelete(null)}
+                        onClick={deleteFocus.cancel}
+                        data-delete-cancel={r.id}
                         title="Cancel"
+                        aria-label={`Cancel delete: ${name}`}
                         className="flex text-faint hover:text-text"
                       >
                         <X size={14} />
                       </button>
                     </div>
                   ) : (
-                    <button
-                      onClick={() => setPendingDelete(r.id)}
-                      title="Delete investigation"
-                      className="flex text-faint opacity-0 transition-opacity hover:text-danger group-hover:opacity-100"
-                    >
-                      <Trash2 size={13} />
-                    </button>
+                    canDelete && (
+                      <button
+                        data-delete-opener={r.id}
+                        onClick={() => setPendingDelete(r.id)}
+                        title="Delete investigation"
+                        aria-label={`Delete investigation: ${name}`}
+                        className="flex text-faint opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )
                   )}
                 </div>
               </div>
+              {pendingDelete === r.id && (
+                // The line keeps the width of the list in view, as the line of the
+                // waiting actions does.
+                <DeleteScopeNote
+                  invId={r.id}
+                  id={`delete-note-${r.id}`}
+                  className={`${ROW_LINE} text-meta text-text-2`}
+                />
+              )}
               {/* The waiting actions of the row, on the pending-action list
                   only. The server fills them under that filter alone. */}
               {r.waitingActions && r.waitingActions.length > 0 && (
@@ -2905,7 +3023,7 @@ export function Investigations() {
                   // view when the list scrolls sideways. With the width of
                   // the grid, the rule button and Dismiss lay past the right
                   // edge of a window of 390 px (dogfood round 2, R2-BAR-03).
-                  className="sticky left-0 border-b border-border-faint bg-surface-2/30 py-2 pl-[46px] pr-3.5"
+                  className={ROW_LINE}
                 >
                   <WaitingActions
                     row={{
@@ -2914,6 +3032,7 @@ export function Investigations() {
                         (a) => !doneActions.has(waitingKey(r.id, a.index)),
                       ),
                     }}
+                    which={investigatedAt(r)}
                     onDone={actionDone}
                     onRestored={actionRestored}
                   />
@@ -2939,6 +3058,7 @@ export function Investigations() {
                 )}
               {expanded &&
                 retries.map((rt) => {
+                  const rtName = investigationRowName(rt);
                   const retryTags = (
                     <RowTags
                       testId={`inv-tags-${rt.id}`}
@@ -2951,80 +3071,101 @@ export function Investigations() {
                       synthetic={rt.isSynthEval}
                     />
                   );
-                  return (
-                    <div
-                      key={rt.id}
-                      onClick={() =>
-                        navigate(`/investigation/${rt.id}`, {
-                          state: { from: "/investigations" },
-                        })
-                      }
-                      className="group grid cursor-pointer items-center gap-2 border-b border-border-faint bg-surface-2/30 px-4 py-2 hover:bg-surface-hover"
-                      style={{ gridTemplateColumns: grid, minWidth: gridMinWidth }}
-                    >
-                      <div />
-                      <div className="flex min-w-0 flex-wrap items-center gap-2 pl-3 text-faint">
-                        <CornerDownRight size={12} className="flex-none" />
-                        <Link
-                          to={`/investigation/${rt.id}`}
-                          state={{ from: "/investigations" }}
-                          onClick={(e) => e.stopPropagation()}
-                          title="A newer investigation of this alert replaced this one."
-                          className="min-w-0 break-words text-meta hover:text-accent"
-                        >
-                          superseded investigation
-                        </Link>
-                        {hasFlow(rt) && <FlowCell r={rt} dim narrow={!wideTable} />}
-                        {!wideTable && retryTags}
-                      </div>
+                  const retryFacts = (
+                    <RowFacts phone={phone}>
                       <div>
                         <VerdictCell r={rt} />
                       </div>
-                      <div className="font-mono text-meta text-faint">
+                      <div className={cn("font-mono text-meta text-faint", phone && "empty:hidden")}>
                         {confidenceText(rt.conf, "")}
                       </div>
                       <div>
                         <StatusCell status={rt.status} small fallback={!!rt.fallback} />
                       </div>
-                      <WhenCell
-                        r={rt}
-                        className="font-mono text-meta text-faint"
-                      />
-                      {wideTable && retryTags}
+                      <WhenCell r={rt} className="font-mono text-meta text-faint" />
+                    </RowFacts>
+                  );
+                  return (
+                    <Fragment key={rt.id}>
                       <div
-                        className="flex justify-end"
-                        onClick={(e) => e.stopPropagation()}
+                        onClick={() =>
+                          navigate(`/investigation/${rt.id}`, {
+                            state: { from: "/investigations" },
+                          })
+                        }
+                        className="group grid cursor-pointer items-center gap-2 border-b border-border-faint bg-surface-2/30 px-4 py-2 hover:bg-surface-hover"
+                        style={{ gridTemplateColumns: grid, minWidth: gridMinWidth }}
                       >
-                        {pendingDelete === rt.id ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              onClick={() => {
-                                void deleteOne(rt.id);
-                              }}
-                              title="Confirm delete"
-                              className="flex text-danger hover:opacity-80"
-                            >
-                              <Check size={14} />
-                            </button>
-                            <button
-                              onClick={() => setPendingDelete(null)}
-                              title="Cancel"
-                              className="flex text-faint hover:text-text"
-                            >
-                              <X size={14} />
-                            </button>
-                          </div>
-                        ) : (
-                          <button
-                            onClick={() => setPendingDelete(rt.id)}
-                            title="Delete this investigation"
-                            className="flex text-faint opacity-0 transition-opacity hover:text-danger group-hover:opacity-100"
+                        <div />
+                        <div className="flex min-w-0 flex-wrap items-center gap-2 pl-3 text-faint">
+                          <CornerDownRight size={12} className="flex-none" />
+                          <Link
+                            to={`/investigation/${rt.id}`}
+                            state={{ from: "/investigations" }}
+                            onClick={(e) => e.stopPropagation()}
+                            title="A newer investigation of this alert replaced this one."
+                            className="min-w-0 break-words text-meta hover:text-accent"
                           >
-                            <Trash2 size={12} />
-                          </button>
-                        )}
+                            superseded investigation
+                          </Link>
+                          {hasFlow(rt) && <FlowCell r={rt} narrow={!wideTable} />}
+                          {!wideTable && retryTags}
+                          {phone && retryFacts}
+                        </div>
+                        {!phone && retryFacts}
+                        {wideTable && retryTags}
+                        <div
+                          className="flex justify-end"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          {pendingDelete === rt.id ? (
+                            <div className="flex items-center gap-1.5" onKeyDown={deleteFocus.onKeyDown}>
+                              <button
+                                onClick={() => {
+                                  void deleteOne(rt.id);
+                                }}
+                                title="Confirm delete"
+                                aria-label={`Confirm delete: ${rtName}`}
+                                aria-describedby={`delete-note-${rt.id}`}
+                                className="flex text-danger hover:opacity-80"
+                              >
+                                <Check size={14} />
+                              </button>
+                              <button
+                                onClick={deleteFocus.cancel}
+                                data-delete-cancel={rt.id}
+                                title="Cancel"
+                                aria-label={`Cancel delete: ${rtName}`}
+                                className="flex text-faint hover:text-text"
+                              >
+                                <X size={14} />
+                              </button>
+                            </div>
+                          ) : (
+                            canDelete && (
+                              <button
+                                data-delete-opener={rt.id}
+                                onClick={() => setPendingDelete(rt.id)}
+                                title="Delete this investigation"
+                                aria-label={`Delete investigation: ${rtName}`}
+                                className="flex text-faint opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )
+                          )}
+                        </div>
                       </div>
-                    </div>
+                      {pendingDelete === rt.id && (
+                        // The line keeps the width of the list in view, as the line of the
+                        // waiting actions does.
+                        <DeleteScopeNote
+                          invId={rt.id}
+                          id={`delete-note-${rt.id}`}
+                          className={`${ROW_LINE} text-meta text-text-2`}
+                        />
+                      )}
+                    </Fragment>
                   );
                 })}
             </Fragment>
@@ -3054,6 +3195,7 @@ export function Investigations() {
             </div>
           </div>
         )}
+      </div>
       </div>
       {/* The failed view states the retry rule in force (QU5). No surface
           said whether soc-ai retries a failed alert by itself (usability

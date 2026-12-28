@@ -12,10 +12,11 @@ function fmtSize(bytes: number): string {
 }
 
 /**
- * Scheduled maintenance — the in-product window onto the host cron jobs
- * (nightly backup, daily blocklist refresh). The panel shows OBSERVED facts
- * only (archives on disk, feed freshness): automation the user can't see in
- * the UI doesn't exist (user requirement, 2026-07-16).
+ * Feed files and backups: the in-product window onto the backup and the
+ * blocklist refresh. The panel shows OBSERVED facts only (archives on disk,
+ * feed freshness): automation the user can't see in the UI doesn't exist (user
+ * requirement, 2026-07-16). soc-ai cannot see the cron table of the host, so no
+ * text here states a schedule or a retention.
  */
 export function MaintenancePanel({
   collapsed = false,
@@ -32,22 +33,21 @@ export function MaintenancePanel({
   return (
     <div id="maintenance" className="mb-6 scroll-mt-6">
       <div className="mb-1 flex items-center gap-2">
-        <div className="text-lead font-semibold">Scheduled maintenance</div>
+        <div className="text-lead font-semibold">Feed files and backups</div>
         {onToggleCollapse && (
           <CollapseChevron
             collapsed={collapsed}
             onToggle={onToggleCollapse}
-            label="Toggle Scheduled maintenance"
+            label="Toggle Feed files and backups"
           />
         )}
       </div>
       {!collapsed && (
         <>
           <div className="mb-3 text-body leading-[1.5] text-dim">
-            This panel shows what the host cron jobs did. A nightly cron job backs up the
-            database. The backup cron job keeps 14 days of archives. It also writes a copy
-            outside the container. A daily cron job refreshes the blocklist feeds. A stale row
-            means a cron job does not run.
+            This panel shows the blocklist feeds and the backup archives that soc-ai finds. Host
+            jobs or a person write them. soc-ai does not start these jobs and cannot see their
+            schedule. An old date can mean that a job does not run.
           </div>
 
           {loading && !data && <LoadingState />}
@@ -70,9 +70,7 @@ export function MaintenancePanel({
                     <UtcTime className="font-semibold" iso={data.blocklists_refreshed} />.
                   </>
                 ) : (
-                  <span className="text-faint">
-                    No blocklist file is present. The refresh cron job did not run.
-                  </span>
+                  <span className="text-faint">soc-ai finds no blocklist file.</span>
                 )}
               </div>
 

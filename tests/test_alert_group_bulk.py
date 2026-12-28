@@ -30,8 +30,10 @@ from fastapi.testclient import TestClient
 from soc_ai.config import Settings
 from soc_ai.errors import SoApiError
 from soc_ai.main import create_app
+from soc_ai.store.models import RuleMark
 from soc_ai.webui import bulk_writes
 from soc_ai.webui.alerts_query import AlertEvent
+from sqlalchemy import select
 
 ORIGIN = {"Origin": "http://testserver"}
 RULE_A = "ET POLICY curl User-Agent Outbound"
@@ -201,12 +203,25 @@ def test_the_press_stops_at_2000_alerts_and_states_what_remains(client: TestClie
     assert "Press again" in left["hint"]
 
 
+def test_the_press_names_the_person_on_an_alert_with_no_investigation(client: TestClient) -> None:
+    """The group gives the rule of its alerts, and the grid gives their time (F6)."""
+    grid = Grid({RULE_A: 1})
+    _press(client, grid, _preview(client, grid, _flt(RULE_A)), _tool(None, []))
+
+    async def marks() -> list[tuple[str, str, str]]:
+        async with client.app.state.db_sessionmaker() as db:  # type: ignore[attr-defined]
+            rows = await db.scalars(select(RuleMark))
+            return [(m.alert_id, m.rule_name, m.marked_by) for m in rows]
+
+    assert asyncio.run(marks()) == [(f"{RULE_A[:6]}-0", RULE_A, "anonymous")]
+
+
 def test_a_grid_outage_makes_at_most_ack_concurrency_writes(client: TestClient) -> None:
     grid = Grid({RULE_A: 60, RULE_B: 40})
     answer = _preview(client, grid, _flt(RULE_A, RULE_B))
     calls: list[str] = []
     press = _press(
-        client, grid, answer, _tool(SoApiError("SOC answered 502", status_code=502), calls)
+        client, grid, answer, _tool(SoApiError("SOC answered 503", status_code=503), calls)
     )
     assert 1 <= len(calls) <= bulk_writes.ACK_CONCURRENCY
     assert press["alerts"] == 0
@@ -220,7 +235,7 @@ def test_a_grid_outage_makes_at_most_ack_concurrency_writes(client: TestClient) 
     )
     # The press states the cause (dogfood 2026-12-16).
     assert press["cause"] == "grid"
-    # A 502 is an answer, so the toast states "did not accept the write".
+    # A 503 is an answer, so the toast states "did not accept the write".
     assert press["cause_answered"] is True
     # The control: a grid that answers takes each write of both groups.
     calls_ok: list[str] = []

@@ -81,10 +81,11 @@ export function CampaignActivity({ campaign: c }: { campaign: CampaignDetail }) 
           data-testid="campaign-facts"
           className="grid grid-cols-[max-content_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1 text-body text-text-2"
         >
-          {/* An ended campaign states "Ended <time>, after N days with no
-              new event." in its own line, so the state word does not
-              repeat it (review 2026-12-05, objects-6). */}
-          {!(c.status === 'ended' && end) && (
+          {/* The line "Ends" or "Ended" states whether the activity goes
+              on. The state word stands only with no such line: "State: Open"
+              under the decision "Closed" read as a second state (CI-11,
+              decision D-12 of the dogfood of 1.6.2). */}
+          {!end && (
             <Fact label="State">
               <span data-testid="campaign-activity-state" data-status={c.status} className="font-medium text-text">
                 {activityStateWord(c.status)}

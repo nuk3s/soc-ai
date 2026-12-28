@@ -42,6 +42,8 @@ import {
   type NeedsYouItems,
 } from '../lib/api';
 import { ToastProvider } from '../lib/toast';
+import { confirmDismiss } from '../test/confirmDismiss';
+import { onRow } from '../test/rowNames';
 
 const ESCALATE = {
   investigationId: 'run-two',
@@ -188,6 +190,7 @@ describe('the place of a receipt row', () => {
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     const line = screen.getByTestId('waiting-action-run-two-0');
     fireEvent.click(within(line).getByRole('button', { name: /Dismiss/ }));
+    await confirmDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-two', 0));
     await act(async () => {
       // The read lands first: its update waits in the default lane. The
@@ -221,7 +224,7 @@ describe('the place of a receipt row', () => {
     const answer = await mountWithHeldRead(SECOND);
     const line = screen.getByTestId('waiting-action-run-two-0');
     fireEvent.click(within(line).getByRole('button', { name: /Escalate to case/ }));
-    fireEvent.click(await within(line).findByRole('button', { name: 'Open the case' }));
+    fireEvent.click(await within(line).findByRole('button', { name: onRow('Open the case') }));
     await waitFor(() => expect(executeAction).toHaveBeenCalledWith('run-two', 0, undefined));
     await readThenWrite(answer, write.land);
     const receipt = await screen.findByTestId('needs-you-item-written');
@@ -243,10 +246,10 @@ describe('the place of a receipt row', () => {
     vi.mocked(closeWithNoVerdict).mockImplementation(() => close.thenable);
     const answer = await mountWithHeldRead(NMI);
     const row = screen.getAllByTestId('needs-you-item')[1];
-    fireEvent.click(within(row).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
     const confirm = within(row).getByTestId('needs-you-item-close-confirm');
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'An old test.' } });
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: onRow('Close with no verdict') }));
     await waitFor(() => expect(closeWithNoVerdict).toHaveBeenCalledWith('run-nmi', 'An old test.'));
     await readThenWrite(answer, close.land);
     const receipt = await screen.findByTestId('needs-you-item-closed');

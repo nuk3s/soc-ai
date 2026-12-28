@@ -254,7 +254,7 @@ export const CAMPAIGN: CampaignDetail = {
   mergedInto: null,
   earlierCampaign: { id: 3, title: 'actor-a against web-1 in October' },
   bottomLine:
-    'actor-a attacked web-1 from 2026-10-24 to 2026-10-28. Stage reached: Action on the target. No activity beyond the target.',
+    'actor-a attacked web-1 from 2026-10-24 to 2026-10-28. Stage reached: Action on the target. soc-ai has no proof of activity beyond the target.',
   stage: 'action',
   firstEvent: '2026-10-24T00:40:00Z',
   lastEvent: '2026-10-28T22:44:56Z',
@@ -612,5 +612,45 @@ export const CAMPAIGN_CASE_FAILED: CampaignDetail = {
     comments: 0,
     state: 'failed',
     failure: 'Security Onion answered 503',
+  },
+};
+
+/** A campaign of one alert: one confirmed investigation of one alert of the
+ *  grid, one arrow and one proven stage. It waits on a decision. */
+export const CAMPAIGN_ONE_ALERT: CampaignDetail = {
+  ...CAMPAIGN_WAITS,
+  bottomLine: 'actor-a acted against web-1 on 2026-10-24. Stage reached: Attempt. soc-ai has no proof of activity beyond the target.',
+  stage: 'attempt',
+  firstEvent: '2026-10-24T01:11:05Z',
+  lastEvent: '2026-10-24T01:11:05Z',
+  earlierCampaign: null,
+  authorizations: [],
+  ladder: CAMPAIGN.ladder.map((s) =>
+    s.stage === 'attempt'
+      ? s
+      : { ...s, reached: false, firstAt: null, members: 0, proofRunId: null, proofDocumentId: null, headline: null, evidence: null },
+  ),
+  parties: PARTIES.filter((p) => !p.beyond).map((p) => ({ ...p, memberRuns: 1 })),
+  members: [MEMBER],
+  related: { needsMoreInfo: [], sessions: [], named: [], falsePositiveFromTargets: 0 },
+  detection: CAMPAIGN.detection.filter((d) => d.stage === 'attempt'),
+  graph: { edges: [edge(ACTOR.machineKey, TARGET.machineKey)] },
+  events: {
+    ...EVENTS,
+    alerts: 1,
+    rules: 1,
+    findings: 0,
+    records: 6,
+    pairs: [
+      pair(ACTOR.machineKey, TARGET.machineKey, {
+        rules: [
+          { name: 'ET EXPLOIT PHP file upload', alerts: 1, firstAt: '2026-10-24T01:11:05Z', lastAt: '2026-10-24T01:11:05Z', verdict: 'true_positive' },
+        ],
+      }),
+    ],
+    timeline: {
+      bucketSeconds: 600,
+      lanes: [{ machineKey: ACTOR.machineKey, buckets: [{ at: '2026-10-24T01:10:00Z', alerts: 1 }] }],
+    },
   },
 };

@@ -31,19 +31,19 @@ describe('ActionCard of an escalate with no answer', () => {
   it('names the case before a press, and the write is no primary button', () => {
     mount({ ...waiting, pendingNote: NOTE });
     expect(screen.getByTestId('action-pending-note')).toHaveTextContent(NOTE);
-    expect(classOf('Escalate to case')).toBe(classOf('Dismiss'));
+    expect(classOf('Escalate to case')).toBe(classOf('Dismiss this action'));
   });
 
   it('states the fact once beside the error of a press', () => {
     mount({ ...waiting, pendingNote: NOTE }, { decision: 'failed', message: 'Security Onion created case case-1.' });
     expect(screen.getByTestId('action-error')).toHaveTextContent('Security Onion created case case-1.');
     expect(screen.queryByTestId('action-pending-note')).toBeNull();
-    expect(classOf('Retry')).toBe(classOf('Dismiss'));
+    expect(classOf('Retry')).toBe(classOf('Dismiss this action'));
   });
 
   it('NEGATIVE CONTROL: an escalate with no earlier press keeps its primary button', () => {
     mount(waiting);
     expect(screen.queryByTestId('action-pending-note')).toBeNull();
-    expect(classOf('Escalate to case')).not.toBe(classOf('Dismiss'));
+    expect(classOf('Escalate to case')).not.toBe(classOf('Dismiss this action'));
   });
 });

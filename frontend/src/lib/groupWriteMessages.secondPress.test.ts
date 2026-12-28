@@ -55,7 +55,7 @@ describe('a second acknowledge press', () => {
   it('says why the rows stay when the index of the detection cannot hide them', () => {
     expect(ackMessage(ack({ already_acked: 17 }), 'Curl', { unhidable: true })).toBe(
       'The 17 alerts of Curl are already acknowledged. soc-ai wrote nothing. ' +
-        'The index of this detection cannot hide them. They stay listed.',
+        'The index of these alerts cannot hide them. They stay listed.',
     );
   });
 
@@ -94,11 +94,20 @@ describe('a second escalate press', () => {
       ],
     });
     expect(escalateMessage(r, 'ET TOR')).toBe(
-      'The 3 alerts of ET TOR are already on a case. The soc-ai record names cases c-1, c-2. soc-ai opened no case.',
+      'The 3 alerts of ET TOR are already on a case. soc-ai found cases c-1, c-2. soc-ai opened no case.',
     );
   });
 
-  it('says "a case" when the soc-ai record has no case id', () => {
+  // The id can come from the case links of Security Onion, and the ledger can
+  // hold no row for it. One alert of the three can have a case with no id here.
+  it('claims no source and no full list for one case of several alerts', () => {
+    const r = esc({ already_escalated: 3, existing_cases: [{ id: 'case-so', url: null }] });
+    expect(escalateMessage(r, 'ET TOR')).toBe(
+      'The 3 alerts of ET TOR are already on a case. soc-ai found case case-so. soc-ai opened no case.',
+    );
+  });
+
+  it('says "a case" when the answer has no case id', () => {
     expect(escalateMessage(esc({ already_escalated: 1 }), 'ET TOR')).toBe(
       'The alert of ET TOR is already on a case. soc-ai opened no case.',
     );
@@ -148,7 +157,7 @@ describe('a second escalate press', () => {
     expect(escalateWroteNothing(r)).toBe(false);
     expect(escalateMessage(r, 'ET TOR')).toBe(
       'soc-ai opened 1 case for ET TOR: c-new. 2 alerts of ET TOR are already on a case. ' +
-        'The soc-ai record names case c-old. soc-ai opened no second case.',
+        'soc-ai found case c-old. soc-ai opened no second case.',
     );
   });
 
@@ -211,7 +220,7 @@ describe('an escalate press whose attach got no answer', () => {
       'no alert on it',
     );
     expect(escalateMessage(esc({ failed: 1, total: 1, unconfirmed_cases: ['case-1'] }), 'ET TOR')).toContain(
-      'Security Onion created case case-1, and the attach of the alert got no answer. ' +
+      'Security Onion opened the case case-1, and the attach of the alert got no answer. ' +
         'Open case case-1 in Security Onion to check for the alert.',
     );
   });
@@ -224,7 +233,7 @@ describe('an escalate press whose attach got no answer', () => {
     expect(
       escalateMessage(esc({ failed: 2, total: 2, unconfirmed_cases: ['case-1', 'case-2'] }), 'ET TOR'),
     ).toContain(
-      'Security Onion created 2 cases, and the attach of each alert got no answer: case-1, case-2. ' +
+      'Security Onion opened 2 cases, and the attach of each alert got no answer: case-1, case-2. ' +
         'Open each case in Security Onion to check for its alert.',
     );
   });

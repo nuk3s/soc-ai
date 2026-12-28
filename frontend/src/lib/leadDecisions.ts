@@ -73,11 +73,12 @@ export const DECISION_WORD: Record<string, string> = {
 
 /** The rule soc-ai closes a lead by when its hunt investigated its findings
  *  (soc_ai.store.leads.settle_after_hunt), as a clause after "when". The hunt
- *  investigates a threat finding that names a host, an address, a user or a
+ *  investigates a threat finding that names a machine, an address, a user or a
  *  domain. An observation has no verdict. The pages said "every finding" in
  *  one place and "every threat finding" in another (dogfood 2026-10-19,
  *  V1-H3). One wording, here. */
-export const CLOSE_RULE_CLAUSE = 'every threat finding of the hunt that names an entity has a verdict';
+export const CLOSE_RULE_CLAUSE =
+  'every threat finding of the hunt that names a machine, an address, a user or a domain has a verdict';
 
 /** The reason the store records on a close by the verdict of a hunt finding
  *  (soc_ai.store.leads.PROMOTED_FINDING_REASON). */
@@ -118,15 +119,30 @@ export function holdSentence(lead: LeadDecisionFields): string | null {
   return null;
 }
 
-/** True for a hand the product signs with: auto-hunt, the catalog sweep, or
- *  any `system:` actor (system:hunt, system:self-heal, system:catalog). */
-export function isSystemActor(by: string | null | undefined): boolean {
-  if (!by) return false;
-  return by === AUTO_HUNT_ACTOR || by === CATALOG_SWEEP_ACTOR || by.startsWith('system:');
-}
-
 /** The hand the catalog sweep signs its hunts with. */
 export const CATALOG_SWEEP_ACTOR = 'hunt-catalog';
+
+/** The other hands that soc-ai signs with and that hold no name of a person:
+ *  the campaign hunt, the hunt schedule, the scheduled sweep and the retry
+ *  after an Oracle error. The demo data stores `auto-triage` alone. */
+const MACHINE_ACTORS: ReadonlySet<string> = new Set([
+  AUTO_HUNT_ACTOR,
+  CATALOG_SWEEP_ACTOR,
+  'campaign-hunt',
+  'scheduler',
+  'auto-triage',
+  'auto-triage:scheduler',
+  'auto-triage:oracle-retry',
+]);
+
+/** True for a hand that soc-ai signs with: the actors above, or any `system:`
+ *  actor (system:hunt, system:self-heal, system:catalog). The one rule of the
+ *  console. `auto-triage:<name>` and `backtest:<name>` hold the name of a
+ *  person, so they are no system actor (HHC-17). */
+export function isSystemActor(by: string | null | undefined): boolean {
+  if (!by) return false;
+  return MACHINE_ACTORS.has(by) || by.startsWith('system:');
+}
 
 /** The hand that took a decision, in the words the page uses for it. A system
  *  actor reads as the product: the timeline printed "system:hunt" (R3-D5). */

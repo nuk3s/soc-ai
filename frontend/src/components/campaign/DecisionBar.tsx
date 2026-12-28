@@ -38,6 +38,7 @@ import {
   caseAttachedWords,
   caseCommentsWords,
   caseFailureWords,
+  caseLaterVerdictsWords,
   caseOpenSentence,
   casePendingSince,
   caseRetryConfirm,
@@ -54,7 +55,9 @@ import { Button } from '../ui/Button';
 import { DataToken } from '../ui/Chip';
 import { SinceDecisionLines } from './SinceDecision';
 import { TimeText } from '../TimeText';
+import { useFormInPlace } from '../../lib/useInlineConfirmFocus';
 import { PressError } from '../PressError';
+import { ReasonMark } from './ReasonMark';
 
 /** The indent of the lines under the state line: the icon and its gap. */
 const INDENT = 'pl-[27px]';
@@ -136,6 +139,18 @@ export function DecisionBar({
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const form = useFormInPlace(
+    confirming,
+    () => {
+      setConfirming(false);
+      setError(null);
+    },
+    busy,
+  );
+  const refuse = (text: string) => {
+    setError(text);
+    form.refused();
+  };
   const state = decisionState(c);
   if (state === 'unknown') return null;
 
@@ -233,27 +248,34 @@ export function DecisionBar({
   const noteText = decisionNote(decision.note);
   const Icon = closed ? CheckCircle2 : onCase ? Briefcase : ShieldCheck;
   const soCase = onCase ? c.case : null;
+  // The count of the case stays, and the graph loses the alert of an
+  // investigation of the case that a person sets to another verdict (CI-20).
+  const laterVerdicts =
+    soCase && (soCase.alerts ?? 0) > 0
+      ? caseLaterVerdictsWords(c.memberActions, { id: soCase.id, openedAt: soCase.openedAt || decision.at })
+      : '';
 
   const reopen = () => {
     const blocked = actionsClosed(demo);
     if (blocked) {
-      setError(blocked);
+      refuse(blocked);
       return;
     }
     setBusy(true);
     setError(null);
     reopenCampaign(c.id, { note: note.trim() })
       .then((next) => {
+        form.landed();
         setConfirming(false);
         setNote('');
         onDecided(next);
       })
-      .catch((err: unknown) => setError(errorText(err)))
+      .catch((err: unknown) => refuse(errorText(err)))
       .finally(() => setBusy(false));
   };
 
   return (
-    <div data-testid="campaign-decision" data-state={state} className="mt-2">
+    <div data-testid="campaign-decision" data-state={state}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
           <Icon size={15} aria-hidden className="mt-0.5 flex-none text-dim" />
@@ -277,6 +299,7 @@ export function DecisionBar({
         )}
         {reopenable && !confirming && (
           <Button
+            ref={form.openerRef}
             data-testid="campaign-reopen"
             onClick={() => {
               setError(null);
@@ -297,6 +320,11 @@ export function DecisionBar({
           )}
         </div>
       )}
+      {laterVerdicts && (
+        <p data-testid="campaign-case-later-verdicts" className={`mt-1.5 break-words text-body text-text-2 ${INDENT}`}>
+          {laterVerdicts}
+        </p>
+      )}
       {(noteText || ack) && (
         <div className={`mt-1 flex flex-col gap-0.5 ${INDENT} text-body text-dim`}>
           {noteText && (
@@ -312,7 +340,7 @@ export function DecisionBar({
         </div>
       )}
       {confirming && (
-        <div data-testid="campaign-reopen-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
+        <div ref={form.formRef} onKeyDown={form.onKeyDown} data-testid="campaign-reopen-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
           <p className="break-words text-body leading-snug text-text-2">
             {!onCase ? REOPEN_CONFIRM : copies ? DEMO_CASE_REOPEN_CONFIRM : CASE_REOPEN_CONFIRM}
           </p>
@@ -334,10 +362,8 @@ export function DecisionBar({
             <Button
               variant="quiet"
               disabled={busy}
-              onClick={() => {
-                setConfirming(false);
-                setError(null);
-              }}
+              onClick={form.cancel}
+              data-form-cancel
             >
               Cancel
             </Button>
@@ -475,6 +501,18 @@ function AuthorizedBar({
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const form = useFormInPlace(
+    confirming,
+    () => {
+      setConfirming(false);
+      setError(null);
+    },
+    busy,
+  );
+  const refuse = (text: string) => {
+    setError(text);
+    form.refused();
+  };
   const a = c.authorization;
   if (!a) return null;
   const inForce = a.state === 'active' && Date.parse(a.expiresAt) > Date.now();
@@ -482,28 +520,29 @@ function AuthorizedBar({
 
   const revoke = () => {
     if (!reason.trim()) {
-      setError(REASON_REQUIRED);
+      refuse(REASON_REQUIRED);
       return;
     }
     const blocked = actionsClosed(demo);
     if (blocked) {
-      setError(blocked);
+      refuse(blocked);
       return;
     }
     setBusy(true);
     setError(null);
     revokeCampaignAuthorization(c.id, { reason: reason.trim() })
       .then((next) => {
+        form.landed();
         setConfirming(false);
         setReason('');
         onDecided(next);
       })
-      .catch((err: unknown) => setError(errorText(err)))
+      .catch((err: unknown) => refuse(errorText(err)))
       .finally(() => setBusy(false));
   };
 
   return (
-    <div data-testid="campaign-decision" data-state="authorized" className="mt-2">
+    <div data-testid="campaign-decision" data-state="authorized">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex min-w-0 flex-[1_1_20rem] items-start gap-3">
           <ShieldCheck size={15} aria-hidden className="mt-0.5 flex-none text-text-2" />
@@ -527,6 +566,7 @@ function AuthorizedBar({
         {inForce && !confirming && (
           <div className={`order-2 sm:order-1 ${INDENT} sm:pl-0`}>
             <Button
+              ref={form.openerRef}
               data-testid="campaign-revoke"
               onClick={() => {
                 setError(null);
@@ -539,16 +579,21 @@ function AuthorizedBar({
         )}
       </div>
       {confirming && (
-        <div data-testid="campaign-revoke-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
+        <div ref={form.formRef} onKeyDown={form.onKeyDown} data-testid="campaign-revoke-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
           <p className="break-words text-body leading-snug text-text-2">{REVOKE_CONFIRM}</p>
-          <label htmlFor={`revoke-reason-${c.id}`} className="mt-2 block text-meta font-semibold text-dim">
-            Reason
-          </label>
+          <div className="mt-2">
+            <label htmlFor={`revoke-reason-${c.id}`} className="text-meta font-semibold text-dim">
+              Reason
+            </label>
+            <ReasonMark id={`revoke-reason-${c.id}-mark`} />
+          </div>
           <input
             id={`revoke-reason-${c.id}`}
             data-testid="campaign-revoke-reason"
             value={reason}
             maxLength={2000}
+            aria-required
+            aria-describedby={`revoke-reason-${c.id}-mark`}
             onChange={(e) => setReason(e.target.value)}
             className="mt-1 w-full rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-body text-text outline-none focus:border-accent"
           />
@@ -565,10 +610,8 @@ function AuthorizedBar({
             <Button
               variant="quiet"
               disabled={busy}
-              onClick={() => {
-                setConfirming(false);
-                setError(null);
-              }}
+              onClick={form.cancel}
+              data-form-cancel
             >
               Cancel
             </Button>
@@ -597,6 +640,14 @@ function PendingCaseBar({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const form = useFormInPlace(
+    confirming,
+    () => {
+      setConfirming(false);
+      setError(null);
+    },
+    busy,
+  );
   const since = c.case ? casePendingSince(c.case) : '';
 
   const retry = () => {
@@ -609,10 +660,14 @@ function PendingCaseBar({
     setError(null);
     retryCampaignCase(c.id)
       .then((next) => {
+        form.landed();
         setConfirming(false);
         onDecided(next);
       })
-      .catch((err: unknown) => setError(err instanceof Error && err.message ? err.message : CASE_RETRY_FAILED))
+      .catch((err: unknown) => {
+        setError(err instanceof Error && err.message ? err.message : CASE_RETRY_FAILED);
+        form.refused();
+      })
       .finally(() => setBusy(false));
   };
 
@@ -627,6 +682,7 @@ function PendingCaseBar({
         </div>
         {!confirming && (
           <Button
+            ref={form.openerRef}
             data-testid="campaign-case-retry"
             onClick={() => {
               setError(null);
@@ -642,7 +698,7 @@ function PendingCaseBar({
         <span className="break-words">{CASE_PENDING_DETAIL}</span>
       </div>
       {confirming && (
-        <div data-testid="campaign-case-retry-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
+        <div ref={form.formRef} onKeyDown={form.onKeyDown} data-testid="campaign-case-retry-confirm" className={`mt-2 border-t border-border-2 ${INDENT} pt-2`}>
           <p className="break-words text-body leading-snug text-text-2">{caseRetryConfirm(c.title)}</p>
           <div className="mt-2 flex flex-wrap gap-2">
             <Button variant="primary" loading={busy} onClick={retry}>
@@ -651,10 +707,8 @@ function PendingCaseBar({
             <Button
               variant="quiet"
               disabled={busy}
-              onClick={() => {
-                setConfirming(false);
-                setError(null);
-              }}
+              onClick={form.cancel}
+              data-form-cancel
             >
               Cancel
             </Button>

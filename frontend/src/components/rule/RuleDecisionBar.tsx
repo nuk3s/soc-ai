@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { CalendarClock, CheckCircle2, EyeOff, Loader2, ShieldOff, XCircle } from 'lucide-react';
 import {
   endRuleDecision,
@@ -55,6 +55,8 @@ export const PROGRESS_POLL_MS = 1500;
 
 // The text under a button holds to 80 characters (finding queue-15).
 const WRITES = 'mt-1 max-w-[80ch] break-words text-meta text-dim';
+const RESULT =
+  'mb-2.5 rounded-control text-body leading-[1.5] outline-none focus-visible:ring-1 focus-visible:ring-accent';
 
 function errorText(err: unknown): string {
   return err instanceof Error && err.message ? err.message : 'soc-ai did not store the decision. Try again.';
@@ -128,6 +130,21 @@ export function RuleDecisionBar({
     if (done) emitNeedsYouChanged();
   }, [done]);
 
+  // A write of this tab that ends takes the focus to the result line. The
+  // focus stayed on the main button, which can offer the alerts with weak
+  // evidence by then, so Enter wrote those too (panel 1.6.2, F1). A browser
+  // gives the focus of a disabled button to the page. The focus of an analyst
+  // who works in another control stays there. A layout effect: no key can land
+  // between the render that enables the button and the move.
+  const resultRef = useRef<HTMLDivElement>(null);
+  const pressedButton = useRef<HTMLElement | null>(null);
+  const pressedDone = done && pressed !== null;
+  useLayoutEffect(() => {
+    if (!pressedDone) return;
+    const at = document.activeElement;
+    if (!at || at === document.body || at === pressedButton.current) resultRef.current?.focus({ preventScroll: true });
+  }, [pressedDone, pressed?.id]);
+
   // The false positives on the machines of a true positive are a third
   // choice, off by default: the main button leaves them out (F4).
   // No choice takes a false positive that a feed lists (openCounts).
@@ -162,12 +179,13 @@ export function RuleDecisionBar({
   const locked = busy !== null || writing;
   const offerStanding = d.canStanding && !d.standing;
 
-  const decide = (decision: RuleDecisionChoice) => {
+  const decide = (decision: RuleDecisionChoice, button: HTMLElement) => {
     const blocked = actionsClosed(demo);
     if (blocked) {
       setError(blocked);
       return;
     }
+    pressedButton.current = button;
     setBusy(decision);
     setError(null);
     // "Leave open" selects no investigation: it sends no group.
@@ -215,7 +233,7 @@ export function RuleDecisionBar({
         data-testid="rule-leave-open"
         disabled={locked}
         loading={busy === 'leave_open'}
-        onClick={() => decide('leave_open')}
+        onClick={(e) => decide('leave_open', e.currentTarget)}
       >
         {leaveOpenLabel(d.standingDays)}
       </Button>
@@ -304,7 +322,7 @@ export function RuleDecisionBar({
       {record && record.decision === 'leave_open' ? (
         // The press of "Leave open" acknowledged nothing: no count of alerts.
         !d.leftOpen && !record.endedAt && (
-          <div data-testid="rule-decision-result" data-state={record.state} className="mb-2.5 text-body leading-[1.5]">
+          <div ref={resultRef} tabIndex={-1} data-testid="rule-decision-result" data-state={record.state} className={RESULT}>
             <span className="flex items-start gap-2 font-medium text-text">
               <CheckCircle2 size={14} aria-hidden className="mt-1 flex-none text-success" />
               <span className="min-w-0 break-words">{LEFT_OPEN_RESULT}</span>
@@ -313,7 +331,7 @@ export function RuleDecisionBar({
           </div>
         )
       ) : record && (
-        <div data-testid="rule-decision-result" data-state={record.state} className="mb-2.5 text-body leading-[1.5]">
+        <div ref={resultRef} tabIndex={-1} data-testid="rule-decision-result" data-state={record.state} className={RESULT}>
           {record.state === 'acknowledging' ? (
             <span className="flex items-center gap-2 text-text">
               <Loader2 size={13} aria-hidden className="flex-none animate-spin text-accent" /> {progressWords(record.alerts)}
@@ -366,6 +384,9 @@ export function RuleDecisionBar({
               <>
                 {/* The one primary of the page (finding queue-15). */}
                 <Button
+                  // The weak group is a second decision, so it has a button of
+                  // its own that no earlier press focused.
+                  key={weakOnly ? 'weak' : 'checked'}
                   variant="primary"
                   size="md"
                   data-testid="rule-acknowledge"
@@ -374,7 +395,7 @@ export function RuleDecisionBar({
                   className="!h-auto min-h-8 max-w-full !whitespace-normal py-1 text-left"
                   disabled={locked || n === 0}
                   loading={busy === 'acknowledge'}
-                  onClick={() => decide('acknowledge')}
+                  onClick={(e) => decide('acknowledge', e.currentTarget)}
                 >
                   {acknowledgeLabel(
                     confident + (withTp ? tpConfident : 0),
@@ -469,7 +490,7 @@ export function RuleDecisionBar({
                 // A standing decision also acts on the later false positives.
                 disabled={locked || (n === 0 && !feedOnly)}
                 loading={busy === 'standing'}
-                onClick={() => decide('standing')}
+                onClick={(e) => decide('standing', e.currentTarget)}
               >
                 {standingLabel(d.standingDays)}
               </Button>

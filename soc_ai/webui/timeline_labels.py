@@ -30,14 +30,11 @@ _TOOL_NOUN: dict[str, str] = {
     "lookup_runbook": "the runbook",
     "enrich_domain": "domain reputation",
     "enrich_hash": "file-hash reputation",
-    "enrich_ip": "IP reputation",
     "get_pcap": "packet capture",
     "web_search": "the web",
     "crawl_page": "the web page",
     "host_summary": "host summary",
-    "prevalence": "indicator prevalence",
     "rule_prevalence": "rule prevalence",
-    "suggest_rule_tuning": "rule-tuning options",
     "greynoise": "GreyNoise",
     "shodan_internetdb": "Shodan InternetDB",
     "shodan_host": "Shodan host details",
@@ -48,6 +45,14 @@ _TOOL_NOUN: dict[str, str] = {
     "ack_alert": "alert acknowledgement",
     "escalate_to_case": "case escalation",
     "add_case_comment": "case comment",
+}
+
+# The tools whose console label (frontend/src/lib/toolLabels.ts) already names a check,
+# so "Checking" and "Checked" stay out of their titles.
+_CHECK_LABEL: dict[str, str] = {
+    "enrich_ip": "Address look-up",
+    "prevalence": "Prevalence check",
+    "suggest_rule_tuning": "Rule tuning check",
 }
 
 # Write tools read badly as "Checking case escalation" — give them real verbs.
@@ -101,6 +106,8 @@ _ICON: dict[str, str] = {
     "decisive_value_support_cap": "📉",
     "unsupported_decisive_value_downgrade": "📉",
     "impact_evidence_downgrade": "📉",
+    "machine_name_grounding": "📝",
+    "machine_name_downgrade": "📉",
     "icmp_solicited_downgrade": "📉",
     "fast_path_escalation": "⚡",
     "fast_path_evidence_guard": "⚡",
@@ -164,6 +171,9 @@ def _humanize(token: str | None) -> str:
 
 def _tool_noun(name: str) -> str:
     bare = _strip_t(name)
+    if bare in _CHECK_LABEL:
+        label = _CHECK_LABEL[bare]
+        return label[0].lower() + label[1:]
     return _TOOL_NOUN.get(bare, _humanize(bare))
 
 
@@ -237,10 +247,26 @@ def _skip_reason(result: Any) -> str | None:
     return _humanize(reason) or "unavailable"
 
 
+def is_tool_error(result: Any) -> bool:
+    """Whether a stored tool result is the error record of a tool.
+
+    ``t_get_event_raw`` returns the fields of a grid document at the top level,
+    so a document with its own field ``error`` read as a failed call. Each
+    document holds ``@timestamp``, and no error record does. A tool that is
+    off (``available`` false) is a skip.
+    """
+    return (
+        isinstance(result, dict)
+        and bool(result.get("error"))
+        and "@timestamp" not in result
+        and result.get("available") is not False
+    )
+
+
 def _error_phrase(result: Any) -> str | None:
     """A short failure phrase if the tool result is an actual error, else None."""
     if isinstance(result, dict):
-        if result.get("error"):
+        if is_tool_error(result):
             return _phrase(result["error"])
         if result.get("success") is False:
             return _phrase(result.get("message") or result.get("reason")) or "unsuccessful"
@@ -278,7 +304,7 @@ def _result_hint(result: Any) -> str:
             v = result.get(key)
             if isinstance(v, str) and v:
                 return f" · {_phrase(v)}"
-        if result.get("error"):
+        if is_tool_error(result):
             return f" · failed: {_phrase(result['error'])}"
         # Unknown dict: surface up to two scalar fields, verbatim.
         bits: list[str] = []
@@ -315,6 +341,8 @@ def _tool_call_title(p: dict[str, Any]) -> str:
         return "Synthesizing verdict"
     if bare in _WRITE_TOOL_PHRASES:
         return _WRITE_TOOL_PHRASES[bare][0]
+    if bare in _CHECK_LABEL:
+        return f"{_CHECK_LABEL[bare]}{_call_hint(p.get('args'))}"
     return f"Checking {_tool_noun(name)}{_call_hint(p.get('args'))}"
 
 
@@ -334,6 +362,8 @@ def _tool_result_title(p: dict[str, Any]) -> str:
         return f"{_tool_label(name)} failed: {err}"
     if bare in _WRITE_TOOL_PHRASES:
         return _WRITE_TOOL_PHRASES[bare][1]
+    if bare in _CHECK_LABEL:
+        return f"{_CHECK_LABEL[bare]}{_result_hint(result)}"
     return f"Checked {_tool_noun(name)}{_result_hint(result)}"
 
 
@@ -359,7 +389,9 @@ def _t_targeted_tool_result(p: dict[str, Any]) -> str:
 
 def _t_retask(p: dict[str, Any]) -> str:
     q = p.get("gap_question")
-    return f"Re-tasked: {_phrase(q)}" if q else "Re-tasked the agent to close an evidence gap"
+    return (
+        f"Re-tasked: {_phrase(q)}" if q else "soc-ai started another check to close an evidence gap"
+    )
 
 
 def _t_template_match(p: dict[str, Any]) -> str:
@@ -380,7 +412,7 @@ def _count(n: int, noun: str) -> str:
 def _t_alert_context(p: dict[str, Any]) -> str:
     """What the prefetch step loaded.
 
-    D2. On a hunt subject it loaded the hunt: its findings and every document
+    D2. On a hunt subject it loaded the hunt: its findings and every event
     they cite. The step kept the alert words over that, and the page reading
     "Subject: hunt" said "Loaded alert context + enrichments" one row below.
     """
@@ -391,7 +423,7 @@ def _t_alert_context(p: dict[str, Any]) -> str:
     return (
         f"Loaded the hunt subject: "
         f"{_count(int(findings) if isinstance(findings, int) else 0, 'finding')}, "
-        f"{_count(len(documents) if isinstance(documents, list) else 0, 'document')}"
+        f"{_count(len(documents) if isinstance(documents, list) else 0, 'event')}"
     )
 
 
@@ -458,8 +490,8 @@ def _t_session_prior(p: dict[str, Any]) -> str:
         else []
     )
     if not ids:
-        return "Another alert on this network session has a verdict"
-    return f"Another alert on this network session has a verdict: {', '.join(ids)}"
+        return "Another alert on this connection has a verdict"
+    return f"Another alert on this connection has a verdict: {', '.join(ids)}"
 
 
 def _t_analyst_verdict(p: dict[str, Any]) -> str:
@@ -470,8 +502,8 @@ def _t_analyst_verdict(p: dict[str, Any]) -> str:
 
 def _t_session_verdict_conflict(p: dict[str, Any]) -> str:
     """A false positive refused because a true positive holds the same session."""
-    prior = p.get("prior_investigation_id") or "an earlier run"
-    return f"Held at needs more info: {prior} already reached true positive on this same session"
+    prior = p.get("prior_investigation_id") or "an earlier investigation"
+    return f"Held at needs more info: {prior} already reached true positive on this connection"
 
 
 def _t_chat_memory(p: dict[str, Any]) -> str:
@@ -506,7 +538,7 @@ def distinct_citation_check(p: dict[str, Any]) -> dict[str, Any]:
     """The payload of a citation check with each distinct citation counted once.
 
     The check counts a citation each time that the report repeats it. The page
-    lists it once, so the step said "9 valid, 2 not resolved" on a page that
+    lists it once, so the step said "2 not found" on a page that
     named 1 unresolved citation (final review F9). A payload with no list, or
     with no repeat, returns as it is.
     """
@@ -539,14 +571,15 @@ def _t_citation_validation(p: dict[str, Any]) -> str:
     counts = p.get("counts") or {}
     valid = counts.get("valid")
     unresolved = counts.get("unresolved")
-    # The title states the citations that did not resolve beside the valid
-    # ones. "15 valid" read as all valid when 2 of 17 did not resolve (B1).
+    # The title states the citations that the check did not find beside the
+    # others. "15 valid" read as all valid when 2 of 17 were missing (B1). The
+    # words are those of the cited evidence on the page.
     missed = ""
     if isinstance(unresolved, int) and unresolved > 0:
-        missed = f", {unresolved} not resolved"
+        missed = f", {unresolved} not found"
     if valid is None:
         return "Validated evidence citations"
-    return f"Validated evidence citations: {valid} valid{missed}"
+    return f"Validated evidence citations: {valid} in the evidence{missed}"
 
 
 def _t_template_grounds_adopted(p: dict[str, Any]) -> str:
@@ -565,10 +598,22 @@ def _t_investigator_evidence_carried(p: dict[str, Any]) -> str:
     return f"Recorded the investigation's own {n} {noun} as the citations"
 
 
+def confidence_text(value: Any) -> str:
+    """A confidence as the page prints it, with two decimals.
+
+    A gate multiplies the confidence, and 0.92 * 0.9 is 0.8280000000000001. The
+    stored number stays whole, because the thresholds read it (panel 1.6.2, L3).
+    """
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return f"{value:.2f}"
+    return str(value)
+
+
 def _t_citation_cap(p: dict[str, Any]) -> str:
     return (
         "Adjusted confidence for citation coverage "
-        f"({p.get('original_confidence')}→{p.get('capped_confidence')})"
+        f"({confidence_text(p.get('original_confidence'))}"
+        f"→{confidence_text(p.get('capped_confidence'))})"
     )
 
 
@@ -576,17 +621,20 @@ def _t_confidence_floor_raise(p: dict[str, Any]) -> str:
     ground = _humanize(p.get("grounded_by") or "decisive evidence")
     return (
         f"Raised confidence to the escalation floor. {ground} grounds it "
-        f"({p.get('original_confidence')}→{p.get('floored_confidence')})"
+        f"({confidence_text(p.get('original_confidence'))}"
+        f"→{confidence_text(p.get('floored_confidence'))})"
     )
 
 
 def _t_template_ceiling(p: dict[str, Any]) -> str:
-    return f"Capped confidence to pattern ceiling ({p.get('template_confidence')})"
+    return f"Capped confidence to pattern ceiling ({confidence_text(p.get('template_confidence'))})"
 
 
 def _t_coverage_cap(p: dict[str, Any]) -> str:
     o, c = p.get("original_confidence"), p.get("capped_confidence")
-    span = f" ({o}→{c})" if o is not None and c is not None else ""
+    span = (
+        f" ({confidence_text(o)}→{confidence_text(c)})" if o is not None and c is not None else ""
+    )
     return f"Confidence capped{span}: evidence coverage incomplete"
 
 
@@ -638,7 +686,7 @@ def _t_actions_blocked(p: dict[str, Any]) -> str:
 def _t_oracle_adjudication(p: dict[str, Any]) -> str:
     v = _humanize(p.get("oracle_verdict"))
     conf = p.get("oracle_confidence")
-    suffix = f" ({conf})" if conf is not None else ""
+    suffix = f" ({confidence_text(conf)})" if conf is not None else ""
     if p.get("override_withheld") and v:
         return f"Oracle opinion: {v}{suffix}. No evidence resolved. The local verdict stands"
     return f"Oracle verdict: {v}{suffix}" if v else f"Oracle adjudicated{suffix}"
@@ -726,7 +774,9 @@ def _t_inherited_ack_hold(p: dict[str, Any]) -> str:
 
 def _t_triage_report(p: dict[str, Any]) -> str:
     c = p.get("confidence")
-    return f"Verdict: {_humanize(p.get('verdict') or '?')}" + (f" ({c})" if c is not None else "")
+    return f"Verdict: {_humanize(p.get('verdict') or '?')}" + (
+        f" ({confidence_text(c)})" if c is not None else ""
+    )
 
 
 def _t_awaiting_approval(p: dict[str, Any]) -> str:
@@ -750,8 +800,28 @@ def _t_done(p: dict[str, Any]) -> str:
     return "Done" + (f": {n} recommended action(s)" if n else "")
 
 
+# The stored text of a cancel before 2026-10-19 holds its mechanics. The page
+# states the plain form (stepTitle of the console did, by the old "Error:" prefix).
+_OLD_CANCEL = (
+    "investigation cancelled before reaching a verdict "
+    "(client disconnect, shutdown, or an outer wall-clock cap)"
+)
+_CANCEL_TITLE = (
+    "The investigation stopped before it reached a verdict. "
+    "A client disconnect, a shutdown or an outer time limit stopped it."
+)
+
+
 def _t_error(p: dict[str, Any]) -> str:
-    return "Error: " + (_phrase(p.get("message") or p.get("error")) or "see details")
+    """The recorded cause alone. The step has the name "Error" beside its title."""
+    text = _phrase(p.get("message") or p.get("error"))
+    if not text:
+        return "soc-ai recorded no cause"
+    if text.rstrip(".") == _OLD_CANCEL:
+        return _CANCEL_TITLE
+    # A plain word gets a capital. A name such as "httpx.ReadTimeout" keeps its letters.
+    first = text.split(" ", maxsplit=1)[0]
+    return text[0].upper() + text[1:] if first.isalpha() and first.islower() else text
 
 
 def _swarm_agent_label(p: dict[str, Any]) -> str:
@@ -811,6 +881,10 @@ _STATIC_TITLES: dict[str, str] = {
     ),
     "unsupported_decisive_value_downgrade": (
         "Verdict downgraded: the decisive indicator appears in no retrieved document"
+    ),
+    "machine_name_grounding": "Corrected the machine names that no record holds",
+    "machine_name_downgrade": (
+        "Verdict downgraded: each sentence of the summary named a machine that no record holds"
     ),
     "icmp_solicited_downgrade": "Verdict downgraded: the ICMP replies answered a normal ping",
     "impact_evidence_downgrade": (

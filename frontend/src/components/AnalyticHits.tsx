@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from './ui/Button';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 
@@ -23,13 +23,14 @@ import { STARTED_HUNT, demoRefusal, useDemo } from '../lib/demo';
 import { evaluations, loopRuns, runsInProfileSweep } from '../lib/analyticRuns';
 import { entityPath as pathOfEntity } from '../lib/entityPath';
 import { plural } from '../lib/plural';
+import { rowName } from '../lib/rowName';
 import {
   HIT_COUNTS_TITLE,
   hitsInWindowWords,
   unreadAnyAgeWords,
   windowedHitWords,
 } from '../lib/hitCounts';
-import { ago, timeTitle, type PageWindow } from '../lib/timeRange';
+import { ago, timeTitle, utcStamp, type PageWindow } from '../lib/timeRange';
 import {
   CHIP_ANALYTIC_REMOVED,
   CHIP_HELD_BY_SYSTEM,
@@ -175,7 +176,7 @@ async function readHitPages(
   };
 }
 
-const TITLE_TOOLTIP = 'Open the analytic: its definition, its ledger and its versions.';
+const TITLE_TOOLTIP = 'Open the analytic: its definition, its ledger and its status changes.';
 
 const FILTERS: { id: AnalyticHitFilter; label: string; title: string }[] = [
   { id: 'all', label: 'All', title: HIT_FILTER_ALL },
@@ -184,7 +185,7 @@ const FILTERS: { id: AnalyticHitFilter; label: string; title: string }[] = [
   { id: 'shadow', label: 'Shadow', title: HIT_FILTER_SHADOW },
 ];
 
-/** What an empty hit list means. "No analytic matched a document the sweeps
+/** What an empty hit list means. "No analytic matched an event that the sweeps
  *  read" was a false all-clear on a grid where no sweep had run.
  *
  *  A loop whose last run failed, and a profile sweep that measured no host,
@@ -212,7 +213,7 @@ export function emptyHitsText(
     profiled.length > 0 &&
     profiled.every((s) => s.coverage && evaluations(s.coverage) === 0);
   if (match && profile !== false && !matchFailed && !profileFailed && !profileUnmeasured) {
-    return `${head} No analytic matched a document the sweeps read.`;
+    return `${head} No analytic matched an event that the sweeps read.`;
   }
   const parts = [head];
   if (!match) {
@@ -246,26 +247,32 @@ const isFilter = (v: unknown): v is AnalyticHitFilter => FILTERS.some((f) => f.i
  *  The title is stated once. */
 export function huntObjective(hit: AnalyticHit): string {
   const noun = hit.analytic_status === 'shadow' ? 'shadow analytic' : 'analytic';
-  return `Investigate ${hit.entity_key}. The ${noun} "${hit.analytic_title}" matched it. ${
-    summaryBody(hit) ?? ''
+  const { events, body } = summaryParts(hit);
+  const count = events === null ? '' : ` in ${plural(events, 'event')}`;
+  return `Investigate ${hit.entity_key}. The ${noun} "${hit.analytic_title}" matched it${count}. ${
+    body ?? ''
   }`.trim();
 }
 
-/** The summary, less the analytic title it repeats. The card states the title
- *  on the line above, so a summary that only repeats it adds no fact. */
-function summaryBody(hit: AnalyticHit): string | null {
+/** The facts of the stored summary that the card does not state already.
+ *
+ *  A catalog analytic writes "<title>: <entity> (<n> events)", and then the
+ *  fields it quotes. The header of the group states the title and the hit line
+ *  states the entity, so `body` leaves both out. `events` is the number of
+ *  events the sweep matched, for the hit line. The sweep stores at most three
+ *  document ids, so `document_count` can not stand for it (HHC-15). It is null
+ *  for a summary in another form, and that summary keeps its own words. */
+function summaryParts(hit: AnalyticHit): { events: number | null; body: string | null } {
   const summary = (hit.summary ?? '').trim();
-  if (!summary) return null;
+  const entity = hit.entity_key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const matched = new RegExp(
+    `^(?:.*?: )?${entity}\\s*\\((\\d+) (?:event|document)s?\\)\\.?(?:\\s+([\\s\\S]+))?$`,
+  ).exec(summary);
+  if (matched) return { events: Number(matched[1]), body: matched[2] ?? null };
   const body = summary.startsWith(hit.analytic_title)
     ? summary.slice(hit.analytic_title.length).replace(/^[\s:.·-]+/, '')
     : summary;
-  // The sweep writes "<entity> (<n> documents)". The hit line already says
-  // both, so that body adds no fact either.
-  const entityAndCount = new RegExp(
-    `^${hit.entity_key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\(\\d+ documents?\\)\\.?$`,
-  );
-  if (!body || entityAndCount.test(body)) return null;
-  return body;
+  return { events: null, body: body || null };
 }
 
 /** The dry-run fact as one sentence, for the summary line.
@@ -284,7 +291,7 @@ function dryRunLine(hit: AnalyticHit): string | null {
   const shadow = hit.recorded_in_shadow;
   const alone =
     shadow && (hit.receipts?.overlap ?? []).length === 0
-      ? ' No live analytic read these documents.'
+      ? ' No live analytic read these events.'
       : '';
   return (
     `The ${dry.window_days} day dry run would have fired ${plural(dry.fires, 'time')} on ` +
@@ -337,7 +344,7 @@ export function hitDocumentIds(hit: AnalyticHit): string[] {
 }
 
 /** The title of an analytic the catalog no longer lists. The sweep wrote the
- *  title at the head of the summary: "<title>: <entity> (n documents)". A
+ *  title at the head of the summary: "<title>: <entity> (n events)". A
  *  summary in another shape leaves the id in words. C7: the card showed the
  *  slug "prior-defender-adjudication-on-server". */
 export function removedAnalyticTitle(hit: AnalyticHit): string {
@@ -353,10 +360,13 @@ export function removedAnalyticTitle(hit: AnalyticHit): string {
  *  one list. */
 function BenignForm({
   hitId,
+  name,
   onDone,
   onCancel,
 }: {
   hitId: number;
+  /** The name of the hit, for the names of the two buttons. */
+  name: string;
   onDone: () => void;
   onCancel: () => void;
 }) {
@@ -407,10 +417,11 @@ function BenignForm({
         type="button"
         disabled={!reason || busy}
         onClick={() => void confirm()}
+        aria-label={`Confirm benign: ${name}`}
       >
         Confirm benign
       </Button>
-      <button type="button" onClick={onCancel} className="text-dim">
+      <button type="button" onClick={onCancel} aria-label={`Cancel: ${name}`} className="text-dim">
         Cancel
       </button>
       {failed && <PressError as="span" text={failed} className="basis-full text-meta text-danger" />}
@@ -491,10 +502,10 @@ function Evidence({ hit }: { hit: AnalyticHit }) {
             <Link
               key={o.analytic}
               to={overlapHref(o.analytic)}
-              title="A live analytic observed these documents. Open it to read what it does."
+              title="A live analytic observed these events. Open it to read what it does."
               className="rounded-chip border border-border-strong bg-surface-2 px-1.5 py-px font-mono text-accent hover:underline"
             >
-              {o.analytic} · {plural(o.documents, 'document')}
+              {o.analytic} · {plural(o.documents, 'event')}
             </Link>
           ))}
         </Group>
@@ -621,22 +632,25 @@ function HitCard({
 
   // The stored summary first: the analytic wrote it about this instance. When
   // it repeats the two lines above it, the dry run is the fact that does not.
-  const summary = summaryBody(hit) ?? dryRunLine(hit);
+  const { events, body } = summaryParts(hit);
+  const summary = body ?? dryRunLine(hit);
   // The panel has something to show: receipts, or the ids of the documents.
   const hasEvidence = Boolean(hit.receipts) || hitDocumentIds(hit).length > 0;
   const when = hit.first_seen_at ?? hit.born_at;
   // The window of the list reads the newest sighting. The card states it
   // first, then the first sighting (study 2026-11-22, D20).
   const lastSeen = hit.born_at;
+  // Each control names its hit: a list of controls reads the names alone.
+  const name = rowName(hit.analytic_title, hit.entity_key, when && `first seen ${utcStamp(when, { seconds: true })}`);
 
   return (
     <li
       data-testid={`analytic-hit-${hit.id}`}
       data-hit-status={recordedLive ? 'live' : 'shadow'}
       data-read={recordedLive ? undefined : read ? 'true' : 'false'}
-      className={`grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 border-t border-border-faint px-4 py-3 ${
-        !recordedLive && read ? 'opacity-70' : ''
-      }`}
+      // The chip "read" marks a read hit. An opacity on the row put its small
+      // grey text under 4.5 to 1 (panel 1.6.2, L7).
+      className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-1.5 border-t border-border-faint px-4 py-3"
       style={
         recordedLive
           ? { borderLeft: '3px solid rgb(var(--accent))', background: 'rgba(75,139,245,.05)' }
@@ -664,7 +678,13 @@ function HitCard({
           >
             {hit.entity_key}
           </Link>
-          <span className="text-micro text-dim">{plural(hit.document_count, 'document')}</span>
+          {/* The events the sweep matched. A hit with no such number states
+              the events it cites: the sweep stores a sample of them. */}
+          <span data-testid="analytic-hit-count" className="text-micro text-dim">
+            {events === null
+              ? `cites ${plural(hit.document_count, 'event')}`
+              : plural(events, 'event')}
+          </span>
           {/* `born_at` moves with the newest sighting, so the card read an
               observation a week old as 20 minutes old. */}
           <span
@@ -748,6 +768,7 @@ function HitCard({
               <button
                 type="button"
                 onClick={toggleEvidence}
+                aria-label={`${open ? 'Hide evidence' : 'Show evidence'}: ${name}`}
                 className="rounded-control border border-border-strong px-3 py-1 text-meta font-semibold"
               >
                 {open ? 'Hide evidence' : 'Show evidence'}
@@ -758,10 +779,10 @@ function HitCard({
             </>
           ) : (
             // No id is stored, so a button would open an empty panel. The
-            // lead holds the documents when one holds the hit.
+            // lead holds the events when one holds the hit.
             <span data-testid="analytic-hit-no-ids" className="text-meta text-dim">
               {hit.lead_id !== null
-                ? `Open lead ${hit.lead_id} to read the documents.`
+                ? `Open lead ${hit.lead_id} to read the events.`
                 : 'soc-ai stored no document id for this hit.'}
             </span>
           )}
@@ -791,6 +812,7 @@ function HitCard({
               type="button"
               disabled={busy}
               onClick={hunt}
+              aria-label={`Hunt this entity: ${name}`}
             >
               Hunt this entity
             </Button>
@@ -801,6 +823,7 @@ function HitCard({
                 type="button"
                 disabled={busy}
                 onClick={() => setMarkingBenign((v) => !v)}
+                aria-label={`Mark benign: ${name}`}
                 className="rounded-control border border-border-strong px-3 py-1 text-meta font-semibold disabled:opacity-50"
               >
                 Mark benign
@@ -815,6 +838,7 @@ function HitCard({
           <button
             type="button"
             onClick={markRead}
+            aria-label={`Mark read: ${name}`}
             className="px-3 text-micro text-dim hover:underline"
           >
             Mark read
@@ -826,6 +850,7 @@ function HitCard({
       {markingBenign && (
         <BenignForm
           hitId={hit.id}
+          name={name}
           onCancel={() => setMarkingBenign(false)}
           onDone={() => {
             setMarkingBenign(false);
@@ -835,6 +860,13 @@ function HitCard({
       )}
     </li>
   );
+}
+
+/** A decision on an analytic that the server took. */
+interface Decision {
+  id: string;
+  title: string;
+  status: 'live' | 'retired';
 }
 
 /** The hits of a group the block shows before the analyst unfolds it. */
@@ -982,6 +1014,7 @@ function HitGroupBlock({
   wasRead,
   onRead,
   onChange,
+  onDecided,
   onOpenAnalytic,
 }: {
   group: HitGroup;
@@ -992,6 +1025,9 @@ function HitGroupBlock({
   wasRead: (hit: AnalyticHit) => boolean;
   onRead: (id: number) => void;
   onChange: () => void;
+  /** Takes the result of a decision on the analytic, and null when a new
+   *  decision starts. The list holds it, because the group can leave. */
+  onDecided: (result: Decision | null) => void;
   onOpenAnalytic: (id: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -1050,6 +1086,7 @@ function HitGroupBlock({
   const decide = async (to: 'live' | 'retired') => {
     setBusy(true);
     setFailed(null);
+    onDecided(null);
     try {
       const raised = to === 'live' ? limitSent : undefined;
       if (raised === undefined || raised === null) await setAnalyticStatus(group.id, to, why);
@@ -1058,13 +1095,16 @@ function HitGroupBlock({
       setRejecting(false);
       setWhy('');
       setLimitValue('');
+      onDecided({ id: group.id, title: group.title, status: to });
       // A retirement takes the hits off the list. An approval leaves them on
       // the shadow half, so the decision reads them.
       if (to === 'live' && group.unread > 0) {
         try {
           await markAnalyticShadowHitsRead(group.id, new Date().toISOString());
         } catch {
-          setFailed('The analytic is live. Its hits were not marked read. Try Mark read again.');
+          // The result line states the status. The status can change again under
+          // this line, so this line names the hits only.
+          setFailed('The hits were not marked read. Try Mark read again.');
         }
       }
       onChange();
@@ -1163,6 +1203,7 @@ function HitGroupBlock({
               type="button"
               disabled={busy}
               title={HIT_GROUP_APPROVE}
+              aria-label={`Approve analytic: ${group.title}`}
               onClick={() => {
                 setApproving(true);
                 setRejecting(false);
@@ -1186,6 +1227,7 @@ function HitGroupBlock({
               type="button"
               disabled={busy}
               title={HIT_GROUP_REJECT}
+              aria-label={`Reject analytic: ${group.title}`}
               onClick={() => {
                 setRejecting(true);
                 setApproving(false);
@@ -1200,6 +1242,7 @@ function HitGroupBlock({
               type="button"
               disabled={busy}
               title={hitGroupMarkRead(group.unread)}
+              aria-label={`Mark ${group.unread.toLocaleString()} read: ${group.title}`}
               onClick={() => void markAllRead()}
               className={`${decisionClass} border-border-strong`}
             >
@@ -1238,6 +1281,7 @@ function HitGroupBlock({
               type="button"
               disabled={!why || busy || limitSent === null}
               onClick={() => void decide(approving ? 'live' : 'retired')}
+              aria-label={`Confirm: ${group.title}`}
             >
               Confirm
             </Button>
@@ -1247,6 +1291,7 @@ function HitGroupBlock({
                 setApproving(false);
                 setRejecting(false);
               }}
+              aria-label={`Cancel: ${group.title}`}
               className="text-dim"
             >
               Cancel
@@ -1272,6 +1317,7 @@ function HitGroupBlock({
               data-testid="analytic-group-toggle"
               aria-expanded={open}
               onClick={() => setOpen((v) => !v)}
+              aria-label={`${open ? 'Show fewer hits' : `Show ${plural(folded, 'more hit')}`}: ${group.title}`}
               className="font-semibold text-accent hover:underline"
             >
               {open ? 'Show fewer hits' : `Show ${plural(folded, 'more hit')}`}
@@ -1313,6 +1359,7 @@ export function AnalyticHits({
   const wanted = params.get('hits');
   const filter: AnalyticHitFilter = isFilter(wanted) ? wanted : 'all';
   const [reload, setReload] = useState(0);
+  const [hitsReload, setHitsReload] = useState(0);
   // The hits an analyst has read in this session. The server answers unread
   // first, so a refetch on every read reordered the list under the hand that
   // was working it. The order holds until the next load.
@@ -1330,7 +1377,7 @@ export function AnalyticHits({
   const windowLabel = pageWindow?.label ?? DEFAULT_WINDOW_LABEL;
   const hits = useAsync(
     () => readHitPages(filter, pages, pageWindow),
-    [filter, reload, pages, pageWindow?.key],
+    [filter, reload, hitsReload, pages, pageWindow?.key],
     { refetchInterval: 60_000 },
   );
   const rows = hits.data?.hits ?? [];
@@ -1341,7 +1388,7 @@ export function AnalyticHits({
   // Whether the sweeps ran decides what an empty list means. Read on the
   // catalog's own cadence.
   const hasShared = !!sharedCatalog;
-  const ownCatalog = useAsync(() => (hasShared ? Promise.resolve(null) : getHuntCatalog()), [hasShared], {
+  const ownCatalog = useAsync(() => (hasShared ? Promise.resolve(null) : getHuntCatalog()), [hasShared, reload], {
     refetchInterval: hasShared ? 0 : 300_000,
   });
   const catalog: Pick<UseAsyncResult<HuntCatalog | null>, 'data'> = sharedCatalog ?? ownCatalog;
@@ -1409,10 +1456,59 @@ export function AnalyticHits({
     setParams(search, { replace: true });
   };
 
+  // The answers on the page when the last decision was complete. The reads that
+  // `changed` starts cancel the older ones, so each other answer is newer than
+  // the decision. null while a decision is open.
+  const answers = useRef({ hits: hits.data, catalog: catalog.data });
+  const settled = useRef<typeof answers.current | null>(null);
   const changed = () => {
+    settled.current = answers.current;
     setReload((n) => n + 1);
     onAnalyticChanged?.();
   };
+
+  // The result of the last decision on an analytic. The group leaves the list
+  // with its form, so the result shows here and takes the focus. The press of
+  // Confirm showed no result, and the focus went to the body of the page
+  // (dogfood of 1.6.2, HHC-38). Each result is a new object, so a second one
+  // with the same words takes the focus too.
+  const [result, setResult] = useState<Decision | null>(null);
+  const resultRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (result) resultRef.current?.focus();
+  }, [result]);
+  const decided = (next: Decision | null) => {
+    settled.current = null;
+    setResult(next);
+  };
+  // The table under this block, its drawer, a colleague and the daily hit limit
+  // can each change the status again. The line is then old, so a newer answer
+  // with another status takes it away.
+  useEffect(() => {
+    answers.current = { hits: hits.data, catalog: catalog.data };
+    const before = settled.current;
+    if (!result || !before) return;
+    const newer = [
+      catalog.data !== before.catalog
+        ? catalog.data?.specs.find((s) => s.id === result.id)?.status
+        : undefined,
+      hits.data !== before.hits
+        ? (hits.data?.groups?.find((g) => g.analytic_id === result.id)?.analytic_status ??
+          hits.data?.hits.find((h) => h.analytic_id === result.id)?.analytic_status)
+        : undefined,
+    ];
+    if (newer.some((status) => status !== undefined && status !== result.status)) setResult(null);
+  }, [catalog.data, hits.data, result]);
+  // A change of a status in the table reaches this block through the catalog.
+  // The chip of the group and the hits then wait for the next poll, so read
+  // the hits now.
+  const statuses = catalog.data?.specs.map((s) => `${s.id}=${s.status ?? ''}`).join(' ');
+  const lastStatuses = useRef(statuses);
+  useEffect(() => {
+    if (statuses === undefined || statuses === lastStatuses.current) return;
+    if (lastStatuses.current !== undefined) setHitsReload((n) => n + 1);
+    lastStatuses.current = statuses;
+  }, [statuses]);
 
   return (
     <Panel className="mb-4" id="analytic-hits">
@@ -1451,6 +1547,18 @@ export function AnalyticHits({
           </span>
         </span>
       </div>
+
+      {result && !collapsed && (
+        <div
+          ref={resultRef}
+          tabIndex={-1}
+          role="status"
+          data-testid="analytic-decision-result"
+          className="border-b border-border-faint px-4 py-2 text-body text-text-2"
+        >
+          The analytic <span className="font-semibold">{result.title}</span> is {result.status}.
+        </div>
+      )}
 
       {collapsed ? (
         <div id={BODY_ID} className="pb-2" />
@@ -1532,6 +1640,7 @@ export function AnalyticHits({
               wasRead={wasRead}
               onRead={markedRead}
               onChange={changed}
+              onDecided={decided}
               onOpenAnalytic={setOpenAnalytic}
             />
           ))}
@@ -1579,7 +1688,11 @@ export function AnalyticHits({
         <AnalyticDrawer
           analyticId={openAnalytic}
           onClose={() => setOpenAnalytic(null)}
-          onChanged={changed}
+          onChanged={() => {
+            // The drawer can change the status again, and the line is then old.
+            decided(null);
+            changed();
+          }}
         />
       )}
     </Panel>

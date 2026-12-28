@@ -1,7 +1,8 @@
 // QU3 (usability study 2026-11-22, A3). "38 investigations wait on your
 // decision" on the Dashboard opened the queue, and the sidebar badge "38"
 // opened the Needs you view of the Investigations list. One count now opens
-// one list: every decision badge and every decision line reads needsYouPartLink.
+// one list: every decision line reads needsYouPartLink. A count in the sidebar
+// is text of its entry and no link (panel 1.6.2, O13).
 import { describe, expect, it } from 'vitest';
 import type { NeedsYouCount } from './api';
 import { needsYouLines, needsYouPartLink, needsYouReviewLine } from './needsYou';
@@ -42,7 +43,7 @@ describe('needsYouPartLink', () => {
     expect(needsYouReviewLine(COUNT)?.to).toBe('/hunts?tab=analytics&hits=unread#analytic-hits');
   });
 
-  it('gives each decision line of the tile and of the bell the link of its badge', () => {
+  it('gives each decision line of the bell the link of its part', () => {
     const lines = needsYouLines(COUNT);
     expect(lines.length).toBeGreaterThan(0);
     for (const line of lines) {

@@ -77,7 +77,7 @@ from soc_ai.hunting.findings import (
     plain_error,
     restate_failure,
 )
-from soc_ai.hunting.hunt_words import first_sentence
+from soc_ai.hunting.hunt_words import first_sentence, plain_marks, split_sentences
 
 __all__ = [
     "DEGRADED_KEY",
@@ -368,9 +368,6 @@ def answer_withheld(findings: Any, narrative: str | None, assessment: Any = None
         return True
     return states_no_answer(rows, narrative)
 
-
-# The sentence boundary used to quote the narrative's own statement of the gap.
-_SENTENCE_RE = re.compile(r"(?<=[.!?])\s+")
 
 # The narrative blames the age of the data or the query window. The hunt tools
 # answer 30 days back (soc_ai.tools.query_events._MAX_TIME_RANGE_MINUTES).
@@ -747,6 +744,18 @@ def degraded_note(reason: str | None) -> str | None:
     return _DEGRADED_NOTES.get(reason, _DEGRADED_DEFAULT_NOTE)
 
 
+def _without_window_line(narrative: str | None) -> str:
+    """The narrative with no window line of the gate.
+
+    The line names true positives on other machines, so it is no part of the
+    reason of a stop (HHC-02). It can stand after the banner of a blind hunt.
+    The stored narrative does not change, and the hunt page prints the line on
+    its own.
+    """
+    paragraphs = (narrative or "").split("\n\n")
+    return "\n\n".join(p for p in paragraphs if not p.startswith(_WINDOW_LINE_MARK))
+
+
 def could_not_run_reason(status: str, findings: Any, narrative: str | None) -> str:
     """Why a hunt could not run, in one or two short sentences.
 
@@ -758,7 +767,7 @@ def could_not_run_reason(status: str, findings: Any, narrative: str | None) -> s
     if status == "interrupted":
         return "A service restart stopped this hunt before it finished."
     if status == "error":
-        text = restate_hunt_failure(narrative)
+        text = restate_hunt_failure(_without_window_line(narrative))
         return text or "The hunt ended in an error. The server recorded no reason."
     failures = [f for f in _rows(findings) if is_run_failure(f)]
     # A hunt stored before the plain words keeps the grid client's raw text,
@@ -769,7 +778,8 @@ def could_not_run_reason(status: str, findings: Any, narrative: str | None) -> s
 
 def _gap_sentence(narrative: str | None) -> str | None:
     """The narrative's own sentence that says it could not answer."""
-    for sentence in _SENTENCE_RE.split((narrative or "").strip()):
+    # A bold sentence ends in ".**", and the mark hid the end of the sentence.
+    for sentence in split_sentences(plain_marks(narrative or "").strip()):
         if _NO_ANSWER_RE.search(sentence):
             return sentence.strip()
     return None
@@ -877,12 +887,16 @@ def outcome_headline(
     assessment follows (:func:`_assessment_sentence`). With no valid field
     the headline is the headline of 2026-11-23. The code of the outcome
     carries what the verdicts and a campaign hold decided.
+
+    The brief, the hunt list and the bell print the headline as text, so it
+    holds no Markdown mark (:func:`plain_marks`). The stored narrative keeps
+    its marks.
     """
     if outcome == "could_not_run":
-        return could_not_run_reason(status, findings, narrative)
+        return plain_marks(could_not_run_reason(status, findings, narrative))
     gap = _no_answer_headline(findings, narrative) if outcome == "no_answer" else None
     second = _assessment_sentence(outcome, findings, narrative, assessment, gap)
-    return " ".join(part for part in (gap, second) if part) or None
+    return plain_marks(" ".join(part for part in (gap, second) if part)) or None
 
 
 def _no_answer_headline(findings: Any, narrative: str | None) -> str | None:

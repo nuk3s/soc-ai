@@ -140,7 +140,7 @@ describe('the authorized activity of a run', () => {
     expect(screen.queryByTestId('authorized-activity')).toBeNull();
     expect(screen.queryByTestId('outside-authorized-scope')).toBeNull();
     // The case request waits, and the flow strip names it.
-    expect(screen.getByText('1 action waits for you')).toBeTruthy();
+    expect(screen.getByText('1 action waits on you')).toBeTruthy();
     expect(screen.getByTestId('flow-strip').textContent).toContain('Escalate to case');
     openMore();
     fireEvent.click(screen.getByTestId('record-authorized'));

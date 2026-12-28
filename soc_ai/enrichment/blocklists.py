@@ -18,12 +18,14 @@ from __future__ import annotations
 import csv
 import json
 import logging
+import re
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from ipaddress import IPv4Network, IPv6Network, ip_address, ip_network
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 _LOGGER = logging.getLogger(__name__)
@@ -59,11 +61,16 @@ class FeedProfile:
     feed is the only miss that supports "not known malware infrastructure".
     The Tor exit list is an anonymity list: a miss says "not a Tor exit" and
     nothing more. The operator seed list holds only what the operator wrote.
+
+    ``anonymity`` is true for a feed whose match names no threat. A Tor exit
+    carries the traffic of anybody. The seed list is not one: the operator
+    wrote each entry as a known bad indicator.
     """
 
     label: str
     kinds: frozenset[IndicatorKind]
     malware: bool
+    anonymity: bool = False
 
 
 FEED_PROFILES: dict[str, FeedProfile] = {
@@ -72,7 +79,7 @@ FEED_PROFILES: dict[str, FeedProfile] = {
         "abuse.ch ThreatFox", frozenset({"ip", "domain", "md5", "sha1", "sha256"}), malware=True
     ),
     "feodo": FeedProfile("abuse.ch Feodo Tracker", frozenset({"ip"}), malware=True),
-    "tor": FeedProfile("Tor Project exit list", frozenset({"ip"}), malware=False),
+    "tor": FeedProfile("Tor Project exit list", frozenset({"ip"}), malware=False, anonymity=True),
     "internal_seed": FeedProfile(
         "internal_seed", frozenset({"ip", "domain", "sha256"}), malware=False
     ),
@@ -85,6 +92,19 @@ _FEED_OF_LABEL: dict[str, str] = {profile.label: feed for feed, profile in FEED_
 def feed_of_hit(hit: BlocklistHit) -> str:
     """The feed key of a hit: ``urlhaus`` for a hit that reads "abuse.ch URLhaus"."""
     return _FEED_OF_LABEL.get(hit.source, hit.source)
+
+
+def is_anonymity_label(label: object) -> bool:
+    """True for the label of an anonymity feed. An unknown label is not one."""
+    return any(profile.anonymity and profile.label == label for profile in FEED_PROFILES.values())
+
+
+def feed_with_article(feed: str) -> str:
+    """A feed key as the console writes it: "the feed abuse.ch URLhaus"."""
+    profile = FEED_PROFILES.get(feed)
+    if profile is not None and profile.anonymity:
+        return "the Tor exit list"
+    return f"the feed {profile.label if profile is not None else feed}"
 
 
 @dataclass
@@ -104,6 +124,13 @@ class BlocklistDB:
     file_mtimes: dict[str, datetime] = field(default_factory=dict)
     entry_counts: dict[str, int] = field(default_factory=dict)
     """The number of entries each loaded feed added, by feed id."""
+    skipped_counts: dict[str, int] = field(default_factory=dict)
+    """The entries that soc-ai cannot use, by feed id. A feed with none is absent.
+
+    What a normal download holds does not count: a comment, a blank line, a
+    column line, an offline URLhaus row and a ThreatFox type that soc-ai does
+    not index.
+    """
     load_errors: dict[str, Exception] = field(default_factory=dict, repr=False)
     """The error of each feed whose file exists but did not load, by feed id."""
 
@@ -154,6 +181,8 @@ class BlocklistDB:
                     e,
                 )
                 db.load_errors[source] = e
+                # The load stopped part of the way, so its count is no fact.
+                db.skipped_counts.pop(source, None)
                 db.missing_sources.append(source)
                 continue
             if db._indicator_count() == before:
@@ -172,6 +201,10 @@ class BlocklistDB:
             db.entry_counts[source] = db._indicator_count() - before
             db.loaded_sources.append(source)
         return db
+
+    def _skip(self, source: str, count: int = 1) -> None:
+        """Count ``count`` entries of ``source`` that soc-ai cannot use."""
+        self.skipped_counts[source] = self.skipped_counts.get(source, 0) + count
 
     def _indicator_count(self) -> int:
         # Count entries, not keys: a feed whose indicators all overlap an earlier
@@ -224,7 +257,10 @@ def _load_urlhaus(db: BlocklistDB, data_dir: Path) -> None:
         # is left can be an indicator. Only a line that names the columns is
         # not one.
         for row in reader:
-            if len(row) < 6 or row[0].strip().lower() == "id":
+            if not any(cell.strip() for cell in row) or row[0].strip().lower() == "id":
+                continue
+            if len(row) < 6:
+                db._skip("urlhaus")
                 continue
             url_status = row[3].strip().lower() if len(row) > 3 else ""
             if url_status == "offline":
@@ -238,6 +274,7 @@ def _load_urlhaus(db: BlocklistDB, data_dir: Path) -> None:
                 first_seen = None
             host = urlparse(url).hostname
             if host is None:
+                db._skip("urlhaus")
                 continue
             # If host is a literal IP, index in ips; else in domains.
             if _is_ip_literal(host):
@@ -352,6 +389,10 @@ _THREATFOX_HASH_KINDS: dict[str, str] = {
 }
 
 
+def _threatfox_type_is_indexed(ioc_type: str) -> bool:
+    return ioc_type.startswith("ip") or ioc_type == "domain" or ioc_type in _THREATFOX_HASH_KINDS
+
+
 def _load_threatfox(db: BlocklistDB, data_dir: Path) -> None:
     """Parse abuse.ch ThreatFox JSON; populate db.ips/domains/hashes."""
     path = data_dir / "threatfox.json"
@@ -366,6 +407,7 @@ def _load_threatfox(db: BlocklistDB, data_dir: Path) -> None:
             continue
         for entry in entries:
             if not isinstance(entry, dict):
+                db._skip("threatfox")
                 continue
             # ThreatFox has shipped rows with a null ioc_value; `or ""` keeps
             # them from turning into a startup failure.
@@ -378,11 +420,15 @@ def _load_threatfox(db: BlocklistDB, data_dir: Path) -> None:
             except (ValueError, AttributeError):
                 first_seen = None
             if not ioc_value:
+                # An empty row of a type such as "url" is no entry for soc-ai.
+                if _threatfox_type_is_indexed(ioc_type):
+                    db._skip("threatfox")
                 continue
             # ioc_value for "ip:port" is "1.2.3.4:443"; strip the port.
             if ioc_type.startswith("ip"):
                 ip = _strip_port(ioc_value)
                 if not ip:
+                    db._skip("threatfox")
                     continue
                 ip = _norm_ip(ip) or ip
                 hit = BlocklistHit(
@@ -440,15 +486,17 @@ def _load_feodo(db: BlocklistDB, data_dir: Path) -> None:
 
 def _process_feodo_row(db: BlocklistDB, row: list[str]) -> None:
     if len(row) < 6:
+        db._skip("feodo")
         return
     try:
         first_seen = datetime.fromisoformat(row[0].strip().replace(" ", "T"))
     except (ValueError, IndexError):
         first_seen = None
-    raw_ip = row[1].strip()
-    if not raw_ip:
+    ip = _norm_ip(row[1])
+    if ip is None:
+        # A lookup probes one address, so a range or a word never matches.
+        db._skip("feodo")
         return
-    ip = _norm_ip(raw_ip) or raw_ip
     malware = row[5].strip()
     tags = ("c2", malware.lower()) if malware else ("c2",)
     hit = BlocklistHit(
@@ -475,6 +523,7 @@ def _load_tor(db: BlocklistDB, data_dir: Path) -> None:
             ip = _norm_ip(raw)
             if ip is None:
                 _LOGGER.debug("tor: skipping non-IP line %r", raw)
+                db._skip("tor")
                 continue
             hit = BlocklistHit(
                 indicator=ip,
@@ -483,6 +532,46 @@ def _load_tor(db: BlocklistDB, data_dir: Path) -> None:
                 tags=("tor_exit",),
             )
             db.ips.setdefault(ip, []).append(hit)
+
+
+_SEED_KEYS: tuple[tuple[str, str], ...] = (
+    ("ips", "ip"),
+    ("domains", "domain"),
+    ("hashes", "sha256"),
+)
+
+# A character that no looked-up name holds: a URL, a port, a range, a wildcard,
+# a mail address, a defanged name or a list never matches.
+_NOT_A_NAME = re.compile(r"[\s/:*@\[\],;]")
+# ``198.51.100.1-9`` and ``198.51.100.1-198.51.100.9``. A name can start in the
+# same way, so the range is the whole value.
+_DASH_RANGE = re.compile(r"\d{1,3}(?:\.\d{1,3}){3}-\d{1,3}(?:\.\d{1,3}){0,3}")
+# MD5, SHA-1, SHA-256 or SHA-512. ``lookup_hash`` probes each of them.
+_HASH = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128})", re.IGNORECASE)
+
+
+def _seed_rule_broken(ind_type: str, indicator: str) -> str | None:
+    """Why a lookup can never match ``indicator``, or ``None``.
+
+    An entry that never matches must not count as an entry of the seed list.
+    """
+    is_address = _norm_ip(indicator) is not None
+    if ind_type == "ip":
+        # A lookup probes one address, so an indexed range never matches.
+        return None if is_address else "The indicator must be one address"
+    if ind_type == "domain":
+        labels = indicator.removesuffix(".").split(".")
+        if (
+            is_address
+            or not all(labels)
+            or _NOT_A_NAME.search(indicator)
+            or _DASH_RANGE.fullmatch(indicator)
+        ):
+            return "The indicator must be one domain name"
+        return None
+    if _HASH.fullmatch(indicator):
+        return None
+    return "The indicator must be an MD5, a SHA-1, a SHA-256 or a SHA-512"
 
 
 def _load_internal_seed(db: BlocklistDB, data_dir: Path) -> None:
@@ -495,19 +584,37 @@ def _load_internal_seed(db: BlocklistDB, data_dir: Path) -> None:
     db.file_mtimes["internal_seed"] = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
     with path.open(encoding="utf-8") as f:
         data = yaml.safe_load(f) or {}
-    for attr, ind_type in (("ips", "ip"), ("domains", "domain"), ("hashes", "sha256")):
-        for entry in data.get(attr) or []:
+
+    def skip(attr: str, entry: Any, rule: str) -> None:
+        _LOGGER.warning("internal_seed: skipped %s entry %r. %s", attr, entry, rule)
+        db._skip("internal_seed")
+
+    known = {attr for attr, _ in _SEED_KEYS}
+    for key, value in data.items():
+        if key not in known and value not in (None, "", [], {}):
+            _LOGGER.warning(
+                "internal_seed: skipped the key %r. The keys are ips, domains and hashes", key
+            )
+            db._skip("internal_seed", len(value) if isinstance(value, list) else 1)
+    for attr, ind_type in _SEED_KEYS:
+        entries = data.get(attr) or []
+        if not isinstance(entries, list):
+            skip(attr, entries, "The key must hold a list")
+            continue
+        for entry in entries:
             if not isinstance(entry, dict):
                 # A bare `- 1.2.3.4` line is the common hand-editing slip; skip
                 # it rather than fail the whole seed list.
-                _LOGGER.warning(
-                    "internal_seed: skipped %s entry %r. The entry must be a mapping", attr, entry
-                )
+                skip(attr, entry, "The entry must be a mapping")
                 continue
             indicator = str(entry.get("indicator") or "").strip()
             raw_tags = entry.get("tags") or []
             tags = tuple(raw_tags) if isinstance(raw_tags, list) else (str(raw_tags),)
             if not indicator:
+                skip(attr, entry, "The entry must have an indicator")
+                continue
+            if rule := _seed_rule_broken(ind_type, indicator):
+                skip(attr, entry, rule)
                 continue
             hit = BlocklistHit(
                 indicator=indicator,
@@ -549,6 +656,7 @@ def _load_spamhaus_drop(db: BlocklistDB, data_dir: Path) -> None:
             try:
                 net = ip_network(cidr_str, strict=False)
             except ValueError:
+                db._skip("spamhaus_drop")
                 continue
             db.spamhaus_networks.append((net, sbl))
 

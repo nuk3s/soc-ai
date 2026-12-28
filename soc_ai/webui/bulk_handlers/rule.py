@@ -74,7 +74,13 @@ ITEM: ItemType = "rule"
 
 # The reasons of a skip, as the console and the result read them.
 SKIP_NOTHING_OPEN = "nothing_open"
+# Each open false positive that the press can take has weak evidence. The rule
+# can also hold a checked one on the machines of a true positive, or one that a
+# feed lists. No option of the press takes those.
 SKIP_WEAK_ONLY = "weak_only"
+# The rule has open false positives, and each one that the press can take is on
+# the machines of a true positive of the rule. The press leaves them out.
+SKIP_ON_TRUE_POSITIVE = "on_true_positive"
 SKIP_OVER_CAP = "over_cap"
 # Each open false positive of the rule has an indicator on a feed.
 SKIP_FEED_HOLD = "rule_feed_hold"
@@ -105,8 +111,12 @@ _FALSE_POSITIVE = "false_positive"
 _HINTS = {
     SKIP_NOTHING_OPEN: "The rule has no open false positive in the window.",
     SKIP_WEAK_ONLY: (
-        "Each open false positive of the rule has weak evidence. Turn on the option for weak "
-        "evidence to acknowledge them."
+        "Each open false positive that the press can take has weak evidence. Turn on the option "
+        "for weak evidence to acknowledge them."
+    ),
+    SKIP_ON_TRUE_POSITIVE: (
+        "Each open false positive that the press can take is on the machines of a true "
+        "positive. Decide on the rule."
     ),
     SKIP_OVER_CAP: "The press reached its cap. Press again for the rest.",
     SKIP_FEED_HOLD: (
@@ -411,13 +421,15 @@ class _AckChoice:
     ``on_true_positive`` counts the rows of the group confident that the
     press leaves out: they are on the machines of a true positive. ``listed``
     counts the rows that the press leaves out with each option, because a
-    feed lists an indicator of them.
+    feed lists an indicator of them. ``left_on_pair`` is true when a row of
+    either group that no feed lists is on the machines of a true positive.
     """
 
     confident: list[Any]
     weak: list[Any]
     on_true_positive: int = 0
     listed: int = 0
+    left_on_pair: bool = False
 
 
 def _ack_choice(rows: Sequence[Any], tp_pairs: frozenset[Any]) -> _AckChoice:
@@ -430,13 +442,18 @@ def _ack_choice(rows: Sequence[Any], tp_pairs: frozenset[Any]) -> _AckChoice:
         1 for row in rd.in_group(rows, rd.CONFIDENT) if rd.on_true_positive_pair(row, tp_pairs)
     )
     listed = sum(1 for row in rows if row.listed)
-    return _AckChoice(confident, [row for row in every if row.id not in mine], held, listed)
+    left_on_pair = any(not row.listed and rd.on_true_positive_pair(row, tp_pairs) for row in rows)
+    return _AckChoice(
+        confident, [row for row in every if row.id not in mine], held, listed, left_on_pair
+    )
 
 
 def _empty_reason(choice: _AckChoice) -> str:
     """Why an Acknowledge takes no row of a rule: the skip reason."""
     if choice.weak:
         return SKIP_WEAK_ONLY
+    if choice.left_on_pair:
+        return SKIP_ON_TRUE_POSITIVE
     return SKIP_FEED_HOLD if choice.listed else SKIP_NOTHING_OPEN
 
 
@@ -758,6 +775,7 @@ class RuleHandler:
             SKIP_NOTHING_OPEN: empty.count(SKIP_NOTHING_OPEN),
             SKIP_FEED_HOLD: empty.count(SKIP_FEED_HOLD),
             SKIP_WEAK_ONLY: empty.count(SKIP_WEAK_ONLY),
+            SKIP_ON_TRUE_POSITIVE: empty.count(SKIP_ON_TRUE_POSITIVE),
             SKIP_OVER_CAP: confident.over,
         }
         applies, alerts = confident.rules, confident.alerts
@@ -1275,6 +1293,7 @@ __all__ = [
     "ITEM",
     "SEEN_PREFIX",
     "SKIP_NOTHING_OPEN",
+    "SKIP_ON_TRUE_POSITIVE",
     "SKIP_OVER_CAP",
     "SKIP_WEAK_ONLY",
     "RuleHandler",

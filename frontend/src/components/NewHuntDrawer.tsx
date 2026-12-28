@@ -11,10 +11,12 @@ import {
   startHuntConsole,
   type HuntTemplate,
 } from '../lib/api';
+import { seesAdminControls } from '../lib/adminRead';
 import { STARTED_HUNT, useDemo } from '../lib/demo';
 import { useDemoCopy } from '../lib/demoCopy';
 import { chipNotApplicable } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { useSession } from '../shell/Session';
 import { DemoHuntQuestions } from './DemoHuntQuestions';
 import { Drawer } from './Drawer';
 import { Button } from './ui/Button';
@@ -191,6 +193,9 @@ function TemplatePicker({
     }
   };
 
+  // Only an admin can delete a starter, so an analyst sees no Delete (F6).
+  const { me } = useSession();
+  const canDelete = !me || seesAdminControls(me.role);
   const removeCustom = async (id: number) => {
     try {
       await deleteHuntTemplate(id);
@@ -325,7 +330,7 @@ function TemplatePicker({
                     {flagged && <AlertTriangle size={11} className="flex-none" />}
                     {t.name}
                   </button>
-                  {!t.builtin && (
+                  {!t.builtin && canDelete && (
                     <button
                       type="button"
                       onClick={() => { void removeCustom(t.id); }}
@@ -365,11 +370,7 @@ function TemplatePicker({
                   data-availability={
                     !availabilityKnown(t) ? 'unknown' : flagged ? 'missing' : 'available'
                   }
-                  className={
-                    flagged
-                      ? 'flex items-center gap-1 rounded-chip border border-border bg-surface-2 px-2 py-1 text-meta font-medium text-faint transition-colors hover:text-text-2'
-                      : 'flex items-center gap-1 rounded-chip border border-border bg-surface-2 px-2 py-1 text-meta font-medium text-faint opacity-70 transition-opacity hover:opacity-100'
-                  }
+                  className="flex items-center gap-1 rounded-chip border border-border bg-surface-2 px-2 py-1 text-meta font-medium text-faint transition-colors hover:text-text-2"
                 >
                   {/* No icon and no amber: a starter that does not apply
                       waits on no one (review 2026-12-06, hunt-x13). The
@@ -385,7 +386,7 @@ function TemplatePicker({
                     {notApplicableReason(t)}
                   </span>
                 )}
-                {!t.builtin && (
+                {!t.builtin && canDelete && (
                   <button
                     type="button"
                     onClick={() => { void removeCustom(t.id); }}
@@ -591,8 +592,8 @@ function HuntComposer({ onClose, initialObjective = '' }: NewHuntProps) {
             />
           </div>
           <div className="mt-1.5 text-micro text-faint">
-            The agent correlates the events across the hosts and the time range. It reports findings
-            and a narrative. The agent is read-only. Press Shift+Enter for a new line. Name the
+            soc-ai correlates the events across the hosts and the time range. It reports findings
+            and a narrative. A hunt only reads. Press Shift+Enter for a new line. Name the
             scope, the exclusions and the behaviors. A detailed objective gives a better hunt.
           </div>
           <div className="mt-3 flex flex-wrap items-center gap-2 text-meta">

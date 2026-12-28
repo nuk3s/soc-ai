@@ -65,6 +65,56 @@ describe('plainReason (triage-15)', () => {
   // Review 2 A3: the evidence layer cites "(id <es_id>)", and the model
   // copies the form. Only "(cites X)" went whole. The row read "was mapped
   // (id )", "(id, path ...)", "(ids,)" and "(doc )".
+  // Panel 1.6.2, L4: a row ended in "(citations:)."
+  it('takes out a bracket of references that starts with citations', () => {
+    expect(plainReason('Beacon seen (citations: 4d6cTp8BwxVkvmc70vqw, 4t6cTp8BwxVkvmc70vqy).')).toBe('Beacon seen.');
+    expect(plainReason('Beacon seen (Citation: 4d6cTp8BwxVkvmc70vqw).')).toBe('Beacon seen.');
+    expect(plainReason('Beacon seen (cited 4d6cTp8BwxVkvmc70vqw).')).toBe('Beacon seen.');
+    expect(
+      plainReason('Beacon seen (citations: alert.rule_metadata.signature_severity, tool t_enrich_ip:ip=192.0.2.77).'),
+    ).toBe('Beacon seen.');
+    // NEGATIVE CONTROLS: a bracket with words of prose stays whole.
+    expect(plainReason('The alert is routine (citations of the vendor).')).toBe(
+      'The alert is routine (citations of the vendor).',
+    );
+    expect(plainReason('The alert is routine (citations: the DNS log and the vendor page).')).toBe(
+      'The alert is routine (citations: the DNS log and the vendor page).',
+    );
+  });
+  it('takes out a list of citations in square brackets and at the end of a sentence', () => {
+    const id = 'fm-F_KABTo2F4V2Z8heJ';
+    for (const cited of [
+      `Beacon. Citations: ${id}.`,
+      `Beacon. Citations: ${id}, 4t6cTp8BwxVkvmc70vqy and alert.rule_metadata.signature_severity.`,
+      `Beacon. Citation: tool t_enrich_ip:ip=192.0.2.77`,
+      `Beacon [citations: ${id}].`,
+      `Beacon [${id}].`,
+      `Beacon [doc ${id}].`,
+      `Beacon [alert.rule_metadata.signature_severity].`,
+      `Beacon; citations: ${id}.`,
+    ]) {
+      expect(plainReason(cited)).toBe('Beacon.');
+    }
+    expect(plainReason(`Beacon. Citations: ${id}. The host is a server.`)).toBe('Beacon. The host is a server.');
+    // NEGATIVE CONTROLS: "citations:" inside a sentence is no list of its own.
+    expect(plainReason(`The verdict rests on 2 citations: ${id}. The host is a server.`)).toBe(
+      'The verdict rests on 2 citations:. The host is a server.',
+    );
+    expect(plainReason(`Beacon with citations: ${id}.`)).toBe('Beacon with citations:.');
+    expect(plainReason('The report has no citations: alert.severity is low.')).toBe(
+      'The report has no citations: severity is low.',
+    );
+    expect(plainReason('Beacon. Citations: alert.severity is low.')).toBe('Beacon. Citations: severity is low.');
+    // NEGATIVE CONTROLS: words after "Citations:" and other square brackets stay.
+    for (const text of [
+      'Beacon. Citations: the vendor page.',
+      'Beacon by technique [T1071.001] to [2001:db8::1] and [www.example.com].',
+      'The report holds no citations.',
+    ]) {
+      expect(plainReason(text)).toBe(text);
+    }
+  });
+
   it('takes out a bracket of ids that starts with id, ids, doc or cites (review 2 A3)', () => {
     expect(
       plainReason(

@@ -29,6 +29,18 @@ describe('peerGraphView: who this machine talks to', () => {
     expect(hub.href).toBeUndefined();
   });
 
+  // HHC-43: each peer had a name, and the machine of the page had an address only.
+  it('names the machine in the center, with its address on the second line', () => {
+    const hub = peerGraphView(HOST, PEERS, 'host', 'files01').nodes[0];
+    expect(hub.id).toBe(HOST);
+    expect(hub.lines.map((l) => l.text)).toEqual(['files01', HOST, 'this host']);
+    expect(hub.tooltip?.[0]).toBe(`files01 · ${HOST}`);
+    // NEGATIVE CONTROL: no name, or a name that is the address, gives one line for it.
+    for (const name of [undefined, null, '', HOST]) {
+      expect(peerGraphView(HOST, PEERS, 'host', name).nodes[0].lines.map((l) => l.text)).toEqual([HOST, 'this host']);
+    }
+  });
+
   it('colours a peer by its role', () => {
     const view = peerGraphView(HOST, PEERS);
     const byId = Object.fromEntries(view.nodes.map((n) => [n.id, n]));

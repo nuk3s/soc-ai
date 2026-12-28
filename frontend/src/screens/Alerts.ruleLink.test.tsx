@@ -1,7 +1,7 @@
 // Review D6: each Alerts row offered "Tune rule", also a row whose verdict is
 // true positive. A rule that caught a threat needs no tuning. The link of a
 // true positive row reads "Rule", and each other row keeps "Tune rule".
-import { render, screen, within } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { ShellProvider } from '../shell/ShellContext';
@@ -10,6 +10,7 @@ import type { AlertGroup } from '../lib/types';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getAlerts: vi.fn(),
+  getAlertGroupEvents: vi.fn().mockResolvedValue([]),
   getMe: vi.fn().mockResolvedValue({ username: 'me', role: 'analyst', status: '' }),
 }));
 
@@ -50,6 +51,9 @@ describe('the rule link of an Alerts row', () => {
     );
     const tp = (await screen.findByText('ET MALWARE Example Beacon')).closest('[data-group-key]') as HTMLElement;
     const fp = screen.getByText('ET POLICY Example Update').closest('[data-group-key]') as HTMLElement;
+    // The link is in the open row (panel 1.6.2, O7).
+    fireEvent.click(screen.getByText('ET MALWARE Example Beacon'));
+    fireEvent.click(screen.getByText('ET POLICY Example Update'));
     const tpLink = within(tp).getByRole('link', { name: /^Rule/ });
     expect(tpLink).toHaveAttribute('title', RULE_LINK_TP_TITLE);
     expect(within(tp).queryByRole('link', { name: /Tune rule/ })).toBeNull();

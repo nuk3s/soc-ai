@@ -10,8 +10,12 @@ import {
   CRASH_NEXT,
   CRASH_SENTENCE,
   ErrorBoundary,
+  PAGE_HEADING,
+  PAGE_SENTENCE,
   PART_LOAD,
+  PART_NO_ANSWER,
   PART_SENTENCE,
+  PageNotLoaded,
   PartNotLoaded,
 } from './ErrorBoundary';
 
@@ -81,10 +85,34 @@ describe('ErrorBoundary', () => {
 
 describe('PartNotLoaded', () => {
   it('states the failure and calls onLoad at a press', async () => {
-    const onLoad = vi.fn();
+    const onLoad = vi.fn(async () => true);
     render(<PartNotLoaded onLoad={onLoad} />);
     expect(screen.getByRole('alert')).toHaveTextContent(PART_SENTENCE);
     await userEvent.click(screen.getByRole('button', { name: PART_LOAD }));
     expect(onLoad).toHaveBeenCalledTimes(1);
+  });
+
+  // NEGATIVE CONTROL of the page form: the banner of the demo is 36 px high.
+  it('has no heading', () => {
+    render(<PartNotLoaded onLoad={async () => true} />);
+    expect(screen.queryByRole('heading')).toBeNull();
+  });
+});
+
+// Dogfood 2026-12-25, SS-18: a whole page was one thin line, with the button
+// between two sentences.
+describe('PageNotLoaded', () => {
+  it('shows a heading, one sentence, the button and the answer under it', async () => {
+    const onLoad = vi.fn(async () => false);
+    render(<PageNotLoaded onLoad={onLoad} />);
+    const page = screen.getByRole('alert');
+    expect(within(page).getByRole('heading', { level: 1 })).toHaveTextContent(PAGE_HEADING);
+    expect(page.textContent).toBe(`${PAGE_HEADING}${PAGE_SENTENCE}${PART_LOAD}`);
+    const button = within(page).getByRole('button', { name: PART_LOAD });
+    await userEvent.click(button);
+    expect(onLoad).toHaveBeenCalledTimes(1);
+    const answer = await screen.findByText(PART_NO_ANSWER);
+    expect(answer.tagName).toBe('P');
+    expect(button.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 });

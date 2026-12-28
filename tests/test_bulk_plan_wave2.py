@@ -214,8 +214,28 @@ def test_the_chat_effect_line_states_the_cap_of_the_inherited_alerts() -> None:
     plan = {"applies": 2, "alerts": 40, "alerts_known": True}
     line = catalog_bulk.effect_line("acknowledge", plan, 2, by_type={"rule": 2})
     assert line.endswith(catalog_bulk.RULE_ACK_CAP_LINE)
+    assert catalog_bulk.RULE_ACK_CAP_LINE == (
+        "The count includes the alerts that inherit the verdict of a rule, up to 2,000 alerts."
+    )
     other = catalog_bulk.effect_line("acknowledge", plan, 2, by_type={"campaign": 2})
     assert catalog_bulk.RULE_ACK_CAP_LINE not in other
+
+
+def test_the_chat_effect_line_states_no_known_count_when_the_grid_did_not_answer() -> None:
+    """The count of the store holds no inherited alert, so the line cannot say that it does."""
+    plan = {"applies": 2, "alerts": 40, "alerts_known": False}
+    line = catalog_bulk.effect_line("acknowledge", plan, 2, by_type={"rule": 2})
+    assert "The alert count is not known." in line
+    assert catalog_bulk.RULE_ACK_CAP_LINE not in line
+    assert line.endswith(catalog_bulk.RULE_ACK_CAP_UNKNOWN_LINE)
+
+
+def test_the_chat_names_a_rule_on_the_machines_of_a_true_positive() -> None:
+    plan = {"skips": [{"reason": "on_true_positive", "count": 1}]}
+    assert (
+        "1 has each open false positive that the press can take on the machines of a true positive"
+        in catalog_bulk.none_applies("acknowledge", 1, {"rule": 1}, plan)
+    )
 
 
 def test_the_chat_effect_line_states_the_effect_of_each_type() -> None:

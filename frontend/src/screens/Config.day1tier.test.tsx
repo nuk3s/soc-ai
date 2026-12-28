@@ -86,6 +86,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { Config } from './Config';
+import { flushEffects } from '../test/flushEffects';
 
 const renderAt = (entry: string | { pathname: string; hash?: string; state?: unknown }) =>
   render(
@@ -112,32 +113,32 @@ describe('day1 tier: visible rows up front, the rest behind Advanced', () => {
     expect(await screen.findByText(/auto_triage_inheritance_enabled/)).toBeTruthy();
   });
 
-  it('a group with zero day1 items renders OPEN by default, and the toggle still folds it', async () => {
-    // Regression pinned (controller-ratified product call, not just a
-    // rendering nuance): the fold exists to protect a day-1 surface from
-    // overload. Where a section has NO day1 items, folding everything adds a
-    // click without decluttering anything — so an all-advanced section
-    // defaults OPEN (advCollapsed falls back to day1Items.length > 0, not a
-    // flat `true`). The section header still renders either way (the nav
-    // must stay complete), and it's a REAL toggle, not a permanently-open
-    // state — clicking it folds the section like any other.
+  it('a group with zero day1 items shows its rows and no Advanced line', async () => {
+    // D-36 of the 1.6.2 dogfood reverses the earlier product call, which kept
+    // a real "Advanced" control in such a section. A line over every row
+    // separates nothing. The section header still folds the whole section.
     renderAt({ pathname: '/config', hash: '#memory' });
-    expect((await screen.findAllByText('Memory')).length).toBeGreaterThan(0);
     expect(await screen.findByText(/rag_embed_model/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /advanced/i })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /advanced \(1\)/i }));
+    // The effect of the link opens the section. Run it before the press, or a
+    // loaded runner opens the section again after the press.
+    flushEffects();
+    fireEvent.click(screen.getByTestId('settings-section-toggle'));
     await waitFor(() => expect(screen.queryByText(/rag_embed_model/)).toBeNull());
   });
 
-  it('an explicitly folded all-advanced section stays folded — the stored choice wins over the smart default', async () => {
-    // Regression pinned: the open-by-default above only fills in when nothing
-    // is stored yet. Once the analyst has folded it, that choice persists
-    // like every other key in this record — the default is a first-visit
-    // convenience, not a special case that ignores `collapsed`.
+  it('a fold that an older build stored for such a group hides no row', async () => {
     localStorage.setItem('soc-ai:config:collapsed', JSON.stringify({ 'Memory:advanced': true }));
     renderAt({ pathname: '/config', hash: '#memory' });
-    expect((await screen.findAllByText('Memory')).length).toBeGreaterThan(0);
-    expect(screen.queryByText(/rag_embed_model/)).toBeNull();
+    expect(await screen.findByText(/rag_embed_model/)).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: a mixed group keeps a stored open fold', async () => {
+    localStorage.setItem('soc-ai:config:collapsed', JSON.stringify({ 'Triage automation:advanced': false }));
+    renderAt({ pathname: '/config', hash: '#triage-automation' });
+    expect(await screen.findByText(/auto_triage_inheritance_enabled/)).toBeTruthy();
+    expect(screen.getByRole('button', { name: /advanced \(1\)/i })).toHaveAttribute('aria-expanded', 'true');
   });
 });
 

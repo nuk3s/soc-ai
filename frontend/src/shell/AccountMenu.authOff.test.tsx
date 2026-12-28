@@ -66,7 +66,7 @@ describe('Account menu with sign-in off', () => {
     expect(within(menu).getByText('Sign-in is off on this install.')).toBeInTheDocument();
     expect(within(menu).queryByRole('menuitem', { name: /change password/i })).toBeNull();
     expect(within(menu).queryByRole('menuitem', { name: /sign out/i })).toBeNull();
-    expect(within(menu).queryByRole('button', { name: /set status/i })).toBeNull();
+    expect(within(menu).queryByRole('button', { name: /set your status/i })).toBeNull();
   });
 
   it('drops Sign out from the palette', async () => {
@@ -113,7 +113,7 @@ describe('Account menu with sign-in off', () => {
     const menu = screen.getByRole('menu', { name: /account/i });
     expect(within(menu).getByRole('menuitem', { name: /change password/i })).toBeInTheDocument();
     expect(within(menu).getByRole('menuitem', { name: /sign out/i })).toBeInTheDocument();
-    expect(within(menu).getByRole('button', { name: /set status/i })).toBeInTheDocument();
+    expect(within(menu).getByRole('button', { name: /set your status/i })).toBeInTheDocument();
     expect(within(menu).queryByText('Sign-in is off on this install.')).toBeNull();
     await user.keyboard('{Escape}');
     await user.click(screen.getByRole('button', { name: 'open palette' }));

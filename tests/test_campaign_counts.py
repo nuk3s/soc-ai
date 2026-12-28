@@ -122,13 +122,13 @@ async def test_with_the_grid_down_the_stored_count_stays_and_states_its_read(
     # The Needs you row states the time of the read.
     assert read_at is not None
     (item,) = _campaign_items([row])
-    assert f"40 alert events at the grid read of {read_at:%Y-%m-%d %H:%M} UTC." in item.detail
+    assert f"40 alerts, counted at {read_at:%Y-%m-%d %H:%M} UTC." in item.detail
     # The next wake tries again, and a grid that answers clears the mark.
     assert await _read(maker, _Grid(_grid_answer(46)), settings_kratos) == 1
     row = await _row(maker, campaign_id)
     assert (row.alerts, row.alerts_behind) == (46, False)
     (item,) = _campaign_items([row])
-    assert "grid read" not in item.detail
+    assert "counted at" not in item.detail
 
 
 async def test_an_ended_campaign_with_stored_events_reads_no_more(

@@ -287,6 +287,7 @@ describe('the host scope: the send flow', () => {
 
     vi.mocked(getHostChat).mockResolvedValue(thread([]));
     fireEvent.click(screen.getByRole('button', { name: /clear conversation/i }));
+    fireEvent.click(screen.getByRole('button', { name: /clear conversation/i }));
 
     await waitFor(() => expect(clearHostChat).toHaveBeenCalledWith(IP));
     expect(await screen.findByText(/answers from its dossier/i)).toBeTruthy();

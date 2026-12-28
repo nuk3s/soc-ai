@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
@@ -52,7 +53,7 @@ from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import _iso_utc, require_admin_api, router
 from soc_ai.campaigns import authorization as campaign_auth
 from soc_ai.campaigns import case as campaign_case
-from soc_ai.campaigns import decisions, finding_names, lead_tags
+from soc_ai.campaigns import decisions, finding_names, lead_tags, member_actions
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.campaigns import since_decision as since_svc
 from soc_ai.campaigns.events import SOURCE_GRID, CampaignEvents
@@ -68,6 +69,7 @@ from soc_ai.store import leads as leads_store
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import (
     Campaign,
+    CampaignChange,
     CampaignMember,
     CampaignRunOverride,
     Hunt,
@@ -468,6 +470,10 @@ class CampaignMemberOut(BaseModel):
     # analyst joined it to the campaign.
     authorized: bool = False
     included: bool = False
+    # Who included the investigation, and when, from the stored include. Null
+    # for an investigation that no analyst included.
+    includedBy: str | None = None
+    includedAt: str | None = None
     # A finding whose text names a known machine that is no host of the
     # finding: the note of soc_ai.campaigns.finding_names. Null for no note.
     nameNote: str | None = None
@@ -647,9 +653,12 @@ class CampaignChangeOut(BaseModel):
     note?, was?}`` with the cause ``revoked`` for a revoke and ``was`` the
     decision that the reopen ended ``{decision, reason, note, by, decidedAt,
     basis, label?}`` (absent on a change of an earlier release), ``acknowledged`` ``{alerts,
-    failed, heldBack?, unconfirmed?, refused?, cause?}``, ``beyond``
+    failed, by, already?, heldBack?, unconfirmed?, refused?, cause?}`` (no
+    ``by`` on a change of an earlier release; ``already`` is the part of
+    ``alerts`` that another press acknowledged), ``beyond``
     ``{runId, why}``, ``excluded`` and ``included``
-    ``{runId, by}``, ``case_intent`` ``{intentId, by, title, alerts}``,
+    ``{runId, by, reason}`` (no ``reason`` on a change of an earlier
+    release), ``case_intent`` ``{intentId, by, title, alerts}``,
     ``case`` ``{caseId, alerts, by, intentId?, url, link, existing?}``,
     ``case_failed`` ``{reason, intentId, by, cleared?}`` and ``case_comment``
     ``{caseId, for, changeId}`` with ``for`` ``stage`` or ``party``.
@@ -665,6 +674,27 @@ class CampaignChangeOut(BaseModel):
     at: str
     detail: dict[str, Any] = Field(default_factory=dict)
     undone: bool = False
+
+
+class MemberActionOut(BaseModel):
+    """One act of a person on one investigation of the campaign.
+
+    ``action`` is ``verdict``, ``acknowledged``, ``escalated`` or
+    ``commented``. ``verdict`` is the verdict that the person set. ``caseId``
+    names the case of an escalate or a comment, when soc-ai has it on record.
+    On a verdict it is the case that holds the alert of the investigation.
+    ``already`` is true for a press that found the alert acknowledged or on a
+    case, and wrote nothing. It is null when the record cannot tell whether
+    the press wrote the alert of the investigation. ``label`` names the investigation."""
+
+    runId: str
+    label: str
+    action: str
+    at: str
+    by: str | None = None
+    verdict: str | None = None
+    caseId: str | None = None
+    already: bool | None = False
 
 
 class CampaignCaseOut(BaseModel):
@@ -761,7 +791,8 @@ class CampaignHuntOut(BaseModel):
     ``lead``, ``campaign`` or ``catalog``. ``findings`` counts the findings of
     the report, and ``threatFindings`` the threat findings among them.
     ``answer`` is the answer of a hunt that read the campaign:
-    ``new_activity``, ``continues`` or ``no_new_event``, else null."""
+    ``new_activity``, ``continues`` or ``no_new_event``, else null. ``outcome``
+    is the outcome that the hunt page states (soc_ai.hunting.outcome.OUTCOMES)."""
 
     id: str
     starter: str
@@ -770,6 +801,8 @@ class CampaignHuntOut(BaseModel):
     findings: int = 0
     threatFindings: int = 0
     answer: str | None = None
+    # The counts alone read "no threat finding" for a hunt with no answer.
+    outcome: str | None = None
     # The steps of a hunt that stopped, so the fold reads "Stopped with an
     # error after 14 steps" as the hunt page does. Null for any other hunt.
     steps: int | None = None
@@ -812,8 +845,8 @@ class CampaignOut(BaseModel):
 
     ``decision`` is null while the campaign waits on the analyst. ``state``
     is the one state that the console shows: the decision in force, else the
-    status. ``waitsSince`` is the first event, or the time the campaign opened again,
-    and null when it holds a decision. ``changes`` lists at most 50 changes,
+    status. ``waitsSince`` is the time the campaign formed or opened again, and null
+    when it holds a decision. ``changes`` lists at most 50 changes,
     the newest first. ``leads`` lists the leads of the campaign and the
     related leads. ``hunts`` lists the hunts for the campaign.
     """
@@ -845,6 +878,9 @@ class CampaignOut(BaseModel):
     decision: CampaignDecisionOut | None = None
     waitsSince: str | None = None
     changes: list[CampaignChangeOut] = Field(default_factory=list)
+    # What people did on the investigations of the campaign, the newest first,
+    # at most 50. They are no changes: the wait and the reopen read ``changes``.
+    memberActions: list[MemberActionOut] = Field(default_factory=list)
     authorization: CampaignRecordOut | None = None
     beyond: list[BeyondOut] = Field(default_factory=list)
     excluded: list[ExcludedOut] = Field(default_factory=list)
@@ -968,6 +1004,8 @@ def _member_out(member: campaign_svc.MemberView) -> CampaignMemberOut:
         targetKey=member.target_key,
         authorized=member.authorized,
         included=member.included,
+        includedBy=member.included_by,
+        includedAt=_iso(member.included_at),
     )
 
 
@@ -1463,6 +1501,7 @@ async def _answer_findings(db: AsyncSession, answers: list[HuntAnswerOut], *, st
         _finding_runs,
     )
     from soc_ai.api.webui.routes_meta import waiting_of  # noqa: PLC0415 - cycle
+    from soc_ai.store import hunts as hunt_svc  # noqa: PLC0415 - lazy
 
     hunts = {
         str(h.id): h
@@ -1484,7 +1523,7 @@ async def _answer_findings(db: AsyncSession, answers: list[HuntAnswerOut], *, st
             continue
         answer.findingRunId = str(inv.id)
         chosen[str(inv.id)] = inv
-        if inv.status == "complete" and inv.is_fallback is not True and inv.verdict:
+        if hunt_svc.holds_verdict(inv.status, inv.verdict, inv.is_fallback):
             answer.findingVerdict = str(inv.verdict)
             answer.findingConfidence = inv.confidence
     standing = [inv for inv in chosen.values() if action_rules.run_requests(inv)]
@@ -1561,6 +1600,7 @@ async def _read_out(
     row = await db.get(Campaign, campaign_id, populate_existing=True)
     out.archived = archive_out(row) if row is not None else None
     await _beyond_waits(db, out.beyond, state=state)
+    out.memberActions = await _member_actions(db, view, row)
     # A merged or a withdrawn campaign has empty sections.
     if view.status not in (campaign_svc.STATUS_MERGED, campaign_svc.STATUS_WITHDRAWN):
         # The cap is the cap of the loop: a hunt behind a full cap is not due (X15).
@@ -1574,19 +1614,65 @@ async def _read_out(
         outcomes = {a.huntId: a.outcome for a in out.answers}
         for hunt in out.hunts:
             hunt.answer = outcomes.get(hunt.id)
-    # The steps of each hunt that stopped (routes_hunts.STOPPED_STATUSES).
+    # The steps of each hunt that stopped (routes_hunts.STOPPED_STATUSES), and
+    # the outcome of each hunt as the hunt page states it.
     from soc_ai.api.webui.routes_hunts import (  # noqa: PLC0415 - routes_hunts reads this module
         STOPPED_STATUSES,
+        _outcome_of,
         _step_counts,
     )
+    from soc_ai.store import hunts as hunt_svc  # noqa: PLC0415 - lazy
 
+    verdicts = await hunt_svc.finding_verdicts(db, [str(h.id) for h in hunt_rows])
+    outcomes_of = {str(h.id): _outcome_of(h, verdicts.get(str(h.id)))[1] for h in hunt_rows}
     stopped = [h.id for h in out.hunts if h.status in STOPPED_STATUSES]
     steps = await _step_counts(db, stopped)
     for hunt in out.hunts:
+        hunt.outcome = outcomes_of.get(hunt.id)
         if hunt.id in stopped:
             hunt.steps = steps.get(hunt.id, 0)
     await _name_notes(db, out.members)
     return out
+
+
+async def _member_actions(
+    db: AsyncSession, view: campaign_svc.CampaignView, row: Campaign | None
+) -> list[MemberActionOut]:
+    """What people did on the investigations of the campaign (F6).
+
+    An override to false positive takes the investigation out of the campaign,
+    and an override of the last true positive withdraws the campaign. So the
+    list reads the investigations that left too, and the first investigation
+    of a campaign that an earlier release withdrew. An investigation that is
+    in another campaign now is listed there. The investigations of a merged
+    campaign are on the campaign that took them in.
+    """
+    labels = {m.run_id: m.label for m in view.members}
+    if row is not None and view.status != campaign_svc.STATUS_MERGED:
+        gone = set(campaign_svc.left_runs(row))
+        if view.status == campaign_svc.STATUS_WITHDRAWN:
+            gone.add(str(row.seed_run_id))
+        for part in chunked(sorted(gone - set(labels))):
+            held = select(CampaignMember.run_id).where(CampaignMember.run_id.in_(part))
+            left = await db.scalars(
+                select(Investigation).where(
+                    Investigation.id.in_(part), Investigation.id.not_in(held)
+                )
+            )
+            labels.update({str(inv.id): inv.rule_name or str(inv.id) for inv in left.all()})
+    return [
+        MemberActionOut(
+            runId=a.run_id,
+            label=scrub_secrets(labels[a.run_id]),
+            action=a.action,
+            at=_iso_utc(a.at),
+            by=a.by,
+            verdict=a.verdict,
+            caseId=a.case_id,
+            already=a.already,
+        )
+        for a in await member_actions.actions_of(db, list(labels))
+    ]
 
 
 async def _name_notes(db: AsyncSession, members: list[CampaignMemberOut]) -> None:
@@ -1726,6 +1812,8 @@ async def _acknowledge_ids(
     alert_ids: Sequence[str],
     by: str,
     times: Mapping[str, str] | None = None,
+    since: float | None = None,
+    rules: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Acknowledge *alert_ids* through the acknowledge path of the Alerts page.
 
@@ -1734,20 +1822,34 @@ async def _acknowledge_ids(
     A press with failed writes also keeps the parts of ``failed``
     (``heldBack``, ``unconfirmed``, ``refused``) and the ``cause`` that stopped the writes,
     so a bulk press of campaigns stops on a grid outage (review of lane C,
-    2026-12-15). A press with no failure keeps the two counts only.
+    2026-12-15). A press with no failure keeps the two counts and the person.
+    ``by`` is the person of the close or of the press, so the page names them
+    (F6). ``since`` is the :func:`time.monotonic` time from before the read of
+    the scope. ``rules`` names the rule of each alert of the scope.
     """
     from soc_ai.api.webui.routes_alert_actions import _ack_tally  # noqa: PLC0415 - cycle
 
     if not alert_ids:
-        return {"alerts": 0, "failed": 0}
+        return {"alerts": 0, "failed": 0, "by": by}
     tally = await _ack_tally(
         request,
         list(alert_ids),
         session_id=f"campaign-close:{campaign_id}",
         caller=by,
         times=times,
+        since=since,
+        rules=rules,
     )
-    detail: dict[str, Any] = {"alerts": tally.acked, "failed": tally.failed}
+    # An alert that another press wrote during this one is acknowledged too.
+    # Without it, a change could state 0 alerts for a scope that is done (L13).
+    detail: dict[str, Any] = {
+        "alerts": tally.acked + tally.already,
+        "failed": tally.failed,
+        "by": by,
+    }
+    if tally.already:
+        # The person of this press did not acknowledge these alerts.
+        detail["already"] = tally.already
     if tally.held_back:
         detail["heldBack"] = tally.held_back
     if tally.unconfirmed:
@@ -1759,6 +1861,31 @@ async def _acknowledge_ids(
     if tally.cause == "grid" and not tally.no_answer:
         detail["answered"] = True
     return detail
+
+
+def _wrote_nothing(detail: Mapping[str, Any]) -> bool:
+    """True for an acknowledge that found no open alert: no write and no failure.
+
+    A scope that soc-ai could not read (``unread``) is a result of its own.
+    """
+    return not detail["alerts"] and not detail["failed"] and not detail.get("unread")
+
+
+async def _acknowledged_since_close(db: AsyncSession, campaign_id: int) -> bool:
+    """Whether an ``acknowledged`` change follows the close that stands."""
+    row = await db.get(Campaign, campaign_id)
+    if row is None or row.decided_at is None:
+        return False
+    found = await db.scalar(
+        select(CampaignChange.id)
+        .where(
+            CampaignChange.campaign_id == campaign_id,
+            CampaignChange.type == decisions.CHANGE_ACKNOWLEDGED,
+            CampaignChange.created_at >= row.decided_at,
+        )
+        .limit(1)
+    )
+    return found is not None
 
 
 async def _acknowledge_after_close(
@@ -1773,21 +1900,35 @@ async def _acknowledge_after_close(
     It runs after the close is committed, through the acknowledge path of the
     Alerts page (``_ack_many``): each write has its own audit records. A
     failure here never undoes the close. A failed scope read records the
-    change with ``unread`` true and no write. A restart while it runs loses
-    the rest: ``POST /campaigns/{id}/acknowledge`` does the work again.
+    change with ``unread`` true and no write. A press of a person can
+    acknowledge the alerts first. The task then finds none, or it cannot read
+    the scope. In both cases it adds no change, so the count of the press
+    stays the newest. A restart while it
+    runs loses the rest: ``POST /campaigns/{id}/acknowledge`` does the work
+    again.
     """
     maker = request.app.state.db_sessionmaker
+    since = time.monotonic()
     try:
         async with maker() as db:
             scope = await campaign_svc.close_scope(db, campaign_id, elastic, settings)
         detail: dict[str, Any]
         if scope is None or scope.alerts is None:
-            detail = {"alerts": 0, "failed": 0, "unread": True}
+            detail = {"alerts": 0, "failed": 0, "unread": True, "by": by}
         else:
             detail = await _acknowledge_ids(
-                request, campaign_id, scope.alert_ids, by, scope.alert_times
+                request,
+                campaign_id,
+                scope.alert_ids,
+                by,
+                scope.alert_times,
+                since,
+                scope.alert_rules,
             )
         async with maker() as db:
+            no_news = _wrote_nothing(detail) or detail.get("unread")
+            if no_news and await _acknowledged_since_close(db, campaign_id):
+                return
             db.add(decisions.change(campaign_id, decisions.CHANGE_ACKNOWLEDGED, detail, utcnow()))
             await db.commit()
     except Exception:
@@ -1931,7 +2072,9 @@ async def acknowledge_campaign(
     restart in that minute loses the rest. This route reads the close scope
     again, acknowledges what Security Onion still holds as open through the
     acknowledge path of the Alerts page, and records one ``acknowledged``
-    change. A failed write counts in ``failed`` and never undoes the close.
+    change. A failed write counts in ``failed`` and never undoes the close. A
+    press that finds no open alert records no change: the page shows the newest
+    count, and a 0 would hide the count of the close (F8).
 
     Refusals: 404 ``campaign_not_found``; 409 ``campaign_not_closed``; 503
     ``grid_unavailable``.
@@ -1948,6 +2091,7 @@ async def acknowledge_campaign(
                 "campaign_not_closed",
                 "This campaign is not closed. Close it with a reason to acknowledge its alerts.",
             )
+        since = time.monotonic()
         scope = await campaign_svc.close_scope(db, campaign_id, elastic, settings)
     if scope is None:
         raise _not_found()
@@ -1957,10 +2101,13 @@ async def acknowledge_campaign(
             "grid_unavailable",
             "soc-ai could not read the alerts of the campaign from the grid. Try again.",
         )
-    detail = await _acknowledge_ids(request, campaign_id, scope.alert_ids, by, scope.alert_times)
+    detail = await _acknowledge_ids(
+        request, campaign_id, scope.alert_ids, by, scope.alert_times, since, scope.alert_rules
+    )
     async with request.app.state.db_sessionmaker() as db:
-        db.add(decisions.change(campaign_id, decisions.CHANGE_ACKNOWLEDGED, detail, utcnow()))
-        await db.commit()
+        if not _wrote_nothing(detail):
+            db.add(decisions.change(campaign_id, decisions.CHANGE_ACKNOWLEDGED, detail, utcnow()))
+            await db.commit()
         return await _read_out(db, campaign_id, fresh=fresh, state=request.app.state)
 
 
@@ -2560,7 +2707,10 @@ async def exclude_from_campaign(
         cleared = await _clear_campaign_mark(db, run_id)
         db.add(
             decisions.change(
-                campaign_id, decisions.CHANGE_EXCLUDED, {"runId": run_id, "by": by}, now
+                campaign_id,
+                decisions.CHANGE_EXCLUDED,
+                {"runId": run_id, "by": by, "reason": reason},
+                now,
             )
         )
         await _write_override(
@@ -2652,7 +2802,10 @@ async def include_in_campaign(
         )
         db.add(
             decisions.change(
-                campaign_id, decisions.CHANGE_INCLUDED, {"runId": run_id, "by": by}, now
+                campaign_id,
+                decisions.CHANGE_INCLUDED,
+                {"runId": run_id, "by": by, "reason": reason},
+                now,
             )
         )
         await _write_override(
@@ -2695,11 +2848,17 @@ async def undo_override(request: Request, campaign_id: StoreInt, run_id: str) ->
         if row is None:
             raise _not_found()
         held = await db.scalar(
-            select(CampaignRunOverride).where(
-                CampaignRunOverride.run_id == run_id,
-                CampaignRunOverride.campaign_id == campaign_id,
-            )
+            select(CampaignRunOverride).where(CampaignRunOverride.run_id == run_id)
         )
+        if held is not None and held.campaign_id != campaign_id:
+            # A merge moves an included investigation to another campaign, and
+            # the include keeps the id of the earlier one.
+            moved = held.type == campaign_svc.OVERRIDE_INCLUDED and await db.scalar(
+                select(CampaignMember.id).where(
+                    CampaignMember.campaign_id == campaign_id, CampaignMember.run_id == run_id
+                )
+            )
+            held = held if moved else None
         if held is None:
             raise api_error(
                 404, "no_override", "This campaign holds no exclusion or inclusion of it."

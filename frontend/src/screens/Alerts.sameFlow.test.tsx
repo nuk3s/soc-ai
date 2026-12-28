@@ -151,9 +151,9 @@ describe('the same-flow chip on the Alerts rows (R2-I9, R2-D9)', () => {
     const ntlm = within(rowOf(NTLM)).getByTestId('same-flow-chip');
     const wmi = within(rowOf(WMI)).getByTestId('same-flow-chip');
     expect(ntlm.getAttribute('data-tone')).toBe('warning');
-    expect(ntlm.textContent).toContain('A true positive shares this flow.');
+    expect(ntlm.textContent).toContain('A true positive is between the same two machines.');
     expect(wmi.getAttribute('data-tone')).toBe('warning');
-    expect(wmi.textContent).toContain('A false positive shares this flow.');
+    expect(wmi.textContent).toContain('A false positive is between the same two machines.');
   });
 
   it('NEGATIVE CONTROL: a row with no siblings, or no sibling data, has no chip', async () => {
@@ -336,7 +336,7 @@ describe('the case a group is on (R2-I2)', () => {
       },
       { timeout: 5000 },
     );
-    expect(dialog.textContent).toContain(`The alert of ${TOR} is already on case ${CASE.id}. soc-ai opens no case.`);
+    expect(dialog.textContent).toContain(`The alert of ${TOR} is already on case ${CASE.id}.soc-ai opens no case.`);
     // NEGATIVE CONTROL (RU3f): a press that opens no case states no undo.
     expect(dialog.textContent).not.toContain('no undo');
     const link = within(dialog).getByRole('link', { name: `Open case ${CASE.id} in Security Onion` });
@@ -362,8 +362,8 @@ describe('the case a group is on (R2-I2)', () => {
     vi.mocked(getAlerts).mockResolvedValue(queueOf([mkGroup({ name: TOR, count: 1, escalatedCount: 1 })]));
     renderAlerts();
     await screen.findByText(TOR);
-    // The one link of the row is Tune rule. The count names no case.
-    expect(within(rowOf(TOR)).queryAllByRole('link').map((a) => a.textContent)).toEqual(['Tune rule']);
+    // A closed row has no link of its own. The count names no case.
+    expect(within(rowOf(TOR)).queryAllByRole('link')).toEqual([]);
     expect(within(rowOf(TOR)).getByTitle('1 alert is on a case')).toBeTruthy();
   });
 
@@ -378,17 +378,20 @@ describe('the case a group is on (R2-I2)', () => {
     });
     const plan = pressPlan([g], [g], ESCALATE_CAP);
     expect(plan?.cases.map((c) => c.id)).toEqual([CASE.id, 'case-2']);
-    expect(escalateConfirmText([g], plan)).toBe(
-      `The 3 alerts of ${TOR} are already on cases ${CASE.id}, case-2. soc-ai opens no case.`,
-    );
+    expect(escalateConfirmText([g], plan).lines).toEqual([
+      `The 3 alerts of ${TOR} are already on cases ${CASE.id}, case-2.`,
+      'soc-ai opens no case.',
+    ]);
   });
 
   it('NEGATIVE CONTROL: a partial case list is a finding, never the whole answer', () => {
     // The row read the ids of the newest escalated alerts only.
     const g = mkGroup({ name: TOR, count: 40, ackedCount: 40, escalatedCount: 40, cases: [CASE], casesComplete: false });
-    expect(escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP))).toBe(
-      `The 40 alerts of ${TOR} are already on a case. soc-ai found case ${CASE.id}. soc-ai opens no case.`,
-    );
+    expect(escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP)).lines).toEqual([
+      `The 40 alerts of ${TOR} are already on a case.`,
+      `soc-ai found case ${CASE.id}.`,
+      'soc-ai opens no case.',
+    ]);
   });
 
   it('NEGATIVE CONTROL: one partial target makes the plan partial', () => {
@@ -396,13 +399,14 @@ describe('the case a group is on (R2-I2)', () => {
     const b = mkGroup({ name: NTLM, count: 5, ackedCount: 5, escalatedCount: 5, cases: [], casesComplete: false });
     const plan = pressPlan([a, b], [a, b], ESCALATE_CAP);
     expect(plan?.casesComplete).toBe(false);
-    expect(escalateConfirmText([a, b], plan)).toContain(`already on a case. soc-ai found case ${CASE.id}.`);
+    expect(escalateConfirmText([a, b], plan).lines.join(' ')).toContain(`already on a case. soc-ai found case ${CASE.id}.`);
   });
 
   it('NEGATIVE CONTROL: a group with no known case keeps the sentence without an id', () => {
     const g = mkGroup({ name: TOR, count: 1, ackedCount: 1, escalatedCount: 1 });
-    expect(escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP))).toBe(
-      `The alert of ${TOR} is already on a case. soc-ai opens no case.`,
-    );
+    expect(escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP)).lines).toEqual([
+      `The alert of ${TOR} is already on a case.`,
+      'soc-ai opens no case.',
+    ]);
   });
 });

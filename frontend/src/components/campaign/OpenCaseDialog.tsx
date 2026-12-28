@@ -15,6 +15,7 @@ import {
   CASE_INTRO,
   CASE_INTRO_EXISTING,
   CASE_LINK,
+  CASE_NEW_HEADING,
   CASE_NOTE_TAIL,
   CASE_OPEN_FAILED,
   CASE_READING,
@@ -59,12 +60,12 @@ function unread(title: string): CampaignCaseScope {
 }
 
 /**
- * The dialog "Open one case" of a campaign. The analyst sees the case as
- * Security Onion holds it before the press, in one box: the title, the bottom
+ * The dialog "Open one case" of a campaign. The analyst sees the case that
+ * soc-ai sends before the press, in one box: the title, the bottom
  * line and the period, then the picture of the stage meter and the machines,
  * then the numbers of the alerts that go on the case and of the alerts that
- * it skips, then the note. Under the box, in the warning tone, the dialog
- * states that the press writes to Security Onion and what it writes.
+ * it skips, then the note. The intro states that the press
+ * writes to Security Onion. Under the box, the dialog states what it writes.
  *
  * The server counts the alerts before the press. A count that soc-ai cannot
  * read is no zero. A campaign that holds a case already names that case, and
@@ -117,16 +118,18 @@ export function OpenCaseDialog({
   // stop, focus moves in and comes back, Tab stays inside, Escape closes it
   // (review 2026-12-06, shell-r2).
   const dialogRef = useRef<HTMLDivElement>(null);
-  useModalSurface({ open, onClose, containerRef: dialogRef });
+  // The first focus is on the dialog itself. The X would take Enter, and the
+  // note is at the foot, so a focus there can scroll the case out of view.
+  useModalSurface({ open, onClose, containerRef: dialogRef, initialFocusRef: dialogRef });
 
   const copies = useDemoCopy().mode === 'open';
-  const heading = copies ? DEMO_CASE_HEADING : CASE_HELD_HEADING;
   const intro = copies ? DEMO_CASE_INTRO : CASE_INTRO;
   const introExisting = copies ? DEMO_CASE_INTRO_EXISTING : CASE_INTRO_EXISTING;
 
   if (!open) return null;
 
   const existing = scope?.existing ?? null;
+  const heading = copies ? DEMO_CASE_HEADING : existing ? CASE_HELD_HEADING : CASE_NEW_HEADING;
   const canSave = scope !== null && !saving;
   const parties = campaign.parties ?? [];
   const actors = parties.filter((p) => p.role === 'actor');
@@ -194,7 +197,8 @@ export function OpenCaseDialog({
         aria-labelledby={titleId}
         data-testid="open-case-dialog"
         ref={dialogRef}
-        className="relative max-h-[calc(100vh-48px)] w-[720px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6"
+        tabIndex={-1}
+        className="relative max-h-[calc(100vh-48px)] w-[720px] max-w-[calc(100vw-32px)] overflow-y-auto rounded-panel border p-6 outline-none"
         style={{ background: 'rgb(var(--surface-card))', borderColor: 'rgb(var(--border-2))' }}
       >
         <Button variant="quiet" onClick={onClose} className="absolute right-3 top-3 w-7 px-0" aria-label="Close">
@@ -323,9 +327,9 @@ export function OpenCaseDialog({
         {/* The consequence of the press, in plain dim text above the
             buttons, with no amber box (review 2026-12-06, objects-f6). */}
         <div data-testid="case-writes" className="mb-4 min-w-0 break-words text-meta text-dim">
-          {/* The first line names Security Onion. The intro of the demo names the sample case. */}
+          {/* The first line of a case that exists names Security Onion. The intro of the demo names the sample case. */}
           {caseWritesLines(scope?.alerts ?? null, !!existing)
-            .slice(copies ? 1 : 0)
+            .slice(copies && existing ? 1 : 0)
             .map((line, i) => (
             <div key={line} className={i === 0 ? 'font-medium text-text-2' : undefined}>
               {line}

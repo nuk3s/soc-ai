@@ -1,6 +1,7 @@
 import { createElement, lazy } from 'react';
-import type { ComponentType, LazyExoticComponent, ReactNode } from 'react';
-import { PartNotLoaded } from '../components/ErrorBoundary';
+import type { ComponentProps, ComponentType, LazyExoticComponent, ReactNode } from 'react';
+import { PageNotLoaded, PartNotLoaded } from '../components/ErrorBoundary';
+import { emitHealthSuspect } from './api';
 import { notePageError } from './lastError';
 
 // The time of the last reload that this module started in this tab. A chunk
@@ -52,13 +53,38 @@ function serverIsBusy(): boolean {
     .some((e) => /\.(js|css)$/.test(e.name) && /429|503/.test(`${(e as { responseStatus?: number }).responseStatus}`));
 }
 
+let asked: Promise<boolean> | undefined;
+
+/** True when soc-ai gives the page of the console. A reload with no answer puts
+ *  the error page of the browser over the console (panel of 1.6.2, M12). Parts
+ *  that fail together share one request. */
+function answers(): Promise<boolean> {
+  asked ??= fetch(import.meta.env.BASE_URL, { cache: 'no-store', signal: AbortSignal.timeout(5_000) })
+    .then((res) => res.ok, () => false)
+    .finally(() => (asked = undefined));
+  return asked;
+}
+
+/** The press of a person. It loads the page also when the storage does not
+ *  work, and it stays on the page when soc-ai does not answer. */
+async function load(): Promise<boolean> {
+  if (!(await answers())) return false;
+  if (!leaving && !reload()) window.location.reload();
+  return true;
+}
+
 /** The place of a part that did not load. The press loads the whole page: a
  *  browser keeps a failed import, so a second import of the same file sends no
  *  request, and after a deploy only a new page names the new files. The press
  *  sets the mark too, so no reload of this module follows it. A part whose
  *  child is its text (Markdown) keeps the text readable. */
-function Failed({ children }: { children?: ReactNode }) {
-  return createElement(PartNotLoaded, { onLoad: () => reload() || window.location.reload() }, children);
+export function PartFailed({ children }: { children?: ReactNode }) {
+  return createElement(PartNotLoaded, { onLoad: load }, children);
+}
+
+/** The place of a whole screen that did not load. */
+export function PageFailed() {
+  return createElement(PageNotLoaded, { onLoad: load });
 }
 
 /**
@@ -66,9 +92,11 @@ function Failed({ children }: { children?: ReactNode }) {
  * chunk files, so an open tab that goes to a screen for the first time asks
  * for a file that is gone. One reload repairs that, because the new index.html
  * names the new files. The module therefore reloads the page at most one time
- * in RELOAD_WAIT_MS, and not at all when the server says that it is busy. In
- * each other case the part shows its failure in its own place, and the rest of
- * the console stays.
+ * in RELOAD_WAIT_MS, and not at all when the server says that it is busy or
+ * when soc-ai does not answer. In each other case the part shows its failure in
+ * its own place, and the rest of the console stays. A part with no place of its
+ * own, such as a drawer, gives a `failed` component that holds PartFailed. A
+ * screen gives PageFailed.
  *
  * Drop-in for `lazy()`: keep the named-export `.then` shim in the importer.
  *
@@ -81,15 +109,23 @@ function Failed({ children }: { children?: ReactNode }) {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- generic bound only, never a value
 export function lazyWithReload<T extends ComponentType<any>>(
   importer: () => Promise<{ default: T }>,
+  failed: ComponentType<ComponentProps<T>> = PartFailed,
 ): LazyExoticComponent<T> {
   return lazy(() =>
-    importer().catch((err: Error) => {
+    importer().catch(async (err: Error) => {
       // While a reload is in flight, never resolve: React keeps the Suspense
-      // fallback (a spinner) and nothing stale shows.
-      if (leaving || (!reloadedLately() && !serverIsBusy() && reload())) return new Promise<never>(() => {});
+      // fallback (a spinner) and nothing stale shows. `leaving` counts again
+      // after the wait: another part can start the reload in that time.
+      const stale = !leaving && !reloadedLately() && !serverIsBusy() && (await answers());
+      if (leaving || (stale && reload())) return new Promise<never>(() => {});
       console.error(err);
       notePageError(err);
-      return { default: Failed as unknown as T };
+      // A refused file is no call of the API, so nothing told the health pill.
+      // It kept the old state for 13 s after soc-ai stopped (dogfood
+      // 2026-12-25, obs-8). answers() cannot send this: it does not start when
+      // the page reloaded a short time ago.
+      emitHealthSuspect();
+      return { default: failed as unknown as T };
     }),
   );
 }

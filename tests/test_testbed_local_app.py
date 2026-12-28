@@ -16,11 +16,15 @@ import pytest
 
 TOOL = Path(__file__).resolve().parent.parent / "scripts" / "testbed" / "local_app.py"
 
+# An IPv6 socket for Python and an IPv4 socket for the kernel. A kernel with no
+# IPv6 refuses a true one before the guard acts, and the guard reads the address.
+IPV6 = "socket.socket(socket.AF_INET6, fileno=socket.socket().detach())"
+
 # C looks these names up, and the interpreter raises no event for that lookup.
 NAMED = (
     "socket.socket().connect(('grid.example.com', 80))",
     "socket.socket().connect_ex(('grid.example.com', 80))",
-    "socket.socket(socket.AF_INET6).connect((b'grid.example.com', 80, 0, 0))",
+    f"{IPV6}.connect((b'grid.example.com', 80, 0, 0))",
     "socket.socket().bind(('grid.example.com', 80))",
     "socket.socket(type=socket.SOCK_DGRAM).sendto(b'x', ('grid.example.com', 80))",
     "socket.socket(type=socket.SOCK_DGRAM).sendto(b'x', 0, ('grid.example.com', 80))",
@@ -52,7 +56,7 @@ def _guarded(code: str, install: str = "") -> subprocess.CompletedProcess[str]:
     "code",
     [
         "socket.create_connection(('192.0.2.53', 9200), timeout=2)",
-        "socket.socket(socket.AF_INET6).connect(('2001:db8::53', 9200))",
+        f"{IPV6}.connect(('2001:db8::53', 9200))",
         "socket.socket().connect_ex(('0.0.0.0', 9200))",
         "socket.socket(type=socket.SOCK_DGRAM).sendto(b'x', ('192.0.2.53', 53))",
         "socket.socket(type=socket.SOCK_DGRAM).sendmsg([b'x'], [], 0, ('192.0.2.53', 53))",

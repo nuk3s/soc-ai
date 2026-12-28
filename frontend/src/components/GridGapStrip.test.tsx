@@ -6,7 +6,7 @@
 // page window. A failed read and an empty ledger show nothing: the strip only
 // states a gap the server recorded.
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -145,6 +145,13 @@ describe('the grid gap strip', () => {
     expect((await screen.findByTestId('grid-gap')).textContent).toBe(OPEN_TEXT);
   });
 
+  it('leaves out the open gap of a grid that a line above names', async () => {
+    vi.mocked(getGridGaps).mockResolvedValue(reply([CLOSED, OPEN]));
+    render(<GridGapStrip range="7d" gridFaultShown />);
+    // NEGATIVE CONTROL: the closed gap stays.
+    expect((await screen.findByTestId('grid-gap')).textContent).toBe(CLOSED_TEXT);
+  });
+
   it('states each gap on its own line, oldest first', async () => {
     vi.mocked(getGridGaps).mockResolvedValue(reply([SHORT, CLOSED]));
     render(<GridGapStrip range="7d" />);
@@ -173,12 +180,12 @@ describe('the grid gap strip', () => {
 
   // Dogfood 2026-12-16: on Needs you the strip reads 24 hours under a page
   // window of "older than 30 days", and "this window" read as the window of
-  // the page. The strip states its own window there.
-  it('states its own window when the page names one', async () => {
+  // the page. The page names what the gap makes incomplete.
+  it('ends with the sentence that the page gives', async () => {
     vi.mocked(getGridGaps).mockResolvedValue(reply([OPEN]));
-    render(<GridGapStrip range="24h" windowWords="the last 24 hours" />);
+    render(<GridGapStrip range="24h" tail="The alert counts of that time can be incomplete." />);
     expect((await screen.findByTestId('grid-gap')).textContent).toBe(
-      `The grid is unreadable since ${T15} (93 h so far). Counts of the last 24 hours are incomplete.`,
+      `The grid is unreadable since ${T15} (93 h so far). The alert counts of that time can be incomplete.`,
     );
   });
 
@@ -228,6 +235,56 @@ describe('the grid gap strip', () => {
 
 // The host page reads the gaps of its window for the Connections rate, and
 // the strip sent the same read a second time (host page speed, 2026-11-24).
+// Panel of 1.6.2, M12: "The grid is unreadable since ... (9 min so far)" stood
+// over a fresh list for up to 5 minutes after the grid came back.
+describe('an open gap', () => {
+  const tick = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('is read again each 60 s, and leaves the page when the gap closed', async () => {
+    vi.mocked(getGridGaps).mockResolvedValue(reply([OPEN]));
+    render(<GridGapStrip range="7d" />);
+    await tick(0);
+    expect(screen.getByTestId('grid-gap').textContent).toBe(OPEN_TEXT);
+    await tick(60_000);
+    expect(getGridGaps).toHaveBeenCalledTimes(2);
+    vi.mocked(getGridGaps).mockResolvedValue(reply([CLOSED]));
+    await tick(60_000);
+    expect(getGridGaps).toHaveBeenCalledTimes(3);
+    expect(screen.getByTestId('grid-gap').textContent).toBe(CLOSED_TEXT);
+    // NEGATIVE CONTROL: a closed gap has the slow pace again.
+    await tick(120_000);
+    expect(getGridGaps).toHaveBeenCalledTimes(3);
+  });
+
+  it('stays on the page while the ledger is read, and after a failed read', async () => {
+    vi.mocked(getGridGaps).mockResolvedValue(reply([OPEN]));
+    render(<GridGapStrip range="7d" />);
+    await tick(0);
+    let fail: (e: Error) => void = () => {};
+    vi.mocked(getGridGaps).mockImplementation(() => new Promise((_ok, no) => { fail = no; }));
+    await tick(60_000);
+    expect(getGridGaps).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('grid-gap')).toBeInTheDocument();
+    fail(new Error('Network error'));
+    await tick(0);
+    expect(screen.getByTestId('grid-gap')).toBeInTheDocument();
+  });
+
+  it('reads the ledger of the page again when the page owns the read', async () => {
+    const poll = vi.fn();
+    const read = { data: reply([OPEN]), loading: false, error: null, lastUpdated: null, failCount: 0, refetch: vi.fn(), poll };
+    const { rerender } = render(<GridGapStrip range="7d" read={read} />);
+    await tick(60_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+    expect(getGridGaps).not.toHaveBeenCalled();
+    rerender(<GridGapStrip range="7d" read={{ ...read, data: reply([CLOSED]) }} />);
+    await tick(120_000);
+    expect(poll).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('the read of the page', () => {
   const pageRead = (data: ReturnType<typeof reply> | null, error: Error | null = null) => ({
     data,
@@ -243,6 +300,17 @@ describe('the read of the page', () => {
     expect((await screen.findByTestId('grid-gap')).textContent).toBe(CLOSED_TEXT);
     await settle();
     expect(getGridGaps).not.toHaveBeenCalled();
+  });
+
+  // The strip left the page and came back at each press on the time filter,
+  // and the page moved by its height (pipeline repair 2026-12-27, review 1).
+  it('keeps its lines while the gaps of a new window load', () => {
+    const { rerender } = render(<GridGapStrip range="7d" read={pageRead(reply([CLOSED]))} />);
+    rerender(<GridGapStrip range="30d" read={{ ...pageRead(reply([CLOSED])), loading: true }} />);
+    expect(screen.getByTestId('grid-gap').textContent).toBe(CLOSED_TEXT);
+    // NEGATIVE CONTROL: the answer of the new window holds no gap.
+    rerender(<GridGapStrip range="30d" read={pageRead(reply([]))} />);
+    expect(screen.queryByTestId('grid-gap-strip')).toBeNull();
   });
 
   it('shows nothing when the read of the page failed', async () => {

@@ -49,6 +49,8 @@ function strings(): string[] {
     words.waitsSentence(null),
     words.decisionNote('A note.'),
     words.acknowledgedSentence({ alerts: 1, failed: 0 }),
+    words.acknowledgedSentence({ alerts: 5, already: 4, failed: 0 }),
+    words.acknowledgedSentence({ alerts: 0, failed: 0, unread: true }),
     words.acknowledgeLabel({ alerts: 4, rules: 1 }),
     words.acknowledgeLabel({ alerts: null, rules: null }),
     words.scopeCappedSentence(2000),

@@ -291,7 +291,30 @@ async def test_dispatch_get_event_raw_binds_elastic(
         auth = object()
 
     out = await _dispatch_named_tool("t_get_event_raw", {"event_id": "abc123"}, _StubCtx())
-    assert out == {"_ok": "abc123"}
+    # The _source holds no id, so the dispatch adds the one that it fetched, as
+    # the interactive tool does. A citation of the document resolves on it.
+    assert out == {"_ok": "abc123", "_id": "abc123"}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_get_event_raw_adds_no_id_to_a_miss(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from soc_ai.agent.targeted_investigator import _dispatch_named_tool
+
+    miss = {"error": "event not found", "event_id": "abc123"}
+
+    async def fake(event_id: str, *, elastic: Any, settings: Any) -> dict[str, Any]:
+        return dict(miss)
+
+    monkeypatch.setattr("soc_ai.tools.get_event_raw.get_event_raw", fake)
+
+    class _StubCtx:
+        settings = object()
+        elastic = object()
+        auth = object()
+
+    assert await _dispatch_named_tool("t_get_event_raw", {"event_id": "abc123"}, _StubCtx()) == miss
 
 
 @pytest.mark.asyncio

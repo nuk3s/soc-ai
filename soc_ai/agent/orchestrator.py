@@ -82,6 +82,7 @@ from soc_ai.agent.egress_guard import (
     EgressGuard,
     EgressResidueError,
     egress_ledger,
+    rewrite_message_parts,
     subject_identifiers,
     teach_egress_guard,
 )
@@ -116,6 +117,7 @@ from soc_ai.agent.gates import (  # noqa: F401
     _GROUNDED_EVIDENCE_TOKENS,
     _PIVOT_ATTRS,
     IMPACT_GATE,
+    MACHINE_NAME_GATE,
     VOTE_STEP,
     _apply_targeted_downgrades,
     _citation_confidence_cap,
@@ -143,6 +145,7 @@ from soc_ai.agent.gates import (  # noqa: F401
     report_text,
     verdict_change_from_audit,
 )
+from soc_ai.agent.guarded_model import guarded_model
 from soc_ai.agent.loop_result import SINGLE, SWARM_STRATEGIES, LoopResult, strategy_of
 from soc_ai.agent.models import (
     LOW_REASONING_EFFORT,
@@ -152,7 +155,14 @@ from soc_ai.agent.models import (
     is_token_limit_before_response,
     low_reasoning_settings,
 )
-from soc_ai.agent.narrative_grounding import coverage_subject, ground_host_coverage_claims
+from soc_ai.agent.narrative_grounding import (
+    MachineNameCheck,
+    coverage_subject,
+    ground_host_coverage_claims,
+    ground_machine_names,
+    machine_name_records,
+    tool_answers,
+)
 from soc_ai.agent.prompts import (
     BUDGET_PARTIAL_SYNTH_PROMPT,
     INVESTIGATOR_PROMPT,
@@ -191,6 +201,7 @@ from soc_ai.agent.triage import (
     TargetedGap,
     TriageReport,
 )
+from soc_ai.audit.admin_record import index_safe_text
 from soc_ai.campaigns.types import CLASS_FINDING
 from soc_ai.config import Settings
 from soc_ai.demo.guard import interactive
@@ -278,19 +289,27 @@ def build_investigator(
     was removed; the synthesis-floor rewrite handles missing enrichment by
     downing confidence below the floor when semantic citation coverage is
     absent. ``retries=5`` gives schema validation room.
+
+    With the cloud redaction on, ``model`` goes behind ``ctx.egress_guard``.
+    Before each request, the names that the guard learned since the prompt was
+    composed are replaced (:mod:`soc_ai.agent.guarded_model`). Each tool loop of an
+    investigation comes through here, the swarm workers too. The system prompt
+    is repository text, so it stays.
     """
+    # The report-writing loop reads a system prompt that says it writes
+    # the report and carries the verdict policy; the transcript loop keeps
+    # the prompt the synthesizer expects it to have followed.
+    system_prompt = system_prompt or (
+        build_investigator_prompt(emits_report=True) if emits_report else INVESTIGATOR_PROMPT
+    )
     agent: Agent[None, Any] = Agent(
-        model,
+        guarded_model(model, ctx.egress_guard, static=[system_prompt]),
         output_type=(
             output_type
             if output_type is not None
             else (TriageReport if emits_report else InvestigationTranscript)
         ),
-        # The report-writing loop reads a system prompt that says it writes
-        # the report and carries the verdict policy; the transcript loop keeps
-        # the prompt the synthesizer expects it to have followed.
-        system_prompt=system_prompt
-        or (build_investigator_prompt(emits_report=True) if emits_report else INVESTIGATOR_PROMPT),
+        system_prompt=system_prompt,
         # The default of 10 retries is generous on a per-output basis but
         # Nemotron-30B's schema-format wobble is genuinely stochastic (some
         # runs land in 2 attempts, others need 8+); stronger models may need
@@ -421,12 +440,17 @@ async def _synthesize_partial_triage(
         "Write the TriageReport now from the evidence already gathered above."
     )
     if guard is not None:
-        # The replayed history is already label space (the loop conversed over
-        # sanitized inputs); this sweep covers the lifted reasoning block.
+        # This sweep covers the lifted reasoning block. The guarded model below
+        # covers the replayed history, which can hold a name from before the
+        # guard learned it.
         user_msg = guard.sanitize_text(user_msg)
     user_msg = _guard_egress(guard, user_msg, settings)
     agent = build_partial_triage_synthesizer(
-        build_synthesizer_model(settings, temperature=settings.synthesizer_temperature),
+        guarded_model(
+            build_synthesizer_model(settings, temperature=settings.synthesizer_temperature),
+            guard,
+            static=[BUDGET_PARTIAL_SYNTH_PROMPT],
+        ),
         output_mode=settings.synthesizer_output_mode,
     )
     async with asyncio.timeout(settings.investigation_turn_timeout_s):
@@ -740,12 +764,10 @@ def _hint_for(exc: BaseException, *, phase: str | None = None) -> str | None:
         "exceeded maximum retries" in msg and "output validation" in msg
     ):
         return (
-            "the model output failed the TriageReport schema validation on each "
-            "attempt until the retry budget ran out. The error event and the "
-            "resolution of this run record the validation error of each attempt as "
-            "retry_causes. Read them. A schema failure that repeats usually means "
-            "that the analyst model or its gateway route changed its reasoning or "
-            "tool-call format. A transient fault is a rare cause."
+            "the model gave no answer in the form that soc-ai needs, and each new try "
+            "failed too. A fault that repeats usually means that the analyst model or "
+            "its gateway route changed its reasoning or tool-call format. A transient "
+            "fault is a rare cause."
         )
     if "token limit" in msg and "before any response" in msg:
         return (
@@ -768,8 +790,9 @@ def _hint_for(exc: BaseException, *, phase: str | None = None) -> str | None:
         return (
             "the grid answered and did not read the whole index. Shards failed or "
             "were unassigned, or a search stopped part-way. The results were "
-            "incomplete, so the run stopped. The run does not reason from a partial "
-            "view of the network. Check the shard health in Elasticsearch. Then retry."
+            "incomplete, so the investigation stopped. soc-ai does not decide on a "
+            "partial view of the network. Check the shard health in Elasticsearch. "
+            "Then retry."
         )
     if "timed out" in msg or "timeout" in msg:
         # Same misdirection, mirrored: an ES ConnectionTimeout raised inside
@@ -1520,8 +1543,9 @@ async def maybe_auto_ack_fp(
 
     The high-stakes guard is a blast-radius cap: a prompt-injected confident
     ``false_positive`` must never auto-ack a critical/high-severity or
-    malware/exploit/attack-class alert. We skip the auto-write (the verdict is
-    unchanged) and leave the ack to a human.
+    malware/exploit/attack-class alert, unless a standing rule decision is in
+    force for the rule (:func:`_standing_rule_decision`). We skip the auto-write
+    (the verdict is unchanged) and leave the ack to a human.
 
     Best-effort: any write error is logged as a warning and does NOT propagate.
     The investigation is never failed by auto-ack.
@@ -1862,7 +1886,7 @@ def _ioc_indicators(enriched: Any) -> list[str] | None:
         _LOGGER.warning("auto-ack: soc-ai cannot read the blocklist and MISP results")
         return None
     if flow_unread(dump):
-        _LOGGER.warning("auto-ack: soc-ai cannot read the records of the flow of the alert")
+        _LOGGER.warning("auto-ack: soc-ai cannot read the records of the connection of the alert")
         return None
     unread = _unread_in(dump)
     if unread:
@@ -3014,6 +3038,74 @@ def _ground_host_claims(report: TriageReport, enriched: Any) -> tuple[TriageRepo
     return cast("TriageReport", grounded), rewritten
 
 
+async def _known_machine_names(ctx: InvestigationContext) -> list[str] | None:
+    """Each machine name of the Hosts data, and each note of the operator on a host.
+
+    The prompt names the hosts of the alert only, and a report can name another
+    host. None when the store cannot be read: the machine name check then does
+    not run, because a true name must not go.
+    """
+    if ctx.db_sessionmaker is None:
+        return []
+    from sqlalchemy import select  # noqa: PLC0415 - lazy: store dep only with a database
+
+    from soc_ai.store.host_dossier import HOSTNAME_FIELD  # noqa: PLC0415
+    from soc_ai.store.models import HostDossierField, HostMachine  # noqa: PLC0415
+
+    field, machine = HostDossierField, HostMachine
+    try:
+        async with ctx.db_sessionmaker() as db:
+            found = [
+                *(
+                    await db.scalars(
+                        select(field.inferred_value).where(field.field == HOSTNAME_FIELD)
+                    )
+                ),
+                *(await db.scalars(select(field.operator_value))),
+                *(await db.scalars(select(field.operator_note))),
+                *(await db.scalars(select(machine.name))),
+                *(await db.scalars(select(machine.agent_name))),
+            ]
+            for names in await db.scalars(select(machine.names_json)):
+                found.extend(str(n.get("value") or "") for n in names or [])
+    except Exception as e:
+        _LOGGER.warning("the machine names of the Hosts data did not load: %s", e)
+        return None
+    return [str(n) for n in found if n]
+
+
+def _ground_machine_names(
+    report: TriageReport,
+    records: str | None,
+    *,
+    reasoning: str | None = None,
+    internal_cidrs: Sequence[Any] = (),
+) -> tuple[TriageReport, str | None, dict[str, dict[str, Any]]]:
+    """The report and the Oracle reasoning with no machine name that no record holds.
+
+    The third value holds the audit payloads by their event kind: the names
+    with their addresses, and the verdict change when no reason was left. Empty
+    when nothing changed.
+    """
+    grounded, check = ground_machine_names(
+        report, records, extra_texts=[reasoning or ""], internal_cidrs=internal_cidrs
+    )
+    if check is None:
+        return report, reasoning, {}
+    audit: dict[str, dict[str, Any]] = {
+        "machine_name_grounding": {
+            "names": [{"name": n, "address": a} for n, a in check.names.items()]
+        }
+    }
+    if grounded.verdict != report.verdict:
+        audit[MACHINE_NAME_GATE] = {
+            "original_verdict": report.verdict,
+            "capped_verdict": grounded.verdict,
+            "names": check.names_in(report.summary or ""),
+        }
+    return cast("TriageReport", grounded), check.text(reasoning or "") or None, audit
+
+
 def _strip_model_resolution(report: TriageReport) -> TriageReport:
     """Drop a model-authored ``resolution`` from a *report*.
 
@@ -3517,25 +3609,7 @@ def _desanitize_messages(messages: list[Any] | None, guard: EgressGuard) -> list
     """
     if messages is None:
         return None
-    out: list[Any] = []
-    for msg in messages:
-        parts = getattr(msg, "parts", None)
-        if not parts or not dataclasses.is_dataclass(msg) or isinstance(msg, type):
-            out.append(msg)
-            continue
-        new_parts: list[Any] = []
-        for part in parts:
-            changes: dict[str, Any] = {}
-            if dataclasses.is_dataclass(part) and not isinstance(part, type):
-                for attr in ("content", "args"):
-                    value = getattr(part, attr, None)
-                    if isinstance(value, (str, dict, list)):
-                        restored = guard.desanitize_obj(value)
-                        if restored != value:
-                            changes[attr] = restored
-            new_parts.append(dataclasses.replace(part, **changes) if changes else part)
-        out.append(dataclasses.replace(msg, parts=new_parts))
-    return out
+    return rewrite_message_parts(messages, lambda _part, _attr, value: guard.desanitize_obj(value))
 
 
 async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pipeline is inherently long
@@ -3621,7 +3695,10 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         if ctx.audit is None:
             return
         try:
-            await ctx.audit.log_kind(session_id, ev.kind, ev.payload)
+            # No person makes the automatic acknowledge. Its write names
+            # "auto-ack", and so does its event.
+            user = "auto-ack" if ev.kind == "auto_ack" else index_safe_text(ctx.actor)
+            await ctx.audit.log_kind(session_id, ev.kind, ev.payload, user=user)
         except Exception as e:  # audit must never crash the investigation
             _LOGGER.warning("audit log_kind failed: %s", e)
 
@@ -4004,6 +4081,14 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             _LOGGER.warning("same-session verdict lookup failed (skipping constraint): %s", e)
             session_digests = []
     session_block = _format_session_prior_block(session_digests) if session_digests else ""
+    # What the operator and the analyst wrote about the machines, and what the
+    # hunt subject knows of them. The machine name check reads it with the
+    # records (F3).
+    noted_names: list[str] = [dossier_block]
+    if effective_idents is not None:
+        noted_names.extend(effective_idents.hosts)
+    if subject is not None:
+        noted_names.extend(subject.machine_name_texts())
     # A true positive on this session is the case that must not be closed
     # quietly, so it also forces the investigation loop: a fast-path close is
     # exactly the outcome being prevented.
@@ -4038,6 +4123,9 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         standing_analyst, _ = await _standing_analyst_verdict(ctx, alert_id)
         if standing_analyst is not None:
             analyst_block = _format_analyst_verdict_block(standing_analyst)
+            if standing_analyst.resolved_via == "manual":
+                # The model writes the reason of a verdict that a chat set.
+                noted_names.append(str(standing_analyst.rationale or ""))
             session_block = (
                 f"{session_block}\n\n{analyst_block}" if session_block else analyst_block
             )
@@ -5305,6 +5393,8 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
     # message history into the post-validators, so the decisive-value support
     # gate needs the raw results to know what the dispatches retrieved.
     targeted_results_all: list[dict[str, Any] | str] = []
+    # The same results with their calls, for the machine name check.
+    targeted_answers: list[dict[str, Any]] = []
     # Tool name of the most recent dispatch whose result carried discriminating
     # data — feeds the post-validators' evidence exemption below.
     targeted_tool_with_data: str | None = None
@@ -5347,6 +5437,9 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
 
             targeted_result = await run_targeted_investigation(gap, ctx=ctx)
             targeted_results_all.append(targeted_result)
+            targeted_answers.append(
+                {"tool_name": gap.tool_name, "args": gap.tool_args, "result": targeted_result}
+            )
             targeted_result_ev = _ev(
                 "targeted_tool_result",
                 {"tool_name": gap.tool_name, "result": targeted_result},
@@ -5520,6 +5613,9 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
     # B2. The step of a vote that changes the verdict, for the verdict change
     # record. Empty when no vote ran or the vote kept the verdict.
     vote_change_audit: dict[str, Any] = {}
+    # The history of each sample. A winning sample can name a machine that only
+    # its own tool calls read.
+    sample_histories: list[Any] = []
     if vote_samples > 1 and final_synth_rerun is not None:
         sample_agent, sample_msg, sample_limits = final_synth_rerun
         sample_reports: list[TriageReport] = [triage_final]
@@ -5630,6 +5726,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             if extra_report.gap_for_investigator is not None:
                 extra_report = extra_report.model_copy(update={"gap_for_investigator": None})
             sample_reports.append(extra_report)
+            sample_histories.extend(sample_captured)
             partial_samples += int(sample_partial)
         if len(sample_reports) >= 2:
             voted_verdict, voted_conf, vote_note = _self_consistency_vote(sample_reports)
@@ -5829,6 +5926,31 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
         ev = _ev("host_coverage_grounding", {"sentences_rewritten": host_claims})
         await _audit(ev)
         yield ev
+
+    # ----- Machine names -----
+    # F3. A name that no record holds went into the report and the case. The
+    # address takes its place, or the sentence goes. It runs before the Oracle
+    # snapshot too, so the Oracle does not read an invented name.
+    name_answers = tool_answers([*(loop_messages or []), *sample_histories])
+    if guard is not None:
+        # The loop ran in label space, and the report holds real values.
+        name_answers = guard.desanitize_obj(name_answers)
+    name_answers.extend(targeted_answers)
+    known_machines = await _known_machine_names(ctx)
+    noted_names.extend(known_machines or [])
+    name_records = (
+        machine_name_records(enriched, answers=name_answers, known=noted_names)
+        if known_machines is not None
+        else None
+    )
+    triage_final, _, name_audit = _ground_machine_names(
+        triage_final, name_records, internal_cidrs=classification_cidrs
+    )
+    for kind, payload in name_audit.items():
+        ev = _ev(kind, payload)
+        await _audit(ev)
+        yield ev
+    validation_audit.update(name_audit)
 
     # ----- Oracle escalation (optional, explicit opt-in) -----
     # After all post-validators, escalate to the frontier Oracle when the local
@@ -6093,6 +6215,19 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             # the Oracle reads the change. The ICMP (Fix M2) and no-baseline
             # guards stay.
             answer_reasoning = oracle_result.oracle_reasoning
+            if oracle_result.tool_answers and name_records is not None:
+                # The Oracle read these records with its own tools.
+                name_records = machine_name_records(
+                    enriched,
+                    answers=[*name_answers, *oracle_result.tool_answers],
+                    known=noted_names,
+                )
+            opinion = oracle_result.raw_oracle_summary or ""
+            if oracle_result.override_withheld and name_records is not None:
+                # The page shows the opinion that did not change the verdict.
+                opinion = MachineNameCheck(
+                    name_records, [opinion], internal_cidrs=classification_cidrs
+                ).text(opinion)
             if guard is not None:
                 # The Oracle desanitizes its OWN labels (its independent
                 # pipeline/mapping), but the loop-transcript text it was shown
@@ -6148,7 +6283,7 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
                             "withheld_reason": "no_resolving_evidence",
                             "local_verdict": local_triage_final.verdict,
                             # The opinion, kept on the run for the analyst.
-                            "oracle_summary": oracle_result.raw_oracle_summary or "",
+                            "oracle_summary": opinion,
                         }
                         if oracle_result.override_withheld
                         else {}
@@ -6246,6 +6381,18 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
             )
             await _audit(ev)
             yield ev
+        triage_final, oracle_reasoning, name_audit = _ground_machine_names(
+            triage_final,
+            name_records,
+            reasoning=oracle_reasoning,
+            internal_cidrs=classification_cidrs,
+        )
+        for kind, payload in name_audit.items():
+            ev = _ev(kind, {**payload, "report": "oracle"})
+            await _audit(ev)
+            yield ev
+        change_audit.update(name_audit)
+        verdict_change = verdict_change_from_audit(change_audit)
 
     # ----- Same-session consistency (last word on the verdict) -----
     # After the Oracle, not before: an adjudicated false positive on a session a
@@ -6361,10 +6508,10 @@ async def _run_synth_first_pipeline(  # noqa: PLR0912, PLR0915 - multi-phase pip
                 if oracle_reasoning and oracle_wrote_report
                 else {}
             ),
-            # The summary, and ``model_summary`` when a gate refuted the claim
-            # of the model: the stored summary then leads with the reason of
-            # the gate, so no list shows a headline that contradicts the
-            # verdict (gates.report_text).
+            # The summary, and ``model_summary`` when a gate changed the verdict
+            # of the model: the stored summary is then a sentence of soc-ai and
+            # the reason of the gate, so no list shows a headline that
+            # contradicts the verdict (gates.report_text).
             **report_text(triage_final.summary, verdict_change),
             "citations": triage_final.citations,
             "recommended_actions": [

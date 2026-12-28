@@ -92,11 +92,13 @@ _MAX_NAMED_DATASETS = 8
 # The hint of a promotion whose citations resolve to nothing on the grid.
 NO_EVIDENCE_HINT = "None of the citations resolve to an event on the grid."
 # The hint of a promotion the investigation manager did not start.
-COULD_NOT_START_HINT = "The console did not start the run. Check the model gateway in Settings."
-# The remedy that a refused re-run of a finding run names. Re-run on the
+COULD_NOT_START_HINT = (
+    "The console did not start the investigation. Check the model gateway in Settings."
+)
+# The remedy that a refused re-run of a finding run names. Investigate again on the
 # investigation page posts the promote route with ``rerun`` (the 409
 # hunt_kind_no_rerun of Request more info and of POST /hunt).
-FINDING_RERUN_HINT = "Use Re-run on the investigation of the finding."
+FINDING_RERUN_HINT = 'Use "Investigate again" on the investigation of the finding.'
 # The same refusal for the run of a promoted lead. The console has no re-run
 # of a lead run, and Resolve in chat is on the investigation page.
 LEAD_NO_RERUN_HINT = (

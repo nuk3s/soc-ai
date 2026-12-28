@@ -94,7 +94,7 @@ afterEach(() => {
   navigate.mockReset();
 });
 
-const press = async () => fireEvent.click(await screen.findByRole('button', { name: 'Hunt again' }));
+const press = async () => fireEvent.click(await screen.findByRole('button', { name: /^Hunt again: / }));
 
 describe('Hunt again on a row of a lead hunt', () => {
   it('starts the hunt of the lead and opens it', async () => {

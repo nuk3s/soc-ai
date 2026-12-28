@@ -49,6 +49,8 @@ SO_HOST=https://your-so-grid
 SO_USERNAME=analyst@yourorg.example.com
 SO_PASSWORD=<analyst-password>
 SO_VERIFY_SSL=false
+# Time zone of the office, as an IANA name
+SO_TIMEZONE=America/New_York
 
 # Elasticsearch (same creds as SO)
 ES_HOSTS=https://your-so-grid:9200
@@ -72,6 +74,10 @@ SOC_AI_DATA_DIR=/var/lib/soc-ai/data
 # Config-console secret encryption (required; see note below)
 CONFIG_SECRET_KEY=<fernet-key>
 ```
+
+Set `SO_TIMEZONE` to the time zone of the office. soc-ai sends it with each acknowledge and reads the
+work hours of a host in it. With an unknown name, soc-ai uses UTC, and the `time zone` row of the
+doctor is a warning.
 
 Compose passes each line of `.env` to the container as an environment variable through
 `env_file`. The container holds no copy of the file. `.dockerignore` lists the file, so no
@@ -185,7 +191,9 @@ paths back, removes the five proxy settings, stops and removes Caddy, and starts
 TLS on 8443. Caddy's data volume stays, with the Caddy CA.
 
 `setup.sh` also offers the proxy path. `HTTPS_DOMAIN` in `setup.conf`, with `HTTPS_CA=auto` or
-`HTTPS_CA=internal`, makes the installer run the command.
+`HTTPS_CA=internal`, makes the installer run the command. A second `setup.sh` on the same domain
+keeps a source `acme` or your own files, also when `setup.conf` names another source. An
+interactive install asks first. To change the source, run `scripts/tls-proxy.sh enable`.
 
 Caddy reloads a changed certificate without downtime. To reload a changed `Caddyfile`:
 
@@ -380,6 +388,77 @@ ASN enrichment report nothing. Everything else still works. `MAXMIND_LICENSE_KEY
 
 ---
 
+## Install on a host with no internet
+
+A second machine with internet access gets the source and the image. Copy the files to the
+closed host, and run `./setup.sh --prebuilt` there. The steps need a release later than 1.6.3,
+because `setup.sh` of 1.6.3 and earlier always pulls the image.
+
+Limits:
+
+- The closed host must reach the Security Onion grid and the model gateway.
+- Install Docker, the compose plugin, `curl` and `openssl` on the closed host first. Use the
+  package mirror of the site.
+- Use the direct TLS path and the SQLite store. The proxy path and PostgreSQL need the images
+  of Caddy and PostgreSQL, and these steps do not transfer them.
+
+The connected machine contacts these hosts:
+
+| Host | What it gives |
+| --- | --- |
+| `github.com` | The source |
+| `ghcr.io` and `pkg-containers.githubusercontent.com` | The image |
+
+The feeds come from other hosts. [Host with no internet
+access](BLOCKLISTS.md#host-with-no-internet-access) gives the steps to copy them. For each
+path on which data can leave the network at run time, see
+[Unattended writes and egress](SAFETY_MODEL.md#unattended-writes-and-egress).
+
+### Files from the connected machine
+
+Set `RELEASE` to the version, with no `v` in front. Use `linux/arm64` for an ARM host.
+
+```bash
+RELEASE="x.y.z"
+git clone --branch "v$RELEASE" https://github.com/nuk3s/soc-ai.git
+tar czf "soc-ai-src-$RELEASE.tar.gz" --exclude=soc-ai/.git soc-ai
+docker pull --platform linux/amd64 "ghcr.io/nuk3s/soc-ai:$RELEASE"
+docker image inspect --format '{{index .RepoDigests 0}}' "ghcr.io/nuk3s/soc-ai:$RELEASE"
+docker save -o "soc-ai-$RELEASE.tar" "ghcr.io/nuk3s/soc-ai:$RELEASE"
+sha256sum soc-ai-"$RELEASE".tar soc-ai-src-"$RELEASE".tar.gz > SHA256SUMS
+```
+
+Compare the digest with [the package page on GHCR](https://github.com/nuk3s/soc-ai/pkgs/container/soc-ai).
+Carry `SHA256SUMS` on a separate path. The file finds a damaged copy. It does not prove the
+origin.
+
+### Install on the closed host
+
+```bash
+RELEASE="x.y.z"
+sha256sum -c SHA256SUMS
+tar xzf "soc-ai-src-$RELEASE.tar.gz"
+docker load -i "soc-ai-$RELEASE.tar"
+cd soc-ai
+./setup.sh --prebuilt
+```
+
+`setup.sh` finds the image on the host and does not pull it. Answer n to the question about
+enrichment data. With `--auto`, `setup.sh` tries the refresh with no question. The refresh
+fails, and the install continues.
+
+### Update on the closed host
+
+1. Check the data directory and make a backup, as the section [Update](#update) says.
+2. Get the files of the new release on the connected machine, and copy them to the closed host.
+3. Run `sha256sum -c SHA256SUMS`. Then unpack the source over the old directory and load the
+   image. The source archive holds no `.env` and no `certs/`, so both stay.
+4. Set the new release in the line `SOC_AI_IMAGE_TAG` of `.env`.
+5. Run `docker compose up -d` with no pull. Then check the version, as step 5 of
+   [Update of a prebuilt install](#update-of-a-prebuilt-install) says.
+
+---
+
 ## Update
 
 **Check the data directory first.** Run `docker exec soc-ai printenv SOC_AI_DATA_DIR`. If the
@@ -393,11 +472,13 @@ See [Backup and restore](#backup-and-restore) for the full command. See
 [Rollback](#rollback) for the steps to undo an upgrade:
 
 ```bash
-docker exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz
-docker cp soc-ai:/var/lib/soc-ai/data/backup.tar.gz \
-  ./soc-ai-preupgrade-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
-docker exec soc-ai rm /var/lib/soc-ai/data/backup.tar.gz
+ARCHIVE=/var/lib/soc-ai/data/backups/soc-ai-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
+docker exec soc-ai python -m soc_ai backup --out "$ARCHIVE"
+docker cp "soc-ai:$ARCHIVE" .
 ```
+
+The archive stays in the data volume. Remove old archives from `/var/lib/soc-ai/data/backups` by
+hand, or use the script in [Backup schedule and retention](#backup-schedule-and-retention).
 
 Then update a source install with one command. An install made by `./setup.sh --prebuilt`
 runs a published image, and this command does not update it. Use
@@ -514,11 +595,18 @@ files are the decision-record signing key and the pinned sensor `known_hosts`.
 
 ```bash
 # Back up. The app can stay running.
-docker exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz
-docker cp soc-ai:/var/lib/soc-ai/data/backup.tar.gz \
-  ./soc-ai-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
-docker exec soc-ai rm /var/lib/soc-ai/data/backup.tar.gz
+ARCHIVE=/var/lib/soc-ai/data/backups/soc-ai-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
+docker exec soc-ai python -m soc_ai backup --out "$ARCHIVE"
+docker cp "soc-ai:$ARCHIVE" .
 ```
+
+Status and Settings read the archives in `/var/lib/soc-ai/data/backups`. The copy on the host
+does not show there. The script in [Backup schedule and retention](#backup-schedule-and-retention)
+removes old archives from that directory. Without the script, remove them by hand.
+
+The archive does not hold `.env` or `certs/`. `.env` holds the connections, the credentials and
+`CONFIG_SECRET_KEY`. Copy both after each change, and keep mode `0600` on the copy of `.env`.
+Keep that copy apart from the archives, because its key decrypts the secrets in the store.
 
 The backup excludes the enrichment caches by default. Those caches are the
 blocklists, the MaxMind databases and the cloud prefixes. The caches are much larger than
@@ -533,8 +621,10 @@ Copy the `.mmdb` files back by hand, the same way as at the first install. See
 
 The Docker stack ships no in-app scheduler for backups, the same as for the
 blocklist refresh. Add a host cron job or a systemd timer. The script below
-snapshots the store into a dated file on the host. The script then deletes every backup
-older than 14 days:
+snapshots the store into a dated archive in the data volume. In the data volume it keeps the
+archives of the last two days. It deletes the older ones before the copy to the host, so a failed
+copy does not fill the volume. The script then copies the archive to the host and deletes each
+host copy older than 14 days:
 
 ```bash
 #!/usr/bin/env bash
@@ -543,13 +633,14 @@ set -euo pipefail
 DEST=/var/backups/soc-ai            # host dir; must exist and be writable by cron
 RETAIN_DAYS=14
 COMPOSE=/opt/soc-ai/docker-compose.yml
-STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+ARCHIVE=/var/lib/soc-ai/data/backups/soc-ai-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz
 mkdir -p "$DEST"
 docker compose -f "$COMPOSE" exec -T soc-ai \
-  python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz
-docker compose -f "$COMPOSE" cp soc-ai:/var/lib/soc-ai/data/backup.tar.gz \
-  "$DEST/soc-ai-backup-$STAMP.tar.gz"
-docker compose -f "$COMPOSE" exec -T soc-ai rm /var/lib/soc-ai/data/backup.tar.gz
+  python -m soc_ai backup --out "$ARCHIVE"
+# Status reads this directory. Keep the archives of the last two days there.
+docker compose -f "$COMPOSE" exec -T soc-ai find /var/lib/soc-ai/data/backups \
+  -name 'soc-ai-backup-*.tar.gz' -type f -mtime +1 -delete
+docker compose -f "$COMPOSE" cp "soc-ai:$ARCHIVE" "$DEST/"
 # Retention: delete backups older than RETAIN_DAYS.
 find "$DEST" -name 'soc-ai-backup-*.tar.gz' -type f -mtime "+$RETAIN_DAYS" -delete
 ```
@@ -572,6 +663,13 @@ recent activity. Restore also refuses an archive from a newer soc-ai, even with 
 soc-ai does not support a schema downgrade. An older archive is always fine, because
 the app migrates the older archive to head at the next startup.
 
+Restore reads the whole archive before it changes the store. When the archive is cut off or damaged,
+the command stops with an error, and the store stays as it was. Copy the archive again.
+
+On a new host, put the saved `.env` and `certs/` in place first. With another
+`CONFIG_SECRET_KEY`, soc-ai cannot read the secrets saved in the console. soc-ai then uses the
+values in `.env`. Set those secrets again in Settings.
+
 ```bash
 # Restore. Stop the app first, then run the restore in a one-off container.
 docker cp ./soc-ai-backup-<stamp>.tar.gz soc-ai:/var/lib/soc-ai/data/restore.tar.gz
@@ -581,6 +679,10 @@ docker compose run --rm soc-ai \
 docker compose up -d soc-ai
 docker exec soc-ai rm /var/lib/soc-ai/data/restore.tar.gz
 ```
+
+A restore does not change the audit records on the grid. A bulk press after a restore gets a new
+id. In records from 1.6.3 and earlier, two presses can share an id. Compare the times of those
+records.
 
 ### Rollback
 
@@ -690,7 +792,7 @@ The SQLite file stays in the `soc_ai_data` volume. soc-ai does not read the file
 
 `soc-ai backup` refuses a PostgreSQL store and names `pg_dump`. Dump the database from the
 service. Back up the `soc_ai_data` volume with the dump. The volume holds the signing key and
-`known_hosts`.
+`known_hosts`. Keep a copy of `.env` too. See [Backup and restore](#backup-and-restore).
 
 ```bash
 docker compose exec -T postgres \

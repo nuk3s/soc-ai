@@ -148,6 +148,34 @@ async def test_a_standing_decision_lifts_the_hold_high_stakes(settings_kratos: S
     assert (await decision(maker, decision_id)).acknowledged == 1
 
 
+@pytest.mark.parametrize(
+    ("rule", "over"),
+    [
+        (RULE, {"severity_label": "critical", "severity_score": 4}),
+        (
+            "ET MALWARE Synthetic Loader Checkin",
+            {"classtype": "A Network Trojan was detected", "severity_label": "medium"},
+        ),
+    ],
+    ids=["critical", "malware"],
+)
+@pytest.mark.asyncio
+async def test_a_standing_decision_covers_a_critical_and_a_malware_alert(
+    settings_kratos: Settings, rule: str, over: dict[str, Any]
+) -> None:
+    """The fact that the Settings help and the safety page state (F13)."""
+    maker = await maker_for(settings_kratos)
+    alert = exploit_alert(rule=rule).model_copy(update=over)
+    held, write = await auto_ack(ctx_for(settings_kratos, maker), alert=alert)
+    write.assert_not_awaited()
+    assert held.payload["reason"] == "high_stakes"
+
+    await standing(maker, rule=rule)
+    result, write = await auto_ack(ctx_for(settings_kratos, maker), alert=alert)
+    write.assert_awaited_once()
+    assert result.kind == "auto_ack"
+
+
 @pytest.mark.asyncio
 async def test_the_decision_of_another_rule_lifts_nothing(settings_kratos: Settings) -> None:
     """NEGATIVE CONTROL: the decision names one rule."""

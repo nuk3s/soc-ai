@@ -310,6 +310,106 @@ def test_the_investigation_page_states_the_event_time(client: TestClient) -> Non
     assert _parse(meta["ranAt"]) - _parse(meta["eventAt"]) > timedelta(days=9)
 
 
+def _unfinished(
+    client: TestClient,
+    *,
+    alert: dict[str, Any] | None = None,
+    status: str = "running",
+    kind: str = "suricata",
+    report: dict[str, Any] | None = None,
+) -> str:
+    """An investigation with no verdict. ``alert`` is its stored alert, or None."""
+
+    async def go(db: Any) -> str:
+        inv = await inv_svc.create(
+            db, alert_es_id="live-1", started_by="analyst", rule_name="X", kind=kind
+        )
+        if alert is not None:
+            event = {"sequence": 1, "kind": "alert_context", "payload": {"alert": alert}}
+            await inv_svc.append_events(db, inv.id, [event])
+        if status != "running":
+            await inv_svc.finalize(db, inv.id, status=status, report=report)
+        return str(inv.id)
+
+    return str(_do(client, go))
+
+
+def _page(client: TestClient, run_id: str) -> dict[str, Any]:
+    res = client.get(f"/api/v1/investigations/{run_id}")
+    assert res.status_code == 200, res.text
+    body: dict[str, Any] = res.json()
+    return body
+
+
+@pytest.mark.parametrize("status", ["running", "error", "interrupted", "cancelled"])
+def test_the_page_states_no_event_time_before_the_alert(client: TestClient, status: str) -> None:
+    """The start time is a birth default of the row. The page gave it as the time
+    of the event (panel review of 1.6.2, L1).
+
+    The console reads the empty time as "no alert is loaded" and names no
+    detector. ``kind`` stays the stored type: the group writes and the counts of
+    the Alerts drawer address the row of the rule by its type and its name."""
+    run_id = _unfinished(client, status=status)
+    body = _page(client, run_id)
+    assert body["meta"]["eventAt"] == ""
+    assert body["meta"]["ranAt"]
+    assert body["kind"] == "suricata"
+
+    async def stored(db: Any) -> tuple[str, datetime, datetime]:
+        inv = await db.get(Investigation, run_id)
+        return inv.kind, inv.event_at, inv.created_at
+
+    # The read writes nothing: the list still needs the start time.
+    kind, event_at, created_at = _do(client, stored)
+    assert kind == "suricata"
+    # The two birth clocks differ by a fraction of a second.
+    assert abs(event_at - created_at) < timedelta(seconds=2)
+
+
+@pytest.mark.parametrize("status", ["running", "error"])
+def test_the_page_states_the_time_and_the_type_of_a_stored_notice(
+    client: TestClient, status: str
+) -> None:
+    at = _ago(days=10)
+    notice = {"timestamp": at, "event_dataset": "zeek.notice", "event_module": "zeek"}
+    body = _page(client, _unfinished(client, alert=notice, status=status))
+    assert _parse(body["meta"]["eventAt"]) == _parse(at)
+    assert body["kind"] == "notice"
+
+
+def test_a_stored_suricata_alert_in_progress_keeps_its_type(client: TestClient) -> None:
+    alert = {"timestamp": _ago(hours=2), "event_dataset": "suricata.alert"}
+    assert _page(client, _unfinished(client, alert=alert))["kind"] == "suricata"
+
+
+def test_an_alert_time_after_the_start_is_the_start(client: TestClient) -> None:
+    body = _page(client, _unfinished(client, alert={"timestamp": _ago(hours=-3)}))
+    assert _parse(body["meta"]["eventAt"]) == _parse(body["meta"]["ranAt"])
+
+
+def test_a_stored_alert_with_no_readable_time_gives_no_event_time(client: TestClient) -> None:
+    body = _page(client, _unfinished(client, alert={"timestamp": "not a time"}))
+    assert body["meta"]["eventAt"] == ""
+
+
+def test_a_failed_investigation_states_the_event_time_of_its_report(client: TestClient) -> None:
+    at = _ago(days=3)
+    body = _page(client, _unfinished(client, status="error", report={"event_time": at}))
+    assert _parse(body["meta"]["eventAt"]) == _parse(at)
+
+
+def test_a_hunt_investigation_in_progress_keeps_its_type(client: TestClient) -> None:
+    assert _page(client, _unfinished(client, kind="hunt"))["kind"] == "hunt"
+
+
+def test_a_complete_investigation_with_no_context_keeps_its_time_and_type(
+    client: TestClient,
+) -> None:
+    body = _page(client, _unfinished(client, status="complete"))
+    assert body["meta"]["eventAt"] == body["meta"]["ranAt"]
+    assert body["kind"] == "suricata"
+
+
 # ── The upgrade ──────────────────────────────────────────────────────────
 
 

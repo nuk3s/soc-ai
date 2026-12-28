@@ -39,6 +39,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getMe: vi.fn().mockResolvedValue({ username: 'analyst' }),
   getAbout: vi.fn().mockResolvedValue({}),
   getActionScope: (...a: unknown[]) => getActionScope(...a),
+  // The read of the count of the settled bar.
+  getAckGroupScope: vi.fn().mockResolvedValue({ scope: 'group', count: 2, sentence: 'S.' }),
   getDismissScope: (...a: unknown[]) => getDismissScope(...a),
   executeAction: (...a: unknown[]) => executeAction(...a),
   dismissAction: (...a: unknown[]) => dismissAction(...a),
@@ -65,7 +67,7 @@ const escalate: RecommendedAction = { id: 'a0', title: 'Escalate to case', tag: 
 const acknowledge: RecommendedAction = { id: 'a0', title: 'Acknowledge the alerts', tag: 'ack', rationale: 'Close them.' };
 // The server states what the ack covered. Only a group ack hides the rule in
 // the Alerts list.
-const ACKED = { status: 'executed', title: 'Acknowledge the alerts', detail: 'soc-ai acknowledged 3 alerts.', covered: 'group' };
+const ACKED = { status: 'executed', title: 'Acknowledge the alerts', detail: 'soc-ai acknowledged 3 alerts.', count: 3, covered: 'group' };
 
 const inv = (id: string, actions: RecommendedAction[]): Inv =>
   ({
@@ -193,7 +195,7 @@ describe('the answer of a write after the drawer moved to another investigation'
     pressEscalate();
     expect(executeAction.mock.calls.map((c) => c[0])).toEqual(['A', 'B']);
     // The answer of A arrives first. The card of B still waits on its own write.
-    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A }));
+    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A, count: 1 }));
     expect(card()).toHaveTextContent('Writing to Security Onion');
     expect(card()).not.toHaveTextContent('executed this action');
     expect(card()).not.toHaveTextContent(CASE_A);
@@ -210,7 +212,7 @@ describe('the answer of a write after the drawer moved to another investigation'
     render(<Drawer />);
     pressEscalate();
     await next('B');
-    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A }));
+    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A, count: 1 }));
     expect(card()).not.toHaveTextContent('executed this action');
     expect(within(card()).queryByTestId('action-result')).toBeNull();
     expect(within(card()).getByRole('button', { name: /Escalate to case/ })).toBeEnabled();
@@ -235,7 +237,7 @@ describe('the answer of a write after the drawer moved to another investigation'
     await settle(() => writes[0].resolve({ status: 'error', title: 'Escalate to case', error: REFUSED }));
     expect(card()).toHaveTextContent('Writing to Security Onion');
     expect(card()).not.toHaveTextContent(REFUSED);
-    await settle(() => writes[1].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A }));
+    await settle(() => writes[1].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A, count: 1 }));
     expect(within(card()).getByTestId('action-record')).toHaveTextContent('analyst executed this action.');
     expect(within(card()).getByTestId('action-result')).toHaveTextContent(DETAIL_A);
   });
@@ -254,7 +256,7 @@ describe('the answer of a write after the drawer moved to another investigation'
     expect(within(card()).queryByTestId('action-dismissed')).toBeNull();
     // The write of B is still in flight, and its answer lands.
     expect(card()).toHaveTextContent('Writing to Security Onion');
-    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_B }));
+    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_B, count: 1 }));
     expect(within(card()).getByTestId('action-result')).toHaveTextContent(DETAIL_B);
   });
 
@@ -264,7 +266,7 @@ describe('the answer of a write after the drawer moved to another investigation'
     await next('B');
     pressEscalate();
     expect(executeAction.mock.calls.map((c) => c[0])).toEqual(['B']);
-    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_B }));
+    await settle(() => writes[0].resolve({ status: 'executed', title: 'Escalate to case', detail: DETAIL_B, count: 1 }));
     expect(within(card()).getByTestId('action-record')).toHaveTextContent('analyst executed this action.');
     expect(within(card()).getByTestId('action-result')).toHaveTextContent(DETAIL_B);
   });
@@ -403,8 +405,11 @@ describe('the answer of a group acknowledge after the drawer moved to another in
     const writes = waiting(executeAction);
     render(<Drawer />);
     await pressAcknowledge();
-    await settle(() => writes[0].resolve({ ...ACKED, detail: 'Already executed. soc-ai did not repeat it.', covered: null }));
+    await settle(() => writes[0].resolve({ ...ACKED, detail: 'Already executed. soc-ai did not repeat it.', count: null, covered: null }));
     expect(page.acked).toEqual([]);
+    // The session user wrote nothing, so the card does not name the user (NY-06).
+    expect(card()).toHaveTextContent('Already executed. soc-ai did not repeat it.');
+    expect(card()).not.toHaveTextContent('executed this action');
   });
 });
 
@@ -544,8 +549,10 @@ describe('a Dismiss and a write that overlap on one card', () => {
 const bar = () => screen.getByText('No automatic action').parentElement as HTMLElement;
 // The Acknowledge writes on one press (owner rule: the console Acknowledge
 // never asks first). The escalate asks first.
-const pressBar = (verb: 'Acknowledge' | 'Escalate to case', confirm?: string) => {
+const pressBar = async (verb: 'Acknowledge' | 'Escalate to case', confirm?: string) => {
   if (verb === 'Acknowledge') {
+    // The button is off until its count landed.
+    await waitFor(() => expect(within(bar()).getByTestId('settled-ack')).toBeEnabled());
     fireEvent.click(within(bar()).getByTestId('settled-ack'));
     return;
   }
@@ -564,9 +571,9 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
     const escalates = waiting(escalateGroup);
     const acks = waiting(ackGroup);
     render(<Drawer />);
-    pressBar('Escalate to case', 'Confirm escalate');
+    await pressBar('Escalate to case', 'Confirm escalate');
     await next('B');
-    pressBar('Acknowledge');
+    await pressBar('Acknowledge');
     await settle(() => escalates[0].resolve(OPENED));
     expect(within(bar()).queryByTestId('settled-msg')).toBeNull();
     expect(bar()).not.toHaveTextContent('CASE-OF-A');
@@ -579,7 +586,7 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
   it('NEGATIVE CONTROL: the answer of A shows on the bar of A after A, B, A', async () => {
     const acks = waiting(ackGroup);
     render(<Drawer />);
-    pressBar('Acknowledge');
+    await pressBar('Acknowledge');
     await next('B');
     await next('A');
     await settle(() => acks[0].resolve(ACKED_GROUP));
@@ -590,7 +597,7 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
   it('tells the Alerts list the acknowledge of A after Next, and leaves the bar of B open', async () => {
     const acks = waiting(ackGroup);
     render(<Drawer />);
-    pressBar('Acknowledge');
+    await pressBar('Acknowledge');
     await next('B');
     await settle(() => acks[0].resolve(ACKED_GROUP));
     expect(page.acked).toEqual(['Rule A']);
@@ -601,10 +608,11 @@ describe('the answer of the bar "No automatic action" after the drawer moved', (
   it('NEGATIVE CONTROL: the answer of the press on the page shows on its bar', async () => {
     const escalates = waiting(escalateGroup);
     render(<Drawer />);
-    pressBar('Escalate to case', 'Confirm escalate');
+    await pressBar('Escalate to case', 'Confirm escalate');
     await settle(() => escalates[0].resolve(OPENED));
     expect(within(bar()).getByTestId('settled-msg')).toHaveTextContent('soc-ai opened 1 case for Rule A: CASE-OF-A.');
-    expect(within(bar()).getByRole('button', { name: 'Escalate to case' })).toBeEnabled();
+    // The case exists now, so the bar offers no second one (panel 1.6.2, M8).
+    expect(within(bar()).queryByRole('button', { name: /Escalat/ })).toBeNull();
   });
 });
 
@@ -740,10 +748,10 @@ describe('a confirm after the drawer moved to another investigation', () => {
       },
     };
     render(<Drawer />);
-    fireEvent.click(screen.getByRole('button', { name: 'Re-run investigation' }));
-    expect(screen.getByRole('dialog', { name: 'Re-run investigation' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Investigate again' }));
+    expect(screen.getByRole('dialog', { name: 'Investigate again' })).toBeInTheDocument();
     await next('B');
-    expect(screen.queryByRole('dialog', { name: 'Re-run investigation' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Investigate again' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Replace the analyst verdict' })).toBeNull();
     expect(startHunt).not.toHaveBeenCalled();
   });
@@ -813,7 +821,7 @@ describe('a confirm after the drawer moved to another investigation', () => {
 describe('the answer of a new investigation after the drawer moved', () => {
   const NEEDS_INFO = { verdict: 'needs_more_info', openQuestions: ['Which host sent the file?'] } as Partial<Inv>;
   const again = () => screen.getByRole('button', { name: /Investigate again with these questions|Starting the investigation/ });
-  const reRun = () => screen.getByRole('button', { name: /^(loading )?(Re-run investigation|Re-running)$/ });
+  const reRun = () => screen.getByRole('button', { name: /^(loading )?(Investigate again|Starting the investigation)$/ });
   const FAILED = 'The grid is down.';
   const refused = () => new ApiError(FAILED, 503);
 
@@ -848,20 +856,20 @@ describe('the answer of a new investigation after the drawer moved', () => {
     expect(page.reHunts).toEqual([]);
   });
 
-  it('frees the Re-run of B, and keeps a failure of A off B', async () => {
+  it('frees the Investigate again of B, and keeps a failure of A off B', async () => {
     const starts = waiting(startHunt);
     render(<Drawer />);
     fireEvent.click(reRun());
     expect(startHunt).toHaveBeenCalledWith('ev-A', undefined);
-    expect(reRun()).toHaveTextContent('Re-running');
+    expect(reRun()).toHaveTextContent('Starting the investigation');
     await next('B');
-    expect(reRun()).toHaveTextContent('Re-run investigation');
+    expect(reRun()).toHaveTextContent('Investigate again');
     expect(reRun()).toBeEnabled();
     await settle(() => starts[0].reject(refused()));
     expect(screen.queryByText(new RegExp(FAILED))).toBeNull();
   });
 
-  it('keeps the drawer on B when the Re-run of A starts after Next', async () => {
+  it('keeps the drawer on B when the Investigate again of A starts after Next', async () => {
     const starts = waiting(startHunt);
     render(<Drawer />);
     fireEvent.click(reRun());
@@ -873,7 +881,7 @@ describe('the answer of a new investigation after the drawer moved', () => {
   // The permalink shows a new report for each address (X6). The report of A
   // closes when the page follows a link to C, and its answer moves the page
   // nowhere.
-  it('keeps the page on C when the Re-run of A answers after the report of A closed', async () => {
+  it('keeps the page on C when the Investigate again of A answers after the report of A closed', async () => {
     const starts = waiting(startHunt);
     const { unmount } = render(<Drawer />);
     fireEvent.click(reRun());
@@ -1011,7 +1019,7 @@ describe('the answer of a Dismiss of a failed investigation after the drawer mov
   const FAILED_RUN = { status: 'error', verdict: 'untriaged', conf: 0 } as Partial<Inv>;
   const DONE = /Status does not count this investigation/;
   const DOWN = 'The grid is down.';
-  const dismiss = () => screen.getByRole('button', { name: /^(loading )?(Dismiss|Dismissing)$/ });
+  const dismiss = () => screen.getByRole('button', { name: /^(loading )?(Dismiss this investigation|Dismissing)$/ });
 
   beforeEach(() => {
     page.action = null;
@@ -1025,7 +1033,7 @@ describe('the answer of a Dismiss of a failed investigation after the drawer mov
     expect(dismissInvestigationError).toHaveBeenCalledWith('A');
     expect(dismiss()).toHaveTextContent('Dismissing');
     await next('B');
-    expect(dismiss()).toHaveTextContent(/^Dismiss$/);
+    expect(dismiss()).toHaveTextContent(/^Dismiss this investigation$/);
     await settle(() => dismissals[0].resolve({ ok: true }));
     expect(screen.queryByText(DONE)).toBeNull();
     expect(dismiss()).toBeEnabled();
@@ -1100,7 +1108,7 @@ describe('the answer of an Undo of a Dismiss after the drawer moved', () => {
   const DONE = /Status does not count this investigation/;
   const DOWN = 'The grid is down.';
   const undo = () => screen.getByRole('button', { name: 'Undo the dismissal' });
-  const dismissShown = () => screen.queryByRole('button', { name: /^(loading )?(Dismiss|Dismissing)$/ });
+  const dismissShown = () => screen.queryByRole('button', { name: /^(loading )?(Dismiss this investigation|Dismissing)$/ });
 
   beforeEach(() => {
     page.action = null;
@@ -1174,7 +1182,7 @@ describe('the state of a card after an override replaced the actions', () => {
   const ack = { id: 'a0', title: 'Acknowledge alert', tag: 'ack', rationale: 'alice set the verdict.', waits: true };
   const DISMISSED = { dismissed: true, by: 'alice', at: '2026-12-24T03:00:00Z' };
   const dismissCard = async () => {
-    fireEvent.click(within(card()).getByRole('button', { name: /^Dismiss$/ }));
+    fireEvent.click(within(card()).getByRole('button', { name: 'Dismiss this action' }));
     await scopeRead();
     fireEvent.click(within(card()).getByRole('button', { name: /Confirm dismiss/ }));
   };
@@ -1201,7 +1209,7 @@ describe('the state of a card after an override replaced the actions', () => {
     await override(ack);
     expect(within(card()).queryByTestId('action-dismissed')).toBeNull();
     expect(card()).toHaveTextContent('Acknowledge alert');
-    expect(within(card()).getByRole('button', { name: /^Dismiss$/ })).toBeEnabled();
+    expect(within(card()).getByRole('button', { name: 'Dismiss this action' })).toBeEnabled();
   });
 
   it('drops the message of a dismissal that failed on the old action', async () => {
@@ -1223,7 +1231,7 @@ describe('the state of a card after an override replaced the actions', () => {
   });
 
   it('shows no write of the old action as done on the new one', async () => {
-    executeAction.mockResolvedValue({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A });
+    executeAction.mockResolvedValue({ status: 'executed', title: 'Escalate to case', detail: DETAIL_A, count: 1 });
     render(<Toasted />);
     pressEscalate();
     await waitFor(() => expect(card()).toHaveTextContent('executed this action'));

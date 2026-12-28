@@ -39,6 +39,7 @@ from soc_ai.tools.tuning_heuristic import (
     MUTE_MIN_ALERTS,
     OVERRIDE_FP_SIGNAL,
     assess,
+    override_words,
 )
 from soc_ai.webui import alerts_query as aq
 
@@ -144,7 +145,7 @@ async def nominate_page(state: Any) -> NominationPage:
         # already fold it in (assess only names it once the override signal is
         # STRONG; a single override still surfaces the rule and deserves a note).
         if override_fp > 0 and override_fp < OVERRIDE_FP_SIGNAL and tp == 0:
-            reason = f"{reason} · {override_fp} analyst FP-override"
+            reason = f"{reason}; {override_words(override_fp)}"
         nominations.append(
             {
                 "rule_name": g.rule_name,

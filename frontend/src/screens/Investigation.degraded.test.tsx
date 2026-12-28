@@ -96,7 +96,7 @@ const nmi = (): Partial<Inv> => ({
 });
 
 const clickReRun = () =>
-  fireEvent.click(screen.getByRole('button', { name: /Re-run investigation/ }));
+  fireEvent.click(screen.getByRole('button', { name: /^Investigate again$/ }));
 const clickRequestInfo = () =>
   fireEvent.click(screen.getByRole('button', { name: /Investigate again with these questions/ }));
 
@@ -330,6 +330,24 @@ describe('a failed re-run under a stale verdict (D8)', () => {
     mountList();
     await screen.findAllByText('ET MALWARE Win32/Emotet CnC Activity (POST)');
     expect(screen.getByText('newest investigation failed').closest('button')).toBeTruthy();
+  });
+
+  it.each([
+    ['error', 'An error stopped the investigation before it finished.'],
+    ['cancelled', 'A cancel request stopped the investigation before it finished.'],
+    ['interrupted', 'A service restart stopped the investigation before it finished.'],
+  ])('states in the hover only what the status %s proves (CI-36)', async (status, cause) => {
+    // The newer investigation can hold a verdict: it can fail after its
+    // report, and an analyst can set one. The row does not carry it.
+    listInvestigations.mockResolvedValue(
+      listOf([row({ latestRunId: 'INV-9', latestRunStatus: status, latestRunWhen: 'now' })]),
+    );
+    mountList();
+    const link = (await screen.findByText('newest investigation failed')).closest('button');
+    expect(link).toHaveAttribute(
+      'title',
+      `A newer investigation of this alert did not finish. ${cause} Open the newer investigation.`,
+    );
   });
 
   it('leaves an ordinary row alone when its newest run is itself (control)', async () => {

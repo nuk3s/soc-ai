@@ -121,7 +121,7 @@ describe('tour content', () => {
     const step = ALL_TOURS.flatMap((t) => t.steps).find((s) => s.anchor === 'hunt-event-timeline');
     expect(step?.body.startsWith('The Event timeline lists')).toBe(true);
     expect(step?.body).toContain(
-      'A new wave starts after a gap of more than 30 minutes between two documents.',
+      'A new wave starts after a gap of more than 30 minutes between two events.',
     );
     for (const body of bodies) {
       expect(body).not.toMatch(/\brun of documents\b/);
@@ -145,11 +145,13 @@ describe('tour content', () => {
     expect(STATUS_TOUR.version).toBeGreaterThanOrEqual(2);
     // The chart leads the Alerts page, so its step follows the header.
     expect(ALERTS_TOUR.steps.map((s) => s.anchor).slice(0, 2)).toEqual(['alerts-header', 'alerts-outcomes']);
-    // NEGATIVE CONTROL. The steps that pin owner rules stay: Acknowledge
-    // writes with no confirm, and the window of Bulk Investigate.
+    // NEGATIVE CONTROL. The steps that pin owner rules stay: when Acknowledge
+    // asks first (decision F1 of the 1.6.2 panel), and the window of Bulk Investigate.
     // The bar stands at the bottom of the window, not under the filters.
     expect(body(ALERTS_TOUR, 'alerts-select')).toContain('the bar of group actions at the bottom of the page.');
-    expect(body(ALERTS_TOUR, 'alerts-select')).toContain('Acknowledge writes to Security Onion with no confirm.');
+    expect(body(ALERTS_TOUR, 'alerts-select')).toContain(
+      'Acknowledge writes to Security Onion and asks first for a true positive and for more than 20 groups.',
+    );
     expect(body(ALERTS_TOUR, 'alerts-header')).toContain('The page time filter does not change this window.');
   });
 
@@ -270,22 +272,18 @@ describe('the Needs you tour', () => {
   });
 });
 
-// Review 2, finding 6, G1: the badge of the bell counts the threat decisions
-// (campaigns, investigations and leads). The step named the alert groups as
-// a part of the badge, and it did not name the rule decisions at all.
+// Decision D-30 (2026-12-25): the bell shows no number, and a red ! marks a
+// fault only. The step named the badge and its count before.
 describe('the Notifications step of the welcome tour', () => {
   const bell = WELCOME_TOUR.steps.find((s) => s.anchor === 'bell')!;
 
-  it('names the three parts of the badge and the housekeeping that the badge leaves out', () => {
-    expect(bell.body).toContain('threat decisions');
-    expect(bell.body).toContain('the campaigns, the investigations and the leads');
-    expect(bell.body).toContain(
-      'The rule decisions and the alert groups with no verdict are housekeeping on the Needs you page.',
-    );
+  it('names the content of the panel and the mark of a fault', () => {
+    expect(bell.body).toContain('threat decisions that wait on you');
+    expect(bell.body).toContain('A red exclamation mark on the bell states that the list holds a fault.');
   });
 
-  it('NEGATIVE CONTROL: does not put the alert groups in the list of the badge', () => {
-    expect(bell.body).not.toMatch(/open leads and alert groups/);
+  it('NEGATIVE CONTROL: states no number on the bell', () => {
+    for (const t of ALL_TOURS) for (const s of t.steps) expect(s.body).not.toMatch(/badge (of|on) the bell|bell badge/);
   });
 });
 

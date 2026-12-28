@@ -421,7 +421,7 @@ def test_a_grid_error_is_not_blamed_on_the_model() -> None:
         "The hunt failed: the model gateway refused the connection.",
         "The hunt failed.",
         "The data source did not answer in time.",
-        "**Grid unavailable. The hunt could not read the network.** All 2 grid queries failed.",
+        "**Grid unavailable. The hunt could not read the network.** Both grid queries failed.",
     ],
 )
 def test_a_sentence_of_another_shape_is_not_rewritten(narrative: str) -> None:
@@ -732,7 +732,7 @@ def test_the_page_states_the_mark_on_a_finding_with_a_gate_note(client: TestClie
 
     note = client.get(f"/api/v1/hunts/{hunt_id}").json()["findings"][0]["validatorNote"]
 
-    assert note.startswith("The citations name no gathered evidence.")
+    assert note.startswith("The citations are not in the evidence of this hunt.")
     assert note.endswith(_NO_REASONING_NOTE)
 
 

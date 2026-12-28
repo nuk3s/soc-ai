@@ -21,6 +21,7 @@ from soc_ai.agent.context import HuntSubject, build_hunt_subject
 from soc_ai.agent.prompts import FocusOrigin
 from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.deps import get_elastic, get_settings_dep
+from soc_ai.api.hunt_runner import BLIND_HUNT_CAUSE
 from soc_ai.api.hunt_runner import sse_encode as hunt_sse_encode
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui import action_rules
@@ -38,6 +39,7 @@ from soc_ai.api.webui._timeline import (
     TimelineStepOut,
     _compact,
     _tool_step,
+    grid_reads_sentence,
 )
 from soc_ai.api.webui.kind_labels import kind_label
 from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
@@ -56,7 +58,7 @@ from soc_ai.hunting import campaign_block, finding_match
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
-from soc_ai.so_client.fields import get_dotted
+from soc_ai.so_client.fields import detection_name_of_source
 from soc_ai.so_client.inventory import discover_datasets
 from soc_ai.store import analytics as analytics_store
 from soc_ai.store import first_line as first_line_svc
@@ -98,7 +100,7 @@ _LOGGER = logging.getLogger(__name__)
 # One sentence for the three places a console refuses to start a run. The
 # console returns None when no model is reachable or the manager is saturated,
 # and "could_not_start" alone sent the second dogfood to the server log.
-_COULD_NOT_START_HINT = "The console did not start the run. Check the model gateway in Settings."
+_COULD_NOT_START_HINT = "The console did not start the work. Check the model gateway in Settings."
 
 
 def _could_not_start() -> HTTPException:
@@ -187,6 +189,10 @@ class HuntRowOut(BaseModel):
     # hunt. The row reads "Stopped with an error after 14 steps".
     steps: int | None = None
     affectedHosts: int = 0
+    # The hosts that the hunt page lists under "Hosts named": each host that a
+    # finding names, and the affected hosts (decision D-20). The list counted
+    # the affected hosts, so it read 0 for a hunt whose page showed 1 host.
+    hostsNamed: int = 0
     confidence: float | None = None
     startedBy: str = ""
     # The class that started the hunt: analyst, schedule, lead, campaign or
@@ -332,10 +338,20 @@ class HuntFindingOut(BaseModel):
     investigationId: str | None = None
     verdict: str | None = None
     confidence: float | None = None
+    # The person who set that verdict, and when. Null on a verdict of soc-ai.
+    # The page showed a verdict of a person beside the confidence of the hunt
+    # and named no person.
+    verdictBy: str | None = None
+    verdictAt: str | None = None
     # queued | running | complete | failed | cancelled | over_cap, or null on
     # a finding with no investigation and none planned. ``failed`` covers an
-    # error, a restart, a pipeline fallback and a run that never started.
+    # error, a restart, a pipeline fallback and a run that never started. A
+    # failed run that holds a verdict reads ``complete``.
     investigationStatus: str | None = None
+    # The newest investigation of the finding, when it failed or was cancelled
+    # with no verdict and the earlier verdict above stands. Null in every
+    # other case.
+    failedInvestigationId: str | None = None
     # Recommended actions of the investigation that wait for a person, by the
     # rule of the needs-you count: a true positive's actions that no receipt
     # carried out and no analyst dismissed.
@@ -374,7 +390,12 @@ from soc_ai.hunting.findings import (  # noqa: E402
 from soc_ai.hunting.findings import finding_category as _finding_category  # noqa: E402
 from soc_ai.hunting.findings import hunt_outcome as _hunt_outcome  # noqa: E402
 from soc_ai.hunting.hunt_words import first_sentence as _first_sentence  # noqa: E402
-from soc_ai.hunting.hunt_words import hunt_title, is_operator_step, validator_note  # noqa: E402
+from soc_ai.hunting.hunt_words import (  # noqa: E402
+    hunt_title,
+    is_operator_step,
+    plain_marks,
+    validator_note,
+)
 from soc_ai.hunting.step_words import (  # noqa: E402
     current_activity,
     page_sentences,
@@ -453,6 +474,11 @@ class _FindingRun(NamedTuple):
     # The campaign that holds the finding, while no run of its own replaced
     # the entry. None on every other finding.
     held_by: int | None = None
+    # The person who set the verdict of the run, and when.
+    verdict_by: str | None = None
+    verdict_at: str | None = None
+    # A newer run that ended with no verdict, while ``inv`` holds one.
+    failed_id: str | None = None
 
 
 # The entry states of a finding with no investigation row, as the page says them.
@@ -467,8 +493,14 @@ _LINK_STATUS = {
 
 
 def _finding_run_status(link: Any, inv: Investigation | None) -> str | None:
-    """``investigationStatus`` of one finding. The run's row decides when one exists."""
+    """``investigationStatus`` of one finding. The run's row decides when one exists.
+
+    A failed run that holds a verdict reads ``complete``: the card and the
+    brief show a verdict for this status only.
+    """
     if inv is not None:
+        if hunt_svc.holds_verdict(inv.status, inv.verdict, inv.is_fallback):
+            return "complete"
         if inv.status == "running":
             return "running"
         if inv.status == "complete":
@@ -482,13 +514,86 @@ def _finding_run_status(link: Any, inv: Investigation | None) -> str | None:
 
 
 def _run_answers(inv: Investigation) -> bool:
-    """Whether a run answers for its finding: it runs, or it holds a verdict.
+    """Whether a run answers for its finding: it runs, it is complete, or it holds a verdict.
 
     The finding-card columns only. A pipeline fallback is a failed run.
     """
-    if inv.status == "running":
-        return True
-    return inv.status == "complete" and inv.is_fallback is not True
+    if inv.status in hunt_svc.STANDING_STATUSES:
+        return inv.status == "running" or inv.is_fallback is not True
+    return hunt_svc.holds_verdict(inv.status, inv.verdict, inv.is_fallback)
+
+
+def _run_failed(inv: Investigation) -> bool:
+    """Whether a run failed with no verdict, so that it replaces no earlier run."""
+    return inv.status not in hunt_svc.STANDING_STATUSES and not _run_answers(inv)
+
+
+def _run_group(inv: Investigation) -> tuple[str, int] | None:
+    """The hunt finding that a run investigates, as ``(hunt id, ordinal)``."""
+    if not inv.hunt_id or inv.finding_ordinal is None:
+        return None
+    return str(inv.hunt_id), int(inv.finding_ordinal)
+
+
+async def _standing_rows(
+    db: Any, chosen: Mapping[int, tuple[Any, Investigation | None]]
+) -> dict[int, Investigation]:
+    """The run that stands, for each ordinal whose chosen run failed."""
+    failed = {
+        ordinal: group
+        for ordinal, (_link, inv) in chosen.items()
+        if inv is not None and _run_failed(inv) and (group := _run_group(inv)) is not None
+    }
+    if not failed:
+        return {}
+    standing = await hunt_svc.standing_runs(db, set(failed.values()))
+    rows = await inv_svc.finding_runs_by_id(db, [run.id for run in standing.values()])
+    return {
+        ordinal: rows[standing[group].id]
+        for ordinal, group in failed.items()
+        if group in standing and standing[group].id in rows
+    }
+
+
+def _newer_failed_id(inv: Investigation | None, seen: Sequence[Investigation]) -> str | None:
+    """The newest run of *seen* that failed after *inv*, while *inv* holds a verdict."""
+    if inv is None or inv.status == "running" or not _run_answers(inv) or not inv.verdict:
+        return None
+    newer = [
+        run
+        for run in seen
+        if _run_failed(run) and (run.created_at, run.id) > (inv.created_at, inv.id)
+    ]
+    return max(newer, key=lambda run: (run.created_at, run.id)).id if newer else None
+
+
+async def _verdict_authors(db: Any, run_ids: Collection[str]) -> dict[str, tuple[str, str | None]]:
+    """Who set the verdict of each run by hand, and when. A verdict of soc-ai is absent.
+
+    The record is ``report["resolution"]``, the one that the investigation
+    page reads. The finding card loads no report, because the hunt page polls,
+    so this reads the one key.
+    """
+    if not run_ids:
+        return {}
+    rows = await db.execute(
+        select(Investigation.id, Investigation.report["resolution"]).where(
+            Investigation.id.in_(sorted(run_ids))
+        )
+    )
+    out: dict[str, tuple[str, str | None]] = {}
+    for run_id, resolution in rows.all():
+        if not isinstance(resolution, dict):
+            continue
+        by = str(resolution.get("resolved_by") or "").strip()
+        if resolution.get("resolved_via") not in inv_svc.ANALYST_RESOLUTIONS or not by:
+            continue
+        try:
+            at = _iso_utc(datetime.fromisoformat(str(resolution.get("resolved_at") or "")))
+        except ValueError:
+            at = None
+        out[str(run_id)] = (by, at)
+    return out
 
 
 async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, _FindingRun]:
@@ -501,6 +606,10 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
     run, so the page shows the run that the lead settle rule reads. Between
     two runs that both answer or both failed, the newer run wins, so a re-run
     of a failed finding replaces it on the page.
+    When the chosen run failed, the earlier run that stands takes its place
+    (:func:`hunt_svc.standing_runs`). The outcome of the hunt reads the same
+    run, and the page showed that outcome beside a finding with no verdict
+    after a failed Re-run (HHC-20). ``failed_id`` then names the failed run.
     ``state`` is the app state. The pending-action count reads the anchor
     check of :func:`routes_meta.pending_actions_by_run` through it.
     """
@@ -530,6 +639,7 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
         ],
     )
     chosen: dict[int, tuple[Any, Investigation | None]] = {}
+    seen: dict[int, list[Investigation]] = {}
     for ordinal in sorted(set(links) | set(newest)):
         link = links.get(ordinal)
         inv = newest.get(ordinal)
@@ -542,6 +652,13 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
         ):
             inv = other
         chosen[ordinal] = (link, inv)
+        seen[ordinal] = [run for run in (newest.get(ordinal), other) if run is not None]
+    # The card of a failed run reads the run that stands for the finding.
+    replaced: dict[int, str] = {}
+    for ordinal, row in (await _standing_rows(db, chosen)).items():
+        link, failed = chosen[ordinal]
+        replaced[ordinal] = failed.id if failed is not None else ""
+        chosen[ordinal] = (link, row)
     true_positives = [
         inv.id
         for _link, inv in chosen.values()
@@ -559,17 +676,31 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
             )
         ).all()
         pending = await pending_actions_by_run(db, full, state=state)
+    authors = await _verdict_authors(
+        db, {inv.id for _link, inv in chosen.values() if inv is not None and inv.verdict}
+    )
     readers: dict[str, list[int]] = {}
     for ordinal, (_link, inv) in sorted(chosen.items()):
         if inv is not None:
             readers.setdefault(inv.id, []).append(ordinal)
 
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+
     def _origin(link: Any, inv: Investigation | None, ordinal: int) -> str | None:
         if inv is None:
             return None
-        if link is not None and link.investigation_id == inv.id and link.origin:
-            return str(link.origin)
-        return hunt_svc.ORIGIN_MANUAL if inv.finding_ordinal == ordinal else None
+        if link is not None and link.origin:
+            if link.investigation_id == inv.id:
+                return str(link.origin)
+            # The entry names the failed run that this one stands for. A
+            # reused run stays reused. The origin of a run of this finding is
+            # its own, and the entry no longer holds it.
+            if link.investigation_id == replaced.get(ordinal) and _subject(inv) != ordinal:
+                return str(link.origin)
+        if inv.finding_ordinal != ordinal:
+            return None
+        opened = _subject(inv) == ordinal and inv.started_by == leads_store.SYSTEM_HUNT_ACTOR
+        return hunt_svc.ORIGIN_OPENED if opened else hunt_svc.ORIGIN_MANUAL
 
     def _subject(inv: Investigation | None) -> int | None:
         if inv is None or inv.hunt_id != hunt.id:
@@ -612,6 +743,9 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
             if restated is not None and not restated.answers
             else _finding_run_status(link, inv),
             held_by=link.campaign_id if link is not None and link.held and inv is None else None,
+            verdict_by=(author := authors.get(inv.id if inv is not None else "", (None, None)))[0],
+            verdict_at=author[1],
+            failed_id=_newer_failed_id(inv, seen.get(ordinal, [])),
         )
         for ordinal, (link, inv) in chosen.items()
     }
@@ -783,6 +917,8 @@ class HuntOut(BaseModel):
     # stored time.
     eventTimeline: EventTimelineOut | None = None
     # The degraded mark of a hunt that completed. See HuntRowOut.
+    # The sentence on the reads of the grid that failed or left out a cluster.
+    gridNote: str | None = None
     degraded: str | None = None
     degradedNote: str | None = None
     # The raw error of a hunt that ended in an error: the exception name and
@@ -984,6 +1120,20 @@ def _min_confidence(request: Request) -> float:
     return title_confidence(request.app.state.settings)
 
 
+def _hosts_named(report: Mapping[str, Any]) -> int:
+    """How many hosts the hunt page lists under "Hosts named".
+
+    The rule of ``huntHosts`` in frontend/src/lib/huntGraph.ts: the hosts of
+    the findings and the affected hosts, each host once. The page leaves a
+    failed query out, so this count leaves it out too.
+    """
+    hosts = {str(h) for h in (report.get("affected_hosts") or [])}
+    for finding in report.get("findings") or []:
+        if isinstance(finding, dict) and not _outcome.is_run_failure(finding):
+            hosts.update(str(h) for h in (finding.get("hosts") or []))
+    return len(hosts)
+
+
 def _hunt_row(
     hunt: Hunt,
     chat_count: int = 0,
@@ -1010,6 +1160,7 @@ def _hunt_row(
         stated_assessment=_stated_assessment(hunt),
         title=objective_headline(hunt.objective, names),
         affectedHosts=len(report.get("affected_hosts") or []),
+        hostsNamed=_hosts_named(report),
         confidence=_report_confidence(report),
         startedBy=hunt.started_by or "—",
         starter=_starter_of(hunt),
@@ -1144,7 +1295,9 @@ def _objective_detail(p: dict[str, Any]) -> str:
 
 
 def _build_hunt_timeline(
-    events: list[HuntEvent], hunt_status: str = "running"
+    events: list[HuntEvent],
+    hunt_status: str = "running",
+    names: dict[str, str] | None = None,
 ) -> list[TimelineStepOut]:
     """Reuse the shared tool-step formatter; bucket by the hunt group map.
 
@@ -1152,7 +1305,8 @@ def _build_hunt_timeline(
     no result on a hunt that has ended never reads "running": the synthesis
     step states how the hunt ended, and any other step states that no result
     was recorded. The rule reads the hunt's status, so an old stored row
-    reads right with no backfill.
+    reads right with no backfill. ``names`` maps an address to its host name,
+    as in the title of the page, for the title of the first step.
     """
     terminal = hunt_status not in ("running", "queued")
     result_by_call = {
@@ -1198,7 +1352,7 @@ def _build_hunt_timeline(
                 title = counted
             elif (
                 isinstance(result, dict)
-                and result.get("error")
+                and timeline_labels.is_tool_error(result)
                 and (
                     plain := translate_tool_error(
                         str(result.get("message") or result.get("error")), retried=retried
@@ -1212,15 +1366,19 @@ def _build_hunt_timeline(
         elif e.kind == "hunt_started":
             # The whole objective. The step opens on a click, and a lead
             # objective past 400 characters was cut here with an ellipsis.
-            title = "Objective"
+            # The title is the first sentence of the plain title of the hunt.
+            # The group of the step reads "Objective" already.
+            title = _first_sentence(objective_headline(str(p.get("objective") or ""), names))
+            title = title or "Objective"
             detail = _objective_detail(p)
         elif e.kind == "hunt_report":
             findings = p.get("findings") or []
             n = len(findings) if isinstance(findings, list) else 0
             title = f"Hunt report: {n} finding" + ("" if n == 1 else "s")
-            detail = _compact(p.get("narrative") or "")
+            # The step prints as text. The Narrative fold renders the Markdown.
+            detail = plain_marks(_compact(p.get("narrative") or ""))
         elif e.kind == "error":
-            title = "Hunt failed"
+            title = "Hunt stopped"
             detail = _compact(p.get("message") or p.get("error") or "")
         else:
             title = timeline_labels.title_for(e.kind, p)
@@ -1602,6 +1760,24 @@ async def hunt_composer(request: Request) -> HuntComposerOut:
     return out
 
 
+def _hunt_grid_note(
+    hunt: Hunt, report: dict[str, Any], events: list[Any], outcome: str
+) -> str | None:
+    """The sentence on the reads of the grid that failed or left out a cluster (F4).
+
+    A search with a skipped cluster read as a full answer. None for a hunt
+    with no report yet, and for a hunt that could not run: its outcome names
+    the fault. The degraded mark speaks of the reasoning trace of the model
+    (:func:`soc_ai.hunting.outcome.degraded_note`), so a hunt with the mark
+    has this sentence too.
+    """
+    if not report or hunt.status == "running" or outcome == "could_not_run":
+        return None
+    return grid_reads_sentence(
+        report, events, "The answer of the hunt rests on an incomplete read."
+    )
+
+
 def _stored_narrative(hunt: Hunt, report: dict[str, Any]) -> str:
     """The narrative of a hunt as the page reads it.
 
@@ -1741,7 +1917,10 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
                 investigationId=run.inv.id if run.inv is not None else None,
                 verdict=run.inv.verdict if run.inv is not None else None,
                 confidence=run.inv.confidence if run.inv is not None else None,
+                verdictBy=run.verdict_by,
+                verdictAt=run.verdict_at,
                 investigationStatus=_held_status(run, holders),
+                failedInvestigationId=run.failed_id,
                 pendingActions=run.pending,
                 investigationOrigin=run.origin,
                 sharedWith=list(run.shared_with),
@@ -1764,7 +1943,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
         elapsedSec=elapsed,
         # tz-AWARE ISO so the browser localizes correctly (naive → parsed as local).
         ts=_iso_utc(hunt.created_at),
-        timeline=_build_hunt_timeline(events, _HUNT_STATUS.get(hunt.status, "error")),
+        timeline=_build_hunt_timeline(events, _HUNT_STATUS.get(hunt.status, "error"), names),
         diff=diff,
         isSynthEval=bool(hunt.is_synth_eval),
         outcome=outcome,
@@ -1791,6 +1970,7 @@ async def get_hunt(request: Request, hunt_id: str) -> HuntOut:
         ),
         degraded=(mark := _outcome.degraded_reason(report)),
         degradedNote=_outcome.degraded_note(mark),
+        gridNote=_hunt_grid_note(hunt, report, events, outcome),
         errorDetail=_error_detail(hunt, events),
         campaign=_campaign_of_hunt(hunt, own_campaign),
         related=await related_svc.for_hunt(
@@ -2035,8 +2215,8 @@ async def _record_hunt_delete(request: Request, payload: dict[str, Any], by: str
     as each mutating record does (``audit_fail_closed``, on by default). With
     the policy on, a failed write raises, and the route answers 503
     ``audit_unavailable`` and deletes nothing. With the policy off, the logger
-    logs the failed write, drops the record and returns, and the delete goes
-    on. The operator chose that trade for every mutating action.
+    logs the failed write, keeps the record for a later write and returns, and
+    the delete goes on. The operator chose that trade for every mutating action.
     """
     audit = getattr(request.app.state, "audit", None)
     if audit is None:
@@ -2269,6 +2449,13 @@ class HuntChatMessageOut(BaseModel):
     # The console link of the last list that the answer read
     # (:func:`soc_ai.api.webui._timeline.console_href_of`).
     consoleHref: str | None = None
+    # The tools of the answer whose read failed, from the meta key
+    # ``failed_tools``: one name for each failed call. Null when no read
+    # failed, and on an answer stored before the key.
+    failedTools: list[str] | None = None
+    # The tools of the queries that the grid rejected and that no later query of
+    # the tool repaired, from the meta key ``rejected_tools``. Null as above.
+    rejectedTools: list[str] | None = None
 
 
 class HuntChatThreadOut(BaseModel):
@@ -2290,6 +2477,7 @@ def _hunt_chat_msg_out(ev: HuntEvent, caller: str | None = None) -> HuntChatMess
     from soc_ai.api.webui._timeline import (  # noqa: PLC0415 - the chat serializer
         action_refs,
         console_href_of,
+        failed_names,
     )
 
     p = ev.payload or {}
@@ -2303,6 +2491,8 @@ def _hunt_chat_msg_out(ev: HuntEvent, caller: str | None = None) -> HuntChatMess
         tools=tools,
         actions=action_refs(meta or {}, caller),
         consoleHref=console_href_of(meta or {}),
+        failedTools=failed_names(meta or {}, "failed_tools"),
+        rejectedTools=failed_names(meta or {}, "rejected_tools"),
     )
 
 
@@ -2466,8 +2656,9 @@ async def resolve_alert_for_hunt(
     ``_group_from_bucket`` + the ``id=g.latest_id or g.rule_name`` mapping)
     fails VISIBLY with a 4xx instead of recording a synthetic 0.0 investigation.
 
-    Returns the doc's ``rule.name`` (falling back to ``event.dataset`` /
-    ``event.category`` for non-Suricata detections) so the caller can seed the
+    Returns the name of the doc's row on the Alerts page
+    (:func:`soc_ai.so_client.fields.detection_name_of_source`: the rule, the
+    note of a Zeek ATTACK notice, else the dataset), so the caller can seed the
     investigation's display name at creation — the row is then never anonymous,
     even if the run dies before its first alert_context event.
 
@@ -2488,12 +2679,9 @@ async def resolve_alert_for_hunt(
     if not lookup.hits:
         return False, None
     source = lookup.hits[0].get("_source", {})
-    name = (
-        get_dotted(source, "rule.name")
-        or get_dotted(source, "event.dataset")
-        or get_dotted(source, "event.category")
+    return True, detection_name_of_source(
+        source, notices_by_note=getattr(settings, "webui_extra_detections", True)
     )
-    return True, str(name) if name else None
 
 
 @router.post("/hunt")
@@ -2563,6 +2751,30 @@ async def start_hunt(
                 ),
             },
         )
+    # One start of an alert at a time, from the read of a running investigation
+    # to the row of the new one. The second caller then gets the 409.
+    async with hunt_manager.start_lock(body.alert_id):
+        return await _start_unless_running(
+            request,
+            body,
+            started_by=started_by,
+            rule_name=rule_name,
+            demo_replay=demo_replay,
+        )
+
+
+async def _start_unless_running(
+    request: Request,
+    body: HuntStartIn,
+    *,
+    started_by: str,
+    rule_name: str | None,
+    demo_replay: dict[str, Any] | None,
+) -> dict[str, str]:
+    """Start the investigation of an alert that has none in progress, or answer 409.
+
+    MUST run under ``hunt_manager.start_lock`` of the alert.
+    """
     # Block a duplicate hunt: if one is already running for this alert, send the
     # caller to it instead of spawning a second investigation for the same alert.
     async with request.app.state.db_sessionmaker() as db:
@@ -2620,8 +2832,8 @@ async def start_hunt(
                 "reason": "hunt_in_progress",
                 "running_inv_id": existing.id,
                 "hint": (
-                    "A hunt is already running for this alert. Open it, or cancel it "
-                    "before you start a new one."
+                    "An investigation is already running for this alert. "
+                    "Open it, or cancel it before you start another."
                 ),
             },
         )
@@ -3717,6 +3929,12 @@ class LeadObservationOut(BaseModel):
     # Which adapter wrote it, and whether its analytic is live.
     source: str = "profile"
     shadow: bool = False
+    # The event window of the observation: ``first_seen`` and ``last_seen`` of
+    # its evidence, and the query that can state one. The list states the span
+    # of the events in the sentence of the page, so it sends the times that
+    # the page sends (panel 1.6.2, L4). The page sends the whole evidence.
+    evidence: dict[str, Any] | None = None
+    rerun_query: str | None = None
 
 
 class LeadHuntOut(BaseModel):
@@ -3740,6 +3958,9 @@ class LeadHuntOut(BaseModel):
     started_by: str = ""
     answer: str = ""
     not_checked: list[str] = []
+    # Why the hunt stopped or could not run, in one sentence. Empty on any
+    # other hunt. ``status`` and ``steps`` state how it stopped.
+    cause: str = ""
 
 
 class LeadOut(BaseModel):
@@ -3890,12 +4111,14 @@ class LeadObservationDetailOut(LeadObservationOut):
     spec_id: str
     weight_now: float
     birth_weight: float
-    evidence: dict[str, Any] | None = None
     # Whether ``spec_id`` is an analytic the catalog lists. An alert verdict
     # and a promoted hunt finding are recorded under a spec id that names the
     # adapter, so the timeline row links to no analytic. Six of thirteen leads
     # on the range linked to a drawer that could not be read.
     analytic_exists: bool = False
+    # The title of that analytic. The row printed the id, which is a name of
+    # the catalog. Null when the catalog lists no analytic with the id.
+    analytic_title: str | None = None
     # Migration 0057. The statistic that departed, its value and the value of
     # the baseline it departed from. None on a row that predates them.
     statistic: str | None = None
@@ -3904,7 +4127,6 @@ class LeadObservationDetailOut(LeadObservationOut):
     # Up to 10 document ids the observation cites, and the OQL query that
     # shows the departure again. The page offers the query to the console.
     document_ids: list[str] = []
-    rerun_query: str | None = None
     # When an analyst retired the analytic that wrote the row. The row kept
     # its shadow chip after a reject, and nothing said the analytic was gone.
     analytic_retired_at: str | None = None
@@ -4559,6 +4781,9 @@ async def list_leads(
                 .order_by(EntityObservation.born_at.desc())
             )
         ).all()
+        # The event time of the investigation behind an observation with no
+        # document time, as the lead page reads it.
+        event_times = await investigation_event_times(db, obs_rows)
         hunt_ids = [lead.hunt_id for lead in leads if lead.hunt_id]
         # One query for the attached hunts and every other hunt on these leads.
         # The pill reads the worst outcome on record, not the newest alone.
@@ -4670,13 +4895,17 @@ async def list_leads(
                 LeadObservationOut(
                     kind=o.kind,
                     kind_label=kind_label(o.kind),
-                    summary=reword_legacy_summary(o.summary, observed_at=o.observed_at),
+                    summary=reword_legacy_summary(
+                        o.summary, observed_at=o.observed_at, source=o.source
+                    ),
                     occurrences=int(o.occurrences or 1),
                     born_at=_iso(o.born_at),
                     first_seen_at=_iso(o.first_seen_at),
-                    observed_at=_iso(o.observed_at),
+                    observed_at=_iso(o.observed_at or event_times.get(int(o.id))),
                     source=observation_source(o.source),
                     shadow=bool(o.shadow),
+                    evidence=_event_window(o.evidence_json),
+                    rerun_query=o.rerun_query,
                 )
                 for o in by_lead.get(lead.id, [])
             ],
@@ -4684,6 +4913,14 @@ async def list_leads(
         )
         for lead in leads
     ]
+
+
+def _event_window(evidence: Any) -> dict[str, Any] | None:
+    """The two times of the evidence of an observation, or None when it holds no window."""
+    keys = ("first_seen", "last_seen")
+    if not isinstance(evidence, Mapping) or not all(evidence.get(k) for k in keys):
+        return None
+    return {k: evidence[k] for k in keys}
 
 
 async def _investigations_that_exist(db: Any, ids: Sequence[str | None]) -> set[str]:
@@ -4747,7 +4984,12 @@ LEAD_CLOSED_BY_HUNT = "Closed. The lead hunt found no threat."
 # (owner decision 2026-11-23). The lead stays closed. The words name the
 # result of its hunt.
 LEAD_CLOSED_BY_HUNT_NO_ANSWER = "Closed. The lead hunt gave no answer."
-_CLOSE_RULE = "Every threat finding of the hunt that names an entity has a verdict."
+# CLOSE_RULE_CLAUSE in frontend/src/lib/leadDecisions.ts holds the same words. The
+# subjects are the entity types of soc_ai.hunting.findings.finding_entities.
+_CLOSE_RULE = (
+    "Every threat finding of the hunt that names a machine, an address, a user or a domain "
+    "has a verdict."
+)
 _LEAD_CLOSED_BY_CAMPAIGN: dict[str, str] = {
     "campaign_closed": "Closed. An analyst closed the campaign.",
     "campaign_authorized": "Closed. An admin authorized the campaign.",
@@ -4964,6 +5206,22 @@ _VERDICT_OUTCOMES: frozenset[str] = frozenset(
 )
 
 
+def _hunt_stop_cause(hunt: Hunt, outcome: str, headline: str) -> str:
+    """Why a hunt stopped or could not run, in one sentence. Empty on any other hunt.
+
+    ``headline`` is the sentence of the hunt page (:func:`_outcome_of`). For a
+    hunt that read nothing it holds the whole narrative, so the finding that
+    marks such a hunt gives the sentence.
+    """
+    if outcome != "could_not_run":
+        return ""
+    for finding in _hunt_report(hunt).get("findings") or []:
+        cause = BLIND_HUNT_CAUSE.get(str(finding.get("title"))) if isinstance(finding, dict) else ""
+        if cause:
+            return cause
+    return _first_sentence(headline)
+
+
 def _lead_hunt_out(
     hunt: Hunt, steps: int, verdicts: _outcome.FindingVerdicts | None = None
 ) -> LeadHuntOut:
@@ -4973,7 +5231,7 @@ def _lead_hunt_out(
     # A hunt that investigated its findings sends the verdict outcome in their
     # place, and its label carries the counts, the words the hunt page prints.
     threats, _code = _hunt_outcome(status, (report.get("findings") or []))
-    _threats, public, _headline = _outcome_of(hunt, verdicts)
+    _threats, public, headline = _outcome_of(hunt, verdicts)
     outcome = _lead_outcome_code(hunt, verdicts)
     answer, not_checked = _hunt_answer(hunt)
     return LeadHuntOut(
@@ -4988,6 +5246,7 @@ def _lead_hunt_out(
         started_by=hunt.started_by or "",
         answer=answer,
         not_checked=not_checked,
+        cause=_hunt_stop_cause(hunt, public, headline),
     )
 
 
@@ -5216,7 +5475,7 @@ async def _lead_detail_from_db(
         datetime.now(UTC),
         hunt,
         investigation_exists=lead.investigation_id in live,
-        analytics=set(cat.listed),
+        analytics={sid: spec.title for sid, spec in cat.listed.items()},
         related=related,
         related_hunts=related_hunts,
         related_labels=related_labels,
@@ -5278,7 +5537,7 @@ def _lead_detail(
     hunt: Hunt | None = None,
     *,
     investigation_exists: bool = False,
-    analytics: set[str] | None = None,
+    analytics: Mapping[str, str] | None = None,
     related: Sequence[Any] | None = None,
     related_hunts: dict[str, Hunt] | None = None,
     related_labels: Mapping[str, Any] | None = None,
@@ -5338,7 +5597,9 @@ def _lead_detail(
                 kind=o.kind,
                 kind_label=kind_label(o.kind),
                 spec_id=o.spec_id,
-                summary=reword_legacy_summary(o.summary, observed_at=o.observed_at),
+                summary=reword_legacy_summary(
+                    o.summary, observed_at=o.observed_at, source=o.source
+                ),
                 occurrences=int(o.occurrences or 1),
                 born_at=_iso(o.born_at),
                 first_seen_at=_iso(o.first_seen_at),
@@ -5351,7 +5612,8 @@ def _lead_detail(
                 weight_now=round(w, 3),
                 birth_weight=float(o.birth_weight or 0.0),
                 evidence=o.evidence_json if isinstance(o.evidence_json, dict) else None,
-                analytic_exists=o.spec_id in (analytics or set()),
+                analytic_exists=o.spec_id in (analytics or {}),
+                analytic_title=(analytics or {}).get(o.spec_id) or None,
                 statistic=o.statistic,
                 statistic_value=o.statistic_value,
                 baseline_value=o.baseline_value,
@@ -5464,25 +5726,61 @@ async def get_lead(request: Request, lead_id: StoreInt) -> LeadDetailOut:
     return out
 
 
+def _hand_words(by: str | None) -> str:
+    """The hand of a decision on a lead, in the words of the console (personWords.ts)."""
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+
+    if not by or by == "anonymous":
+        return "An analyst"
+    if by == leads_store.AUTO_HUNT_ACTOR or by.startswith("system:"):
+        return "soc-ai"
+    return f"API token {by[6:]}" if by.startswith("token:") else by
+
+
+def _lead_close_sentence(lead: Any) -> str:
+    """Who closed the lead, and on what: the first sentence of a refusal.
+
+    The hint names the hand and the reason in words, so the analyst can tell
+    their own decision from a colleague's. The console prints the hint, so it
+    holds no stored code of a reason.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+    from soc_ai.webui.chat_actions.views import lead_close_reason  # noqa: PLC0415 - lazy
+
+    if lead is None:
+        return "This lead is closed."
+    if leads_store.closed_on_verdicts(lead):
+        return f"soc-ai closed lead {lead.id} on the verdicts of its hunt."
+    if lead.status == "promoted":
+        # The store keeps the word "promoted" for two acts. The console names
+        # each by its control: "Close the lead" on the verdict of a finding's
+        # investigation, and "Open an investigation" (owner, 2026-10-07).
+        close = next(
+            (d for d in reversed(leads_store.decisions_of(lead)) if d.get("action") == "promoted"),
+            {},
+        )
+        hand = _hand_words(close.get("by"))
+        if close.get("reason") == leads_store.PROMOTED_FINDING_REASON:
+            return f"{hand} closed lead {lead.id} on the verdict of its investigation."
+        return f"{hand} opened investigation {lead.investigation_id} on lead {lead.id}."
+    day = f" on {lead.dismissed_at.date().isoformat()}" if lead.dismissed_at else ""
+    hand = _hand_words(lead.dismissed_by)
+    if lead.dismissed_reason == leads_store.HUNT_CLEAN_REASON:
+        # No claim on the result. An older release also closed a lead on a hunt
+        # that now reads "No answer" (LEAD_CLOSED_BY_HUNT_NO_ANSWER).
+        return f"{hand} closed lead {lead.id}{day}, after its hunt."
+    words = lead_close_reason({"status": lead.status, "dismissed_reason": lead.dismissed_reason})
+    why = f" Reason: {words[:1].upper()}{words[1:]}." if words else ""
+    return f"{hand} dismissed lead {lead.id}{day}.{why}"
+
+
 def _lead_is_closed(lead: Any, verb: str) -> HTTPException:
     """The 409 a closed lead answers a start with. It names the close and the way back.
 
     A dismissal is a decision. Starting work on a dismissed lead silently would
-    lose it. The hint names the day and the reason, so the analyst can tell
-    their own dismissal from a colleague's.
+    lose it.
     """
-    if lead is None:
-        was = "This lead is closed."
-    elif lead.status == "promoted":
-        # The store keeps the word "promoted". The console names the act by
-        # its control, "Open an investigation" (owner, 2026-10-07).
-        was = (
-            f"Lead {lead.id} is closed. An analyst opened investigation "
-            f"{lead.investigation_id} on it."
-        )
-    else:
-        day = lead.dismissed_at.date().isoformat() if lead.dismissed_at else "an earlier day"
-        was = f"Lead {lead.id} was dismissed on {day} as '{lead.dismissed_reason or 'other'}'."
+    was = _lead_close_sentence(lead)
     return api_error(409, "lead_is_closed", f"{was} Reopen it before you {verb} it.")
 
 
@@ -5826,7 +6124,7 @@ async def keep_lead_open(
             raise api_error(
                 409,
                 "lead_is_closed",
-                f"Lead {lead_id} is closed. Only an open lead can stay open.",
+                f"{_lead_close_sentence(lead)} Only an open lead can stay open.",
             )
         await _finding_investigation(db, lead, body.investigation_id)
         lead = await leads_store.keep_open(

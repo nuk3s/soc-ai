@@ -21,10 +21,20 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.campaigns.service import close_scope
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.so_client.elastic import EsSearchResult
-from soc_ai.store.models import Campaign, CampaignChange, Investigation
+from soc_ai.store import investigations as inv_svc
+from soc_ai.store.auth import utcnow
+from soc_ai.store.models import (
+    AlertEscalation,
+    Campaign,
+    CampaignChange,
+    Investigation,
+    RuleMark,
+)
+from soc_ai.webui import bulk_writes
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -426,7 +436,11 @@ def test_a_close_with_acknowledge_writes_each_alert_through_the_ack_path(
     res = _close_and_ack(client, campaign_id, fake_write)
     assert res.status_code == 200, res.text
     assert sorted(acked) == [("ack_alert", "evt-1"), ("ack_alert", "evt-2")]
-    assert _changes(client, campaign_id)[-1] == ("acknowledged", {"alerts": 2, "failed": 0})
+    # The change names the person of the close (F6).
+    assert _changes(client, campaign_id)[-1] == (
+        "acknowledged",
+        {"alerts": 2, "failed": 0, "by": "anonymous"},
+    )
     assert _row(client, campaign_id).decision == "closed"
 
 
@@ -438,7 +452,10 @@ def test_a_failed_acknowledge_never_undoes_the_close(client: TestClient) -> None
         return None, "Security Onion answered 500"
 
     assert _close_and_ack(client, campaign_id, fake_write).status_code == 200
-    assert _changes(client, campaign_id)[-1] == ("acknowledged", {"alerts": 0, "failed": 2})
+    assert _changes(client, campaign_id)[-1] == (
+        "acknowledged",
+        {"alerts": 0, "failed": 2, "by": "anonymous"},
+    )
     assert _row(client, campaign_id).decision == "closed"
 
 
@@ -457,7 +474,7 @@ def test_a_close_scope_that_soc_ai_cannot_read_acknowledges_nothing_and_keeps_th
     assert calls == []
     assert _changes(client, campaign_id)[-1] == (
         "acknowledged",
-        {"alerts": 0, "failed": 0, "unread": True},
+        {"alerts": 0, "failed": 0, "unread": True, "by": "anonymous"},
     )
     assert _row(client, campaign_id).decision == "closed"
 
@@ -514,11 +531,133 @@ def test_the_acknowledge_route_acknowledges_what_is_still_open_and_records_one_c
     assert res.status_code == 200, res.text
     assert sorted(acked) == ["evt-1", "evt-2"]
     assert [(t, d) for t, d in _changes(client, campaign_id) if t == "acknowledged"] == [
-        ("acknowledged", {"alerts": 2, "failed": 0})
+        ("acknowledged", {"alerts": 2, "failed": 0, "by": "anonymous"})
     ]
     # The newest change first.
     assert res.json()["changes"][0]["type"] == "acknowledged"
     assert _row(client, campaign_id).decision == "closed"
+
+
+@pytest.mark.parametrize("route", ["close", "acknowledge"])
+def test_a_campaign_whose_alerts_another_press_wrote_writes_nothing(
+    client: TestClient, route: str
+) -> None:
+    """The other press wrote after the read of the scope and before the first write (L13)."""
+    campaign_id = _seed_campaign(client)
+    if route == "acknowledge":
+        lost = patch("soc_ai.api.webui.routes_campaigns._acknowledge_after_close", AsyncMock())
+        with lost:
+            assert _close(client, campaign_id, acknowledge=True).status_code == 200
+    acked: list[str] = []
+    state = client.app.state
+
+    async def fake_write(tool: str, args: dict[str, Any], **kw: Any) -> tuple[Any, None]:
+        acked.append(f"{kw['session_id']} {args['alert_id']}")
+        return {"acknowledged": True}, None
+
+    async def read_then_lose(*args: Any, **kw: Any) -> Any:
+        scope = await close_scope(*args, **kw)
+        await bulk_writes.ack_bounded(state, scope.alert_ids, session_id="other", user="analyst-2")
+        return scope
+
+    state.elastic = _Grid([_hit(1), _hit(2)])
+    with (
+        patch(_ACK_PATH, fake_write),
+        patch("soc_ai.campaigns.service.close_scope", read_then_lose),
+    ):
+        if route == "close":
+            res = _close(client, campaign_id, acknowledge=True)
+        else:
+            res = _acknowledge(client, campaign_id)
+    assert res.status_code == 200, res.text
+    assert sorted(acked) == ["other evt-1", "other evt-2"]
+    # "already" keeps the page from naming this person for the two writes.
+    assert _ack_details(client, campaign_id) == [
+        {"alerts": 2, "failed": 0, "by": "anonymous", "already": 2}
+    ]
+
+
+@pytest.mark.parametrize("route", ["close", "acknowledge"])
+def test_the_acknowledge_of_a_campaign_names_the_person_on_an_alert_with_no_investigation(
+    client: TestClient, route: str
+) -> None:
+    """The scope of the campaign gives the rule and the time of the alert (F6)."""
+    campaign_id = _seed_campaign(client)
+    hit = _hit(1)
+    hit["_source"]["@timestamp"] = utcnow().isoformat() + "Z"
+    client.app.state.elastic = _Grid([hit])
+    if route == "close":
+        assert _close_and_ack(client, campaign_id, _ack_ok).status_code == 200
+    else:
+        lost = patch("soc_ai.api.webui.routes_campaigns._acknowledge_after_close", AsyncMock())
+        with lost:
+            assert _close(client, campaign_id, acknowledge=True).status_code == 200
+        with patch(_ACK_PATH, _ack_ok):
+            assert _acknowledge(client, campaign_id).status_code == 200
+
+    async def marks(db: Any) -> list[tuple[str, str, str]]:
+        rows = await db.scalars(select(RuleMark))
+        return [(m.alert_id, m.rule_name, m.marked_by) for m in rows]
+
+    assert _do(client, marks) == [("evt-1", RULE, "anonymous")]
+
+
+def _ack_details(client: TestClient, campaign_id: int) -> list[dict[str, Any]]:
+    return [d for t, d in _changes(client, campaign_id) if t == "acknowledged"]
+
+
+async def _ack_ok(tool: str, args: dict[str, Any], **kw: Any) -> tuple[Any, None]:
+    return {"acknowledged": True}, None
+
+
+def test_a_press_with_no_alert_left_keeps_the_record_of_the_close(client: TestClient) -> None:
+    """The follow-up press wrote "0 alerts" over the 1 alert of the close (F8)."""
+    campaign_id = _seed_campaign(client)
+    client.app.state.elastic = _Grid([_hit(1)])
+    assert _close_and_ack(client, campaign_id, _ack_ok).status_code == 200
+    client.app.state.elastic = _Grid([_hit(1, acknowledged=True)])
+    with patch(_ACK_PATH, _ack_ok):
+        res = _acknowledge(client, campaign_id)
+    assert res.status_code == 200, res.text
+    assert _ack_details(client, campaign_id) == [{"alerts": 1, "failed": 0, "by": "anonymous"}]
+    # The answer holds the campaign with the change of the close.
+    acks = [c for c in res.json()["changes"] if c["type"] == "acknowledged"]
+    assert [c["detail"]["alerts"] for c in acks] == [1]
+
+
+@pytest.mark.parametrize("late_hits", [[_hit(1, acknowledged=True)], None], ids=["none", "unread"])
+def test_a_close_task_that_ends_after_a_press_keeps_the_record_of_the_press(
+    client: TestClient, late_hits: list[dict[str, Any]] | None
+) -> None:
+    """The press can acknowledge the alerts before the task of the close reads them.
+
+    The task then finds no open alert, or it cannot read the scope.
+    """
+    from soc_ai.api.webui import routes_campaigns
+
+    campaign_id = _seed_campaign(client)
+    client.app.state.elastic = _Grid([_hit(1)])
+    task = AsyncMock()
+    with (
+        patch("soc_ai.api.webui.routes_campaigns._acknowledge_after_close", task),
+        patch(_ACK_PATH, _ack_ok),
+    ):
+        assert _close(client, campaign_id, acknowledge=True).status_code == 200
+        assert _acknowledge(client, campaign_id).status_code == 200
+    late = _Grid(late_hits)
+    request, _id, _elastic, settings, by = task.call_args.args
+    asyncio.run(
+        routes_campaigns._acknowledge_after_close(request, campaign_id, late, settings, by)  # type: ignore[arg-type]
+    )
+    assert _ack_details(client, campaign_id) == [{"alerts": 1, "failed": 0, "by": "anonymous"}]
+
+
+def test_a_close_with_no_open_alert_records_its_acknowledge(client: TestClient) -> None:
+    # Negative control: no other change states the result of the close.
+    campaign_id = _seed_campaign(client)
+    client.app.state.elastic = _Grid([_hit(1, acknowledged=True)])
+    assert _close_and_ack(client, campaign_id, _ack_ok).status_code == 200
+    assert _ack_details(client, campaign_id) == [{"alerts": 0, "failed": 0, "by": "anonymous"}]
 
 
 def test_a_failed_acknowledgement_of_the_route_states_the_failed_count(
@@ -534,7 +673,10 @@ def test_a_failed_acknowledgement_of_the_route_states_the_failed_count(
     with patch(_ACK_PATH, fake_write):
         res = _acknowledge(client, campaign_id)
     assert res.status_code == 200
-    assert _changes(client, campaign_id)[-1] == ("acknowledged", {"alerts": 0, "failed": 2})
+    assert _changes(client, campaign_id)[-1] == (
+        "acknowledged",
+        {"alerts": 0, "failed": 2, "by": "anonymous"},
+    )
 
 
 def test_the_acknowledge_route_refuses_a_campaign_that_is_not_closed(client: TestClient) -> None:
@@ -583,9 +725,10 @@ def test_the_campaign_states_its_decision_its_wait_and_its_changes(client: TestC
     campaign_id = _seed_campaign(client)
     before = client.get(f"/api/v1/campaigns/{campaign_id}").json()
     assert before["decision"] is None
-    # An undecided campaign waits since its first event.
-    assert before["waitsSince"] == before["firstEvent"]
     assert [c["type"] for c in before["changes"]] == ["formed"]
+    # An undecided campaign waits since it formed, not since its first event (M10).
+    assert before["waitsSince"] == before["changes"][0]["at"]
+    assert before["waitsSince"] > before["firstEvent"]
     # `undone` marks the two changes of the Undo of a bulk Dismiss (round 2, lane 1).
     assert set(before["changes"][0]) == {"id", "type", "at", "detail", "undone"}
     assert before["changes"][0]["undone"] is False
@@ -726,3 +869,210 @@ def test_the_investigations_list_keeps_the_investigations_of_one_campaign(
     assert outside in {r["id"] for r in every["rows"]}
     none = client.get("/api/v1/investigations", params={"campaign": 999}).json()
     assert (none["rows"], none["total"]) == ([], 0)
+
+
+# ── What people did on the investigations of the campaign (panel 1.6.2, F6) ─
+
+
+async def _override(db: Any, run_id: str, verdict: str, by: str, via: str = "manual") -> None:
+    await inv_svc.resolve(
+        db,
+        run_id,
+        verdict=verdict,
+        confidence=1.0,
+        rationale=None,
+        recommended_actions=[],
+        resolved_by=by,
+        resolved_via=via,
+    )
+
+
+def _run_ids(client: TestClient) -> list[str]:
+    async def work(db: Any) -> list[str]:
+        rows = await db.scalars(select(Investigation).order_by(Investigation.alert_es_id))
+        return [str(r.id) for r in rows.all()]
+
+    ids: list[str] = _do(client, work)
+    return ids
+
+
+def _executed(tool: str, by: str, at: str, **over: Any) -> dict[str, Any]:
+    return {
+        "kind": "action_executed",
+        "payload": {"tool_name": tool, "success": True, "by": by, "at": at, **over},
+    }
+
+
+def test_the_campaign_names_each_person_who_set_a_verdict_of_a_member(client: TestClient) -> None:
+    campaign_id = _seed_campaign(client)
+    first, second, third = _run_ids(client)
+
+    async def work(db: Any) -> None:
+        await _override(db, first, "needs_more_info", "analyst-1")
+        await _override(db, first, "false_positive", "analyst-2", via="chat")
+        await _override(db, second, "true_positive", "analyst-1")
+
+    before = client.get(f"/api/v1/campaigns/{campaign_id}").json()
+    # NEGATIVE CONTROL: the verdicts of soc-ai are no act of a person.
+    assert before["memberActions"] == []
+    _do(client, work)
+    out = client.get(f"/api/v1/campaigns/{campaign_id}").json()
+    acts = [(a["runId"], a["action"], a["verdict"], a["by"]) for a in out["memberActions"]]
+    # The newest first. The earlier verdict of a second override stays.
+    assert acts == [
+        (second, "verdict", "true_positive", "analyst-1"),
+        (first, "verdict", "false_positive", "analyst-2"),
+        (first, "verdict", "needs_more_info", "analyst-1"),
+    ]
+    assert all(a["at"].endswith("+00:00") and a["label"] == RULE for a in out["memberActions"])
+    # An override to a verdict that is no true positive takes the investigation
+    # out of the campaign. The page names the person all the same.
+    assert [m["runId"] for m in out["members"]] == [second, third]
+    # The wait and the reopen logic read the changes, so an override adds none.
+    assert [c["type"] for c in out["changes"]] == [c["type"] for c in before["changes"]]
+    # The wait starts when the campaign forms (M10), and an override does not move it.
+    assert out["waitsSince"] == before["waitsSince"] == before["changes"][-1]["at"]
+
+
+def test_the_campaign_names_each_person_who_executed_an_action_of_a_member(
+    client: TestClient,
+) -> None:
+    campaign_id = _seed_campaign(client)
+    first, second, third = _run_ids(client)
+
+    async def work(db: Any) -> None:
+        await inv_svc.append_next_events(
+            db,
+            first,
+            [
+                _executed("escalate_to_case", "admin", "2026-01-10T10:00:00Z", case_id="case-1"),
+                _executed("add_case_comment", "admin", "2026-01-10T10:05:00Z", case_id="case-1"),
+                # A press that Security Onion refused, and a press with no time.
+                {
+                    "kind": "action_executed",
+                    "payload": {"tool_name": "ack_alert", "success": False, "by": "admin"},
+                },
+                _executed("ack_alert", "admin", ""),
+            ],
+        )
+        await inv_svc.append_next_events(
+            db,
+            second,
+            [
+                # A group acknowledge that left alerts open is an act too. The
+                # receipt does not state the alert that got no write.
+                _executed("ack_alert", "analyst-1", "2026-01-10T11:00:00+00:00", rest=True),
+                _executed(
+                    "ack_alert", "analyst-2", "2026-01-10T12:00:00Z", note="already_acknowledged"
+                ),
+                # An acknowledge of soc-ai is no act of a person.
+                {"kind": "auto_ack", "payload": {"success": True, "at": "2026-01-10T12:30:00Z"}},
+            ],
+        )
+        # The press on the card "No automatic action" stores a time with no zone.
+        await inv_svc.append_next_events(
+            db,
+            third,
+            [
+                {
+                    "kind": "analyst_settled",
+                    "payload": {
+                        "action": "escalate",
+                        "by": "analyst-1",
+                        "at": "2026-01-10T13:00:00.5",
+                        "alerts": 2,
+                    },
+                }
+            ],
+        )
+
+    _do(client, work)
+    out = client.get(f"/api/v1/campaigns/{campaign_id}").json()
+    keys = ("runId", "action", "by", "caseId", "already")
+    assert [tuple(a[k] for k in keys) for a in out["memberActions"]] == [
+        # A record of an earlier release does not state who wrote the alert.
+        (third, "escalated", "analyst-1", None, None),
+        (second, "acknowledged", "analyst-2", None, True),
+        (second, "acknowledged", "analyst-1", None, None),
+        (first, "commented", "admin", "case-1", False),
+        (first, "escalated", "admin", "case-1", False),
+    ]
+    assert out["memberActions"][0]["at"] == "2026-01-10T13:00:00.500000+00:00"
+
+
+@pytest.mark.parametrize(
+    ("record", "already"),
+    [
+        # The press wrote the alert of the investigation.
+        ({"alerts": 2, "alert": "written"}, False),
+        # The press found that alert done.
+        ({"alerts": 2, "alert": "already"}, True),
+        # The press did not see the alert, or did not settle it.
+        ({"alerts": 2, "alert": None}, None),
+        # The record of an earlier release.
+        ({"alerts": 2}, None),
+    ],
+)
+def test_a_press_on_the_group_claims_only_the_write_of_its_alert(
+    client: TestClient, record: dict[str, Any], already: bool | None
+) -> None:
+    campaign_id = _seed_campaign(client)
+    first = _run_ids(client)[0]
+    payload = {"action": "ack", "by": "analyst-2", "at": "2026-01-10T13:00:00", **record}
+
+    async def work(db: Any) -> None:
+        await inv_svc.append_next_events(
+            db, first, [{"kind": "analyst_settled", "payload": payload}]
+        )
+
+    _do(client, work)
+    (act,) = client.get(f"/api/v1/campaigns/{campaign_id}").json()["memberActions"]
+    assert (act["action"], act["by"], act["already"]) == ("acknowledged", "analyst-2", already)
+
+
+def test_an_escalate_with_no_case_on_its_record_names_the_case_of_the_ledger(
+    client: TestClient,
+) -> None:
+    campaign_id = _seed_campaign(client)
+    first, second, third = _run_ids(client)
+
+    def press(action: str) -> dict[str, Any]:
+        at = "2026-01-10T13:00:00"
+        record = {"alerts": 1, "alert": "written"}
+        return {
+            "kind": "analyst_settled",
+            "payload": {"action": action, "by": "analyst-1", "at": at, **record},
+        }
+
+    async def work(db: Any) -> None:
+        for run_id, action in ((first, "escalate"), (second, "escalate"), (third, "ack")):
+            await inv_svc.append_next_events(db, run_id, [press(action)])
+            inv = await db.get(Investigation, run_id)
+            # The claim of the second alert has no answer, so it names no case.
+            case_id = None if run_id == second else f"case-{inv.alert_es_id}"
+            db.add(
+                AlertEscalation(alert_id=inv.alert_es_id, case_id=case_id, escalated_by="analyst-1")
+            )
+        await db.commit()
+        alert = (await db.get(Investigation, first)).alert_es_id
+        expected[first] = f"case-{alert}"
+
+    expected: dict[str, str | None] = {second: None, third: None}
+    _do(client, work)
+    acts = client.get(f"/api/v1/campaigns/{campaign_id}").json()["memberActions"]
+    assert {a["runId"]: a["caseId"] for a in acts} == expected
+
+
+def test_a_campaign_that_an_override_withdrew_names_the_person(client: TestClient) -> None:
+    campaign_id = _seed_campaign(client)
+
+    async def work(db: Any) -> None:
+        for run_id in (await db.scalars(select(Investigation.id))).all():
+            await _override(db, str(run_id), "false_positive", "analyst-2")
+
+    _do(client, work)
+    out = client.get(f"/api/v1/campaigns/{campaign_id}").json()
+    assert (out["status"], out["members"]) == ("withdrawn", [])
+    acts = {(a["action"], a["verdict"], a["by"], a["label"]) for a in out["memberActions"]}
+    assert acts == {("verdict", "false_positive", "analyst-2", RULE)}
+    assert len(out["memberActions"]) == 3

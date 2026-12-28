@@ -288,7 +288,7 @@ def test_the_grid_down_tool_text_reads_in_plain_words(retried: bool) -> None:
 
     words = "The grid did not answer this query. The result is unknown."
     if retried:
-        words += " The agent tried again."
+        words += " soc-ai tried again."
     for message in (_GRID_DOWN_STORED, _GRID_UNAVAILABLE_MESSAGE):
         assert translate_tool_error(message, retried=retried) == words
 
@@ -312,5 +312,9 @@ def test_the_hunt_timeline_drops_the_model_instruction() -> None:
         ev(3, "tool_result", {"tool_call_id": "a", "result": failed}),
     ]
     titles = [s.title for s in _build_hunt_timeline(events, "complete")]
-    assert titles[1] == "Raw event: The grid did not answer this query. The result is unknown."
+    assert titles[1] == "Document: The grid did not answer this query. The result is unknown."
+    # NEGATIVE CONTROL: a document with a field ``error`` of its own is a good read.
+    document = {"@timestamp": "2026-01-01T00:00:00Z", "error": _GRID_DOWN_STORED}
+    events[2] = ev(3, "tool_result", {"tool_call_id": "a", "result": document})
+    assert "did not answer" not in _build_hunt_timeline(events, "complete")[1].title
     assert not any("re-send" in t or "\u2014" in t for t in titles)

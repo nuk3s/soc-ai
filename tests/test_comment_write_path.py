@@ -34,7 +34,7 @@ from tests.test_campaign_case import (  # noqa: F401 - ``client`` is the shared 
     _so,
     client,
 )
-from tests.test_comment_case import _ORIGIN, _comment_card, _link, _seed
+from tests.test_comment_case import _ORIGIN, RECEIPT, _comment_card, _link, _seed
 
 _SECOND = "The upload came from one address."
 
@@ -139,7 +139,7 @@ def test_a_second_comment_goes_to_the_case_while_the_campaign_holds_the_investig
     assert _execute_at(client, runs["a"], 1, {"caseId": "case-77"}).json()["status"] == "executed"
     res = _execute_at(client, runs["a"], second, {"caseId": "case-77"})
     assert res.status_code == 200, res.text
-    assert res.json()["detail"] == "Comment added to case case-77."
+    assert res.json()["detail"] == f"Comment added to case case-77. Text of the comment: {_SECOND}"
     assert _so(client).comments == [
         {"caseId": "case-77", "description": "The upload used port 8080."},
         {"caseId": "case-77", "description": _SECOND},
@@ -260,6 +260,8 @@ def test_an_excluded_investigation_cannot_write_to_the_case_while_the_rebuild_fa
 
     The card and the route read the stored exclusion. They give the answer
     that the investigation gets after a rebuild: no case, and no write.
+    The case of the campaign attached the alert, so the reason names that case and
+    asks for no escalate (panel 1.6.2, M8).
     """
     runs = _seed(client)
     assert _press(client, runs["A"]).status_code == 200
@@ -273,7 +275,7 @@ def test_an_excluded_investigation_cannot_write_to_the_case_while_the_rebuild_fa
     assert (card["case"], card["caseFrom"]) == (None, None)
     assert (card["blockedCode"], card["blockedReason"]) == (
         "no_case_for_comment",
-        action_rules.NO_CASE,
+        action_rules.alert_on_case_sentence("case-77"),
     )
     scope = _scope_at(client, runs["a"], 1)
     assert (scope["cases"], scope["casesComplete"]) == ([], False)
@@ -497,7 +499,7 @@ def test_the_rule_gives_no_case_to_a_comment_while_the_case_of_the_escalate_is_n
 # ── C11: one comment action writes one comment, by each address ────────────
 
 _ALREADY = "Already executed. soc-ai did not repeat it."
-_ADDED = "Comment added to case case-77."
+_ADDED = RECEIPT
 
 
 def _hold_the_first_comment(client: TestClient, seconds: float = 1.0) -> None:  # noqa: F811

@@ -20,6 +20,7 @@ from typing import Any
 import pytest
 from soc_ai.campaigns import facts
 from soc_ai.campaigns.engine import build_campaigns
+from soc_ai.campaigns.types import RunFacts
 from soc_ai.config import Settings
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store.auth import utcnow
@@ -609,6 +610,36 @@ async def test_a_run_with_a_report_stage_and_impact_gives_both(
         got = (await _extract(db, run_id))[run_id]
     assert got.stage_claim == "action"
     assert got.impact == "succeeded"
+    assert got.impact_lowered is False
+
+
+_LOWERED = {"from_impact": "succeeded", "to_impact": "attempted"}
+
+
+@pytest.mark.parametrize(
+    ("report", "lowered"),
+    [
+        ({"impact": "attempted", "impact_change": _LOWERED}, True),
+        # Negative controls: no change, a change that no longer stands, and a
+        # report that an analyst resolved.
+        ({"impact": "attempted"}, False),
+        ({"impact": "none", "impact_change": _LOWERED}, False),
+        (
+            {"impact": "attempted", "impact_change": _LOWERED, "resolution": {"by": "admin"}},
+            False,
+        ),
+    ],
+)
+async def test_the_facts_hold_a_success_that_the_impact_check_lowered(
+    maker: async_sessionmaker[AsyncSession], report: dict[str, Any], lowered: bool
+) -> None:
+    async with maker() as db:
+        await seed_hosts(db)
+        run_id = await seed_run(db, "alert-0009", report=report)
+        got = (await _extract(db, run_id))[run_id]
+    assert got.impact_lowered is lowered
+    # The stored facts keep it for the next rebuild.
+    assert RunFacts.from_json(got.to_json()).impact_lowered is lowered
 
 
 # ── Load ───────────────────────────────────────────────────────────────────
@@ -641,7 +672,8 @@ async def test_load_stores_the_facts_and_reads_them_again_until_the_verdict_chan
             assert row.basis.endswith(f"|v{facts.FACTS_VERSION}")
             # Version 4 applies the relay rule of a name lookup: every run is
             # read again, so an older run loses the DNS server as its target.
-            assert facts.FACTS_VERSION == 4
+            # Version 5 adds the success that the impact check lowered.
+            assert facts.FACTS_VERSION == 5
 
         statements.clear()
         async with maker() as db:

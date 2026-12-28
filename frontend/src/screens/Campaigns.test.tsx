@@ -9,6 +9,7 @@ vi.mock('../lib/api', async () => {
 });
 import { ApiError, getCampaigns, type CampaignList, type CampaignRow } from '../lib/api';
 import { UNKNOWN, UNKNOWN_TONE } from '../components/Kpi';
+import { ShellProvider } from '../shell/ShellContext';
 import { forbiddenWords } from '../test/analystWords';
 
 const ROW: CampaignRow = {
@@ -49,6 +50,24 @@ beforeEach(() => {
 });
 
 describe('Campaigns', () => {
+  // Panel of 1.6.2, U4: a tester would not use the word for one alert, and
+  // the page said nowhere what it means.
+  it('opens the glossary at Campaign from the title, and whole from the header', async () => {
+    render(
+      <MemoryRouter initialEntries={['/campaigns']}>
+        <ShellProvider>
+          <Campaigns />
+        </ShellProvider>
+      </MemoryRouter>,
+    );
+    // The skeleton has the same title and no button.
+    expect(await screen.findByRole('button', { name: 'What the words mean' })).toBeTruthy();
+    expect(screen.getByRole('heading', { level: 1, name: 'Campaigns' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Campaigns' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Glossary' });
+    expect(within(drawer).getAllByRole('term')[0]).toHaveTextContent('Campaign');
+  });
+
   it('shows one row for each campaign', async () => {
     mount();
     const row = await screen.findByTestId('campaign-row-7');
@@ -78,7 +97,7 @@ describe('Campaigns', () => {
     expect(screen.getByTestId('campaigns-header-sentence')).not.toHaveTextContent(/active/);
     expect(row).not.toHaveTextContent('63');
     // NEGATIVE CONTROL: a current count states no read time.
-    expect(within(row).getByTestId('campaign-row-alerts').getAttribute('title')).not.toContain('grid read');
+    expect(within(row).getByTestId('campaign-row-alerts').getAttribute('title')).not.toContain('counted the alerts');
   });
 
   it('states the activity beside the decision chip of a closed campaign (CB1)', async () => {
@@ -144,7 +163,7 @@ describe('Campaigns', () => {
     // The time of the read is in the hover of the count. The right column
     // holds the wait age and the count only (walk 2026-12-06, objects-w15).
     const cell = within(row).getByTestId('campaign-row-alerts');
-    expect(cell.getAttribute('title')).toContain('The grid read is from 2026-11-18 12:40 UTC.');
+    expect(cell.getAttribute('title')).toContain('soc-ai counted the alerts at 2026-11-18 12:40 UTC.');
     expect(cell).toHaveTextContent(/^1,072 alerts\.$/);
   });
 

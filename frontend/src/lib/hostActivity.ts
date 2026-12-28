@@ -3,7 +3,7 @@
 //
 // Both of the things here were previously decided independently in two places.
 // They agreed, but nothing made them agree, and the two failure modes are the
-// kind this codebase treats as serious: a strip saying "last good read" above a
+// kind this codebase treats as serious: a strip saying "last read" above a
 // row saying "could not be read", and an honesty footnote that quietly becomes
 // false the day a server constant moves.
 // ---------------------------------------------------------------------------

@@ -8,7 +8,8 @@ the commit, or the decision of another analyst wins a moment before, the
 trail holds a record of a change that did not happen. :func:`record_failed`
 writes one more record of the ``*_failed`` kind in :data:`FAILED_KIND`, so the
 trail states that the change did not happen. That write is best effort: the
-answer to the analyst never waits on a second audit failure.
+answer to the analyst never waits on a second audit failure. It stops no
+action, so it is not mutating, and the outbox keeps it in a grid stall.
 """
 
 from __future__ import annotations
@@ -63,9 +64,7 @@ async def record_failed(
     try:
         audit = getattr(request.app.state, "audit", None)
         if audit is not None:
-            await audit.log_kind(
-                session_id, failed, {**payload, "cause": cause}, user=by, mutating=True
-            )
+            await audit.log_kind(session_id, failed, {**payload, "cause": cause}, user=by)
     except Exception:
         _LOGGER.warning("%s audit write failed (continuing)", failed, exc_info=True)
 

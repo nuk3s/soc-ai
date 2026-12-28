@@ -111,10 +111,10 @@ def test_a_rate_sentence_with_a_zone_is_not_changed() -> None:
         "Events 2026-11-17 12:00 to 14:00 UTC.",
         "Logon of casey at 03:00 UTC. The baseline holds 4 values over 30 days.",
         # Other analytic types, with no hour of the week.
-        "New DNS name for this host: a.example.test. 3 documents in the last 24 h",
+        "New DNS name for this host: a.example.test. 3 events in the last 24 h",
         "The connection rate during off-hours is 129 per hour. The median is 13 per hour. "
         "That is 9.9 times the median",
-        "The host log of mainsrv fell to 0 documents in 3 hours. The baseline expects 412 "
+        "The host log of mainsrv fell to 0 events in 3 hours. The baseline expects 412 "
         "in those hours.",
     ],
 )

@@ -22,6 +22,7 @@ import { VerdictPill } from '../Badges';
 import { UNKNOWN } from '../Kpi';
 import { Panel, PanelHeader } from '../Panel';
 import { LEAD_STATUS_LABEL, leadStatusLabel } from '../LeadsStrip';
+import { useFormInPlace } from '../../lib/useInlineConfirmFocus';
 import { RowConfirm } from './RowWrite';
 import { Button } from '../ui/Button';
 import { PartyLink, runHref } from './shared';
@@ -125,6 +126,7 @@ function RelatedRunRow({
   writes?: { campaignId: number; onChanged: (next: CampaignDetail) => void };
 }) {
   const [confirming, setConfirming] = useState(false);
+  const form = useFormInPlace(confirming, () => setConfirming(false));
   return (
     <li data-testid={`related-run-${r.runId}`} className={ROW}>
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -137,9 +139,14 @@ function RelatedRunRow({
             {`${r.sourceAddress ?? UNKNOWN} to ${r.targetAddress ?? UNKNOWN}`}
           </span>
         )}
-        {r.finishedAt && <UtcTime className="font-mono text-meta text-faint" iso={r.finishedAt} seconds={false} />}
+        {r.finishedAt && (
+          <span className="text-meta text-faint">
+            Investigated <UtcTime className="font-mono" iso={r.finishedAt} seconds={false} />
+          </span>
+        )}
         {writes && !confirming && (
           <Button
+            ref={form.openerRef}
             data-testid="related-include"
             onClick={() => setConfirming(true)}
             aria-label={`${INCLUDE_ACTION}: ${r.label}`}
@@ -161,7 +168,7 @@ function RelatedRunRow({
               setConfirming(false);
               writes.onChanged(next);
             }}
-            onCancel={() => setConfirming(false)}
+            form={form}
           />
         </div>
       )}

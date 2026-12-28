@@ -139,7 +139,7 @@ describe('Needs decision', () => {
     // positive stay out.
     expect(screen.queryByText('Rule tp-done')).toBeNull();
     expect(screen.queryByText('Rule fp')).toBeNull();
-    expect(screen.getByRole('button', { name: /Needs decision/ }).textContent).toContain('2');
+    expect(screen.getByTestId('alerts-scope').textContent).toContain('2 alert groups match the filters');
   });
 });
 

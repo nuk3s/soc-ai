@@ -35,6 +35,8 @@ import {
   type NeedsYouItem,
 } from '../lib/api';
 import { ToastProvider } from '../lib/toast';
+import { confirmDismiss } from '../test/confirmDismiss';
+import { anyRow, onRow } from '../test/rowNames';
 
 const ESCALATE = {
   investigationId: 'run-tp',
@@ -63,6 +65,9 @@ const TP: NeedsYouItem = {
   href: '/investigation/run-tp',
   stage: null,
   verdict: 'true_positive',
+  confidence: 0.85,
+  impact: 'succeeded',
+  severity: 'high',
   action: { label: 'Escalate to case', writes: 'Opens a case in Security Onion.' },
   actions: [ESCALATE],
   part: 'threat',
@@ -95,11 +100,13 @@ function mount() {
 const rows = () => screen.getAllByTestId('needs-you-item');
 const titles = () => rows().map((r) => r.querySelector('[data-testid=needs-you-item-title]')?.textContent);
 
-/** Press Dismiss on the line of one action. The Dismiss of a row writes on
- *  one press: the receipt holds the Undo (finding queue-13). */
+/** Press Dismiss on the line of one action of a true positive, and confirm it.
+ *  The row asks first (panel of 1.6.2, M1). The Dismiss wrote on one press
+ *  before that (finding queue-13). */
 async function dismiss(id: string, index: number) {
   const line = await screen.findByTestId(`waiting-action-${id}-${index}`);
   fireEvent.click(within(line).getByRole('button', { name: /Dismiss/ }));
+  await confirmDismiss();
   await waitFor(() => expect(dismissAction).toHaveBeenCalledWith(id, index));
 }
 
@@ -126,6 +133,31 @@ afterEach(() => {
 });
 
 describe('the row of a Dismiss on Needs you', () => {
+  // Panel of 1.6.2, M1: the key d and the Investigations list asked before a
+  // Dismiss of a true positive, and a press on the row of this page did not.
+  it('asks first before it dismisses a true positive, with the focus on Cancel', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [TP, OTHER], total: 2 });
+    mount();
+    const line = await screen.findByTestId('waiting-action-run-tp-0');
+    fireEvent.click(within(line).getByRole('button', { name: /^Dismiss: / }));
+    const cancel = await within(line).findByRole('button', { name: onRow('Cancel') });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    expect(dismissAction).not.toHaveBeenCalled();
+    fireEvent.click(cancel);
+    expect(within(line).queryByRole('button', { name: anyRow('Confirm dismiss') })).toBeNull();
+    expect(dismissAction).not.toHaveBeenCalled();
+  });
+
+  it('NEGATIVE CONTROL: dismisses an action of another verdict on one press', async () => {
+    const nmi: NeedsYouItem = { ...TP, verdict: 'needs_more_info' };
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [nmi, OTHER], total: 2 });
+    mount();
+    const line = await screen.findByTestId('waiting-action-run-tp-0');
+    fireEvent.click(within(line).getByRole('button', { name: /^Dismiss: / }));
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
+    expect(screen.queryByRole('button', { name: anyRow('Confirm dismiss') })).toBeNull();
+  });
+
   it('keeps the row in its place with the line of the Dismiss and Undo after each list read', async () => {
     vi.mocked(getNeedsYouItems)
       .mockResolvedValueOnce({ items: [TP, OTHER], total: 2 })
@@ -143,15 +175,27 @@ describe('the row of a Dismiss on Needs you', () => {
     expect(titles()).toEqual(['ET EXPLOIT Example Upload Request', 'ET POLICY Example Download']);
     const result = within(rows()[0]).getByTestId('needs-you-item-dismissed');
     expect(result).toHaveTextContent(LINE);
-    expect(within(result).getByRole('button', { name: UNDO })).toBeEnabled();
+    expect(within(result).getByRole('button', { name: onRow(UNDO) })).toBeEnabled();
     // NEGATIVE CONTROL: the row holds no write button of the dismissed
     // action and states no step. The other row keeps its write button.
     expect(within(rows()[0]).queryByRole('button', { name: /Escalate to case/ })).toBeNull();
-    expect(within(rows()[0]).queryByRole('button', { name: /^Dismiss$/ })).toBeNull();
+    expect(within(rows()[0]).queryByRole('button', { name: /^Dismiss\b/ })).toBeNull();
     expect(within(rows()[0]).queryByTestId('needs-you-item-action')).toBeNull();
     expect(within(rows()[1]).getByRole('button', { name: /Escalate to case/ })).toBeEnabled();
-    // The decided row dims and states no wait: no verdict chip, no wait age
-    // and no sentence of the wait (finding queue-1).
+    // The decided row dims and states no wait: no wait age and no sentence of
+    // the wait (finding queue-1). The verdict stays in a calm tone, because it
+    // is a fact of the investigation (NY-18, D-26). NEGATIVE CONTROL: no
+    // impact, no severity and no confidence.
+    const verdict = within(rows()[0]).getByTestId('needs-you-item-decided-verdict');
+    expect(verdict).toHaveTextContent(/^True positive$/);
+    expect(verdict).toHaveAttribute('data-tone', 'neutral');
+    expect(within(rows()[0]).queryByText('High')).toBeNull();
+    expect(within(rows()[0]).queryByText(/^Impact/)).toBeNull();
+    expect(within(rows()[0]).queryByTestId('needs-you-item-confidence')).toBeNull();
+    expect(within(rows()[1]).queryByTestId('needs-you-item-decided-verdict')).toBeNull();
+    // The box of a decided row is off (WK-16).
+    expect(within(rows()[0]).getByTestId('needs-you-select')).toBeDisabled();
+    expect(within(rows()[1]).getByTestId('needs-you-select')).toBeEnabled();
     expect(rows()[0]).toHaveAttribute('data-decided', 'true');
     expect(within(rows()[0]).queryByTestId('needs-you-item-marks')).toBeNull();
     expect(within(rows()[0]).queryByTestId('needs-you-item-age')).toBeNull();
@@ -178,7 +222,7 @@ describe('the row of a Dismiss on Needs you', () => {
     await dismiss('run-tp', 0);
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     const result = await within(rows()[0]).findByTestId('needs-you-item-dismissed');
-    fireEvent.click(within(result).getByRole('button', { name: UNDO }));
+    fireEvent.click(within(result).getByRole('button', { name: onRow(UNDO) }));
     await waitFor(() => expect(restoreAction).toHaveBeenCalledWith('run-tp', 0));
     // The line of the action comes back with its write button.
     const back = await screen.findByTestId('waiting-action-run-tp-0');
@@ -243,7 +287,7 @@ describe('the row of a Dismiss on Needs you', () => {
 
 // Review 2026-12-06, decide-f1: after a reload the home page held no record
 // and no undo of a Dismiss. The receipt now lasts for the browser session, in
-// the closed fold "Decided in this session" at the end of the list.
+// the closed fold "Decided from this list" at the end of the list.
 describe('the receipt of a Dismiss after a reload', () => {
   it('shows in the fold with the same undo, and a stored undo ends it', async () => {
     vi.mocked(getNeedsYouItems)
@@ -259,7 +303,7 @@ describe('the receipt of a Dismiss after a reload', () => {
     mount();
     await waitFor(() => expect(rows()).toHaveLength(1));
     const fold = await screen.findByTestId('needs-you-decided');
-    expect(within(fold).getByText('Decided in this session · 1')).toBeInTheDocument();
+    expect(within(fold).getByText('Decided from this list · 1')).toBeInTheDocument();
     const receipt = within(fold).getByTestId('needs-you-decided-receipt');
     expect(receipt).toHaveTextContent(LINE);
     expect(receipt).toHaveTextContent('The investigation left Needs you.');
@@ -270,7 +314,7 @@ describe('the receipt of a Dismiss after a reload', () => {
       emitNeedsYouChanged();
       return { dismissed: false, by: 'analyst', at: '2026-11-23T08:38:00Z' } as never;
     });
-    fireEvent.click(within(receipt).getByRole('button', { name: UNDO }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow(UNDO) }));
     await waitFor(() => expect(restoreAction).toHaveBeenCalledWith('run-tp', 0));
     await waitFor(() => expect(screen.queryByTestId('needs-you-decided')).toBeNull());
     await waitFor(() => expect(rows()).toHaveLength(2));

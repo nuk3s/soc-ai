@@ -999,10 +999,16 @@ def _clear_agg_field_cache() -> None:
 # used to disagree: the row took a "suricata" default, so the investigations
 # list called a Sigma detection a Suricata one (dogfood 2026-10-01 RL5).
 
+# The dataset of a Zeek notice. It is also the name of an operational notice.
+NOTICE_DATASET = "zeek.notice"
+# The Alerts page groups the notices with this prefix by their note
+# (soc_ai.webui.alerts_query.NOTICE_SOURCE_OQL).
+ATTACK_NOTE_PREFIX = "ATTACK"
+
 _KIND_BY_DATASET: dict[str, str] = {
     "suricata.alert": "suricata",
     "sigma.alert": "sigma",
-    "zeek.notice": "notice",
+    NOTICE_DATASET: "notice",
 }
 _KIND_BY_MODULE: dict[str, str] = {
     "suricata": "suricata",
@@ -1051,6 +1057,50 @@ def detection_kind_of_source(source: Mapping[str, Any]) -> str:
         _scalar("event.dataset"),
         _scalar("event.module"),
         sigma_marker=get_dotted(source, "sigma_level") is not None,
+    )
+
+
+def detection_name_of_source(
+    source: Mapping[str, Any], *, notices_by_note: bool = True
+) -> str | None:
+    """The name of a detection: the name of its row on the Alerts page.
+
+    The Alerts page reads the verdicts of a row by its name, so an
+    investigation carries the same name. ``rule.name`` decides first. A Zeek
+    notice has no rule: the page groups an ``ATTACK`` notice by
+    ``notice.note``, and an operational notice stays in the row of its
+    dataset. ``event.dataset`` and then ``event.category`` name any other
+    document.
+
+    ``notices_by_note`` is the setting ``webui_extra_detections``. With it
+    off, the page has no row for a note.
+    """
+
+    def _first(path: str) -> str | None:
+        v = get_dotted(source, path)
+        if isinstance(v, (list, tuple)):
+            v = v[0] if v else None
+        return str(v) if v else None
+
+    rule = _first("rule.name")
+    if rule:
+        return rule
+    dataset = _first("event.dataset")
+    if notices_by_note and dataset == NOTICE_DATASET:
+        note = _first("notice.note")
+        if note and note.startswith(ATTACK_NOTE_PREFIX):
+            return note
+    return dataset or _first("event.category")
+
+
+def is_notice_name(name: str | None) -> bool:
+    """Whether :func:`detection_name_of_source` gives this name to a Zeek notice alone.
+
+    A note has the form ``Module::Name``. A Suricata rule can start with the
+    word ``ATTACK`` too, so the two colons count.
+    """
+    return name is not None and (
+        name == NOTICE_DATASET or name.startswith(f"{ATTACK_NOTE_PREFIX}::")
     )
 
 

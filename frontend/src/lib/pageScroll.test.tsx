@@ -3,7 +3,14 @@ import { StrictMode, Suspense, lazy, useEffect, useState } from 'react';
 import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushEffects } from '../test/flushEffects';
-import { RESTORE_WINDOW_MS, SECOND_TRY_MS, pageScrollKey, usePageScroll } from './pageScroll';
+import {
+  RESTORE_WINDOW_MS,
+  SECOND_TRY_MS,
+  clearNoticeShift,
+  pageScrollKey,
+  shiftForNotice,
+  usePageScroll,
+} from './pageScroll';
 
 // The scroll place of a page on Back (review 2026-12-06, round 4, fA). The
 // box is a stand-in for the content pane of the shell. jsdom has no layout,
@@ -117,6 +124,7 @@ beforeEach(() => {
   quiet = false;
 });
 afterEach(() => {
+  clearNoticeShift();
   vi.useRealTimers();
   sessionStorage.clear();
 });
@@ -327,6 +335,47 @@ describe('usePageScroll', () => {
     expect(sessionStorage.getItem(KEY)).toBeNull();
     fireEvent.pointerDown(screen.getByRole('link', { name: 'open' }));
     expect(sessionStorage.getItem(KEY)).toBe('900');
+  });
+
+  it('stores the place at a click with no press before it', () => {
+    // A screen reader opens a link with a click only.
+    const box = mount(['/list']);
+    fireEvent.click(screen.getByRole('button', { name: 'land' }));
+    flushEffects();
+    quiet = true;
+    box.scrollTop = 900;
+    expect(sessionStorage.getItem(KEY)).toBeNull();
+    fireEvent.click(screen.getByRole('link', { name: 'open' }));
+    expect(sessionStorage.getItem(KEY)).toBe('900');
+  });
+
+  // The scroll of a late notice is no move of the analyst (components/LateNotice).
+  it('adds the height of a late notice to the place that it puts back', () => {
+    vi.useFakeTimers({ toFake: [...FAKE.toFake] });
+    sessionStorage.setItem(KEY, '150');
+    const box = mount(['/list', '/item']);
+    back(box);
+    fireEvent.click(screen.getByRole('button', { name: 'land' }));
+    expect(box.scrollTop).toBe(150);
+    shiftForNotice(50);
+    box.scrollTop = 200;
+    pass(SECOND_TRY_MS);
+    expect(box.scrollTop).toBe(200);
+    pass(RESTORE_WINDOW_MS);
+    expect(box.scrollTop).toBe(200);
+    expect(sessionStorage.getItem(KEY)).toBe('150');
+  });
+
+  it('stores the place without the height of a late notice', () => {
+    const box = mount(['/list'], { startReady: true });
+    height = 4000;
+    shiftForNotice(50);
+    box.scrollTop = 50;
+    expect(sessionStorage.getItem(KEY)).toBe('0');
+    // NEGATIVE CONTROL: the notice goes, and the place is the scroll again.
+    shiftForNotice(-50);
+    box.scrollTop = 80;
+    expect(sessionStorage.getItem(KEY)).toBe('80');
   });
 
   it('stores the place that the analyst scrolls to', () => {

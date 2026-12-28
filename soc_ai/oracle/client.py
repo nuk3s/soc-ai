@@ -320,6 +320,10 @@ class OracleResult:
     """The reasoning of the answer, desanitized (H3). The run stores it in its
     own field when the answer has an analyst summary."""
 
+    tool_answers: list[dict[str, Any]] = field(default_factory=list)
+    """The tool answers of the Oracle's own loop, desanitized. The machine name
+    check reads them as records. Empty on the single-shot path."""
+
 
 # ---------------------------------------------------------------------------
 # Tolerant JSON extraction helpers (mirrors soc_ai.eval.oracle_client pattern)
@@ -570,6 +574,8 @@ async def _call_oracle_raw(
     assert_egress_allowed(settings, "oracle")
     import httpx  # noqa: PLC0415 — lazy; keep hot path light
 
+    from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT  # noqa: PLC0415
+
     base_url = str(settings.litellm_base_url).rstrip("/") + "/v1/chat/completions"
     api_key = settings.litellm_api_key.get_secret_value() if settings.litellm_api_key else "dummy"
 
@@ -584,6 +590,7 @@ async def _call_oracle_raw(
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
+        "User-Agent": GATEWAY_USER_AGENT,
     }
 
     async with httpx.AsyncClient(
@@ -1589,11 +1596,14 @@ def _build_oracle_model(
     from pydantic_ai.models.openai import OpenAIChatModel  # noqa: PLC0415
     from pydantic_ai.providers.openai import OpenAIProvider  # noqa: PLC0415
 
+    from soc_ai.agent._gateway_retry import drop_host_headers  # noqa: PLC0415
+
     api_key = settings.litellm_api_key.get_secret_value() if settings.litellm_api_key else "dummy"
     client_kwargs: dict[str, Any] = {
         "verify": settings.litellm_verify_ssl,
         "timeout": settings.oracle_timeout_s,
-        "event_hooks": {"request": [hook]},
+        # The wire hook stays last, so it reads the request that leaves.
+        "event_hooks": {"request": [drop_host_headers, hook]},
     }
     if transport is not None:
         client_kwargs["transport"] = transport
@@ -1730,6 +1740,7 @@ async def _adjudicate_with_tools(  # noqa: PLR0915 - one linear egress-gated pip
 
     from soc_ai.agent.context import _DedupTracker  # noqa: PLC0415
     from soc_ai.agent.evidence import count_successful_tool_calls  # noqa: PLC0415
+    from soc_ai.agent.narrative_grounding import tool_answers  # noqa: PLC0415
     from soc_ai.agent.toolset import register_read_tools  # noqa: PLC0415
 
     # 3. A child context: same elastic/auth/settings/include_synth/time-anchor as
@@ -1863,6 +1874,7 @@ async def _adjudicate_with_tools(  # noqa: PLR0915 - one linear egress-gated pip
         raw_oracle_summary=desanitized_verdict.text,
         analyst_summary=desanitized_verdict.analyst_summary or "",
         oracle_reasoning=desanitized_verdict.reasoning,
+        tool_answers=desanitize(tool_answers(result_messages), mapping),
     )
 
 

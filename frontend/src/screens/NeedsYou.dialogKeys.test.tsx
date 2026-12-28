@@ -42,11 +42,12 @@ import { AuthorizeCampaignDialog } from '../components/campaign/AuthorizeCampaig
 import { AuthorizedActivityDialog } from '../components/AuthorizedActivityDialog';
 import { CAMPAIGN_CLOSED, CAMPAIGN_WAITS } from '../test/campaign';
 import { flushEffects } from '../test/flushEffects';
+import { onRow } from '../test/rowNames';
 
 /** The key d on a true positive row opens the confirm of the Dismiss (review
  *  2 B5). The test confirms it. */
 async function confirmKeyDismiss() {
-  const confirm = await screen.findByRole('button', { name: 'Confirm dismiss' });
+  const confirm = await screen.findByRole('button', { name: onRow('Confirm dismiss') });
   await waitFor(() => expect(confirm).toBeEnabled());
   fireEvent.click(confirm);
 }

@@ -187,14 +187,19 @@ async def _guarded_texts(
 
 
 def _gateway(settings: Settings) -> tuple[str, dict[str, str], bool]:
-    """(base_url, auth headers, verify) — mirrors the probes.py gateway wiring
+    """(base_url, headers, verify) — mirrors the probes.py gateway wiring
     so the semantic tier reaches exactly the host the analyst model uses."""
+    # Lazy: the import loads the agent package, which the runbook store does not need.
+    from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT  # noqa: PLC0415
+
     base = str(settings.litellm_base_url).rstrip("/")
     api_key = ""
     secret = getattr(settings, "litellm_api_key", None)
     if secret is not None:
         api_key = secret.get_secret_value()
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = {"User-Agent": GATEWAY_USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     verify = bool(getattr(settings, "litellm_verify_ssl", True))
     return base, headers, verify
 

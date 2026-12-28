@@ -81,6 +81,51 @@ def test_the_hunts_list_scrolls_inside_its_panel(
     _no_sideways_scroll(page)
 
 
+@pytest.mark.parametrize("width", [*_WIDTHS, 720])
+def test_the_hosts_table_scrolls_inside_its_panel(
+    page: Page, demo_mode_stack: dict, width: int
+) -> None:
+    """720 px is a window of 1440 px at 200% zoom (panel of 1.6.2, M22)."""
+    _open(page, demo_mode_stack, "/hosts", width)
+    table = page.get_by_test_id("hosts-table")
+    expect(table).to_be_visible(timeout=_WAIT_MS)
+    _no_sideways_scroll(page)
+    box = page.get_by_test_id("hosts-table-scroll")
+    cue = page.get_by_test_id("hosts-table-scroll-cue")
+    if width < 1100:
+        expect(cue).to_contain_text("Scroll it sideways")
+        expect(page.get_by_role("region", name="Hosts. Scroll the table sideways.")).to_be_visible()
+    else:
+        # NEGATIVE CONTROL: a table that fits states no scroll.
+        expect(cue).to_have_count(0)
+    box.evaluate("e => { e.scrollLeft = e.scrollWidth; }")
+    _inside(table.locator("th").last, box)
+    _no_sideways_scroll(page)
+
+
+def test_a_filter_menu_of_the_hosts_table_opens_whole_under_its_button(
+    page: Page, demo_mode_stack: dict
+) -> None:
+    _open(page, demo_mode_stack, "/hosts", 720)
+    # The menu is taller than the room under its button at 844 px.
+    page.set_viewport_size({"width": 720, "height": 1300})
+    button = page.get_by_role("button", name="Filter by role")
+    button.click(timeout=_WAIT_MS)
+    menu = page.get_by_role("menu")
+    expect(menu).to_be_visible()
+    m, b = _box(menu), _box(button)
+    assert abs(m["y"] - (b["y"] + b["height"] + 4)) <= 2, (m, b)
+    assert m["x"] >= 0 and m["x"] + m["width"] <= 720, m
+    # The point at each corner belongs to the menu, so no box clips it.
+    whole = menu.evaluate(
+        """e => { const r = e.getBoundingClientRect();
+             return [[r.left + 6, r.top + 6], [r.right - 6, r.top + 6],
+                     [r.left + 6, r.bottom - 6], [r.right - 6, r.bottom - 6]]
+               .every(([x, y]) => e.contains(document.elementFromPoint(x, y))); }"""
+    )
+    assert whole, m
+
+
 @pytest.mark.parametrize("width", _WIDTHS)
 def test_the_sentence_of_an_observation_has_room(
     page: Page, demo_mode_stack: dict, width: int

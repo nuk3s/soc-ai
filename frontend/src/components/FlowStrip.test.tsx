@@ -238,8 +238,8 @@ describe('leadFlow', () => {
       '1 confirmed · 1 false positive · 0 need more info · of 2 threat findings',
     );
     expect(step(steps, 'actions')).toMatchObject({
-      note: '1 wait for you',
-      control: 'Acknowledge or Escalate to case',
+      note: '1 action waits on you',
+      control: 'View investigation',
     });
   });
 
@@ -615,7 +615,7 @@ describe('huntFlow', () => {
       hunt({ findings: [threat(shared), threat(shared)], findingsTotal: 2, findingsInvestigated: 2 }),
       5,
     );
-    expect(step(steps, 'actions').note).toBe('1 wait for you');
+    expect(step(steps, 'actions').note).toBe('1 action waits on you');
     // One investigation: the step links it.
     expect(step(steps, 'investigations').to).toBe('/investigation/I-9');
   });
@@ -679,20 +679,20 @@ describe('investigationFlow', () => {
 
   // Negative control: the failed run reached no verdict. The strip names
   // Re-run as the next control and never reads Verdict as done.
-  it('a failed run shows Investigation current and Re-run next, not Verdict', () => {
+  it('a failed run shows Investigation current and Investigate again next, not Verdict', () => {
     for (const status of ['error', 'cancelled', 'interrupted'] as const) {
       const steps = investigationFlow(inv({ status, verdict: 'untriaged' }));
       expect(step(steps, 'investigation')).toMatchObject({ state: 'current', note: 'no verdict' });
       expect(step(steps, 'verdict').state).toBe('next');
       expect(step(steps, 'verdict').state).not.toBe('done');
-      expect(step(steps, 'verdict').control).toBe('Re-run investigation');
+      expect(step(steps, 'verdict').control).toBe('Investigate again');
       expect(step(steps, 'action').state).toBe('not_yet');
     }
   });
 
   // R2-D4 (dogfood 2026-10-19): the failure panel said a re-run cannot change
   // the recorded cause, and the strip still named Re-run as the next control.
-  it('a permanent failure names no Re-run', () => {
+  it('a permanent failure names no Investigate again', () => {
     const steps = investigationFlow(
       inv({
         status: 'error',
@@ -726,18 +726,18 @@ describe('investigationFlow', () => {
     const steps = investigationFlow(inv({ status: 'investigating', verdict: 'untriaged' }), {
       failed: true,
     });
-    expect(step(steps, 'verdict').control).toBe('Re-run investigation');
+    expect(step(steps, 'verdict').control).toBe('Investigate again');
   });
 
   it('a running investigation: the verdict is next, and soc-ai reaches it', () => {
     const steps = investigationFlow(inv({ status: 'investigating', verdict: 'untriaged' }));
-    expect(step(steps, 'investigation').note).toBe('running');
+    expect(step(steps, 'investigation').note).toBe('in progress');
     expect(step(steps, 'verdict').state).toBe('next');
     expect(step(steps, 'verdict').control).toBeUndefined();
   });
 
-  it('a verdict that needs more info names Request more info', () => {
-    const steps = investigationFlow(inv({ verdict: 'needs_more_info' }));
+  it('a verdict that needs more info names the start with its recorded questions', () => {
+    const steps = investigationFlow(inv({ verdict: 'needs_more_info', openQuestions: ['Who logged in?'] }));
     expect(step(steps, 'verdict')).toMatchObject({
       state: 'next',
       note: 'needs more info',
@@ -746,8 +746,8 @@ describe('investigationFlow', () => {
   });
 
   // Walk 2026-11-23, Q13: an analyst verdict with no open question offers
-  // no questions, so the strip names the Re-run.
-  it('an analyst verdict that needs more info and states no question names Re-run', () => {
+  // no questions, so the strip names the plain start.
+  it('an analyst verdict that needs more info and states no question names Investigate again', () => {
     const analyst = {
       resolved_via: 'manual',
       resolved_by: 'anonymous',
@@ -755,7 +755,7 @@ describe('investigationFlow', () => {
       original_verdict: 'false_positive',
     } as const;
     expect(step(investigationFlow(inv({ verdict: 'needs_more_info', resolution: analyst })), 'verdict').control).toBe(
-      'Re-run investigation',
+      'Investigate again',
     );
     // NEGATIVE CONTROL: a question on the analyst verdict keeps the control.
     expect(

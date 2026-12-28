@@ -29,7 +29,7 @@ from soc_ai.webui.bulk_handlers.campaign import CAMPAIGN_REASON_OPTION, CLOSE_RE
 from soc_ai.webui.bulk_handlers.lead import LEAD_REASON_OPTION
 from soc_ai.webui.bulk_verbs import ITEM_TYPES, SCOPE_TYPES, ItemType, expected_applies
 from soc_ai.webui.bulk_writes import STORE_CAP
-from soc_ai.webui.chat_actions.catalog_common import ReadFailed, get_json, titled
+from soc_ai.webui.chat_actions.catalog_common import ReadFailed, get_json, titled, words_of
 from soc_ai.webui.chat_actions.grounding import (
     COMPLEMENT_RE,
     EXCEPTION_PAIRS,
@@ -62,6 +62,7 @@ from soc_ai.webui.chat_actions.registry import (
     ChatAction,
     FrozenAction,
     InnerCall,
+    Reread,
     Resolved,
     TargetSpec,
     count_text,
@@ -169,8 +170,10 @@ NAMED_REASONS: dict[str, tuple[str, ...]] = {
         "automatic acknowledges failed",
     ),
     "auto_ack_off": (
+        "automatic acknowledge was off",
         "automatic acknowledge is off",
         "automatic acknowledge off",
+        "auto ack was off",
         "auto ack off",
         "auto ack is off",
     ),
@@ -287,8 +290,8 @@ _LIST_FIELDS = ("item_types", "verdicts", "reasons", "rules", "ids", "severity")
 
 # The top N of a request (owner decision A, round 2). "The top 5 rules" are
 # the 5 rules with the most open false positives in the window, with checked
-# or weak evidence, at any age: the rules of the line "5 rules hold 56%" of
-# the rule section of Needs you. The rows of that section sort this week
+# or weak evidence, at any age: the rules of the line "5 rules hold 56% of the
+# open false positives." of the rule section of Needs you. The rows of that section sort this week
 # first, then by the checked ones (review 2026-12-19, finding 1). The owner
 # decided the count of all open false positives (2026-12-19). "The top 5
 # alert groups" are the 5 groups
@@ -520,10 +523,14 @@ def bulk_label(
     return f"{head} · {shown} {unit}"
 
 
-# The cap of the inherited alerts of an Acknowledge of rules: RULE_ACK_CAP_LINE
-# of lib/bulkWords.ts.
+# The inherited alerts of an Acknowledge of rules: RULE_ACK_CAP_LINE and
+# RULE_ACK_CAP_UNKNOWN_LINE of lib/bulkWords.ts. The second line is for a grid
+# that did not answer: the count of the store holds no inherited alert.
 RULE_ACK_CAP_LINE = (
-    "The alerts that inherit the verdict of a rule count to the cap of 2,000 alerts."
+    "The count includes the alerts that inherit the verdict of a rule, up to 2,000 alerts."
+)
+RULE_ACK_CAP_UNKNOWN_LINE = (
+    "The press also takes the alerts that inherit the verdict of a rule, up to 2,000 alerts."
 )
 
 
@@ -558,12 +565,26 @@ _DISMISS_ORDER: tuple[str, ...] = ("investigation", "rule", "lead", "campaign", 
 
 
 def _dismiss_sentence(
-    item_type: str, n: int, days: int | None, fps: int | None = None, held: int = 0
+    item_type: str,
+    n: int,
+    days: int | None,
+    fps: int | None = None,
+    held: int = 0,
+    true_positives: int = 0,
 ) -> str | None:
     """The effect of a Dismiss on ``n`` records of one type, or None for a type with no Dismiss."""
     if item_type == "investigation":
         its = "its" if n == 1 else "their"
         what = _count_noun(n, "investigation", "investigations")
+        # The line names the true positives (panel 1.6.2, M1).
+        if 0 < true_positives < n:
+            tps = "a true positive" if true_positives == 1 else "true positives"
+            return (
+                f"Takes {what} out of Needs you, {count_text(true_positives)} of them {tps}, "
+                f"and declines {its} waiting actions."
+            )
+        if true_positives >= n:
+            what += ", a true positive," if n == 1 else ", all true positives,"
         return f"Takes {what} out of Needs you and declines {its} waiting actions."
     if item_type == "rule":
         its = "its" if n == 1 else "their"
@@ -591,6 +612,26 @@ def _dismiss_sentence(
     return None
 
 
+def _true_positives(plan: Mapping[str, Any]) -> int:
+    """The true positives that a Dismiss or an Archive takes, from the options of its plan."""
+    options = plan.get("options")
+    raw = options.get("true_positives") if isinstance(options, Mapping) else None
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
+
+
+def _archive_sentence(n: int, true_positives: int, by_type: Mapping[str, int]) -> str:
+    """The effect of an Archive that takes true positives, as ``bulkWords.ts`` states it.
+
+    The line counted items and named no true positive (visual dogfood, HHC-24).
+    """
+    what = bulk_noun(n, by_type)
+    out = "out of Needs you and out of the lists"
+    words = "a true positive" if true_positives == 1 else "true positives"
+    if true_positives < n:
+        return f"Takes {what} {out}, {count_text(true_positives)} of them {words}."
+    return f"Takes {what}, {words if n == 1 else f'all {words}'}, {out}."
+
+
 def dismiss_effects(
     plan: Mapping[str, Any], applies: int, by_type: Mapping[str, int] | None = None
 ) -> str:
@@ -614,11 +655,12 @@ def dismiss_effects(
     fps = raw_fps if isinstance(raw_fps, int) and not isinstance(raw_fps, bool) else None
     raw_held = options.get("held_alerts") if isinstance(options, Mapping) else None
     waiting = raw_held if isinstance(raw_held, int) and not isinstance(raw_held, bool) else 0
+    tps = _true_positives(plan)
     sentences = [
         sentence
         for t in _DISMISS_ORDER
         if int(counts.get(t) or 0) > 0
-        and (sentence := _dismiss_sentence(t, int(counts.get(t) or 0), days, fps, waiting))
+        and (sentence := _dismiss_sentence(t, int(counts.get(t) or 0), days, fps, waiting, tps))
         is not None
     ]
     if not sentences:
@@ -684,12 +726,14 @@ def _verb_effect(
         head = "This writes the acknowledge to Security Onion. No undo exists."
         if closes_only(plan, by_type):
             return f"{no_write_line(plan)} No undo exists."
-        rules = f" {RULE_ACK_CAP_LINE}" if int((by_type or {}).get("rule") or 0) > 0 else ""
+        known = bool(plan.get("alerts_known", True))
+        cap_line = RULE_ACK_CAP_LINE if known else RULE_ACK_CAP_UNKNOWN_LINE
+        rules = f" {cap_line}" if int((by_type or {}).get("rule") or 0) > 0 else ""
         on_tp = int(plan.get("on_true_positive") or 0)
         tp = f" {on_true_positive_words(on_tp)}" if on_tp > 0 else ""
         listed = int(plan.get("held_feed") or 0)
         tp += f" {held_feed_words(listed)}" if listed > 0 else ""
-        if plan.get("alerts_known", True):
+        if known:
             return f"{head}{rules}{tp}"
         return f"{head} The grid did not answer. The alert count is not known.{rules}{tp}"
     items = _count_noun(applies, "item", "items")
@@ -700,6 +744,10 @@ def _verb_effect(
     if verb == "dismiss":
         return f"{dismiss_effects(plan, applies, by_type)} Writes nothing to Security Onion."
     if verb == "archive":
+        tps = min(_true_positives(plan), applies)
+        if tps > 0:
+            types = plan.get("by_type") or by_type or {}
+            return f"{_archive_sentence(applies, tps, types)} Writes nothing to Security Onion."
         if outside:
             return f"Takes {items} out of the lists. Writes nothing to Security Onion."
         return (
@@ -1571,7 +1619,7 @@ VERDICT_LABELS: dict[str, str] = {
 }
 REASON_LABELS: dict[str, str] = {
     "auto_ack_failed": "failed automatic acknowledge",
-    "auto_ack_off": "automatic acknowledge off",
+    "auto_ack_off": "automatic acknowledge was off",
     "high_stakes": "high stakes",
     "weak": "weak evidence",
     "below_threshold": "below the threshold",
@@ -1679,6 +1727,11 @@ def list_href(
     # comma are no valid reason, and the page would show every rule.
     if scope == "needs_you" and len(params.reasons) > 1:
         return None
+    # The card holds each alert group with one alert of the severity. The Alerts
+    # page reads the worst severity of a group, so the two lists agree for
+    # "critical" only.
+    if scope == "alerts" and params.severity and params.severity != ["critical"]:
+        return None
     # Needs you has no Archived view on the page: a Restore card has no list.
     if restore and scope == "needs_you":
         return None
@@ -1727,7 +1780,14 @@ def _still_bounded(params: BulkParams, texts: Sequence[str]) -> bool:
 # The words of the skip reasons of a plan, for the refusal of a request whose
 # records match and whose verb applies to none of them.
 _SKIP_SENTENCES: dict[str, tuple[str, str]] = {
-    "weak_only": ("has weak evidence only", "have weak evidence only"),
+    "weak_only": (
+        "has weak evidence for each open false positive that the press can take",
+        "have weak evidence for each open false positive that the press can take",
+    ),
+    "on_true_positive": (
+        "has each open false positive that the press can take on the machines of a true positive",
+        "have each open false positive that the press can take on the machines of a true positive",
+    ),
     "rule_feed_hold": (
         "has an indicator on a blocklist or in a MISP event for each open false positive",
         "have an indicator on a blocklist or in a MISP event for each open false positive",
@@ -1767,8 +1827,9 @@ def none_applies(verb: str, count: int, by_type: Mapping[str, int], plan: Mappin
     """The sentence of a request whose records match and whose verb applies to none of them.
 
     "1 rule matches the request. Acknowledge applies to none of them: 1 has
-    weak evidence only. The operator can ask to include the false positives
-    with weak evidence." The chat said that the rule did not exist
+    weak evidence for each open false positive that the press can take. The
+    operator can ask to include the false positives with weak evidence." The
+    chat said that the rule did not exist
     (recheck 2026-12-16, finding 22). Fixed words and counts only.
     """
     noun = bulk_noun(count, by_type)
@@ -2087,9 +2148,9 @@ async def _top_rules(
 ) -> list[str]:
     """The rules of a top in their order: the most open false positives first, then the name.
 
-    The count holds the weak ones, as the line "5 rules hold 56%" of Needs
-    you does. A rule with weak evidence only keeps its place, and the plan of
-    an Acknowledge counts it as a skip. The rule handler reads the rules
+    The count holds the weak ones, as the line "5 rules hold 56% of the open
+    false positives." of Needs you does. A rule with weak evidence only keeps
+    its place, and the plan of an Acknowledge counts it as a skip. The rule handler reads the rules
     with open false positives under the filter and sorts them by their
     count. The model chose none of them.
     """
@@ -2153,6 +2214,135 @@ def _press_reason(
         # (recheck 2026-12-16, finding 5).
         return "scope_unbounded"
     return reason_pick, params
+
+
+def _host_of_investigation(inv: Any, finding_hosts: Sequence[str], settings: Any) -> str | None:
+    """The host of an investigation for a card, or None when the row names none.
+
+    The internal end of the flow, by the rule of the alert card
+    (``catalog_alerts._host_of``). ``host_name`` can be the sensor of a flow, so
+    it counts only with no flow. The anchor of a hunt that names no finding is
+    a time and no subject, so its ends name no host.
+    """
+    from soc_ai.api.webui.routes_investigations import list_flow  # noqa: PLC0415 - cycle
+    from soc_ai.store.investigations import is_promoted  # noqa: PLC0415 - lazy
+    from soc_ai.webui.chat_actions.catalog_alerts import internal_end  # noqa: PLC0415 - lazy
+
+    if is_promoted(inv) and not finding_hosts:
+        return None
+    src, dst = list_flow(inv, finding_hosts)
+    if finding_hosts and not src:
+        # The anchor names no host of the finding: its first host is the host.
+        return dst
+    return internal_end(src, dst, settings) or (inv.host_name or None)
+
+
+async def _investigation_titles(state: Any, sample: Sequence[Mapping[str, Any]]) -> dict[str, str]:
+    """The sample titles of the investigations: the rule, the host and the verdict.
+
+    Three of five samples held one rule name and one time (visual dogfood,
+    HHC-24). The title of a target stays the rule name alone, because the
+    press and the other views read it.
+    """
+    from sqlalchemy import select  # noqa: PLC0415 - lazy
+
+    from soc_ai.api.webui.routes_investigations import finding_hosts_of  # noqa: PLC0415 - cycle
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    ids = [str(each.get("id")) for each in sample if each.get("type") == "investigation"]
+    if not ids:
+        return {}
+    async with state.db_sessionmaker() as db:
+        rows = list(
+            (await db.scalars(select(Investigation).where(Investigation.id.in_(ids)))).all()
+        )
+        hosts = await finding_hosts_of(db, rows)
+    out: dict[str, str] = {}
+    for row in rows:
+        host = _host_of_investigation(row, hosts.get(str(row.id)) or [], state.settings)
+        out[str(row.id)] = titled(
+            str(row.rule_name or f"Investigation {row.id}"),
+            f"host {host}" if host else "",
+            f"verdict {words_of(row.verdict)}" if row.verdict else "no verdict",
+        )
+    return out
+
+
+async def _card_sample(
+    state: Any, sample: Sequence[Mapping[str, Any]], listed: Mapping[str, Listed]
+) -> list[dict[str, Any]]:
+    """The sample rows of a card, with the titles that tell two records apart."""
+    named = await _investigation_titles(state, sample)
+    out = [dict(each) for each in sample]
+    for each in out:
+        key = str(each.get("id"))
+        if each.get("type") == "investigation":
+            each["title"] = named.get(key, each.get("title"))
+        elif key in listed:
+            each["title"] = listed[key].title()
+    return out
+
+
+async def _changed_investigations(state: Any, targets: Sequence[Mapping[str, Any]]) -> int:
+    """How many investigations of an open card the press leaves with the reason ``changed``.
+
+    The comparison is the one of the press: the frozen ``seen`` against the
+    state of the row now. An investigation that is gone counts too. A card can
+    freeze thousands of them, so the read takes no report.
+    """
+    from sqlalchemy import select  # noqa: PLC0415 - lazy
+
+    from soc_ai.store import archive as archive_store  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+    from soc_ai.webui import bulk_verbs  # noqa: PLC0415 - lazy
+
+    frozen = {str(t.get("id")): t.get("seen") for t in targets if t.get("type") == "investigation"}
+    handler: Any = bulk_verbs.handler_for("investigation")
+    if not frozen or handler is None:
+        return 0
+    now: dict[str, str | None] = {}
+    ids = list(frozen)
+    async with state.db_sessionmaker() as db:
+        for at in range(0, len(ids), archive_store.WRITE_CHUNK):
+            chunk = ids[at : at + archive_store.WRITE_CHUNK]
+            found = await db.execute(
+                select(Investigation.id, Investigation.status, Investigation.verdict).where(
+                    Investigation.id.in_(chunk)
+                )
+            )
+            now.update({str(row.id): handler.seen_of(row) for row in found.all()})
+    return sum(
+        1 for i, seen in frozen.items() if i not in now or (seen is not None and now[i] != seen)
+    )
+
+
+async def _reread_bulk(
+    state: Any,
+    targets: Sequence[Mapping[str, Any]],
+    sample: Sequence[Mapping[str, Any]],
+    facts: Mapping[str, Any],
+) -> Reread:
+    """The sample titles of an open bulk card, as the store holds them now.
+
+    A sweep can judge an investigation while the card is open. The card kept
+    the verdict of the freeze, so it said "false positive" for a true positive
+    (review of the returned parts, HHC-24). The other types state no verdict,
+    and an investigation that is gone keeps its title.
+    """
+    return Reread(
+        sample=tuple(await _card_sample(state, sample, {})),
+        changed=await _changed_investigations(state, targets),
+    )
+
+
+def changed_words(count: int) -> str:
+    """The sentence of an open card that holds investigations that changed after it."""
+    if count == 1:
+        return "1 investigation changed after this card. The press leaves it. Ask again."
+    return (
+        f"{count_text(count)} investigations changed after this card. "
+        "The press leaves them. Ask again."
+    )
 
 
 async def freeze_bulk(
@@ -2254,11 +2444,7 @@ async def freeze_bulk(
     w_since = stored_filter.window()[0] if stored_filter is not None else None
     w_until = stored_filter.window()[1] if stored_filter is not None else None
     words = window_label(w_since, w_until) if ids is None else ""
-    sample = [dict(each) for each in frozen.sample]
-    for each in sample:
-        hit = listed.get(str(each.get("id")))
-        if hit is not None:
-            each["title"] = hit.title()
+    sample = await _card_sample(ctx.state, frozen.sample, listed)
     notes = await _card_notes(
         ctx,
         frozen,
@@ -2412,7 +2598,11 @@ async def _undo_resolve(
 
 _ALL_SCOPES = frozenset(SCOPE_KINDS)
 _BULK_TARGET = TargetSpec(
-    record_type="needs_you", view="needs_you", freeze="bulk", max_targets=STORE_CAP
+    record_type="needs_you",
+    view="needs_you",
+    freeze="bulk",
+    max_targets=STORE_CAP,
+    reread=_reread_bulk,
 )
 _NOTES = {
     "acknowledge": "This writes the acknowledge to Security Onion. No undo exists.",
@@ -2517,6 +2707,7 @@ __all__ = [
     "bulk_label",
     "bulk_noun",
     "bulk_request_check",
+    "changed_words",
     "effect_line",
     "filter_lines",
     "freeze_bulk",

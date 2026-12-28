@@ -35,6 +35,7 @@ from tests.test_escalate_reservation import (
     _db,
     _FakeGrid,
     _ledger,
+    _overlap,
     _press,
 )
 
@@ -58,6 +59,7 @@ class _Grid(_FakeGrid):
         if url == "/api/case/" and self.raises is not None:
             raise self.raises
         if url == "/api/case/" and self.faults:
+            await self.hold_create()
             fault = self.faults.pop(0)
             self.creates += 1  # the case exists in Security Onion
             if fault == "timeout":
@@ -192,21 +194,9 @@ def test_a_press_that_waits_on_a_create_that_gets_no_answer_opens_no_case(
 ) -> None:
     """The walk: the second press waits on the claim of the first press, and
     the create of the first press then times out."""
-    from tests.test_escalate_reservation import _overlap
-
-    real = grid.request
-
-    async def slow(method: str, url: str, **kwargs: Any) -> httpx.Response:
-        if url == "/api/case/":
-            import asyncio
-
-            await asyncio.sleep(0.8)
-        return await real(method, url, **kwargs)
-
-    client.app.state.auth.request = slow  # type: ignore[attr-defined]
     grid.faults = ["timeout"]
 
-    first, second = _overlap((0.0, lambda: _press(client)), (0.3, lambda: _press(client)))
+    first, second = _overlap(grid, lambda: _press(client), lambda: _press(client))
 
     assert grid.creates == 1
     assert first["unconfirmed_creates"] == 1
@@ -223,6 +213,12 @@ def test_the_hold_survives_a_restart(client: TestClient, grid: _Grid) -> None:
     assert grid.creates == 1
 
 
+_TITLE_MATCH_ORDER = (
+    "If case case-lost is for the same machines, attach the alert to it in Security Onion. "
+    "If it is not, open a case for the alert in Security Onion."
+)
+
+
 def test_after_the_hold_a_found_case_opens_no_second_case(client: TestClient, grid: _Grid) -> None:
     inv_id = _seed_investigation(client)
     grid.faults = ["504"]
@@ -236,10 +232,9 @@ def test_after_the_hold_a_found_case_opens_no_second_case(client: TestClient, gr
     assert group["found_cases"] == ["case-lost"]
     card = _execute(client, inv_id)
     assert "case-lost" in card["error"]
-    assert (
-        "Attach the alert to case case-lost in Security Onion, or close that case."
-        in (card["error"])
-    )
+    # Only the title matches, so the case can be for other machines.
+    assert card["error"].endswith(_TITLE_MATCH_ORDER)
+    assert "or close that case" not in card["error"]
 
     # The analyst closed the empty case, so the next press opens one.
     grid.cases = [_case("case-lost", status="closed")]
@@ -276,7 +271,8 @@ def test_a_failed_search_opens_no_case(client: TestClient, grid: _Grid) -> None:
 def test_the_case_of_another_claim_is_not_the_lost_case(client: TestClient, grid: _Grid) -> None:
     """The cases of one group share one title. The case of the other alert
     does not hold back this alert."""
-    grid.alerts = [_ALERT, "alert-filesrv-0002"]
+    grid.alerts = [_ALERT, "alert-websrv-0002"]
+    grid.hosts = {"alert-websrv-0002": "websrv"}
     grid.faults = ["504"]
     first = _press(client)
     assert (first["escalated"], first["unconfirmed_creates"]) == (1, 1)
@@ -331,6 +327,72 @@ def test_the_check_of_the_status_page_keeps_a_claim_whose_case_it_finds(
     assert _ledger(client) == {}
 
 
+def _check_now(client: TestClient) -> dict[str, Any]:
+    resp = client.post("/api/v1/escalations/check", json={"alert_id": _ALERT})
+    assert resp.status_code == 200, resp.text
+    return dict(resp.json())
+
+
+def test_the_check_names_the_case_of_a_young_claim_and_does_not_release_it(
+    client: TestClient, grid: _Grid
+) -> None:
+    """Panel of 1.6.2, F10: Status lists the claim at once, so its button must help at once."""
+    grid.faults = ["timeout"]
+    _press(client)
+    # The control: no case with the title. The release waits for 15 minutes.
+    assert _check_now(client)["message"] == (
+        "The claim stays open. The escalation is less than 15 minutes old."
+    )
+    grid.cases = [_case("case-lost", age_minutes=0)]
+    body = _check_now(client)
+    assert (body["result"], body["settled"]) == ("waiting", False)
+    assert f'Security Onion has case case-lost with the title "{_RULE}"' in body["message"]
+    # Only the title matches, so the check gives no plain order to attach or to close.
+    assert body["message"].endswith(_TITLE_MATCH_ORDER)
+    assert _ledger(client) == {_ALERT: None}
+
+
+def test_the_check_does_not_look_for_the_case_of_a_press_that_still_works(
+    client: TestClient, grid: _Grid
+) -> None:
+    """Its case can exist with no link for a moment, and no answer is lost yet."""
+    _die_in_the_create(client, grid, None)
+    grid.cases = [_case("case-new", age_minutes=0)]
+    assert "less than 15 minutes old" in _check_now(client)["message"]
+    assert grid.searches == []
+
+
+def test_a_case_that_soc_ai_cannot_read_leaves_the_claim_open(
+    client: TestClient, grid: _Grid
+) -> None:
+    grid.faults = ["timeout"]
+    _press(client)
+    grid.cases = ValueError("the case document x is not readable")
+    body = _check_now(client)
+    assert (body["result"], body["settled"]) == ("waiting", False)
+    assert body["message"] == (
+        "The claim stays open. soc-ai could not read each case in Security Onion."
+    )
+
+
+@pytest.mark.parametrize("by", ["check", "press"])
+def test_a_found_case_link_takes_the_escalate_out_of_the_write_record(
+    client: TestClient, grid: _Grid, by: str
+) -> None:
+    from soc_ai.tools.write_exec import grid_write_record
+
+    record = grid_write_record(client.app.state)  # type: ignore[attr-defined]
+    grid.faults = ["timeout"]
+    _press(client)
+    assert record.sentence().startswith("Security Onion did not confirm an escalation at ")
+    grid.links[_ALERT] = "case-1"
+    if by == "check":
+        assert _check_now(client)["result"] == "case_found"
+    else:
+        assert _press(client)["already_escalated"] == 1
+    assert not record.open
+
+
 def _card(client: TestClient, inv_id: str) -> dict[str, Any]:
     detail = client.get(f"/api/v1/investigations/{inv_id}")
     assert detail.status_code == 200, detail.text
@@ -369,7 +431,7 @@ def test_a_reload_and_a_later_press_name_the_case_of_an_attach_with_no_answer(
     assert _press(client)["held_cases"] == ["case-1"]
 
     note = _card(client, inv_id)["pendingNote"]
-    assert note.startswith("An earlier escalate created case case-1,")
+    assert note.startswith("An earlier escalate opened the case case-1,")
     assert "soc-ai opens no second case until " in note
     assert (_scope(client, inv_id)["sentence"], _scope(client, inv_id)["count"]) == (note, 0)
 
@@ -391,6 +453,10 @@ def test_a_reload_and_a_later_press_name_the_case_of_an_attach_with_no_answer(
     checked = client.post("/api/v1/escalations/check", json={"alert_id": _ALERT}).json()
     assert (checked["result"], checked["settled"]) == ("waiting", False)
     assert "Security Onion has case case-1 open" in checked["message"]
+    # The control: soc-ai knows this case by its number.
+    assert checked["message"].endswith(
+        "Attach the alert to the case, or close the case. Then check again."
+    )
     grid.cases = httpx.ConnectError("the grid went away")
     assert _press(client)["unresolved"] == 1
     assert grid.creates == 1
@@ -411,6 +477,20 @@ def test_a_reload_names_the_title_of_a_create_with_no_answer(
     note = _card(client, inv_id)["pendingNote"]
     assert _LOOK in note
     assert "soc-ai opens no second case until " in note
+
+
+def test_the_ledger_note_speaks_of_the_escalate_of_its_row() -> None:
+    """The row reads "Escalation sent 20 minutes ago." before the note, beside a check button."""
+    old = datetime.now(UTC).replace(tzinfo=None) - timedelta(minutes=20)
+    for case_id in (None, "case-1"):
+        claim = esc_svc.OpenClaim(1, False, _RULE, case_id, old)
+        ledger = no_answer.claim_note(claim, ledger=True)
+        card = no_answer.claim_note(claim)
+        assert ledger is not None and card is not None
+        assert "earlier" not in ledger and "press" not in ledger
+        assert card.startswith("An earlier escalate ")
+        if case_id is None:
+            assert ledger.endswith("The next escalate searches for that case first.")
 
 
 def test_one_found_case_answers_one_claim() -> None:
@@ -537,14 +617,16 @@ def _source(minutes_ago: int, title: Any = "ET SCAN another rule") -> dict[str, 
     return {"@timestamp": at.isoformat(), "so_kind": "case", "so_case": case}
 
 
-def _look(client: TestClient, sources: list[dict[str, Any]], minutes_ago: int) -> dict[str, str]:
+def _look(
+    client: TestClient, sources: list[dict[str, Any]], minutes_ago: int
+) -> dict[str, no_answer.LostCase]:
     from soc_ai.tools.query_cases import query_cases
 
     claimed_at = (datetime.now(UTC) - timedelta(minutes=minutes_ago)).replace(tzinfo=None)
     claim = esc_svc.OpenClaim(1, False, _RULE, None, claimed_at)
     state = client.app.state  # type: ignore[attr-defined]
 
-    async def go() -> dict[str, str]:
+    async def go() -> dict[str, no_answer.LostCase]:
         with patch("soc_ai.webui.no_answer.query_cases", query_cases):
             return await no_answer.lost_cases(
                 state.db_sessionmaker,
@@ -558,7 +640,9 @@ def _look(client: TestClient, sources: list[dict[str, Any]], minutes_ago: int) -
 
 def test_newer_cases_do_not_hide_the_lost_case(client: TestClient) -> None:
     newer = [_source(minutes) for minutes in range(1, 151)]
-    assert _look(client, [_source(200, _RULE), *newer], 200) == {_ALERT: "case-0"}
+    assert _look(client, [_source(200, _RULE), *newer], 200) == {
+        _ALERT: no_answer.LostCase("case-0", by_title=True)
+    }
 
 
 def test_more_cases_than_the_limit_in_the_time_of_the_press_raise(client: TestClient) -> None:

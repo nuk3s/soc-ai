@@ -109,6 +109,8 @@ class FeedLoad:
     """When the set that the app uses now was loaded."""
     counts: dict[str, int] = field(default_factory=dict)
     """The entries of each loaded feed, by feed id, in load order."""
+    skipped: dict[str, int] = field(default_factory=dict)
+    """The entries that soc-ai cannot use, by feed id. A feed with none is absent."""
     failed_at: datetime | None = None
     """When the last reload failed, if it failed after ``loaded_at``."""
     failure: str | None = None
@@ -122,6 +124,7 @@ class FeedLoad:
         return {
             "loaded_at": self.loaded_at.isoformat(),
             "counts": dict(self.counts),
+            "skipped": dict(self.skipped),
             "failed_at": self.failed_at.isoformat() if self.failed_at else None,
             "failure": self.failure,
             "not_loaded": dict(self.not_loaded),
@@ -139,7 +142,9 @@ class FeedLoad:
             counts = {str(k): int(v) for k, v in counts_raw.items()}
             failed_raw = raw.get("failed_at")
             failed_at = datetime.fromisoformat(str(failed_raw)) if failed_raw else None
-            # A record of an older version has no such key and no ``retries``.
+            # A record of an older version has no ``skipped``, no ``not_loaded``
+            # and no ``retries``.
+            skipped = {str(k): int(v) for k, v in (raw.get("skipped") or {}).items()}
             not_loaded = {str(k): str(v) for k, v in (raw.get("not_loaded") or {}).items()}
         except (KeyError, TypeError, ValueError, AttributeError):
             return None
@@ -147,6 +152,7 @@ class FeedLoad:
         return cls(
             loaded_at=loaded_at,
             counts=counts,
+            skipped=skipped,
             failed_at=failed_at,
             failure=str(failure) if failure else None,
             not_loaded=not_loaded,
@@ -229,6 +235,10 @@ def _counts(db: BlocklistDB) -> dict[str, int]:
     return {source: int(entries.get(source, 0)) for source in db.loaded_sources}
 
 
+def _skipped(db: BlocklistDB) -> dict[str, int]:
+    return dict(getattr(db, "skipped_counts", None) or {})
+
+
 def _not_loaded(db: BlocklistDB, settings: Settings) -> dict[str, str]:
     """The configured feeds that ``db`` does not hold, with the cause of each."""
     out: dict[str, str] = {}
@@ -251,8 +261,9 @@ def feeds_not_loaded(settings: Settings, load: FeedLoad) -> dict[str, str]:
 
     The value is the cause of each. An absent file is not in the result,
     because the callers report it by the files. The operator writes the seed
-    list, and an empty one is a legal state, so only a seed list that does not
-    parse or that soc-ai cannot read is in the result.
+    list, and an empty one is a legal state. A seed list is in the result when it
+    does not parse, when soc-ai cannot read it, or when it holds entries and
+    soc-ai cannot use any of them.
 
     A failed reload keeps the whole old set, so a new file of another feed
     waits for the next reload that succeeds. Such a feed reads :data:`HELD`.
@@ -265,7 +276,9 @@ def feeds_not_loaded(settings: Settings, load: FeedLoad) -> dict[str, str]:
         if _file_state(Path(settings.blocklist_data_dir) / name) == (None, None):
             continue
         cause = load.not_loaded.get(source, PENDING)
-        if source == "internal_seed" and cause not in (UNPARSED, UNREAD):
+        if source == "internal_seed" and not (
+            cause in (UNPARSED, UNREAD) or (cause == EMPTY and load.skipped.get(source))
+        ):
             continue
         if cause == PENDING and load.failure:
             cause = HELD
@@ -318,6 +331,7 @@ class FeedReloader:
         self.last = FeedLoad(
             loaded_at=loaded_at or datetime.now(UTC),
             counts=_counts(enrichment.blocklist),
+            skipped=_skipped(enrichment.blocklist),
             not_loaded=_not_loaded(enrichment.blocklist, state.settings),
         )
         write_load_record(state.settings, self.last)
@@ -388,6 +402,7 @@ class FeedReloader:
             self.last = FeedLoad(
                 loaded_at=datetime.now(UTC),
                 counts=_counts(new_db),
+                skipped=_skipped(new_db),
                 not_loaded=_not_loaded(new_db, settings),
             )
             write_load_record(settings, self.last)

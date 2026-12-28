@@ -41,6 +41,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getAlertGroupEvents, getAlerts } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
 import { Alerts, verdictCountsLine } from './Alerts';
+import { onRow } from '../test/rowNames';
 
 const mount = () =>
   render(
@@ -104,7 +105,7 @@ describe('the group row names the worst verdict among its alerts', () => {
 });
 
 describe('each event chip names its verdict', () => {
-  it('reads "True positive 0.62, 4d ago" on the event that holds it', async () => {
+  it('reads "True positive 0.62, verdict 4d ago" on the event that holds it', async () => {
     const events: AlertEvent[] = [
       {
         id: 'ev-tp',
@@ -154,14 +155,14 @@ describe('each event chip names its verdict', () => {
     fireEvent.click(await screen.findByText(GROUP.name));
     // The verdict is the StateChip and the confidence and the age follow as
     // faint text. The button keeps the one sentence as its name.
-    await waitFor(() => expect(screen.getByRole('button', { name: 'True positive 0.62, 4d ago' })).toBeTruthy());
+    await waitFor(() => expect(screen.getByRole('button', { name: onRow('True positive 0.62, verdict 4d ago') })).toBeTruthy());
     // NEGATIVE CONTROL. An older server sends no verdict, and the chip keeps
     // its old words.
     expect(screen.getByText('inherited 4d ago')).toBeTruthy();
     // An event with no investigation is a plain span. ARIA does not name a
     // span, so its confidence and age stay readable text (review 2026-12-05,
     // F5).
-    const tail = screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '· 0.81 · 3d ago' && !el.parentElement?.textContent?.startsWith('·'));
+    const tail = screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === '0.81 · verdict 3d ago');
     expect(tail.closest('[aria-hidden="true"]')).toBeNull();
     expect(tail.closest('[aria-label]')).toBeNull();
   });

@@ -1,5 +1,5 @@
 // Walk 3 2026-12-06, decide-x1: after a reload the receipt of a decision
-// sits in the closed fold "Decided in this session" at the end of the list,
+// sits in the closed fold "Decided from this list" at the end of the list,
 // about 1,700 px down. Two cold reviewers missed the fold. A link above the
 // list now names the count of the fold and opens it.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -15,6 +15,7 @@ import { ApiError, getNeedsYouCount, getNeedsYouItems, undoHandled } from '../li
 import type { NeedsYouItem } from '../lib/api';
 import { claimReceipts, writeReceipts, type StoredReceipt } from '../lib/sessionReceipts';
 import { ToastProvider } from '../lib/toast';
+import { onRow } from '../test/rowNames';
 
 const STORED: StoredReceipt = {
   key: 'investigation:run-tp',
@@ -74,7 +75,7 @@ describe('the link to the fold of the session receipts', () => {
     mount();
     const link = await screen.findByTestId('needs-you-decided-link');
     expect(link).toHaveTextContent(decidedFoldLinkWords(1));
-    expect(link).toHaveTextContent('1 decided in this session');
+    expect(link).toHaveTextContent('1 decided from this list');
     const fold = screen.getByTestId('needs-you-decided') as HTMLDetailsElement;
     expect(fold.open).toBe(false);
     fireEvent.click(link);
@@ -98,11 +99,11 @@ describe('the link to the fold of the session receipts', () => {
     vi.mocked(undoHandled).mockRejectedValue(new ApiError('This investigation is not handled.', 409));
     mount();
     const fold = await screen.findByTestId('needs-you-decided');
-    fireEvent.click(within(fold).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(fold).getByRole('button', { name: onRow('Put back in Needs you') }));
     expect(await within(fold).findByRole('alert')).toHaveTextContent('This investigation is not handled.');
     expect(within(fold).getAllByTestId('needs-you-decided-item')).toHaveLength(1);
-    expect(fold.querySelector('summary')).toHaveTextContent('Decided in this session · 1');
-    await waitFor(() => expect(screen.getByTestId('needs-you-decided-link')).toHaveTextContent('1 decided in this session'));
+    expect(fold.querySelector('summary')).toHaveTextContent('Decided from this list · 1');
+    await waitFor(() => expect(screen.getByTestId('needs-you-decided-link')).toHaveTextContent('1 decided from this list'));
   });
 
   it('NEGATIVE CONTROL: a put back that the server stores takes the row out of the link count', async () => {
@@ -110,7 +111,7 @@ describe('the link to the fold of the session receipts', () => {
     vi.mocked(undoHandled).mockResolvedValue(undefined as never);
     mount();
     const fold = await screen.findByTestId('needs-you-decided');
-    fireEvent.click(within(fold).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(fold).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(undoHandled).toHaveBeenCalledWith('run-tp'));
     await waitFor(() => expect(screen.queryByTestId('needs-you-decided-link')).toBeNull());
     expect(screen.queryByTestId('needs-you-decided-item')).toBeNull();

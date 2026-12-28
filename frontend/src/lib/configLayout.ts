@@ -64,9 +64,11 @@ export const PANELS: PanelDef[] = [
   { id: 'about', label: 'About', parent: 'System', placement: { at: 'start' }, keywords: 'about version update github release' },
   { id: 'users', label: 'Users', parent: 'System', keywords: 'user users password reset role admin analyst disable enable' },
   { id: 'api-tokens', label: 'API tokens', parent: 'System', keywords: 'api token tokens bearer scai integration revoke' },
-  { id: 'maintenance', label: 'Scheduled maintenance', parent: 'System', keywords: 'maintenance backup backups cron archive blocklist refresh' },
+  // The id stays, because links and bookmarks use #maintenance. soc-ai cannot
+  // see the schedule of the host jobs, so the label names no schedule.
+  { id: 'maintenance', label: 'Feed files and backups', parent: 'System', keywords: 'scheduled maintenance backup backups cron archive blocklist refresh' },
   { id: 'tls', label: 'TLS', parent: 'System', keywords: 'tls certificate https caddy proxy acme expiry' },
-  { id: 'diagnostics', label: 'Diagnostics', parent: 'System', keywords: 'diagnostics doctor test es llm audit chain verify check health' },
+  { id: 'diagnostics', label: 'Diagnostics', parent: 'System', keywords: 'diagnostics setup doctor test es llm audit chain verify check health' },
   // The id stays: links and bookmarks use #danger-zone. The label follows
   // STE: "Connections" (dogfood 2026-10-19, H1 STE item 12).
   { id: 'danger-zone', label: 'Connections', parent: 'System', keywords: 'connection connections danger so_host es_hosts elasticsearch security onion grid gateway litellm password credential ssh' },

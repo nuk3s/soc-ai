@@ -1,5 +1,5 @@
 // The two presses of the notifications, for the bell and the Notifications
-// page: "Dismiss all N in this window" and "Mark N hits read".
+// page: "Dismiss all N of the last 24 hours" and "Mark N shadow hits read".
 //
 // Dismiss is server state for each operator (lib/notifications.ts). The press
 // dismisses every dismissible row of the window, the rows that the list did
@@ -7,8 +7,8 @@
 // window on the server, and the press takes the token of that preview, so the
 // label states what the press does. The label counted the rows on screen, and
 // the press dismissed every row of the window (review of lane D, finding 2).
-// A shadow hit is read state of its own: "Mark N hits read" marks the unread
-// shadow hits read on the server, and it has no undo. Neither press opens a
+// A shadow hit is read state of its own: "Mark N shadow hits read" marks
+// the unread hits read on the server, and it has no undo. Neither press opens a
 // confirm.
 
 import { useEffect, useRef, useState } from 'react';
@@ -17,6 +17,7 @@ import { ApiError, emitNeedsYouChanged, markAllShadowHitsRead } from '../lib/api
 import { DemoRefusal, actionsClosed, demoRefusal } from '../lib/demo';
 import { reviewCount, type NeedsYouState } from '../lib/needsYou';
 import {
+  NOTIFICATIONS_MAX,
   dismissAllInWindow,
   previewWindowDismiss,
   undoDismissPress,
@@ -32,16 +33,21 @@ function errorText(e: unknown): string {
   return e instanceof Error && e.message ? e.message : 'The request failed. Try again.';
 }
 
-/** "Dismiss all 40 in this window". With no count of the server, "Dismiss all
- *  in this window". */
-export function dismissAllLabel(n: number | null): string {
-  if (n === null) return 'Dismiss all in this window';
-  return n === 1 ? 'Dismiss 1 in this window' : `Dismiss all ${n.toLocaleString('en-US')} in this window`;
+/** "Dismiss all 40 of the last 24 hours". With no count of the server,
+ *  "Dismiss all of the last 24 hours". The bell has no time control, and
+ *  "in this window" read as the panel (dogfood 2026-12-25, SS-34). A custom
+ *  window, all time and an older span keep the short words: only the page has
+ *  them, and its time control is in view. `cut` says that the server left
+ *  rows of the window out of the count: the label then has no "all". */
+export function dismissAllLabel(n: number | null, windowLabel: string, cut = false): string {
+  const of = windowLabel.startsWith('last ') ? `of the ${windowLabel}` : 'in this window';
+  if (n === null) return `Dismiss all ${of}`;
+  return `Dismiss ${n === 1 || cut ? '' : 'all '}${n.toLocaleString('en-US')} ${of}`;
 }
 
-/** "Mark 14 hits read". */
+/** "Mark 14 shadow hits read". */
 export function markHitsLabel(n: number): string {
-  return n === 1 ? 'Mark 1 hit read' : `Mark ${n.toLocaleString('en-US')} hits read`;
+  return n === 1 ? 'Mark 1 shadow hit read' : `Mark ${n.toLocaleString('en-US')} shadow hits read`;
 }
 
 export function NotificationDismissControls({
@@ -51,6 +57,7 @@ export function NotificationDismissControls({
   onDone,
   compact = false,
   onCount,
+  cut = false,
 }: {
   /** The event rows of the window on screen. */
   rows: ReadonlyArray<Notification>;
@@ -62,6 +69,9 @@ export function NotificationDismissControls({
   /** The count of the window from the server, or null before the read. The
    *  bell states it in its header. */
   onCount?: (n: number | null) => void;
+  /** True when the window holds more notifications than one press takes, and
+   *  null while nobody knows (lib/notifications.ts, windowCut). */
+  cut?: boolean | null;
 }) {
   const { toast } = useToast();
   const [busy, setBusy] = useState<'dismiss' | 'read' | null>(null);
@@ -112,22 +122,43 @@ export function NotificationDismissControls({
   // 0: the press then changes nothing, and the button goes.
   const offer = shown.length > 0 && previewState !== 'idle' && count !== 0;
 
+  // A press removes its own button, and the focus then fell on the body: the
+  // next Tab started at the top of the page (dogfood 2026-12-25, obs-5). After
+  // a press that is done, the focus goes to the nearest container: the bell
+  // panel or the page. After a refused press it goes back to the button, and
+  // waits for the new preview, which holds the button off. A control that the
+  // person moved to keeps the focus. The bell is in the entry chunk, so this
+  // file does not import lib/useInlineConfirmFocus.
+  const rootRef = useRef<HTMLDivElement>(null);
+  const dismissRef = useRef<HTMLButtonElement>(null);
+  const readRef = useRef<HTMLButtonElement>(null);
+  const focusTo = useRef<'container' | 'dismiss' | 'read' | null>(null);
+  useEffect(() => {
+    const to = focusTo.current;
+    if (!to || busy !== null || (to === 'dismiss' && previewState === 'loading')) return;
+    focusTo.current = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && !rootRef.current?.contains(active)) return;
+    const button = to === 'dismiss' ? dismissRef.current : to === 'read' ? readRef.current : null;
+    (button ?? rootRef.current?.closest<HTMLElement>('[tabindex="-1"]'))?.focus({ preventScroll: true });
+  }, [busy, previewState]);
+
   const dismissWindow = async () => {
     setBusy('dismiss');
     setError(null);
     setDemoNote(null);
     try {
-      const press = await dismissAllInWindow(win, shown, previewState === 'ready' ? frozen : null);
+      const press = await dismissAllInWindow(win, shown, previewState === 'ready' ? frozen : null, cut);
+      focusTo.current = 'container';
       setFrozen(null);
       onDone?.();
       if (press) {
         // The words of a press load on first use: the bell is in the entry
         // chunk, and the words of every press are not (src/lib/entryBudget.ts).
-        const { bulkResultLine } = await import('../lib/bulkWords');
+        const { bulkResultLine, bulkTone } = await import('../lib/bulkWords');
         toast({
-          message: bulkResultLine(press),
-          tone: 'success',
-          duration: 0,
+          message: bulkResultLine(press, 'notification'),
+          tone: bulkTone(press),
           action: press.can_undo
             ? {
                 label: 'Undo',
@@ -142,7 +173,11 @@ export function NotificationDismissControls({
       }
     } catch (e) {
       // A token that ended or a count that changed: read the window again.
-      if (e instanceof ApiError && [409, 410].includes(e.status)) setAgain((k) => k + 1);
+      if (e instanceof ApiError && [409, 410].includes(e.status)) {
+        setPreviewState('loading');
+        setAgain((k) => k + 1);
+      }
+      focusTo.current = 'dismiss';
       // The read-only demo sends no preview, so its refusal has no hint of the API.
       const refused = demoRefusal(e);
       if (refused) setDemoNote(actionsClosed(true) ?? refused);
@@ -158,6 +193,7 @@ export function NotificationDismissControls({
     setDemoNote(null);
     try {
       const answer = await markAllShadowHitsRead(new Date().toISOString(), hits);
+      focusTo.current = 'container';
       emitNeedsYouChanged();
       onDone?.();
       toast({
@@ -165,6 +201,7 @@ export function NotificationDismissControls({
         tone: 'success',
       });
     } catch (e) {
+      focusTo.current = 'read';
       const refused = demoRefusal(e);
       if (refused) setDemoNote(refused);
       else setError(errorText(e));
@@ -175,22 +212,29 @@ export function NotificationDismissControls({
 
   return (
     <div
+      ref={rootRef}
       data-testid="notification-dismiss-controls"
       className={`flex flex-wrap items-center gap-2 ${compact ? '' : 'mt-1 justify-end'}`}
     >
       {offer && (
         <Button
+          ref={dismissRef}
           data-testid="notifications-dismiss-window"
           loading={busy === 'dismiss'}
           disabled={busy !== null || previewState === 'loading'}
           onClick={() => void dismissWindow()}
-          title={`Dismiss every notification of the ${win.label} for you. The dismissal follows you to each browser. Undo takes it back.`}
+          title={
+            cut !== false
+              ? `Dismiss up to ${NOTIFICATIONS_MAX} notifications of the ${win.label} for you. The dismissal follows you to each browser. Undo takes it back.`
+              : `Dismiss every notification of the ${win.label} for you. The dismissal follows you to each browser. Undo takes it back.`
+          }
         >
-          {dismissAllLabel(count)}
+          {dismissAllLabel(count, win.label, cut === true)}
         </Button>
       )}
       {hits > 0 && (
         <Button
+          ref={readRef}
           data-testid="notifications-mark-hits-read"
           variant="secondary"
           loading={busy === 'read'}

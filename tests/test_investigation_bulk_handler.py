@@ -266,6 +266,75 @@ def test_dismiss_of_a_true_positive_with_a_blocked_write_dismisses_it(
     assert inv_id in [r["id"] for r in listed["rows"]]
 
 
+def _seed_waiting_tp(client: TestClient, alert_id: str) -> str:
+    async def work(db: Any) -> str:
+        report = {
+            "recommended_actions": [
+                {
+                    "tool_name": "escalate_to_case",
+                    "tool_args": {"alert_id": alert_id, "case_title": "t", "case_description": "d"},
+                    "rationale": "Open a case for the upload.",
+                }
+            ]
+        }
+        return await seed_run(db, alert_id, src=OUTSIDE, dst=OUTSIDE, report=report)
+
+    found: str = _do(client, work)
+    return found
+
+
+def test_the_dismiss_plan_counts_the_true_positives_that_it_takes(client: TestClient) -> None:
+    """Panel 1.6.2, M1: the effect line states the true positives of the selection."""
+    nmi = _seed_nmi(client, 1)
+    inv_id = _seed_waiting_tp(client, "alert-t1")
+    plan = _plan(_preview(client, ids=[inv_id, *nmi]), "dismiss")
+    assert plan["by_type"] == {"investigation": 2}
+    assert plan["options"]["true_positives"] == 1
+    # NEGATIVE CONTROL: with needs more info only, the plan has no such count.
+    alone = _plan(_preview(client, ids=nmi), "dismiss")
+    assert alone["by_type"] == {"investigation": 1}
+    assert "true_positives" not in alone["options"]
+    # NEGATIVE CONTROL: a true positive that the Dismiss skips does not count.
+    _press(client, _preview(client, ids=[inv_id]), "dismiss", reason="benign")
+    after = _plan(_preview(client, ids=[inv_id, *nmi]), "dismiss")
+    assert (after["applies"], after["options"]) == (1, {})
+
+
+@pytest.mark.parametrize(
+    ("sent", "stored"),
+    [
+        ({"reason": "benign"}, "Benign activity"),
+        ({"reason": "expected"}, "Expected activity"),
+        ({"reason": "duplicate"}, "Duplicate"),
+        # The reasons of a mix with campaigns or with leads.
+        ({"reason": "handled_outside"}, "Handled outside soc-ai"),
+        ({"reason": "lab_host"}, "Lab or test host"),
+        # The words of Other, and Other with no words.
+        ({"reason": "other", "note": "A drill of the red team"}, "A drill of the red team"),
+        ({"reason": "other"}, "Other"),
+        # In a mix of leads and campaigns the note is the note of the leads.
+        (
+            {
+                "reason": "accepted_risk",
+                "note": "A note for the leads",
+                "options": {"lead_reason": "other"},
+            },
+            "Accepted risk",
+        ),
+        # A client of the API: its own words stay, and no reason keeps the default.
+        ({"reason": "Closed after the review"}, "Closed after the review"),
+        ({}, "Dismissed with the bulk bar"),
+    ],
+)
+def test_a_dismiss_stores_the_words_of_its_reason(
+    client: TestClient, sent: dict[str, Any], stored: str
+) -> None:
+    (inv_id,) = _seed_nmi(client, 1)
+    press = _press(client, _preview(client, ids=[inv_id]), "dismiss", **sent)
+    assert press["done"] == 1
+    assert _report(client, inv_id)[CLEARED]["reason"] == stored
+
+
 def test_dismiss_skips_a_finished_false_positive(client: TestClient) -> None:
     """The control: a run that does not wait in Needs you is no Dismiss target."""
 

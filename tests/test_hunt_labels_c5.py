@@ -134,11 +134,19 @@ def test_a_threat_keeps_the_techniques_its_findings_name(client: TestClient) -> 
         (
             "The citations did not resolve to gathered evidence, so soc-ai lowered the "
             "severity to low.",
-            "The citations name no gathered evidence. soc-ai lowered the severity to low.",
+            "The citations are not in the evidence of this hunt. "
+            "soc-ai lowered the severity to low.",
+        ),
+        (
+            "The citations are not in the evidence of this hunt, so soc-ai lowered the "
+            "severity to low.",
+            "The citations are not in the evidence of this hunt. "
+            "soc-ai lowered the severity to low.",
         ),
         (
             "Citations did not resolve to gathered evidence; severity capped to low.",
-            "The citations name no gathered evidence. soc-ai lowered the severity to low.",
+            "The citations are not in the evidence of this hunt. "
+            "soc-ai lowered the severity to low.",
         ),
         (
             "This high-severity finding has no citations, so soc-ai lowered the severity "

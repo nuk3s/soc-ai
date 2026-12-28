@@ -120,6 +120,22 @@ describe('HuntDetail degraded run', () => {
     expect(screen.queryByTestId('hunt-degraded-note')).toBeNull();
   });
 
+  // Panel 1.6.2, F4: a search with a skipped cluster read as a full answer.
+  it('states an incomplete read of the grid under the outcome', async () => {
+    const note = 'The grid answered in part: 1 of 2 clusters did not answer. The answer of the hunt rests on an incomplete read.';
+    vi.mocked(getHunt).mockResolvedValue(hunt({ gridNote: note }));
+    const { unmount } = mount();
+    const line = await screen.findByTestId('hunt-grid-note');
+    expect(line).toHaveTextContent(note);
+    expect(line.compareDocumentPosition(screen.getByTestId('hunt-bottom-line')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    unmount();
+    // NEGATIVE CONTROL: whole reads show no line.
+    vi.mocked(getHunt).mockResolvedValue(hunt({ gridNote: null }));
+    mount();
+    await screen.findByTestId('hunt-title');
+    expect(screen.queryByTestId('hunt-grid-note')).toBeNull();
+  });
+
   it('shows no mark for a server that sends no field', async () => {
     vi.mocked(getHunt).mockResolvedValue(hunt({ findings: [] }));
     mount();

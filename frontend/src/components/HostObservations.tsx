@@ -5,7 +5,7 @@ import { plainEvidence } from '../lib/hostDossier';
 import { kindLabel, sourceLabel, sourceTitle } from '../lib/kinds';
 import { anchoredSummary } from '../lib/observationWords';
 import { plural } from '../lib/plural';
-import { isZScore, statisticSentence } from '../lib/statistics';
+import { isZScore, statisticSentence, summaryStatesStatistic } from '../lib/statistics';
 import { ago, timeTitle } from '../lib/timeRange';
 import type { HostWindow } from '../lib/hostWindow';
 import {
@@ -88,7 +88,14 @@ function Row({ observation }: { observation: EntityObservation }) {
         {/* A z score stays out of the line: the summary states the count and
             the expected count. "A residual z of -52.0" asked the analyst to
             know what a residual z is (dogfood 2026-10-19, R4 STE). */}
+        {/* So does a statistic that the summary states (HHC-15). */}
         {!isZScore(observation.statistic) &&
+          !summaryStatesStatistic(
+            observation.summary,
+            observation.statistic,
+            observation.statistic_value,
+            observation.baseline_value,
+          ) &&
           statisticSentence(
           observation.statistic,
           observation.statistic_value,

@@ -13,6 +13,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({ sigma_authoring_enabled: false }),
   ackGroup: vi.fn().mockResolvedValue({ acked: 1, total: 1 }),
   escalateGroup: vi.fn(),
+  // The read of the count of the settled bar.
+  getAckGroupScope: vi.fn().mockResolvedValue({ scope: 'group', count: 2, sentence: 'S.' }),
 }));
 
 import { Investigation } from './Investigation';
@@ -69,12 +71,12 @@ describe.each(['drawer', 'page'] as const)('the flow strip in the %s', (layout) 
 
   // Negative control: a failed run has no verdict. The strip names Re-run and
   // never reads the verdict as done.
-  it('names Re-run on a failed run, and no verdict', () => {
+  it('names Investigate again on a failed run, and no verdict', () => {
     mount(baseInv({ status: 'error', verdict: 'untriaged' }), layout);
     const strip = screen.getByTestId('flow-strip');
     expect(within(strip).getByTestId('flow-step-verdict').dataset.state).toBe('next');
     expect(within(strip).getByTestId('flow-control-verdict').textContent).toBe(
-      '· Re-run investigation',
+      '· Investigate again',
     );
     expect(within(strip).getByTestId('flow-step-action').dataset.state).toBe('not_yet');
   });
@@ -86,6 +88,7 @@ describe('the flow strip after an action', () => {
     const strip = screen.getByTestId('flow-strip');
     expect(within(strip).getByTestId('flow-step-action').dataset.state).toBe('next');
     // One press writes: the console Acknowledge never asks first.
+    await waitFor(() => expect(screen.getByTestId('settled-ack')).toBeEnabled());
     fireEvent.click(screen.getByTestId('settled-ack'));
     await waitFor(() =>
       expect(within(strip).getByTestId('flow-step-action').dataset.state).toBe('done'),

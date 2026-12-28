@@ -1,7 +1,7 @@
 // A cited field in words (review 2026-11-12, console finding 6). The chips
 // printed "alert.payload_printable" and "community_id_events.0.zeek_http_status".
 import { describe, expect, it } from 'vitest';
-import { fieldChipLabel, fieldChipTitle, fieldWords, findingCitation } from './citations';
+import { fieldChipLabel, fieldChipTitle, fieldWords, findingCitation, isSenderText } from './citations';
 
 describe('fieldChipLabel', () => {
   it('names a field in words with a short value', () => {
@@ -21,8 +21,8 @@ describe('fieldChipLabel', () => {
     );
     expect(fieldChipTitle('alert.severity_label', {})).toContain('Security Onion records this level on the alert.');
     // Negative control: a field with no note keeps the short tooltip.
-    expect(fieldChipTitle('alert.payload_printable', { documentId: 'd1' })).toBe(
-      'Field alert.payload_printable. Open the alert at this field.',
+    expect(fieldChipTitle('alert.source_port', { documentId: 'd1' })).toBe(
+      'Field alert.source_port. Open the alert at this field.',
     );
   });
 
@@ -56,7 +56,7 @@ describe('fieldChipTitle', () => {
       'No grid document holds it',
     );
     expect(fieldChipTitle('alert.x', { documentId: 'd1', value: '1', resolved: false })).toContain(
-      'did not resolve',
+      'This citation is not in the evidence of this investigation.',
     );
   });
 });
@@ -77,11 +77,56 @@ describe('findingCitation', () => {
     });
     expect(findingCitation('1:xkXJsXeXObIQS70E1UFF7IgxyTU=')).toMatchObject({
       kind: 'text',
-      label: 'Flow 1:xkXJsXeXObIQS70E1UFF7IgxyTU=',
+      label: 'Connection 1:xkXJsXeXObIQS70E1UFF7IgxyTU=',
     });
   });
 
   it('control: a document id stays a document', () => {
     expect(findingCitation('v08vkqEB6RQ6BUvoLzu6')).toEqual({ kind: 'document', id: 'v08vkqEB6RQ6BUvoLzu6' });
+  });
+});
+
+// Panel 1.6.2, L11: a false positive rested on the User-Agent of the request,
+// and the chip read as a fact that a sensor measured.
+describe('isSenderText', () => {
+  it.each([
+    'alert.payload',
+    'alert.payload_printable',
+    'alert.dns_query',
+    'community_id_events.0.zeek_dns_query',
+    'community_id_events.0.zeek_ssl_server_name',
+    'community_id_events.1.zeek_http_host',
+    'target_follow_on.events.0.zeek_http_uri',
+    'community_id_events.1.zeek_http_user_agent',
+    'community_id_events.2.zeek_smb_name',
+    'host_events.0.zeek_kerberos_service',
+    'host_events.0.zeek_dce_rpc_endpoint',
+    'host_events.0.zeek_dce_rpc_operation',
+    'host_events.0.zeek_ssh_client',
+    'alert.message.http.http_user_agent',
+    'alert.message.http.url',
+    'alert.message.http.hostname',
+    'alert.message.http.http_refer',
+    'alert.message.tls.sni',
+    'alert.message.dns.query.0.rrname',
+    'alert.message.dns.rrname',
+  ])('%s is text that the sender sets', (path) => {
+    expect(isSenderText(path)).toBe(true);
+    expect(fieldChipTitle(path, { documentId: 'd1' })).toContain(
+      'The sender of the traffic sets this text. It does not prove who the sender is.',
+    );
+  });
+
+  it.each([
+    'community_id_events.0.zeek_ssl_ja3',
+    'alert.rule_metadata.signature_severity',
+    'community_id_events.0.zeek_http_status',
+    'payload.0.source_ip',
+    'alert.message.app_proto',
+    'alert.message.http.status',
+    'alert.rule_metadata.url',
+  ])('NEGATIVE CONTROL: %s is not', (path) => {
+    expect(isSenderText(path)).toBe(false);
+    expect(fieldChipTitle(path, { documentId: 'd1' })).not.toContain('sender');
   });
 });

@@ -469,8 +469,8 @@ def test_a_grid_without_the_joined_alerts_fails_the_start(tree: Path, base: int)
     joined = data / "fixtures" / "joined.json"
     grid = tree / "scripts" / "demo" / "mock_es.py"
     text = grid.read_text()
-    assert "load_fixture(args.fixtures)" in text
-    grid.write_text(text.replace("load_fixture(args.fixtures)", "load_fixture(Path('missing'))"))
+    assert "load_fixture(args.fixtures," in text
+    grid.write_text(text.replace("load_fixture(args.fixtures,", "load_fixture(Path('missing'),"))
 
     result = _run(tree, "start", "--port-base", str(base), "--data-dir", str(data), *BARE)
 

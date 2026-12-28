@@ -381,7 +381,7 @@ describe('the Alerts list', () => {
     expect(within(full).getByTestId('alert-name').textContent).toBe(FULL_NAME);
     expect(full.textContent).toContain('×16');
     for (const text of CHIP_TEXT) expect(full.textContent).not.toContain(text);
-    expect(within(full).queryByTitle('3 acknowledged')).toBeNull();
+    expect(within(full).queryByTitle(/^3 acknowledged/)).toBeNull();
     expect(within(full).queryByTestId('counts-unknown')).toBeNull();
     expect(within(bare).getByTestId('alert-name').textContent).toBe(BARE_NAME);
   });
@@ -392,7 +392,7 @@ describe('the Alerts list', () => {
     const full = screen.getByTestId('alert-tags-es-1');
     expect(chipTexts(full)).toEqual(['sigma', '3 acknowledged', 'uncounted']);
     // triage-12: the count reads in words on the row, not as a bare number.
-    expect(within(full).getByTitle('3 acknowledged')).toBeTruthy();
+    expect(within(full).getByTitle(/^3 acknowledged/)).toBeTruthy();
     // Negative control: a counted group with no handled alert has its type only.
     expect(chipTexts(screen.getByTestId('alert-tags-es-2'))).toEqual(['suricata']);
     // The row holds the tags in a cell with 12 px of left padding, the pad of

@@ -3,7 +3,7 @@
 // Screens consume these via src/lib/api.ts; never import mock data directly.
 // ---------------------------------------------------------------------------
 
-import type { CampaignStage, HostCampaign, InvestigationCampaign } from './api';
+import type { CampaignStage, HostCampaign, HostName, InvestigationCampaign } from './api';
 import type { InvestigationRuleDecision, RuleDecisionReceipt } from './api';
 import type { RelatedActivity } from './api';
 
@@ -56,6 +56,8 @@ export interface LastAttempt {
   status: string;
   /** short relative time the failed retry ran ("5m"). */
   ago: string;
+  /** The failed investigation. An older server sends none. */
+  id?: string;
 }
 
 export interface AlertEvent {
@@ -99,16 +101,26 @@ export interface AlertEvent {
    *  the run is in flight, and on an event no investigation covers. */
   verdict?: string | null;
   conf?: number | null;
+  /** The person who set the verdict of the run behind `invId`. null when soc-ai
+   *  reached the verdict. Absent on an older server. */
+  verdictBy?: string | null;
   /** Security Onion stored the flag on this alert (read from `_source`).
    *  False or absent means the grid states nothing: an index mapped without
    *  the field reads false (review 2026-12-06, triage-w11). */
   acknowledged?: boolean;
   escalated?: boolean;
+  /** What an earlier escalate of this alert left open: Security Onion did not
+   *  answer it, and a case can exist. Null on every other event. */
+  escalationNote?: string | null;
   /** Why soc-ai leaves this alert open under the false positive that it
    *  inherits: `ioc_hit` or `ioc_unread`, and the sentence with the step of
    *  the analyst. Null on every other event. */
   holdReason?: string | null;
   holdNote?: string | null;
+  /** The machine of each end of the flow. Null when no machine with a name or
+   *  a role holds the address. Absent on an older server. */
+  srcMachine?: HostName | null;
+  dstMachine?: HostName | null;
 }
 
 /** Another group of the window that shares a flow with a row (R2-I9).
@@ -133,6 +145,21 @@ export interface CaseLink {
   id: string;
   /** null when the server names no Security Onion host. */
   url: string | null;
+  /** The person who opened the case through soc-ai: a user name or
+   *  "token:<name>". Absent when soc-ai has no record of it. */
+  escalatedBy?: string | null;
+}
+
+/** How many of the checked citations of a report are in its evidence. */
+export interface CitationCount {
+  resolved: number;
+  total: number;
+}
+
+/** The lead that a list row names, and how many more leads hold it. */
+export interface RowLead {
+  id: number;
+  more: number;
 }
 
 /** A grouped-by-detection row in the Alerts console. */
@@ -161,6 +188,9 @@ export interface AlertGroup {
    * null/undefined when the rule is unassigned (no owner) — "unassigned" is the
    * absence of an owner, so state is only meaningful alongside an owner. */
   state?: TriageState | null;
+  /** The person who set the state. Null or absent when the store holds no name,
+   *  such as a state from before the server kept it. */
+  stateBy?: string | null;
   events: AlertEvent[];
   /** the investigation behind the verdict badge — the drawer opens it directly. */
   invId?: string;
@@ -179,6 +209,16 @@ export interface AlertGroup {
   /** number of escalated events in this group (from ES aggs), or null on the same
    * indices and for the same reason as {@link ackedCount}. */
   escalatedCount?: number | null;
+  /** The person of the newest acknowledge that soc-ai has on record for the
+   *  alerts of the group in the window. It does not say who acknowledged the
+   *  others. Absent when soc-ai has no record. */
+  ackedBy?: string | null;
+  /** The person who deleted the investigation of an alert of the group. Null
+   *  once a new investigation of that alert exists. */
+  deletedBy?: string | null;
+  /** How many alerts of the group hold an escalate that Security Onion did
+   *  not answer. Absent from an older server. */
+  unconfirmedEscalations?: number;
   /** true when the rule's standing verdict is a pipeline-failure fallback (E1.2) —
    * the badge renders a "pipeline error — retry" chip and the Dashboard excludes it
    * from the Needs-info KPI. */
@@ -243,6 +283,17 @@ export interface AlertGroup {
    *  its reason line. Absent on an older server. */
   headline?: string | null;
   windowHeadline?: string | null;
+  /** The answer of the citation check on the run behind `invId` and on the
+   *  run behind `windowInvId`: how many of its checked citations are in the
+   *  evidence. null when the check judged no citation, on a pipeline error
+   *  and after an override. Absent on an older server. */
+  citations?: CitationCount | null;
+  windowCitations?: CitationCount | null;
+  /** The newest open lead that holds an observation of the alert of the run
+   *  behind `invId` and of the run behind `windowInvId`, and how many more
+   *  there are. Absent on an older server. */
+  lead?: RowLead | null;
+  windowLead?: RowLead | null;
   /** The campaign of the investigation that the group names as its verdict.
    *  Null when it is in no campaign. Absent on an older server. */
   campaign?: InvestigationCampaign | null;
@@ -258,6 +309,11 @@ export interface AlertGroup {
    *  server. */
   verdictClosed?: 'escalated' | 'acknowledged' | null;
   windowClosed?: 'escalated' | 'acknowledged' | null;
+  /** The person who set the verdict of the run behind `invId` and of the run
+   *  behind `windowInvId`. null when soc-ai reached the verdict. Absent on an
+   *  older server. */
+  verdictBy?: string | null;
+  windowBy?: string | null;
 }
 
 /** Returned by GET /api/v1/alerts/empty-reason: why the queue is showing nothing.
@@ -397,6 +453,21 @@ export type TimelineGroup =
   | 'Oracle'
   | 'Error';
 
+/** One act of a person that no action of the page states any more. */
+export interface EarlierReceipt {
+  action: 'acknowledged' | 'escalated' | 'commented';
+  by?: string | null;
+  at: string;
+  /** The case of an escalate or a comment, when soc-ai has it on record. */
+  caseId?: string | null;
+  /** True when the press found the alert acknowledged or on a case. Null when
+   *  the record cannot tell. */
+  already?: boolean | null;
+  /** The person opened `caseId` for this campaign, and the case holds the
+   *  alert. Absent on each other act and on an older server. */
+  campaignTitle?: string | null;
+}
+
 export interface TimelineStep {
   id: string;
   group: TimelineGroup;
@@ -406,6 +477,12 @@ export interface TimelineStep {
   /** The tool of a tool call step, such as `t_prevalence`. Absent on other
    *  steps and from an older server. */
   tool?: string | null;
+  /** True when the tool call or the follow-up check of the step failed. The
+   *  title of a follow-up check never says so. Absent on other steps. */
+  failed?: boolean | null;
+  /** True when soc-ai refused the call, so no tool ran. Absent on other
+   *  steps and from an older server. */
+  refused?: boolean | null;
   /** The rows that the tool returned to the model, at most the bound of the
    *  server (review 1, F1). Absent when the result holds no rows. */
   rows?: { id?: string | null; fields: Record<string, string> }[] | null;
@@ -413,6 +490,9 @@ export interface TimelineStep {
   rowsSeen?: number | null;
   /** The count of records that the tool found, when the tool states it. */
   rowsFound?: number | null;
+  /** True when the grid stopped its count at `rowsFound`. The tool then found
+   *  at least that many records. */
+  rowsFoundAtLeast?: boolean | null;
   /** The bound of the server when it cut the rows. */
   rowsBound?: number | null;
   /** The same query on the Hunt page of Security Onion. */
@@ -467,6 +547,9 @@ export interface RecommendedAction {
    *  case of the campaign that holds it. The escalate opened that case, or
    *  it found the alert on the case and opened none. */
   caseFrom?: 'escalate' | 'campaign' | null;
+  /** An open comment: the text that the press writes to the case. Absent on
+   *  an older server. */
+  commentText?: string | null;
   /** A note on an action that stays executable and waits on no one.
    *  `campaign` for an investigation that a campaign holds. The card builds
    *  that sentence from the campaign link. It states the `note` of any other
@@ -547,6 +630,12 @@ interface ChatMessageBase {
   /** The console list of the last list that the answer read, a path of the
    *  console. The server writes it, never the model. Absent on an older server. */
   consoleHref?: string | null;
+  /** The tool of each read of the answer that the grid did not answer, one name
+   *  for each failed call. Null when no read failed. Absent on an older server. */
+  failedTools?: string[] | null;
+  /** The tool of each query of the answer that the grid rejected and that no
+   *  later query repaired. Null for no such query. Absent on an older server. */
+  rejectedTools?: string[] | null;
 }
 
 /** An ordinary answer: prose, maybe a tools footer, nothing to confirm. */
@@ -859,6 +948,9 @@ export interface Investigation {
   hostContext?: HostSignal[];
   /** One entry per end of the alert, named, with its alerts split by side. */
   hostContexts?: HostContextEnd[];
+  /** All alert types of `hostContext`, before the server cut the list. Absent
+   *  on an older server. */
+  hostSignalsTotal?: number | null;
   meta?: InvMeta;
   /** Structured Oracle (2nd-opinion) adjudication — present only when Oracle was consulted. */
   oracle?: OracleAdjudication | null;
@@ -871,11 +963,27 @@ export interface Investigation {
   /** The host context counts alerts within this many hours each side of the
    *  alert. Absent from an older server. */
   hostContextWindowHours?: number | null;
+  /** True when soc-ai could not read all alerts of the hosts of this alert.
+   *  An empty list is then no proof of absence. Absent from an older server. */
+  hostContextGap?: boolean;
+  /** How many reads of the grid failed in this investigation. */
+  gridReadsFailed?: number;
+  /** The sentence on failed and incomplete reads behind a settled verdict. */
+  gridNote?: string | null;
+  /** The longest time that an investigation can take, in minutes. */
+  runLimitMinutes?: number | null;
   /** Unresolved gaps from a needs_more_info verdict — seeds the resolve-in-chat flow. */
   openQuestions?: string[];
   /** One entry for each open question: what soc-ai knows now that answers
    *  it, else null (B2). Absent from an older server. */
   openQuestionNotes?: (string | null)[];
+  /** The sentence of the reasoning that names the gap, for an unsettled
+   *  verdict of soc-ai with no recorded question. The row of Needs you states
+   *  the same sentence. Absent from an older server. */
+  openQuestionGap?: string | null;
+  /** What people did on the alert of this investigation before an analyst verdict
+   *  replaced the actions, the oldest first (panel 1.6.2, F6). */
+  earlierReceipts?: EarlierReceipt[];
   /** The report's citations with their type. An `id` citation names a document
    *  the page links to the event drawer. */
   citations?: InvestigationCitation[];
@@ -908,6 +1016,10 @@ export interface Investigation {
   alertCases?: CaseLink[];
   /** False when the grid did not confirm the case list. */
   alertCasesComplete?: boolean;
+  /** The cases of other alerts with the same rule and machines. The page
+   *  names them beside an escalate and blocks nothing. Absent from an older
+   *  server. */
+  pairCases?: CaseLink[];
   /** On a backtest replay only: the live run of the alert. A new run started
    *  from the replay replaces its verdict. Absent from an older server. */
   alertLiveRun?: SupersededRun | null;
@@ -927,7 +1039,7 @@ export interface Investigation {
   resolution?: ResolutionProvenance;
   /** Post-validator override note — present when a validator auto-corrected the verdict. */
   validatorNote?: string | null;
-  /** The text of the model, when a gate refuted its claim. The headline and
+  /** The text of the model, when a gate changed its verdict. The headline and
    *  the summary are then the reason of the gate, and the page prints this
    *  text under the label "The model wrote". null on every other run. */
   modelText?: string | null;
@@ -1023,7 +1135,7 @@ export interface InvestigationFailure {
   cause: string;
   hint?: string | null;
   permanent: boolean;
-  /** The class of the cause: gateway, token_limit, time_limit, grid or
+  /** The class of the cause: gateway, token_limit, time_limit, stopped, grid or
    *  other. Absent from an older server. */
   kind?: string | null;
 }
@@ -1218,6 +1330,9 @@ export interface WaitingAction {
    *  the finding is on no case. The card of the investigation offers "Try
    *  again", and the row offers no Escalate. Absent on an older server. */
   retry?: boolean;
+  /** A comment: the text that the press writes to the case. Absent on an
+   *  older server. */
+  commentText?: string | null;
 }
 
 /** One SQL page of GET /api/v1/investigations — the /dossiers list shape.
@@ -1405,6 +1520,9 @@ export interface HuntRow {
   /** The steps of a hunt that stopped, else null (lib/labels.ts huntStopLabel). */
   steps?: number | null;
   affectedHosts: number;
+  /** The hosts that the hunt page lists under "Hosts named": each host that a
+   *  finding names, and the affected hosts. An older server omits it. */
+  hostsNamed?: number;
   confidence: number | null;
   startedBy: string;
   /** The class that started the hunt. startedBy keeps the actor name. */
@@ -1493,8 +1611,17 @@ export interface HuntFinding {
   verdict?: string | null;
   confidence?: number | null;
   investigationStatus?: FindingInvestigationStatus | null;
+  /** The newest investigation of this finding, when it failed or was cancelled
+   *  with no verdict and the earlier verdict above stands. Null in every other
+   *  case. Absent from an older backend. */
+  failedInvestigationId?: string | null;
   /** Recommended actions of the investigation that wait for a person. */
   pendingActions?: number;
+  /** The person who set the verdict of the investigation by hand. Null on a
+   *  verdict of soc-ai. Absent from an older backend. */
+  verdictBy?: string | null;
+  /** The time that person set the verdict. */
+  verdictAt?: string | null;
   /** Who put the investigation on the finding: the hunt opened it, the hunt
    *  reused a run of the same subject, or an analyst opened it. */
   investigationOrigin?: 'opened' | 'reused' | 'manual' | null;
@@ -1605,6 +1732,9 @@ export interface HuntDiff {
 
 /** A hunt's full detail: objective, status, narrative, findings, trace timeline. */
 export interface HuntDetailData {
+  /** The sentence on the reads of the grid that failed or left out a cluster.
+   *  Null after whole reads. Absent from an older server. */
+  gridNote?: string | null;
   id: string;
   objective: string;
   /** The stored kind. A campaign hunt is stored as `campaign`
@@ -1687,6 +1817,9 @@ export interface HostContextEnd {
   end: string;
   asSource: HostSignal[];
   asDestination: HostSignal[];
+  /** All alert types of each list, before the server cut it. Absent on an
+   *  older server. */
+  hostSignalsTotal?: { asSource?: number | null; asDestination?: number | null } | null;
 }
 
 export interface HostSignal {
@@ -1717,6 +1850,10 @@ export interface EntityTimelineItem {
   /** hunt_finding-only */
   severity?: string | null;
   category?: string | null;
+  /** hunt_finding-only: the verdict of the investigation of the finding that
+   *  stands, by the rule of Needs you. Null when that one is not complete or
+   *  has no verdict. Absent from an older server. */
+  finding_verdict?: Verdict | null;
   /** in-app SPA path to the source investigation / hunt. */
   link: string;
 }
@@ -1732,10 +1869,53 @@ export interface EntitySummary {
   openLeadCount?: number;
   /** Observations on the entity in the last 30 days, from every source. */
   observationCount?: number;
-  /** The true positive investigations that name the entity and wait on a
-   *  decision, by the rule of Needs you. Null when the server could not read
+  /** The investigations that name the entity and wait on a decision, by
+   *  the rule of Needs you. Null when the server could not read
    *  the rule. Absent from an older server. */
   waitingCount?: number | null;
+  /** The part of `waitingCount` that the entity filter of the Investigations
+   *  list does not hold: a lead or a hunt finding names the entity, and the
+   *  alert does not. Absent from an older server. */
+  waitingDirect?: EntityWaiting[];
+  /** The newest observation and the newest lead that the two counts hold.
+   *  Null when there is none. Absent from an older server (HHC-20). */
+  newestObservation?: EntityNewestObservation | null;
+  newestLead?: EntityNewestLead | null;
+}
+
+/** One investigation that waits, for a direct link. */
+export interface EntityWaiting {
+  id: string;
+  title: string;
+}
+
+/** The newest observation on an entity: its sentence and its time. */
+export interface EntityNewestObservation {
+  summary: string;
+  at?: string | null;
+  /** True when the analytic that wrote it is not live. */
+  shadow?: boolean;
+  /** The reason when an analyst marked it benign. An observation with no such
+   *  mark comes first, so a reason means that each one has the mark. */
+  dismissed_reason?: string | null;
+  /** True when an analyst marked a newer observation benign. */
+  newer_dismissed?: boolean;
+}
+
+/** The state and the result of the newest lead that names an entity, with
+ *  the field names of a row of GET /leads. */
+export interface EntityNewestLead {
+  id: number;
+  status: string;
+  hunt_status?: 'running' | 'complete' | 'error' | 'interrupted' | 'cancelled' | null;
+  hunt_outcome?: string | null;
+  hunt_outcome_label?: string | null;
+  /** The threat findings of the hunt that have no verdict. */
+  findings_without_verdict?: number;
+  dismissed_reason?: string | null;
+  closed_by_hunt_verdicts?: boolean;
+  /** The campaign that holds an open lead. */
+  campaign_id?: number | null;
 }
 
 /** What an entity value is. `address` is inside the internal ranges and
@@ -1770,6 +1950,9 @@ export interface EntityDetail {
   /** Every key the counts read: the value first, then the other addresses,
    *  names and the agent of its machine. Absent from an older server. */
   machine_keys?: string[];
+  /** The loaded feeds that list the value now, in a sentence. Null when no
+   *  feed lists it. Absent from an older server. */
+  feed_line?: string | null;
 }
 
 /** One host, address, user or domain a record names, with the page that

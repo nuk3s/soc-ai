@@ -107,7 +107,7 @@ const demoEscalate: RecommendedAction = {
 describe('an action that waits while the read-only demo blocks it', () => {
   it('states the wait, keeps the card open, and shows the write off with the demo reason', () => {
     show(baseInv({ name: 'ET WEB_SERVER JSP Webshell Command Execution', actions: [demoEscalate] }));
-    expect(screen.getByTestId('actions-head').textContent).toBe('1 action waits for you');
+    expect(screen.getByTestId('actions-head').textContent).toBe('1 action waits on you');
     expect(screen.queryByTestId('locked-actions-fold')).toBeNull();
     expect(screen.getByTestId('action-blocked').textContent).toBe(DEMO_REASON);
     const write = screen.getByRole('button', { name: 'Escalate to case' });

@@ -131,6 +131,8 @@ The analyst executes a write tool from the report in the console.
 | `add_case_comment` | Add a comment to an existing SOC case. |
 | `open_finding_case` | Create a SOC case from a hunt finding. The console runs the tool for **Escalate to case** on a promoted finding. soc-ai builds the title, the description and the alert list from the stored finding. No report can recommend this tool. |
 | `open_campaign_case` | Create one SOC case for a campaign. The console runs the tool for **Open one case** on the campaign page. soc-ai builds the title, the description and the alert list from the stored campaign. No report can recommend this tool. |
+| `open_group_case` | Create one SOC case for the alerts of one rule on one pair of machines. The console runs the tool for the escalate of a group on Alerts. soc-ai takes the alerts from the group on the grid. No report can recommend this tool. |
+| `attach_to_case` | Attach more alerts of the rule to the case of the same pair of machines, while that case is open. The console runs the tool for a later escalate of the group. It also runs the tool for the other alerts that the press of an escalate card puts on its case. The case comes from the record of soc-ai. No report can recommend this tool. |
 
 ## Enrichments on every alert
 

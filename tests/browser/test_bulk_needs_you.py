@@ -190,6 +190,8 @@ def test_archive_every_old_item_and_undo(page: Page, bulk_stack: dict[str, Any])
     # No confirm opens. The toast states the result and offers Undo.
     toast = page.get_by_test_id("toast-body").filter(has_text="Archived")
     expect(toast).to_be_visible(timeout=_WAIT_MS)
+    # The toast closes after 10 s. The pointer on it holds its clock.
+    toast.hover()
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(page.get_by_test_id("needs-you-total")).not_to_have_text(
         re.compile(rf"^{before:,} of "), timeout=_WAIT_MS
@@ -197,7 +199,10 @@ def test_archive_every_old_item_and_undo(page: Page, bulk_stack: dict[str, Any])
     after = _matching(page)
     assert after < before, (before, after)
 
-    toast.get_by_role("button", name="Undo").click()
+    # The result of the undo closes by itself too, so the wait for it starts
+    # at the answer of the server.
+    with page.expect_response(re.compile(r"/bulk/presses/\d+/undo$"), timeout=3 * _WAIT_MS):
+        toast.get_by_role("button", name="Undo").click()
     expect(page.get_by_test_id("toast-body").filter(has_text="Restored")).to_be_visible(
         timeout=_WAIT_MS
     )

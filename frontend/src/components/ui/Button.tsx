@@ -20,6 +20,10 @@ import { cn } from '../../lib/cn';
  * - `quiet`: a minor action, an undo, a toggle of a fold. No border.
  * - `danger`: a write with no undo, such as Delete. Never a write that has an
  *   undo, and never a dismissal.
+ *   One exception: an escalate, although it has no undo. "Escalate to cases"
+ *   in the bulk bar of Alerts is `secondary` (visual dogfood, decision D-01),
+ *   and the last button of each escalate question is `primary`. The question
+ *   of an acknowledge keeps the red button.
  * - `quiet-danger`: the same write as a minor action of a form, with no
  *   border: Delete beside Save in an editor. The confirm step that follows
  *   uses `danger`.

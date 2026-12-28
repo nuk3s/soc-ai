@@ -17,17 +17,15 @@ import {
   Triangle,
   Wrench,
 } from 'lucide-react';
-import { Link, NavLink, useLocation } from 'react-router-dom';
+import { NavLink, useLocation } from 'react-router-dom';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { getAbout, getMe } from '../lib/api';
 import {
   NEEDS_YOU_PAGE,
-  alertGroupFloor,
+  alertCountLow,
   campaignsWaiting,
   investigationsWaiting,
   needsYouPart,
-  needsYouPartLink,
-  needsYouTypeLink,
   reviewCount,
   rulesWaiting,
   threatDecisionCount,
@@ -36,6 +34,7 @@ import {
   ANY_AGE,
   useNeedsYouCount,
 } from '../lib/needsYou';
+import { seesAdminControls } from '../lib/adminRead';
 import { downDeps, systemStateSentence, systemWarningCount, useSystemState } from '../lib/systemState';
 import type { AboutInfo, Me } from '../lib/types';
 import { ScopeMark, Wordmark } from '../components/Logo';
@@ -67,6 +66,8 @@ interface NavGroup {
 
 /** The page that the Operator entry opens. */
 const STATUS_PAGE = '/operate';
+/** The page that only an admin can read. */
+const SETTINGS_PAGE = '/config';
 
 const NAV_GROUPS: NavGroup[] = [
   {
@@ -108,7 +109,7 @@ const NAV_GROUPS: NavGroup[] = [
       { to: '/notifications', label: 'Notifications', icon: <Bell size={16} /> },
       { to: '/runbooks', label: 'Runbooks', icon: <BookOpen size={16} /> },
       { to: '/backtest', label: 'Backtest', icon: <History size={16} /> },
-      { to: '/config', label: 'Settings', icon: <Settings size={16} /> },
+      { to: SETTINGS_PAGE, label: 'Settings', icon: <Settings size={16} /> },
     ],
   },
 ];
@@ -141,10 +142,8 @@ interface NavBadge {
   testId: string;
   /** The count, or null when the server could not read it. */
   value: number | null;
-  title: string;
-  /** The list the badge counts. The badge is a link to it, so the number on
-   *  the badge is the list it opens. */
-  to: string;
+  /** What the count of a decision covers, for the hover text of the entry. */
+  scope?: string;
   /** A decision shows as an amber badge. A review count shows no badge:
    *  the unread shadow hits and the rules with open false positives are
    *  review work, and their words go in the hover text and in the name of
@@ -177,11 +176,15 @@ function badgeState(badge: NavBadge, failed: boolean, loaded: boolean): 'none' |
   return badge.value ? 'count' : 'none';
 }
 
-/** One badge in words: "2 need you", "236 shadow hits to review". */
+/** One badge in words: "2 need you", "9 or more need you" for a badge that
+ *  prints a "+", "236 shadow hits to review". */
 function badgeWords(badge: NavBadge, failed: boolean, loaded: boolean): string | null {
   const st = badgeState(badge, failed, loaded);
   if (st === 'unknown') return badge.tone === 'review' ? null : 'could not count what needs you';
-  if (st === 'count') return `${badge.value} ${badge.noun(badge.value ?? 0)}`;
+  if (st === 'count') {
+    const n = badge.value ?? 0;
+    return badge.floor ? `${n} or more ${badge.noun(2)}` : `${n} ${badge.noun(n)}`;
+  }
   return null;
 }
 
@@ -198,16 +201,22 @@ function railLinkName(
   return [label, ...words, ...(extra ? [extra] : [])].join(', ');
 }
 
-/** The hover text of a nav entry in the wide sidebar: the label, then each
- *  review count in words, "Hunts. 236 shadow hits to review." The sidebar
+/** The hover text of a nav entry in the wide sidebar: the label, what the
+ *  amber count covers, then each review count in words, "Hunts. Leads that
+ *  wait on a decision. 236 shadow hits to review." The scope was the title of
+ *  the count when the count was a link of its own. The sidebar
  *  shows one amber badge for each entry, the decisions. A grey badge beside
  *  it read as a second decision count: Hunts showed "2 5" with no words
  *  (review N2). The review count lives in this text, in the name of the
  *  link and on its page. */
 function entryHover(label: string, badges: NavBadge[] | undefined, failed: boolean, loaded: boolean): string {
   const words = (badges ?? [])
-    .filter((b) => b.tone === 'review')
-    .map((b) => badgeWords(b, failed, loaded))
+    .map((b) => {
+      if (b.tone === 'review') return badgeWords(b, failed, loaded);
+      const st = badgeState(b, failed, loaded);
+      if (st === 'unknown') return 'Could not read what needs you. Open the page to try again';
+      return st === 'count' ? b.scope : null;
+    })
     .filter((w): w is string => !!w);
   return words.length ? `${label}. ${words.join('. ')}.` : label;
 }
@@ -230,14 +239,11 @@ const BADGE_TONE = {
 
 function NeedsYouBadge({
   badge,
-  label,
   failed,
   loaded,
   compact = false,
 }: {
   badge: NavBadge;
-  /** The label of the nav entry, for the accessible name of the badge. */
-  label: string;
   failed: boolean;
   loaded: boolean;
   /** The collapsed rail: a small count on the corner of the icon. The rail
@@ -249,43 +255,35 @@ function NeedsYouBadge({
   const unknown = st === 'unknown';
   const value = badge.value ?? 0;
   const tone = unknown || badge.tone === 'review' ? 'neutral' : 'waits';
-  // The badge is a link of its own, beside the nav link. The badge on
-  // Investigations said 39 and the entry opened 64 other rows (production
-  // review 2026-11-12, ui-core 7). Each badge opens the list it counts.
+  // The count is text of its entry, and a press opens the page of the entry.
+  // It was a second link, to the Needs you page with a type filter, so one
+  // entry had two targets (panel 1.6.2, O13). The list of the page can hold
+  // more rows than the count. The lines of the bell open the filtered list.
   return (
-    <Link
-      to={badge.to}
-      // Not a stop of the Tab key: the nav link beside it carries the count
-      // in its name. Each badge was a second stop after its nav link, so the
-      // Tab key took 22 presses to reach the page (review 2026-12-06,
-      // shell-w9). The pointer still opens the list the badge counts.
-      tabIndex={-1}
+    <span
       data-testid={badge.testId}
-      aria-label={`${badgeWords(badge, failed, loaded) ?? 'could not count what needs you'} in ${label}`}
       data-tone={tone}
       className={`${
         compact
-          ? 'rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums hover:brightness-125'
-          : 'min-w-4 rounded-chip px-1 text-center font-mono text-micro font-semibold tabular-nums hover:brightness-125'
+          ? 'rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums'
+          : 'min-w-4 rounded-chip px-1 text-center font-mono text-micro font-semibold tabular-nums'
       } ${BADGE_TONE[tone]}`}
-      title={unknown ? 'Could not read what needs you. Open the page to try again.' : badge.title}
     >
       {unknown ? '?' : compact && value > 99 ? '99+' : `${value}${badge.floor ? '+' : ''}`}
-    </Link>
+    </span>
   );
 }
 
-/** The badges of one nav entry, beside its link. The rail shows the first
- *  badge that has something to say. */
+/** The badges of one nav entry, inside its link. The name of the link says
+ *  the counts in words, so the badges are hidden from a screen reader. The
+ *  rail shows the first badge that has something to say. */
 function NavBadges({
   badges,
-  label,
   failed,
   loaded,
   compact,
 }: {
   badges: NavBadge[];
-  label: string;
   failed: boolean;
   loaded: boolean;
   compact: boolean;
@@ -308,6 +306,7 @@ function NavBadges({
   const list = compact ? shown.slice(0, 1) : shown;
   return (
     <span
+      aria-hidden
       className={
         // On the rail the count starts 3 px right of the centre of the
         // icon, so it holds the corner of the icon and not its glyph. At
@@ -319,52 +318,46 @@ function NavBadges({
       }
     >
       {list.map((b) => (
-        <NeedsYouBadge key={b.testId} badge={b} label={label} failed={failed} loaded={loaded} compact={compact} />
+        <NeedsYouBadge key={b.testId} badge={b} failed={failed} loaded={loaded} compact={compact} />
       ))}
     </span>
   );
 }
 
-/** The count of system warnings: a triangle and a number. A dependency that
+/** The count of system warnings: a triangle and a number, or "!" on the rail. A dependency that
  *  is down is a fault, so the mark is red, as the health pill is. Each other
- *  warning is amber (walk 2026-12-12). The mark is a link to Status. Nothing
- *  shows at zero and before the first read. */
+ *  warning is amber (walk 2026-12-12). The mark is text of the link to Status
+ *  (panel 1.6.2, O13). The name and the title of that link say it in words.
+ *  Nothing shows at zero and before the first read. */
 function SystemWarningMark({
   count,
-  to,
-  sentence,
   down = false,
   compact = false,
 }: {
   count: number | null;
-  to: string;
-  sentence: string;
   /** True when a dependency is down. */
   down?: boolean;
   compact?: boolean;
 }) {
   if (!count) return null;
   return (
-    <Link
-      to={to}
-      // Not a stop of the Tab key: the Operator link carries the count in
-      // its name, and both open Status.
-      tabIndex={-1}
+    <span
+      aria-hidden
       data-testid="sidebar-system-warnings"
-      aria-label={`${count} system ${count === 1 ? 'warning' : 'warnings'}. Open Status.`}
-      title={`${sentence} Select the mark to open Status.`}
       className={
-        // On the rail the mark is the count badge of every other entry: the
-        // same chip, the same place. A bare triangle and count overlapped the
-        // wrench and ran to the edge of the rail (review 2026-12-05, shell-f15).
+        // On the rail the mark has the chip and the place of the count badges,
+        // because a triangle and a count overlapped the wrench there (review
+        // 2026-12-05, shell-f15). It prints "!" and no number: an amber "3"
+        // read as 3 items that wait (dogfood 2026-12-25, SS-37). The name of
+        // the link holds the number.
         compact
-          ? `rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums hover:brightness-125 ${down ? BADGE_TONE.fault : BADGE_TONE.waits}`
-          : `inline-flex items-center gap-1 font-mono text-micro font-semibold tabular-nums hover:brightness-125 ${down ? 'text-danger' : 'text-warn'}`
+          ? `rounded-chip px-0.5 font-mono text-micro font-semibold leading-[14px] tabular-nums ${down ? BADGE_TONE.fault : BADGE_TONE.waits}`
+          : `inline-flex items-center gap-1 font-mono text-micro font-semibold tabular-nums ${down ? 'text-danger' : 'text-warn'}`
       }
     >
       {!compact && <AlertTriangle size={11} aria-hidden />}
-      {count}
-    </Link>
+      {compact ? '!' : count}
+    </span>
   );
 }
 
@@ -407,7 +400,12 @@ export function Sidebar() {
   // A new route or the wide sidebar closes the tip.
   useEffect(() => setRailTip(null), [location.pathname, collapsed]);
   // Hold every read until /me answers (see Session.tsx, D14).
-  const ready = useSession().status === 'ready';
+  const session = useSession();
+  const ready = session.status === 'ready';
+  // A known role that cannot open Settings: an analyst or a token. The role
+  // comes from the session. The local `me` below falls back to a placeholder
+  // analyst after a failed read, and an admin would then lose Settings.
+  const noAdmin = session.me != null && !seesAdminControls(session.me.role);
 
   // Null until /me answers: the account block shows dim bars and no name.
   // It read "analyst / analyst" and then "anonymous / Anonymous session"
@@ -435,33 +433,34 @@ export function Sidebar() {
   // 4). The Investigations badge counts the runs of the list's Needs you view,
   // with the same query, so the badge and the view state one number (ui-core 7).
   //
-  // Each decision badge opens the Needs you page with its type filter, the
-  // list that its number counts (QU3). The badge opened the list of its page,
-  // and the same number on the Dashboard opened Needs you (usability study
-  // 2026-11-22, A3). The review badge keeps the Hunts page.
+  // A badge is text of its entry, and the entry opens its page (panel 1.6.2,
+  // O13). To open only the items that wait, use a line of the bell or the type
+  // filter of the Needs you page.
   const needsYou = useNeedsYouCount();
   // The count of system warnings on the Operator entry. The mark is a
   // triangle with a number and no chip: a count chip in this list is a
   // decision that waits on the analyst.
-  const system = useSystemState();
+  // For a role with no admin controls, the mark and its words leave out the
+  // setup checks: only an admin can read and repair them (panel 1.6.2, O11).
+  // A dependency that is down still counts, because it makes the numbers of
+  // each page wrong.
+  const shared = useSystemState();
+  const system = noAdmin ? { ...shared, preflight: null } : shared;
   const systemWarnings = systemWarningCount(system);
   const systemDown = downDeps(system.health).some((d) => d.tone === 'danger');
-  const link = (key: Parameters<typeof needsYouPartLink>[0]) => needsYouPartLink(key, needsYou.data);
   const verdictScope = scopeWords(needsYou.data?.verdict_window ?? '30d');
   const badges: Record<string, NavBadge[]> = {
     // The decision badge counts the threat decisions: the campaigns, the
     // investigations and the leads (bulk plan, decision 41). The rules with
-    // open false positives are housekeeping, in a neutral badge that opens
-    // them. 106 rules in the amber number hid 31 threats (production
+    // open false positives are housekeeping, in the hover text of the
+    // entry. 106 rules in the amber number hid 31 threats (production
     // 2026-12-15).
     [NEEDS_YOU_PAGE]: [
       {
         testId: 'sidebar-needs-you-total',
         value: needsYou.data ? threatDecisionCount(needsYou.data) : null,
         floor: needsYou.data ? threatDecisionFloor(needsYou.data) : false,
-        title:
-          'Decisions on threats that wait on you: campaigns, investigations and leads. Select the badge to open the list.',
-        to: NEEDS_YOU_PAGE,
+        scope: 'Decisions on threats that wait on you: campaigns, investigations and leads',
         tone: 'decision',
         noun: (n) => `${n === 1 ? 'decision waits' : 'decisions wait'} on you`,
       },
@@ -469,8 +468,6 @@ export function Sidebar() {
         testId: 'sidebar-needs-you-rules',
         // An older server sends no rule part: no badge, and no "?".
         value: needsYou.data?.rules_waiting === undefined ? 0 : rulesWaiting(needsYou.data),
-        title: 'Rules with open false positives. Select the badge to open them in Needs you.',
-        to: needsYouTypeLink('rule'),
         tone: 'review',
         noun: (n) => `${n === 1 ? 'rule' : 'rules'} with open false positives`,
       },
@@ -479,8 +476,7 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-campaigns',
         value: campaignsWaiting(needsYou.data),
-        title: 'Campaigns that wait on your decision, at any age. Select the badge to open them in Needs you.',
-        to: link('campaigns'),
+        scope: 'Campaigns that wait on your decision, at any age',
         tone: 'decision',
         noun: needYou,
       },
@@ -489,9 +485,8 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-alerts',
         value: needsYouPart(needsYou.data, 'untriaged_groups'),
-        floor: alertGroupFloor(needsYou.data),
-        title: `Alert groups with no verdict ${scopeWords(needsYou.data?.alert_window ?? '7d')}. The count hides acknowledged groups. Select the badge to open them in Needs you.`,
-        to: link('untriaged_groups'),
+        floor: alertCountLow(needsYou.data),
+        scope: `Alert groups with no verdict ${scopeWords(needsYou.data?.alert_window ?? '7d')}. The count hides acknowledged groups`,
         tone: 'decision',
         noun: needYou,
       },
@@ -500,8 +495,7 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-investigations',
         value: investigationsWaiting(needsYou.data),
-        title: `Investigations that need more info or have a recommended action that waits for you, ${verdictScope}. An investigation of a campaign waits on the campaign. Select the badge to open them in Needs you.`,
-        to: link('investigations_waiting'),
+        scope: `Investigations that need more info or have a recommended action that waits on you, ${verdictScope}. An investigation of a campaign waits on the campaign`,
         tone: 'decision',
         noun: needYou,
       },
@@ -510,16 +504,13 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you',
         value: needsYouPart(needsYou.data, 'leads_needing_decision'),
-        title: 'Leads that wait on a decision. Select the badge to open them in Needs you.',
-        to: link('leads_needing_decision'),
+        scope: 'Leads that wait on a decision',
         tone: 'decision',
         noun: needYou,
       },
       {
         testId: 'sidebar-review-hits',
         value: needsYou.data ? reviewCount(needsYou.data) : null,
-        title: 'Unread shadow hits to review. A shadow hit is not a decision. Select the badge to open the hits.',
-        to: link('unread_shadow_hits'),
         tone: 'review',
         noun: (n) => `shadow ${n === 1 ? 'hit' : 'hits'} to review`,
       },
@@ -642,7 +633,7 @@ export function Sidebar() {
                       data-testid="sidebar-operator"
                       title={systemStateSentence(system)}
                       aria-label={systemWarnings ? railLinkName(group.label, undefined, false, true, warningWords(systemWarnings)) : undefined}
-                      className="mb-0.5 flex items-center gap-2.5 rounded-control px-2 py-2 text-body font-medium hover:bg-surface-3"
+                      className="mb-0.5 flex items-center gap-2.5 rounded-control py-2 pl-2 pr-8 text-body font-medium hover:bg-surface-3"
                     >
                       <span className="flex w-[17px] flex-none" style={{ color: operateForceExpanded ? 'rgb(var(--accent))' : 'rgb(var(--faint))' }}>
                         <Wrench size={16} />
@@ -650,9 +641,11 @@ export function Sidebar() {
                       <span className="flex-1 whitespace-nowrap" style={{ color: operateForceExpanded ? 'rgb(var(--text))' : 'rgb(var(--dim))' }}>
                         {group.label}
                       </span>
+                      <SystemWarningMark count={systemWarnings} down={systemDown} />
                     </NavLink>
-                    <span className="absolute right-[5px] top-[calc(50%+4px)] flex -translate-y-1/2 items-center gap-1">
-                      <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} down={systemDown} />
+                    {/* The chevron is a button, so it stays out of the link.
+                        The link keeps 32 px free for it. */}
+                    <span className="absolute right-[5px] top-[calc(50%+4px)] flex -translate-y-1/2">
                       <button
                         type="button"
                         onClick={toggleOperateCollapsed}
@@ -666,12 +659,13 @@ export function Sidebar() {
                   </div>
                 ) : null)}
               {(collapsed || !groupCollapsed) &&
-                group.items.map((n) => {
+                group.items.filter((n) => !noAdmin || n.to !== SETTINGS_PAGE).map((n) => {
                   const active = isItemActive(n, location.pathname, location.search);
                   const badgeFailed = needsYou.failed && !needsYou.data;
                   const badgeLoaded = needsYou.data !== null;
                   // The link carries its badges in words, on the rail and
-                  // in the wide sidebar, because the badges take no Tab stop.
+                  // in the wide sidebar, because the badges are hidden
+                  // from a screen reader.
                   const linkName = railLinkName(
                     n.label,
                     badges[n.to],
@@ -710,21 +704,15 @@ export function Sidebar() {
                         {!collapsed && n.dev && (
                           <span className="text-meta text-faint">dev</span>
                         )}
+                        {badges[n.to] && (
+                          <NavBadges badges={badges[n.to]} failed={badgeFailed} loaded={badgeLoaded} compact={collapsed} />
+                        )}
+                        {collapsed && n.to === STATUS_PAGE && (
+                          <span className="absolute left-[calc(50%+3px)] top-0 flex">
+                            <SystemWarningMark count={systemWarnings} down={systemDown} compact />
+                          </span>
+                        )}
                       </NavLink>
-                      {collapsed && n.to === STATUS_PAGE && (
-                        <span className="absolute left-[calc(50%+3px)] top-0 flex">
-                          <SystemWarningMark count={systemWarnings} to={STATUS_PAGE} sentence={systemStateSentence(system)} down={systemDown} compact />
-                        </span>
-                      )}
-                      {badges[n.to] && (
-                        <NavBadges
-                          badges={badges[n.to]}
-                          label={n.label}
-                          failed={badgeFailed}
-                          loaded={badgeLoaded}
-                          compact={collapsed}
-                        />
-                      )}
                     </div>
                   );
                 })}

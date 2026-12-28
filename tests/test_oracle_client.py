@@ -2297,3 +2297,33 @@ def test_a_short_claim_host_is_labelled_in_the_list_only() -> None:
     sanitized = sanitize_case(case, Mapping())
     assert re.fullmatch(r"HOST_\d+", sanitized["subject_claim"]["hosts"][0])
     assert sanitized["local_summary"] == "The host beaconed to dc.example.com."
+
+
+@pytest.mark.asyncio
+async def test_oracle_tools_hand_back_their_answers_with_real_values() -> None:
+    """The machine name check reads the records that the Oracle read itself (F3).
+
+    The model saw a label for the name. The answer carries the real name."""
+    hit = {"host": {"name": "vpn01"}, "source": {"ip": "10.20.0.60"}}
+    elastic = AsyncMock()
+    elastic.search = AsyncMock(return_value=_es_result(hits=[{"_id": "e1", "_source": hit}]))
+    seen: list[Any] = []
+    model = _script_model(
+        [
+            ("tool", ("t_query_events_oql", {"query": "event.dataset:zeek.conn"})),
+            ("verdict", _valid_verdict_json()),
+        ],
+        tool_return_sink=seen,
+    )
+    with _patch_oracle_model(model):
+        result = await adjudicate(
+            _real_ctx(_tools_settings(), elastic=elastic),
+            enriched=_enriched_min(),
+            local_report=_stub_report(),
+            transcript_text="",
+        )
+    assert "vpn01" not in str(seen)
+    assert result is not None
+    [answer] = result.tool_answers
+    assert answer["tool_name"] == "t_query_events_oql"
+    assert "vpn01" in str(answer["result"])

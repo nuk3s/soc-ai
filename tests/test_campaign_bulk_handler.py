@@ -116,7 +116,7 @@ def _row(client: TestClient, cid: int) -> Campaign:
 
 
 def _tool(calls: list[str], *, ok_first: int | None = None) -> Any:
-    """The ack tool. The writes after the first ``ok_first`` answer 502."""
+    """The ack tool. The writes after the first ``ok_first`` answer 503."""
     from soc_ai.tools._registry import ToolSpec
 
     async def fn(alert_id: str, *, auth: Any, settings: Any = None) -> dict[str, Any]:
@@ -124,7 +124,7 @@ def _tool(calls: list[str], *, ok_first: int | None = None) -> Any:
         n = len(calls)
         await asyncio.sleep(0.01)
         if ok_first is not None and n > ok_first:
-            raise SoApiError("SOC answered 502", status_code=502)
+            raise SoApiError("SOC answered 503", status_code=503)
         return {"ok": True}
 
     return ToolSpec(name="ack_alert", read_only=False, description="", func=fn)

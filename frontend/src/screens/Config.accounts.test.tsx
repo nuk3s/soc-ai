@@ -230,10 +230,11 @@ describe('API tokens', () => {
 });
 
 describe('setting origins', () => {
-  it('shows DB, ENV and DEFAULT, and names the value under a DB override', async () => {
+  it('names a saved value in words with no badge, and shows the badge of a default', async () => {
     renderAt('#memory');
     const db = (await screen.findByText('Memory window (days)')).closest('[data-setting-key]') as HTMLElement;
-    expect(within(db).getByTestId('source-badge')).toHaveTextContent('db');
+    // D-37 of the 1.6.2 dogfood: the badge "db" repeated the line below it.
+    expect(within(db).queryByTestId('source-badge')).toBeNull();
     expect(within(db).getByTestId('origin-memory_window_days')).toHaveTextContent(
       'Saved in the console. The .env value is 90.',
     );

@@ -276,7 +276,7 @@ describe('InvestigationPage campaign strip', () => {
     at('/investigation/INV-1');
     const strip = await screen.findByTestId('investigation-campaign');
     expect(within(strip).getByTestId('investigation-campaign-sentence')).toHaveTextContent(
-      'Same session as the campaign actor-a against web-1. The verdict differs.',
+      'Listed in the campaign actor-a against web-1. The verdict differs.',
     );
     expect(within(strip).getByTestId('investigation-campaign-stage')).toHaveTextContent('No proven stage');
     expect(strip).toHaveAttribute('data-differs', 'true');

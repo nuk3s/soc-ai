@@ -40,6 +40,7 @@ from soc_ai.agent._gateway_retry import capture_backend_attribution
 from soc_ai.agent._partial_replay import repair_dangling_tool_calls, replay_reasoning_context
 from soc_ai.agent.context import InvestigationContext, StepEvent, _DedupTracker
 from soc_ai.agent.egress_guard import EgressGuard
+from soc_ai.agent.guarded_model import guarded_model
 from soc_ai.agent.swarm.briefs import Brief, empty_brief, model_brief
 from soc_ai.config import Settings
 
@@ -204,7 +205,12 @@ async def _close_brief(
         user_msg = guard.sanitize_text(user_msg)
     user_msg = _orch._guard_egress(guard, user_msg, settings)
     closer: Agent[None, Brief] = Agent(
-        _orch.build_synthesizer_model(settings, temperature=settings.synthesizer_temperature),
+        # The replayed history can hold a name from before the guard learned it.
+        guarded_model(
+            _orch.build_synthesizer_model(settings, temperature=settings.synthesizer_temperature),
+            guard,
+            static=[BRIEF_CLOSER_PROMPT],
+        ),
         output_type=Brief,
         instructions=BRIEF_CLOSER_PROMPT,
         retries=2,

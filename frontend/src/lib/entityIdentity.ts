@@ -1,6 +1,11 @@
+import { plainEvidence } from './hostDossier';
+import { huntOutcomeSentence } from './hostSituation';
 import { addressClass } from './ip';
+import { verdictLabel } from './labels';
+import { closedByHunt, closedOnVerdicts, leadState } from './leadState';
+import { anchoredSummary } from './observationWords';
 import { plural } from './plural';
-import type { EntityDetail, EntityType } from './types';
+import type { EntityDetail, EntityNewestLead, EntityType } from './types';
 
 // ---------------------------------------------------------------------------
 // The first lines of the entity page: who is this, and should I worry.
@@ -28,11 +33,32 @@ export function entityType(data: Pick<EntityDetail, 'kind' | 'type'>): EntityTyp
 }
 
 /** True when the sentence of the value says no more than the type chip: a
- *  plain external address. The chip and the top bar say it too. */
+ *  plain external address, a user, and a domain with no joined address. The
+ *  chip and the top bar say it too. */
 export function identityRestatesType(data: EntityDetail): boolean {
-  if (entityType(data) !== 'external_address') return false;
-  const cls = addressClass(data.value);
-  return cls !== 'loopback' && cls !== 'link-local';
+  switch (entityType(data)) {
+    case 'external_address': {
+      const cls = addressClass(data.value);
+      return cls !== 'loopback' && cls !== 'link-local';
+    }
+    case 'user':
+      return true;
+    case 'domain':
+      return (data.domain_machines ?? 0) <= 0;
+    default:
+      return false;
+  }
+}
+
+/** The types whose page starts with the answer. No machine holds such a
+ *  value, and the chip says what it is (walk 3, objects-x13; dogfood
+ *  2026-12-25, HHC-20). */
+const ANSWER_FIRST: ReadonlySet<EntityType> = new Set<EntityType>(['external_address', 'user', 'domain']);
+
+/** True when the answer stands above the sentence of the value. A value with
+ *  no record keeps its sentence first. */
+export function answerLeads(data: EntityDetail): boolean {
+  return ANSWER_FIRST.has(entityType(data)) && !nothingKnown(data);
 }
 
 /** One sentence: what the value is. */
@@ -109,29 +135,113 @@ export function nothingKnown(data: EntityDetail): boolean {
  *  P7). */
 const TP_SCOPE = 'whose alert names it as source, destination or host';
 
-/** The sentences that answer "should I worry", strongest first. Empty when
- *  nothing is known: the page says that in its own line. */
+/** The newest observation as a sentence: "1 observation in the last 24 hours:
+ *  a non-machine account requests directory replication: DCSync (4
+ *  documents)." The page names the value, so the sentence leaves it out. */
+function newestObservationLine(data: EntityDetail, windowLabel?: string | null): string | null {
+  const newest = data.summary.newestObservation;
+  const text = plainEvidence(anchoredSummary(newest?.summary ?? '', newest?.at))
+    .replace(`: ${data.value} (`, () => ' (')
+    .trim()
+    .replace(/\.$/, '');
+  if (!newest || !text) return null;
+  const n = Math.max(1, data.summary.observationCount ?? 0);
+  const head = `${plural(n, 'observation')} in the ${windowLabel ?? `last ${ENTITY_OBSERVATION_DAYS} days`}`;
+  const shadow = newest.shadow ? ' A shadow analytic wrote it.' : '';
+  // The server sends an observation with the mark only when each one has it.
+  const benign = newest.dismissed_reason ? ' An analyst marked it benign.' : '';
+  const which = newest.newer_dismissed ? 'The newest one that no analyst marked benign' : 'The newest one';
+  // An article after the colon has a small letter. Another first word can be
+  // a name, and it keeps its letters.
+  return n === 1
+    ? `${head}: ${text.replace(/^(An?|The) /, (word) => word.toLowerCase())}.${shadow}${benign}`
+    : `${head}. ${which} states: ${text}.${shadow}${benign}`;
+}
+
+/** The result of the hunt of a lead. A hunt that did not confirm a threat can
+ *  hold findings with no answer, and the sentence states their count: "Its
+ *  hunt did not confirm a threat: 1 finding needs more info." A threat that
+ *  the hunt claims and that no investigation judged states its count too:
+ *  "Its hunt found a threat: 1 finding has no verdict yet." */
+function leadHuntSentence(lead: EntityNewestLead): string {
+  const sentence = huntOutcomeSentence(lead);
+  const counts = (lead.hunt_outcome_label ?? '').split(' · ').slice(1).join(', ').trim();
+  const open = lead.findings_without_verdict ?? 0;
+  const detail =
+    lead.hunt_outcome === 'not_confirmed'
+      ? counts
+      : lead.hunt_outcome === 'threats' && open > 0
+        ? `${plural(open, 'finding')} ${open === 1 ? 'has' : 'have'} no verdict yet`
+        : '';
+  return detail ? `${sentence.replace(/\.$/, '')}: ${detail}.` : sentence;
+}
+
+/** The state and the result of the newest lead: "soc-ai closed lead 4. Its
+ *  hunt did not confirm a threat." */
+export function newestLeadLine(lead: EntityNewestLead): string {
+  const state = leadState(lead);
+  const result = state !== 'in_progress' && lead.hunt_status ? ` ${leadHuntSentence(lead)}` : '';
+  if (state === 'fleet_condition') return `Lead ${lead.id} is a fleet condition. It waits on no decision.`;
+  if (state === 'dismissed' || state === 'promoted') {
+    if (lead.dismissed_reason === 'campaign_closed' || lead.dismissed_reason === 'campaign_authorized') {
+      return `soc-ai closed lead ${lead.id} with its campaign.${result}`;
+    }
+    const act =
+      closedByHunt(lead) || closedOnVerdicts(lead)
+        ? 'soc-ai closed'
+        : state === 'dismissed'
+          ? 'An analyst dismissed'
+          : 'An investigation closed';
+    return `${act} lead ${lead.id}.${result}`;
+  }
+  const open = `Lead ${lead.id} is open.`;
+  // A lead of a campaign waits on the campaign, as on the host page.
+  if (lead.campaign_id != null) return `${open} It waits on campaign ${lead.campaign_id}.`;
+  if (state === 'in_progress') return `${open} A hunt reads it now.`;
+  return result ? `${open}${result}` : `${open} It waits on a hunt or a decision.`;
+}
+
+/** The newest hunt finding on the value. The line of the counts keeps the
+ *  number, because the number has a bound. */
+function newestFindingLine(data: EntityDetail, of: string): string | null {
+  const findings = data.timeline.filter((item) => item.kind === 'hunt_finding' && item.title.trim());
+  if (findings.length === 0) return null;
+  const title = plainEvidence(findings[0].title.trim().replace(/\.$/, ''));
+  const head = findings.length === 1 ? 'A hunt finding' : 'The newest hunt finding';
+  const verdict = findings[0].finding_verdict;
+  // An investigation can clear the finding, so the line states its verdict.
+  const judged = verdict ? ` Its investigation has the verdict ${verdictLabel(verdict).toLowerCase()}.` : '';
+  return `${head}${of} states: ${title}.${judged}`;
+}
+
+/** The sentences that answer "should I worry". The newest observation and
+ *  the newest lead come first, because the page of a user held its one fact
+ *  in the last panel (dogfood 2026-12-25, HHC-20). A sentence on what did not
+ *  occur shows only when no other sentence does. Empty when nothing is known:
+ *  the page says that in its own line. */
 export function worryLines(data: EntityDetail, windowLabel?: string | null): string[] {
   if (nothingKnown(data)) return [];
   const s = data.summary;
-  const lines: string[] = [];
   const tp = s.truePositiveCount ?? 0;
   const open = s.openLeadCount ?? 0;
   // Under the page window the counts read the window, and each line names it
   // (bulk plan, decision 45; lane D2).
   const of = windowLabel ? ` of the ${windowLabel}` : '';
-  if (open > 0) {
-    lines.push(
-      `${plural(open, 'open lead')}${of} ${open === 1 ? 'names' : 'name'} it. A lead waits on a hunt or a decision.`,
-    );
-  }
-  if (tp > 0) {
-    lines.push(`${plural(tp, 'investigation')}${of} ${TP_SCOPE} reached a true-positive verdict.`);
-  }
-  if (lines.length === 0) {
-    lines.push(`No open lead${of} names it. No investigation${of} ${TP_SCOPE} reached a true-positive verdict.`);
-  }
-  return lines;
+  const newest = s.newestLead ?? null;
+  const newestIsOpen = !!newest && ['new', 'in_progress', 'hunted'].includes(leadState(newest));
+  const lines = [
+    newestObservationLine(data, windowLabel),
+    // One open lead that is the newest lead has its own sentence below.
+    open > 0 && !(open === 1 && newestIsOpen)
+      ? `${plural(open, 'open lead')}${of} ${open === 1 ? 'names' : 'name'} it. A lead waits on a hunt or a decision.`
+      : null,
+    newest ? newestLeadLine(newest) : null,
+    newestFindingLine(data, of),
+    tp > 0 ? `${plural(tp, 'investigation')}${of} ${TP_SCOPE} reached a true positive verdict.` : null,
+  ].filter((line): line is string => !!line);
+  return lines.length > 0
+    ? lines
+    : [`No open lead${of} names it. No investigation${of} ${TP_SCOPE} reached a true positive verdict.`];
 }
 
 /** The line of the aside "What waits on you" of an entity page (walk
@@ -144,21 +254,50 @@ export function entityWaitLine(
 ): string | null {
   if (waiting == null) return null;
   // The count reads every age under a page window, as Needs you does, and
-  // the line states it (lane D2).
-  const age = opts.anyAge ? ' The count reads every age.' : '';
-  if (waiting <= 0) return `Nothing waits on you for this ${noun}.${age}`;
-  return `${plural(waiting, 'true positive investigation')} that ${waiting === 1 ? 'names' : 'name'} this ${noun} ${
+  // the line states it (lane D2). With nothing that waits, no count is in
+  // view, so the sentence itself holds the age (HHC-20). Needs you holds a
+  // true positive and a verdict that needs more info, so the line names the
+  // investigation and no verdict (HHC-45).
+  // An open lead waits too and is not in the count, so the sentence names the
+  // investigations.
+  if (waiting <= 0) return `No investigation that names this ${noun} waits on you${opts.anyAge ? ', at any age' : ''}.`;
+  return `${plural(waiting, 'investigation')} that ${waiting === 1 ? 'names' : 'name'} this ${noun} ${
     waiting === 1 ? 'waits' : 'wait'
-  } on you.${age}`;
+  } on you.${opts.anyAge ? ' The count reads investigations at any age.' : ''}`;
+}
+
+/** The links of the wait line. Together they open each investigation of the
+ *  count. The Investigations list, filtered on the value, holds the ones
+ *  whose alert names it. Any other one has a link of its own. */
+export function entityWaitLinks(
+  summary: Pick<EntityDetail['summary'], 'waitingCount' | 'waitingDirect'>,
+  listHref: string,
+): { to: string; text: string }[] {
+  const waiting = summary.waitingCount ?? 0;
+  const direct = summary.waitingDirect ?? [];
+  const listed = waiting - direct.length;
+  const links = direct.map(({ id, title }) => ({
+    to: `/investigation/${encodeURIComponent(id)}`,
+    text: waiting === 1 ? 'Open the investigation' : `Open ${plainEvidence(title)}`,
+  }));
+  if (listed <= 0) return links;
+  const all = listed === 1 ? 'Open the investigation' : 'Open the investigations';
+  return [{ to: listHref, text: links.length > 0 ? `Open ${plural(listed, 'investigation')} in the list` : all }, ...links];
 }
 
 /** The facts of the footer that the worry lines already state. The footer
  *  stated "2 investigations of all time" and "latest verdict True positive"
  *  under "2 investigations ... reached a true-positive verdict." (walk
- *  2026-12-06, objects-w6). */
-export function factsStatedAbove(s: EntityDetail['summary']): { investigations: boolean; latestVerdict: boolean } {
+ *  2026-12-06, objects-w6). The line of the newest observation states the
+ *  count of the observations. */
+export function factsStatedAbove(s: EntityDetail['summary']): {
+  investigations: boolean;
+  observations: boolean;
+  latestVerdict: boolean;
+} {
   const tp = s.truePositiveCount ?? 0;
   return {
+    observations: !!s.newestObservation?.summary.trim(),
     investigations: tp > 0 && s.investigationCount === tp,
     latestVerdict: tp > 0 && s.latestVerdict === 'true_positive',
   };
@@ -174,8 +313,8 @@ export const ENTITY_HUNT_SCAN = 100;
 export const ENTITY_LEAD_SCAN = 500;
 export const ENTITY_OBSERVATION_DAYS = 30;
 
-/** The four counts of the facts line, each with its window in words: "4
- *  investigations of all time". The page time filter scopes the traffic and
+/** The counts of the facts line. With no page window each count holds its
+ *  window in words: "4 investigations of all time". The page time filter scopes the traffic and
  *  the alert count. The line read "4 investigations · 0 observations" under
  *  a page set to 7 days, and the windows were all time and 30 days (walk of
  *  production 2026-11-23, P8). */
@@ -183,21 +322,25 @@ export function countWindowWords(
   s: EntityDetail['summary'],
   windowLabel?: string | null,
 ): { key: 'investigations' | 'hunt-findings' | 'leads' | 'observations'; text: string }[] {
-  // Under the page window each count reads the window (lane D2). The hunt
-  // findings and the leads keep the scan of the server.
+  // Under the page window each count reads the window (lane D2). The line
+  // names the window one time at its start, and a count of 0 stays out
+  // (decision D-18). The hunt findings keep the bound of the server.
   if (windowLabel) {
-    return [
-      { key: 'investigations', text: `${plural(s.investigationCount, 'investigation')} of the ${windowLabel}` },
+    const { investigationCount, huntFindingCount, leadCount = 0, observationCount = 0 } = s;
+    const counts: { key: 'investigations' | 'hunt-findings' | 'leads' | 'observations'; n: number; text: string }[] = [
+      { key: 'investigations', n: investigationCount, text: plural(investigationCount, 'investigation') },
       {
         key: 'hunt-findings',
-        text: `${plural(s.huntFindingCount, 'hunt finding')} of the ${windowLabel} in the newest ${ENTITY_HUNT_SCAN} complete hunts`,
+        n: huntFindingCount,
+        text: `${plural(huntFindingCount, 'hunt finding')} in the newest ${ENTITY_HUNT_SCAN} complete hunts`,
       },
-      { key: 'leads', text: `${plural(s.leadCount ?? 0, 'lead')} of the ${windowLabel}` },
-      { key: 'observations', text: `${plural(s.observationCount ?? 0, 'observation')} of the ${windowLabel}` },
+      { key: 'leads', n: leadCount, text: plural(leadCount, 'lead') },
+      { key: 'observations', n: observationCount, text: plural(observationCount, 'observation') },
     ];
+    return counts.filter((c) => c.n > 0).map(({ key, text }) => ({ key, text }));
   }
   return [
-    { key: 'investigations', text: `${plural(s.investigationCount, 'investigation')} of all time` },
+    { key: 'investigations', text: `${plural(s.investigationCount, 'investigation')} at any age` },
     {
       key: 'hunt-findings',
       text: `${plural(s.huntFindingCount, 'hunt finding')} of the newest ${ENTITY_HUNT_SCAN} complete hunts`,

@@ -166,7 +166,7 @@ describe('the fold row on the Notifications screen', () => {
     );
     await screen.findByText(/Apache path traversal/);
     const headings = screen.getAllByTestId('notification-group').map((h) => h.textContent);
-    expect(headings).toEqual(['Investigations', 'Hunting']);
+    expect(headings).toEqual(['Investigations', 'Hunts']);
   });
 
   // NEGATIVE CONTROL. With a system row first, System leads as before.
@@ -182,7 +182,7 @@ describe('the fold row on the Notifications screen', () => {
     );
     await screen.findByText(/Apache path traversal/);
     const headings = screen.getAllByTestId('notification-group').map((h) => h.textContent);
-    expect(headings).toEqual(['System', 'Investigations', 'Hunting']);
+    expect(headings).toEqual(['System', 'Investigations', 'Hunts']);
   });
 
   it('files the fold under Investigations and names it in the header', () => {

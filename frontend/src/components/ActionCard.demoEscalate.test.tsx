@@ -80,7 +80,7 @@ describe('the Escalate of the demo on the investigation page', () => {
 describe('the Dismiss of the demo on the investigation page', () => {
   async function dismiss(demo: boolean) {
     mount(esc, demo);
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss this action' }));
     const press = screen.getByRole('button', { name: 'Confirm dismiss' });
     await waitFor(() => expect(press).toBeEnabled());
     fireEvent.click(press);

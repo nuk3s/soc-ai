@@ -3,7 +3,9 @@ import { type CampaignDetail } from '../../lib/api';
 import { OVERRIDE_FAILED, REASON_REQUIRED } from '../../lib/campaignWords';
 import { actionsClosed, useDemo } from '../../lib/demo';
 import { Button, buttonClasses } from '../ui/Button';
+import type { FormInPlace } from '../../lib/useInlineConfirmFocus';
 import { PressError } from '../PressError';
+import { ReasonMark } from './ReasonMark';
 
 /** The class of a row write (Exclude, Include, Undo): a secondary Button of
  *  the small size, for the rows that keep a class on a Button. */
@@ -13,7 +15,8 @@ export const ROW_BUTTON = buttonClasses({ variant: 'secondary', size: 'sm', clas
  *  press writes, a reason when the write needs one, the press and Cancel.
  *  The press sends `write` and hands the campaign of the answer up. `note`
  *  states one more effect of the press, and `hold` keeps the press disabled
- *  while the console reads that effect. */
+ *  while the console reads that effect. `form` is the focus of the row: the
+ *  row holds the button that this confirm replaces. */
 export function RowConfirm({
   testId,
   sentence,
@@ -21,7 +24,7 @@ export function RowConfirm({
   needsReason,
   write,
   onDone,
-  onCancel,
+  form,
   note = null,
   hold = false,
 }: {
@@ -31,7 +34,7 @@ export function RowConfirm({
   needsReason: boolean;
   write: (reason: string) => Promise<CampaignDetail>;
   onDone: (next: CampaignDetail) => void;
-  onCancel: () => void;
+  form: FormInPlace;
   note?: string | null;
   hold?: boolean;
 }) {
@@ -42,26 +45,46 @@ export function RowConfirm({
   const id = `${testId}-reason`;
   const ready = !busy && !hold && (!needsReason || reason.trim().length > 0);
 
+  const refuse = (text: string) => {
+    setError(text);
+    form.refused();
+  };
+  const cancel = () => {
+    if (!busy) form.cancel();
+  };
+
   const send = () => {
     if (needsReason && !reason.trim()) {
-      setError(REASON_REQUIRED);
+      refuse(REASON_REQUIRED);
       return;
     }
     const blocked = actionsClosed(demo);
     if (blocked) {
-      setError(blocked);
+      refuse(blocked);
       return;
     }
     setBusy(true);
     setError(null);
     write(reason.trim())
-      .then(onDone)
-      .catch((err: unknown) => setError(err instanceof Error && err.message ? err.message : OVERRIDE_FAILED))
+      .then((next) => {
+        form.landed();
+        onDone(next);
+      })
+      .catch((err: unknown) => refuse(err instanceof Error && err.message ? err.message : OVERRIDE_FAILED))
       .finally(() => setBusy(false));
   };
 
   return (
-    <div data-testid={testId} className="rounded-panel bg-surface-2 px-3 py-2">
+    <div
+      ref={form.formRef}
+      data-testid={testId}
+      onKeyDown={(e) => {
+        // A write in progress keeps the form.
+        if (busy && e.key === 'Escape') e.stopPropagation();
+        else form.onKeyDown(e);
+      }}
+      className="rounded-panel bg-surface-2 px-3 py-2"
+    >
       <p className="break-words text-body leading-snug text-text-2">{sentence}</p>
       {note && (
         <p data-testid={`${testId}-note`} className="mt-1 break-words text-body font-semibold leading-snug text-warn">
@@ -70,13 +93,18 @@ export function RowConfirm({
       )}
       {needsReason && (
         <>
-          <label htmlFor={id} className="mt-2 block text-meta font-semibold text-dim">
-            Reason
-          </label>
+          <div className="mt-2">
+            <label htmlFor={id} className="text-meta font-semibold text-dim">
+              Reason
+            </label>
+            <ReasonMark id={`${id}-mark`} />
+          </div>
           <input
             id={id}
             value={reason}
             maxLength={2000}
+            aria-required
+            aria-describedby={`${id}-mark`}
             onChange={(e) => setReason(e.target.value)}
             className="mt-1 w-full rounded-control border border-border-input bg-bg px-2.5 py-1.5 text-body text-text outline-none focus:border-accent"
           />
@@ -86,7 +114,7 @@ export function RowConfirm({
         <Button variant="primary" disabled={!ready} loading={busy} onClick={send}>
           {action}
         </Button>
-        <Button disabled={busy} onClick={onCancel}>
+        <Button disabled={busy} onClick={cancel} data-form-cancel>
           Cancel
         </Button>
       </div>

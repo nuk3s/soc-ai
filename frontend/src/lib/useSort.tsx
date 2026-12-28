@@ -38,5 +38,11 @@ export function useSort<K extends string>(initial: SortState<K>, newKeyDir: Sort
   const ariaSort = (key: K): 'ascending' | 'descending' | 'none' =>
     sort.key !== key ? 'none' : sort.dir === 'asc' ? 'ascending' : 'descending';
 
-  return { sort, setSort, toggleSort, caret, headerCls, ariaSort };
+  // The name of the sort button: "Sort by Event, descending" on the column
+  // that sorts the list, and "Sort by Verdict" on each other column. A header
+  // row that stands in no table can lose its aria-sort (panel 1.6.2, L15).
+  const sortName = (key: K, label: string): string =>
+    `Sort by ${label}${sort.key === key ? `, ${ariaSort(key)}` : ''}`;
+
+  return { sort, setSort, toggleSort, caret, headerCls, ariaSort, sortName };
 }

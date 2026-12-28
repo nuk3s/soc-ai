@@ -256,6 +256,9 @@ def test_a_grid_that_answers_acknowledges_each_rule(client: TestClient) -> None:
     assert press["state"] == "done", press
     assert press["done"] == 3
     assert press["alerts"] == 3
+    # The route states the alerts of each rule, and they add up.
+    counts = {r["id"]: r["alerts"] for r in press["rule_alerts"]}
+    assert counts == dict.fromkeys(RULES, 1)
     assert press["held_back"] == 0
     assert press["cause"] is None
     assert all(grid(client).acked(f"ev-{n}") for n in range(3))
@@ -321,6 +324,95 @@ def test_a_rule_with_weak_evidence_only_counts_with_the_option(client: TestClien
         press = wait(client, res.json()["press_id"])
     assert press["done"] == 2
     assert grid(client).acked("weak-1")
+
+
+@pytest.mark.parametrize("weak", [False, True], ids=["checked", "weak"])
+def test_a_rule_on_the_machines_of_a_true_positive_states_that_reason(
+    client: TestClient, weak: bool
+) -> None:
+    """The result said that the rule has no open false positive, and it had one (pilot, L17)."""
+    kw: dict[str, Any] = {"reason": "below_threshold", "confidence": 0.5} if weak else {}
+    seed(client, "ev-fp", RULES[0], **kw)
+    seed(client, "ev-tp", RULES[0], verdict="true_positive")
+    seed(client, "ev-other", RULES[1])
+    answer = preview(client, **rules_filter())
+    plan = plan_of(answer, "acknowledge")
+    assert plan["applies"] == 1
+    assert plan["skips"] == [{"reason": "on_true_positive", "count": 1}]
+    # The result of the press states the reason in words.
+    with patch(WRITE_PATH, writer(client)):
+        res = execute(client, answer, "acknowledge")
+        press = wait(client, res.json()["press_id"])
+    assert press["done"] == 1, press
+    (left,) = press["skipped"]
+    assert (left["id"], left["reason"]) == (RULES[0], "on_true_positive")
+    assert left["hint"] == (
+        "Each open false positive that the press can take is on the machines of a true positive. "
+        "Decide on the rule."
+    )
+    # The rule still keeps its false positive: the reason changes no write.
+    assert not grid(client).acked("ev-fp")
+
+
+def test_a_mixed_rule_claims_weak_evidence_only_for_what_the_press_can_take(
+    client: TestClient,
+) -> None:
+    """The result said "each open false positive has weak evidence", and one has checked evidence.
+
+    The checked one is on the machines of a true positive. The option for weak
+    evidence does not take it (review 1 of the lane bulk-rule-words).
+    """
+    seed(client, "ev-checked", RULES[0])
+    seed(client, "ev-tp", RULES[0], verdict="true_positive")
+    other = {"src_ip": "192.0.2.77", "dest_ip": "203.0.113.77"}
+    seed(client, "ev-weak", RULES[0], reason="below_threshold", confidence=0.5, **other)
+    seed(client, "ev-other", RULES[1])
+    answer = preview(client, **rules_filter())
+    plan = plan_of(answer, "acknowledge")
+    assert plan["skips"] == [{"reason": "weak_only", "count": 1}]
+    assert plan["on_true_positive"] == 1
+    write = writer(client)
+    with patch(WRITE_PATH, write):
+        res = execute(client, answer, "acknowledge")
+        press = wait(client, res.json()["press_id"])
+    assert write.calls == ["ev-other"]  # type: ignore[attr-defined]
+    (left,) = press["skipped"]
+    assert left["reason"] == "weak_only"
+    assert left["hint"] == (
+        "Each open false positive that the press can take has weak evidence. Turn on the option "
+        "for weak evidence to acknowledge them."
+    )
+    # The option takes the weak one, and the checked one stays.
+    answer = preview(client, **rules_filter())
+    write = writer(client)
+    with patch(WRITE_PATH, write):
+        res = execute(client, answer, "acknowledge", expected=1, options={"include_weak": True})
+        wait(client, res.json()["press_id"])
+    assert write.calls == ["ev-weak"]  # type: ignore[attr-defined]
+
+
+def test_a_false_positive_that_left_after_the_plan_still_reads_nothing_open(
+    client: TestClient,
+) -> None:
+    """NEGATIVE CONTROL: the true positive stands, and the rule has no open false positive."""
+    left = seed(client, "ev-fp", RULES[0], src_ip="192.0.2.77", dest_ip="203.0.113.77")
+    seed(client, "ev-tp", RULES[0], verdict="true_positive")
+    answer = preview(client, **rules_filter())
+    assert plan_of(answer, "acknowledge")["applies"] == 1
+
+    async def archive(maker: Any) -> None:
+        async with maker() as db:
+            await db.execute(
+                update(Investigation).where(Investigation.id == left).values(archived_at=utcnow())
+            )
+            await db.commit()
+
+    run(client, archive)
+    with patch(WRITE_PATH, writer(client)):
+        res = execute(client, answer, "acknowledge")
+        press = wait(client, res.json()["press_id"])
+    assert [s["reason"] for s in press["skipped"]] == ["nothing_open"]
+    assert press["skipped"][0]["hint"] == "The rule has no open false positive in the window."
 
 
 def test_the_planned_alerts_of_a_press_hold_the_options_that_it_turns_on(

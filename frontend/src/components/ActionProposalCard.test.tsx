@@ -164,6 +164,21 @@ describe('the press', () => {
     expect(vi.mocked(confirmChatAction).mock.calls[0][1]).toMatchObject({ reason: 'other', note: 'Lab noise' });
   });
 
+  it('waits for the words of the reason Other on a Dismiss of investigations', async () => {
+    const dismiss = { action: 'bulk.dismiss', verb: 'dismiss' as const, needsReason: true, itemType: 'investigation' };
+    vi.mocked(getChatAction).mockResolvedValue(makeCard(dismiss));
+    mount();
+    const button = (await screen.findByTestId('action-press')) as HTMLButtonElement;
+    fireEvent.change(screen.getByTestId('action-reason'), { target: { value: 'other' } });
+    expect(button.disabled).toBe(true);
+    expect(button.title).toBe('Write the reason.');
+    fireEvent.change(screen.getByTestId('action-note'), { target: { value: 'Lab noise' } });
+    expect(button.disabled).toBe(false);
+    fireEvent.click(button);
+    await waitFor(() => expect(confirmChatAction).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(confirmChatAction).mock.calls[0][1]).toMatchObject({ reason: 'other', note: 'Lab noise' });
+  });
+
   it('keeps the card open after a refusal before the work, and the press can go again', async () => {
     vi.mocked(confirmChatAction).mockRejectedValueOnce(
       new ApiError('The audit trail did not take the intent record, so soc-ai changed nothing.', 503, 'audit_stopped'),
@@ -564,6 +579,8 @@ describe('the press after the review of lane F', () => {
       expect(onChanged).not.toHaveBeenCalled();
       await tick();
       await waitFor(() => expect(screen.getByTestId('action-result').textContent).toBe('Archived 1,207 items.'));
+      // The callback comes from an effect after the render that shows the text.
+      await waitFor(() => expect(onChanged).toHaveBeenCalled());
       expect(onChanged).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();

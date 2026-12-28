@@ -55,15 +55,23 @@ cannot afford, and the analyst path keeps its best-effort default.
 
 from __future__ import annotations
 
+import dataclasses
 import ipaddress
 import json
 import logging
 import re
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from soc_ai.oracle._evidence_words import is_evidence_user, is_evidence_word
 from soc_ai.oracle.client import _ORACLE_REKEY_KEY, _oracle_rekey_identifiers
 from soc_ai.oracle.identifiers import effective_internal_identifiers
-from soc_ai.oracle.redact import sanitize_case
+from soc_ai.oracle.redact import (
+    _build_learned_re,
+    _drop_internal_domain_after_label,
+    _structural_keys,
+    sanitize_case,
+)
 from soc_ai.oracle.sanitize import (
     Mapping,
     OracleUnknownLabelError,
@@ -71,6 +79,7 @@ from soc_ai.oracle.sanitize import (
     _resolve_suffixes,
     desanitize,
     find_unknown_oracle_labels,
+    keep_each_key,
     redaction_replacements,
     redaction_summary,
     unsafe_residue,
@@ -260,6 +269,200 @@ def _json_layout(parsed: Any, text: str) -> dict[str, Any]:
     return {"ensure_ascii": False, **_JSON_LAYOUTS[0]}
 
 
+# The end of a quoted key of a JSON text, also of an escaped one.
+_KEY_END_RE = re.compile(r'\\*"\s*:')
+# The border of a learned value in :func:`_build_learned_re`, and the same border
+# after an escaped line break or tab of a JSON text. The enriched alert stands in
+# a prompt as JSON text, where ``Account Name:\t\tjdoe`` holds a ``t`` before the
+# name.
+_LEARNED_BORDER = r"(?<!\w)"
+_ESCAPE_BORDER = r"(?<=\\[nrt])"
+# The end of a quoted key or value of a JSON text, also of a Python literal.
+_QUOTE_END_RE = re.compile(r"""["']\s*[:,\]}]""")
+# The longest dotted field name that :func:`_is_field_name` reads.
+_MAX_FIELD_NAME = 80
+
+
+def _backslashes_before(text: str, end: int) -> int:
+    """The count of the backslashes that stand directly before *end*."""
+    start = end
+    while start > 0 and text[start - 1] == "\\":
+        start -= 1
+    return end - start
+
+
+def _quote_levels(text: str) -> frozenset[int]:
+    """The count of backslashes before each closing quote of the JSON in *text*.
+
+    0 for a JSON text, 1 for a JSON text inside its string, 3 one level deeper.
+    An empty set means that *text* holds no JSON. A payload that is cut has no
+    end, so no parser can read it here.
+    """
+    return frozenset(_backslashes_before(text, m.start()) for m in _QUOTE_END_RE.finditer(text))
+
+
+def _is_escape(text: str, end: int, levels: frozenset[int]) -> bool:
+    """True when the backslashes before *end* write a line break or a tab.
+
+    An escape has one backslash more than the quotes of its level, and a
+    backslash of the value takes twice that count. So ``C:\\\\tops1`` of a JSON
+    text is a path and holds no tab.
+    """
+    count = _backslashes_before(text, end)
+    return any(count % (2 * (level + 1)) == level + 1 for level in levels)
+
+
+def _is_field_name(text: str, start: int, end: int) -> bool:
+    """True when the match is a part of a field name, such as ``user`` of ``user.name``.
+
+    A user can have the name ``user`` or ``source``. The label would then break
+    each query of the log. The match counts as a field when it is a segment of a
+    field rule, and it is a quoted key or stands in a dotted name whose other
+    segments are words of the evidence.
+    """
+    keys = _structural_keys()
+    if text[start:end].lower() not in keys:
+        return False
+    if text[start - 1 : start] == '"' and _KEY_END_RE.match(text, end):
+        return True
+    # A longer dotted text is no field name. The limit also bounds the work on a
+    # text that repeats the name.
+    first, last = max(0, start - _MAX_FIELD_NAME), min(len(text), end + _MAX_FIELD_NAME)
+    while start > first and (text[start - 1].isalnum() or text[start - 1] in "._"):
+        start -= 1
+    while end < last and (text[end].isalnum() or text[end] in "._"):
+        end += 1
+    if end - start > _MAX_FIELD_NAME:
+        return False
+    segments = text[start:end].strip(".").lower().split(".")
+    return len(segments) > 1 and all(s in keys or is_evidence_word(s) for s in segments)
+
+
+class _LearnedRelabel:
+    """The replacement of the learned values of a guard, for one model request.
+
+    It replaces learned values only. No shape rule runs, so it learns nothing
+    and a worked example of a prompt (``workstation-01``) stays.
+    """
+
+    def __init__(
+        self,
+        mapping: Mapping,
+        learned_re: re.Pattern[str],
+        *,
+        suffixes: tuple[str, ...],
+        static: tuple[str, ...],
+        allowlist: tuple[str, ...],
+    ) -> None:
+        self._forward = mapping.forward
+        self._folded: dict[str, str] = {}
+        for value, label in mapping.forward.items():
+            self._folded.setdefault(value.lower(), label)
+        escaped = _ESCAPE_BORDER + learned_re.pattern.removeprefix(_LEARNED_BORDER)
+        self._patterns = (learned_re, re.compile(escaped, re.IGNORECASE))
+        self._suffixes = suffixes
+        self._static = static
+        self._allowlist = tuple(t for t in allowlist if t)
+
+    def text(self, text: str, *, prompt: bool = False) -> str:
+        """*text* with each learned value replaced. ``prompt`` keeps the static text."""
+        out = text
+        kept_texts = (*self._allowlist, *self._static) if prompt else self._allowlist
+        for escaped, pattern in enumerate(self._patterns):
+            source = out
+            # None for the plain border, which needs no check of the escape.
+            levels = _quote_levels(source) if escaped else None
+            if levels is not None and not levels:
+                break
+            kept = [m.span() for t in kept_texts for m in re.finditer(re.escape(t), source)]
+
+            def _one(
+                m: re.Match[str], source: str = source, kept: Any = kept, levels: Any = levels
+            ) -> str:
+                start, end = m.span()
+                if levels is not None and not _is_escape(source, start - 1, levels):
+                    return m.group(0)
+                if any(a <= start and end <= b for a, b in kept) or _is_field_name(
+                    source, start, end
+                ):
+                    return m.group(0)
+                value = m.group(0)
+                return self._forward.get(value) or self._folded.get(value.lower(), value)
+
+            out = pattern.sub(_one, source)
+        low = out.lower()
+        if out == text or not any(suffix in low for suffix in self._suffixes):
+            return out
+        # The short name of ``filesrv.corp.example.com`` leaves the domain behind.
+        return _drop_internal_domain_after_label(out, self._suffixes)
+
+    def value(self, obj: Any, *, args: bool = False) -> Any:
+        """*obj* with each learned value replaced. ``args`` keeps every key.
+
+        The key of a tool argument is the name of a parameter.
+        """
+        opened = _open_json_texts(obj)
+        out = self._walk(opened, args=args)
+        # The layout of a JSON text can change when it is written back, so an
+        # unchanged value stays as it is.
+        return obj if out == opened else _close_json_texts(out)
+
+    def _walk(self, obj: Any, *, args: bool) -> Any:
+        if isinstance(obj, str):
+            return self.text(obj)
+        if isinstance(obj, dict):
+            if _JSON_LAYOUT_KEY in obj:
+                lead, trail, layout = obj[_JSON_LAYOUT_KEY]
+                return {
+                    _JSON_VALUE_KEY: self._walk(obj[_JSON_VALUE_KEY], args=args),
+                    _JSON_LAYOUT_KEY: [self.text(lead), self.text(trail), layout],
+                }
+            return keep_each_key(
+                (k if args else self._key(k), self._walk(v, args=args)) for k, v in obj.items()
+            )
+        if isinstance(obj, list):
+            return [self._walk(v, args=args) for v in obj]
+        if isinstance(obj, tuple):
+            return tuple(self._walk(v, args=args) for v in obj)
+        return obj
+
+    def _key(self, key: Any) -> Any:
+        """A key that names a user or a host is replaced. A field name stays."""
+        if not isinstance(key, str) or key.lower() in _structural_keys() or is_evidence_user(key):
+            return key
+        return self.text(key)
+
+
+def rewrite_message_parts(
+    messages: list[Any], rewrite: Callable[[Any, str, Any], Any]
+) -> list[Any]:
+    """A copy of *messages* with the ``content`` and the ``args`` of each part rewritten.
+
+    ``rewrite`` gets the part, the name of the attribute and its value. A part
+    or a message of another shape stays as it is, and an unchanged part stays
+    the same object.
+    """
+    out: list[Any] = []
+    for msg in messages:
+        parts = getattr(msg, "parts", None)
+        if not parts or not dataclasses.is_dataclass(msg) or isinstance(msg, type):
+            out.append(msg)
+            continue
+        new_parts: list[Any] = []
+        for part in parts:
+            changes: dict[str, Any] = {}
+            if dataclasses.is_dataclass(part) and not isinstance(part, type):
+                for attr in ("content", "args"):
+                    value = getattr(part, attr, None)
+                    if isinstance(value, (str, dict, list, tuple)):
+                        rewritten = rewrite(part, attr, value)
+                        if rewritten != value:
+                            changes[attr] = rewritten
+            new_parts.append(dataclasses.replace(part, **changes) if changes else part)
+        out.append(dataclasses.replace(msg, parts=new_parts))
+    return out
+
+
 class EgressResidueError(Exception):
     """A composed outbound payload still carried internal identifiers.
 
@@ -330,6 +533,9 @@ class EgressGuard:
         # as internal suffixes, so an email or an FQDN of the domain in a later
         # payload is replaced too.
         self._learned_suffixes: set[str] = set()
+        # The static text of the system prompts of this work, see
+        # :meth:`keep_static`.
+        self._static: list[str] = []
 
     def _case(self, case: dict[str, Any]) -> dict[str, Any]:
         """One field-aware pass over *case* on the lifetime mapping.
@@ -407,6 +613,73 @@ class EgressGuard:
         them first. ``tool_name`` applies the re-key of a known tool result.
         """
         self.sanitize_obj(obj, tool_name=tool_name)
+
+    # ----- The message log of a model request (finding M18) -----
+
+    def keep_static(self, *texts: str) -> None:
+        """Name repository text of a system prompt that :meth:`relabel_messages` keeps.
+
+        The query guide names ``source.ip`` and ``event.module:zeek``. A user
+        named ``source`` or a host named ``zeek`` would break those names for
+        the rest of the work. A text of one word is not taken, because it could
+        hide a name.
+        """
+        for text in texts:
+            stripped = text.strip()
+            if len(stripped.split()) > 1 and stripped not in self._static:
+                self._static.append(stripped)
+
+    def _relabel(self) -> _LearnedRelabel | None:
+        learned_re = _build_learned_re(self._mapping, no_propagate=frozenset(self._no_propagate))
+        if learned_re is None:
+            return None
+        return _LearnedRelabel(
+            self._mapping,
+            learned_re,
+            suffixes=_resolve_suffixes((*self._extra_suffixes, *sorted(self._learned_suffixes))),
+            static=tuple(self._static),
+            allowlist=self._allowlist,
+        )
+
+    def relabel_messages(self, messages: list[Any]) -> list[Any]:
+        """A copy of a message log with each value learned so far replaced.
+
+        A prompt is sanitized once, and the model client sends it again with
+        each request. A name that a later tool result taught the guard is
+        replaced here, in the prompts, the tool results, the tool arguments and
+        the answers of the model. The static text of a system prompt stays.
+        """
+        relabel = self._relabel()
+        if relabel is None:
+            return messages
+
+        def _rewrite(part: Any, attr: str, value: Any) -> Any:
+            if getattr(part, "part_kind", "") == "system-prompt":
+                return relabel.text(value, prompt=True)
+            if getattr(part, "part_kind", "") == "retry-prompt" and isinstance(value, list):
+                # A list of pydantic errors. ``msg`` and ``loc`` are its field
+                # names, and the model reads them also when a user has that name.
+                return [
+                    {k: relabel.value(v) for k, v in error.items()}
+                    if isinstance(error, dict)
+                    else relabel.value(error)
+                    for error in value
+                ]
+            return relabel.value(value, args=attr == "args")
+
+        out = rewrite_message_parts(messages, _rewrite)
+        for i, msg in enumerate(out):
+            instructions = getattr(msg, "instructions", None)
+            if isinstance(instructions, str):
+                text = relabel.text(instructions, prompt=True)
+                if text != instructions:
+                    out[i] = dataclasses.replace(msg, instructions=text)
+        return out
+
+    def relabel_prompt(self, text: str) -> str:
+        """One system prompt or instruction text, by the rule of :meth:`relabel_messages`."""
+        relabel = self._relabel()
+        return text if relabel is None else relabel.text(text, prompt=True)
 
     def residue(self, text: str) -> list[str]:
         """Independent leak sweep over a FINAL composed outbound string.
@@ -508,7 +781,10 @@ class EgressGuard:
         log it and never let it ride a payload.
 
         The list leaves out a name that a free-text rule labelled in place
-        only, the same rule as the residue sweep. It adds each learned DNS
+        only, the same rule as the residue sweep. It also leaves out a short
+        name that only traffic names (a strict alias): the sender of a query
+        for ``dnscat.corp.example`` must not stop a search for that tool. The
+        full name stays in the list. It adds each learned DNS
         domain as a ``SUFFIX`` entry, so a name of that domain counts as
         internal in a search too.
 
@@ -521,7 +797,7 @@ class EgressGuard:
         m = self._mapping
         for value, label in m.forward.items():
             match = _LABEL_RE.fullmatch(label)
-            if match is None or value in m.in_place_only:
+            if match is None or value in m.in_place_only or value in m.strict_aliases:
                 continue
             if match.group(1) == "HOST" and self._is_public_host(m.reverse.get(label, value)):
                 continue
@@ -597,6 +873,8 @@ class EgressGuard:
             "labels": [[label, value] for label, value in labels],
             "aliases": aliases,
             "in_place": sorted(v for v in m.in_place_only if v in m.forward),
+            "strict": sorted(v for v in m.strict_aliases if v in m.forward),
+            "evidence": sorted(m.refused_words)[:_MAX_EXPORTED_LABELS],
             "held": sorted(self._no_propagate)[:_MAX_EXPORTED_LABELS],
             "suffixes": sorted(self._learned_suffixes),
         }
@@ -635,6 +913,12 @@ class EgressGuard:
         for value in data.get("in_place") or ():
             if isinstance(value, str) and value in m.forward:
                 m.in_place_only.add(value)
+        for value in data.get("strict") or ():
+            if isinstance(value, str) and value in m.host_aliases:
+                m.hold_strict(value)
+        words = {w.casefold() for w in data.get("evidence") or () if isinstance(w, str)}
+        m.refused_words.update(words)
+        m.protect(words)
         self._no_propagate.update(v for v in data.get("held") or () if isinstance(v, str))
         self._learned_suffixes.update(
             s for s in data.get("suffixes") or () if isinstance(s, str) and s.startswith(".")
@@ -879,6 +1163,7 @@ __all__ = [
     "entity_identifiers",
     "record_identifiers",
     "report_host_identifiers",
+    "rewrite_message_parts",
     "subject_identifiers",
     "teach_egress_guard",
 ]

@@ -1,11 +1,10 @@
 import { outcomeOf } from './alertFilters';
-import type { CustomRange } from '../components/TimeRangeFilter';
 import type { AlertGroup, Severity, Verdict } from './types';
 
 // ---------------------------------------------------------------------------
-// The counts of a list of alert groups: one rule for the chart of the Alerts
-// page and for the situation strip of the home page. The Dashboard held this
-// rule until the design refresh of 2026-11-22 removed that page.
+// The counts of a list of alert groups, for the chart of the Alerts page. The
+// Dashboard held this rule until the design refresh of 2026-11-22 removed that
+// page.
 // ---------------------------------------------------------------------------
 
 export const SEV_META: Record<Severity, { label: string; color: string }> = {
@@ -66,50 +65,11 @@ export function computeAlertMetrics(groups: readonly AlertGroup[]): AlertMetrics
     if (g.triaging) triaging += 1;
     // A group with a live investigation and no verdict is in flight. It does
     // not count as a group with no verdict.
-    if (g.triaging && outcome === 'untriaged') continue;
-    // A pipeline fallback is a failure to retry. It is no verdict.
-    if (outcome === null) continue;
-    verdict[outcome] = (verdict[outcome] ?? 0) + 1;
+    if (g.triaging && (outcome ?? 'untriaged') === 'untriaged') continue;
+    // A pipeline fallback reached no verdict, so it is untriaged work. The
+    // Untriaged filter and the count of Needs you hold it too (M24).
+    verdict[outcome ?? 'untriaged'] += 1;
     if (o.inherited) inherited += 1;
   }
   return { events, groups: groups.length, verdict, sev, triaging, inherited };
-}
-
-/**
- * The window and the acknowledge filter that a count used, as query
- * parameters of the Alerts page. Alerts hides acknowledged groups by
- * default, and a count that includes them must say so in its link. One
- * window read 9,598 on a tile and 1,877 on the list (dogfood 2026-11-17, AA6).
- */
-export function alertsWindowParams(range: string, custom: CustomRange | null, hideAcked = false): URLSearchParams {
-  const p = new URLSearchParams();
-  if (range === 'custom' && custom) {
-    p.set('range', 'custom');
-    p.set('from', custom.from);
-    p.set('to', custom.to);
-  } else {
-    p.set('range', range);
-  }
-  if (!hideAcked) p.set('hide_acked', 'false');
-  return p;
-}
-
-/** The Alerts list that a verdict count opens: the same verdict, the same
- *  window, acknowledged groups shown. */
-export function verdictDestination(v: Verdict, range: string, custom: CustomRange | null, hideAcked = false): string {
-  const p = alertsWindowParams(range, custom, hideAcked);
-  p.set('verdict', v);
-  return `/alerts?${p}`;
-}
-
-export function severityDestination(sev: string, range: string, custom: CustomRange | null): string {
-  const p = alertsWindowParams(range, custom);
-  p.set('sev', sev);
-  return `/alerts?${p}`;
-}
-
-/** The Alerts list of a window, acknowledged groups shown unless
- *  `hideAcked` is true. */
-export function alertEventsDestination(range: string, custom: CustomRange | null, hideAcked = false): string {
-  return `/alerts?${alertsWindowParams(range, custom, hideAcked)}`;
 }

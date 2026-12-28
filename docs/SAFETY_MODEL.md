@@ -15,17 +15,27 @@
 - Each write to Security Onion goes through the audited `execute_write_tool` in
   `soc_ai/tools/write_exec.py`. The actions route, the bulk presses, the group
   acknowledge, the case presses and the unattended writes below all call it.
-- The press of a write button is the explicit act. An acknowledge has two buttons
-  in the console, and each writes on one press with no confirm. The label states
-  the scope and the count of the write: "Acknowledge this alert" sends the scope
-  `alert`, and "Acknowledge rule · 34 alerts" sends the scope `group`. The count
-  comes from `GET /api/v1/investigations/{id}/actions/{index}/scope`. When that read
-  fails, the label states that the count is not known. The press of the rule
-  button sends the count of its label as `expected`. The server plans the group
-  again at the press. A plan with another count writes nothing, and the route
-  answers 409 with the reason `ack_count_changed`. The console then reads the
-  count again and states the new count on the button. Escalate to case and Add
-  comment open a confirm before the write.
+- The press of a write button is the explicit act. An acknowledge has two
+  buttons on the investigation page, on Needs you and on Investigations. Each
+  writes on one press with no confirm. On Alerts, an acknowledge asks first for a
+  true positive and for more than 20 groups. The
+  label states the scope and the count of the write: "Acknowledge this alert"
+  sends the scope `alert`, and "Acknowledge rule · 34 alerts" sends the scope
+  `group`. The count comes from `GET
+  /api/v1/investigations/{id}/actions/{index}/scope`. When that read fails, the
+  label states that the count is not known. The press of the rule button sends
+  the count of its label as `expected`. The server plans the group again at the
+  press. A plan with another count writes nothing, and the route answers 409
+  with the reason `ack_count_changed`. The console then reads the count again
+  and states the new count on the button. The card "No automatic action" reads
+  its count from `GET /api/v1/alerts/ack-group/scope`. Its press sends that
+  count as `expected` to `POST /api/v1/alerts/ack-group`, with the same 409.
+  soc-ai holds one lock for each alert during an acknowledge. A second press in
+  the same process sends no second write. Escalate to case and Add comment open
+  a confirm before the write.
+- The escalate of a group sends the alerts of one rule and machine pair as one
+  audited write. The audit record names each alert that is on the case, and
+  each alert that is not.
 
 ## Unattended writes and egress
 
@@ -44,7 +54,7 @@ setting.
 | Automatic acknowledge | Security Onion | `ack_alert` on the alert of the investigation | When an investigation ends with a false positive verdict that passes the guards of [Auto-acknowledge](#auto-acknowledge) | `auto_ack_fp_enabled`, off |
 | Inherited acknowledge | Security Onion | `ack_alert` on each alert that inherits a false positive verdict and passes the checks of [Inherited acknowledge](#inherited-acknowledge) | On each sweep of auto-triage | `auto_ack_fp_enabled`, off. `auto_triage_inheritance_enabled`, on. A scheduled sweep also needs `auto_triage_schedule_enabled`, off. The day-1 question of `setup.sh` turns the schedule on by default. |
 | Case comment of a campaign | Security Onion | One comment on the case for each higher stage and each new party | After an analyst opened the case. It runs on each wake of the campaign refresh loop. It also runs on each read or change of a campaign that rebuilds the campaigns. | No setting. The comments start after the case press of an analyst. |
-| Audit records | The Elasticsearch of the grid, `soc-ai-audit-*` | The records of [Audit log hardening](#audit-log-hardening), the index template `soc-ai-audit-template` and the monthly index | The records: always. The template: at the first audit write after a start. The index: before the first record of a month. | No setting. `AUDIT_REDACT`, on, replaces secret shapes and email addresses only. |
+| Audit records | The Elasticsearch of the grid, `soc-ai-audit-*` | The records of [Audit log hardening](#audit-log-hardening), the index template `soc-ai-audit-template` and the monthly index | The records: always. The template: at the first audit write after a start. The index: before the first record of a month. | No setting. `AUDIT_REDACT`, on, replaces the credentials that it knows and email addresses only. |
 | Analyst model | The gateway at `LITELLM_BASE_URL` | The alert context, the prompts and the tool results of each investigation, hunt and chat | Auto-triage sweeps, lead hunts, campaign hunts, the investigations of hunt findings and scheduled hunts | Data leaves the network when the gateway routes the model to a cloud provider. `setup.sh` offers no cloud route in this release. See [Cloud route of the installer](#cloud-route-of-the-installer). `ANALYST_CLOUD_REDACTION`, off. `ANALYST_REDACTION_FAIL_CLOSED`, off. `auto_triage_schedule_enabled`, off. `lead_auto_hunt`, on. `hunt_findings_investigate`, on. `hunt_schedules_enabled`, off. |
 | Oracle | The gateway, model `ORACLE_MODEL` | The redacted case of one verdict. With `ORACLE_TOOLS_ENABLED` on, also the redacted result of each read tool that the Oracle calls. A credential of captured traffic leaves as a marker. | When an investigation ends with a verdict that the escalation rule picks. The Oracle retry queue also starts an investigation again after its Oracle call failed or was skipped. Each scheduled sweep of auto-triage reads the queue. | `ORACLE_ENABLED`, off. `ORACLE_TOOLS_ENABLED`, off. The retry queue also needs `auto_triage_schedule_enabled`, off. A residue check blocks a payload in which it finds an internal identifier. |
 | Quality eval | The gateway, the Elasticsearch of the grid | The analyst model triages a sample of 5 real alerts and one synthetic alert. With `ORACLE_ENABLED` on, the redacted events and report of each real alert go to the model `CLAUDE_ORACLE_MODEL` for a grade. The eval also writes the documents of the synthetic alert to `logs-synth-*` and deletes them after. [Writes of the quality eval](#writes-of-the-quality-eval) lists each write. | Once a day at `eval_nightly_hour_utc` | `eval_nightly_enabled`, off. `ORACLE_ENABLED`, off. `CLAUDE_ORACLE_MODEL`. `quality_nightly_n`, 5. `quality_nightly_synth_n`, 1. |
@@ -96,8 +106,8 @@ cannot read the blocklist and MISP results, it holds the write with the reason
 - A blocklist or MISP lookup failed.
 - An address of the alert has no enrichment record.
 - The enrichment of an indicator stopped with an error.
-- The grid query for the records of the flow failed. soc-ai then reads no name and
-  no file hash of the flow.
+- The grid query for the records of the connection failed. soc-ai then reads no name and
+  no file hash of the connection.
 
 For a failed grid query, the event names the cause `flow_unread`. The
 investigation card then tells the analyst to investigate the alert again.
@@ -121,7 +131,7 @@ While MISP does not answer, a write that needs a new MISP result waits for a per
 In two cases soc-ai still writes:
 
 - The alert has no external address, no domain name and no file hash. The Zeek records
-  of its flow also have none. soc-ai then sends nothing to MISP. An example is a Sigma
+  of its connection also have none. soc-ai then sends nothing to MISP. An example is a Sigma
   alert that names only a host.
 - The alerts inherit from an investigation that read each indicator before the
   failure. The inherited acknowledge uses that stored result.
@@ -149,29 +159,29 @@ These indicators can hold the write:
   from the document that the rule matched. soc-ai does not read the `dns` block
   of a Suricata alert, because Suricata writes the text of the rule there.
 - The names, the DNS answers and the file hashes in the Zeek records of the same
-  flow. The names are the DNS names, the TLS server names and the HTTP hosts. The
+  connection. The names are the DNS names, the TLS server names and the HTTP hosts. The
   hashes are MD5, SHA-1 and SHA-256. An alert with no community ID has no such
   records.
 
 soc-ai does not read the names that only the `message` or the packet payload of a
 Suricata alert holds. An example is a TLS server name in the EVE JSON text of the
 `message` field. The automatic acknowledge finds such a name when a Zeek record of the
-flow holds it. The inherited acknowledge reads no record of the flow, so it does not
-find the name.
+connection holds it. The inherited acknowledge reads no record of the connection, so it
+does not find the name.
 
-soc-ai reads the ten oldest documents of the flow. The time window starts 5 minutes
-before the alert and ends 5 minutes after it. Another alert of the flow counts as
-one of the ten documents. soc-ai does not record that the flow has more documents
+soc-ai reads the ten oldest documents of the connection. The time window starts 5 minutes
+before the alert and ends 5 minutes after it. Another alert of the connection counts as
+one of the ten documents. soc-ai does not record that the connection has more documents
 than this limit. An
 indicator that only such a document names does not hold the write. A Zeek record
 that the grid indexes after the investigation also does not hold the write.
 
 A record of another connection of the host does not hold the write. The one
 exception is a Zeek behavior summary of the source or destination address, such
-as a DNS tunnel profile. soc-ai reads it with the records of the flow. When the
-flow has ten documents, each summary takes the place of one of the oldest ones.
+as a DNS tunnel profile. soc-ai reads it with the records of the connection. When the
+connection has ten documents, each summary takes the place of one of the oldest ones.
 
-The auto-acknowledge also holds a high-stakes alert. An alert is high-stakes when
+The automatic acknowledge also holds a high-stakes alert. An alert is high-stakes when
 one of these facts is true:
 
 - The severity is critical or high.
@@ -184,8 +194,9 @@ classification policy violation or inappropriate content, with each signature
 severity Informational.
 
 An analyst can lift the hold for a high-stakes alert for one rule with a standing
-rule decision. The term is `rule_decision_days`, and the default is 30 days. The
-decision ends after the term or when the analyst ends the decision. A true positive
+rule decision. soc-ai then acknowledges a later false positive of that rule with no
+person, also for a critical, malware or exploit alert. The term is
+`rule_decision_days`, and the default is 30 days. The decision ends after the term or when the analyst ends the decision. A true positive
 verdict on an investigation of the rule ends the decision at once. Every other guard
 stays. In a later sweep, the decision does not lift the holds `ioc_hit` and
 `ioc_unread`. The press that makes a decision also acknowledges no alert with a
@@ -227,11 +238,16 @@ investigation looked up in MISP. The press of a decision can acknowledge such an
 alert, and no count states it. With MISP on, a sweep holds the same alert with the
 reason `ioc_unread`.
 
-An investigation of a Zeek notice can have the rule name `zeek.notice`. The name
-covers each type of notice, so a decision on it acknowledges only the notices that
-have an investigation. The count of the feed hits also holds the other notices that a
-sweep recorded as `ioc_hit`. A notice with no hit and no investigation also stays open,
-and no count states it.
+An investigation of an operational Zeek notice has the rule name `zeek.notice`. An
+investigation of an ATTACK notice from release 1.6.3 or earlier, or one whose name
+soc-ai could not read, can have it too. The name covers each type of notice, so a
+decision on it acknowledges only the notices that have an investigation. The count
+of the feed hits also holds the other notices that a sweep recorded as `ioc_hit`. A
+notice with no hit and no investigation also stays open, and no count states it.
+
+The true positive checks of a decision on `zeek.notice` also count a true positive
+of each ATTACK notice, under the name of its notice. A decision on the name of an
+ATTACK notice does not count an earlier true positive with the name `zeek.notice`.
 
 The page of the rule gets the count of these alerts and the reason in the plan of
 each choice. The record of the decision and its audit record hold the count too.
@@ -271,8 +287,8 @@ The inherited acknowledge checks these conditions:
   hold no hit. A hit holds each alert of the group with the reason `ioc_hit`. No
   recorded result holds each alert with the reason `ioc_unread`. A blocklist or
   MISP lookup of the source that failed holds each alert with the same reason.
-  A failed grid query for the flow records of the source alert also holds each
-  alert with this reason.
+  A failed grid query for the records of the connection of the source alert also holds
+  each alert with this reason.
 - soc-ai can read the source investigation. When it cannot, it holds each alert
   of the group with the reason `source_unread`.
 - The alert is not acknowledged yet.
@@ -331,7 +347,7 @@ because the store did not answer. The service log names it.
 
 The inherited acknowledge does not check these conditions:
 
-- The names, the DNS answers and the file hashes in the Zeek records of the flow
+- The names, the DNS answers and the file hashes in the Zeek records of the connection
   of each alert. The names are the DNS names, the TLS server names and the HTTP
   hosts. A hit on such an indicator holds the alert in two cases only. The alert
   document also names the indicator, or the source investigation recorded the hit.
@@ -342,28 +358,28 @@ The inherited acknowledge does not check these conditions:
   the source investigation read. The check uses the MISP result that the source
   investigation recorded.
 
-When the audit trail refuses one of these writes,
-soc-ai pauses the automatic acknowledge at once. Security Onion does not accept
-a write when it refuses the login, answers with a server error, or does not
-answer. After such a failure, soc-ai writes the next alert. The pause starts
-only when the write of the next alert fails too. This rule exists because one
-alert can get such an answer while Security Onion accepts the other alerts. An
-answer to the write of the next alert lets the sweep go on. When no other alert
-waits, one failure starts no pause, and the next sweep writes the alert again.
-After the pause starts, the sweep writes no other alert. After one minute,
-soc-ai tests one acknowledge. A test that passes ends the pause, and the sweep
-acknowledges the other alerts. When Security Onion fails the test, soc-ai writes
-the next alert, and an answer to that write ends the pause. When that write
-fails too, or no other alert waits, the wait doubles. A test that the audit
-trail refuses also doubles the wait. The longest wait is 30 minutes. A
-scheduled sweep after the wait that finds no alert to
-acknowledge also ends the pause. A sweep that an analyst starts does not end
-it, because its filter can leave out the alerts that wait. A failure of one
-alert, such as a 404, does not pause the
-acknowledge. The jobs row and the Auto-Investigate panel of the Status page show
+When the audit trail refuses one of these writes, soc-ai pauses the automatic
+acknowledge at once. Security Onion does not accept a write when it refuses the
+login, answers with a server error, or does not answer. After such a failure,
+soc-ai writes the next alert. The pause starts only when the write of the next
+alert fails too. This rule exists because one alert can get such an answer while
+Security Onion accepts the other alerts. An answer to the write of the next
+alert lets the sweep go on. When no other alert waits, one failure starts no
+pause, and the next sweep writes the alert again. After the pause starts, the
+sweep writes no other alert. After one minute, soc-ai tests one acknowledge. A
+test that passes ends the pause, and the sweep acknowledges the other alerts.
+When Security Onion fails the test, soc-ai writes the next alert, and an answer
+to that write ends the pause. When that write fails too, or no other alert
+waits, the wait doubles. A test that the audit trail refuses also doubles the
+wait. The longest wait is 30 minutes. A scheduled sweep after the wait that
+finds no alert to acknowledge also ends the pause. A sweep that an analyst
+starts does not end it, because its filter can leave out the alerts that wait. A
+failure of one alert, such as a 404, does not pause the acknowledge. The
+Automatic acknowledge row and the Auto-Investigate panel of the Status page show
 the pause, the cause, the count of alerts that wait and the time of the next
-test. The Alerts page shows the same line while the pause is open. The log gets
-one warning when the pause starts and one line when the pause ends.
+test. With automatic acknowledge off, they show no pause. The Alerts page shows
+the same line while the pause is open. The log gets one warning when the pause
+starts and one line when the pause ends.
 
 ### Writes of the quality eval
 
@@ -422,27 +438,30 @@ only narrows the search, because the id of the alert picks the document.
 
 The acknowledges of the console write one alert at a time. These are a bulk
 press, a group acknowledge, a rule decision and the acknowledge of a campaign or
-an investigation. They stop at the first failure that each next write meets
-too, and at the first write that gets no answer. They also stop when the read
-after that write finds the alert acknowledged. After a write with no answer,
-soc-ai reads `event.acknowledged` of the alert in the grid, in two days around
-the time of the alert. The write counts as landed when that read finds the
-alert acknowledged. In each other case the write counts as not confirmed.
-Security Onion can end the update after the read, so a read that finds the
-alert open proves nothing. Only an answer of Security Onion makes a write
-failed. The next read of the grid state settles a write that is not confirmed.
+an investigation. They stop at the first failure that each next write meets too,
+and at the first write that gets no answer. They also stop when the read after
+that write finds the alert acknowledged. After a write with no answer, soc-ai
+reads `event.acknowledged` of the alert in the grid, in two days around the time
+of the alert. The write counts as landed when that read finds the alert
+acknowledged. In each other case the write counts as not confirmed. Security
+Onion can end the update after the read, so a read that finds the alert open
+proves nothing. Only an answer of Security Onion makes a write failed. A 502 or
+a 504 of a proxy to an acknowledge is no such answer. The next read of the grid
+state settles a write that is not confirmed.
 
 soc-ai also keeps a record of each write that Security Onion did not accept or
 did not answer, with a cause that each next write meets too. Each write notes
 its result there: the writes of the analyst, of a campaign, of a rule decision
 and of auto-triage. The next write that Security Onion takes closes the record.
-A restart closes it too. While the record is open, the Security Onion row of the
-Status page and the health status are degraded. The row states the type and the
-time of the write. The API can answer the health check while Security Onion
-refuses the writes, so the probe alone cannot show the fault. A pause for a
-Security Onion failure also makes the row degraded, while Continuous
-Auto-Investigate is on. With the setting off, no scheduled sweep ends the pause,
-so the row does not read it.
+The record counts a write that can have landed as not confirmed. A read that
+finds the result of such a write removes that write from the record. A restart
+closes it too. While the record is open, the Security Onion row of the Status
+page and the health status are degraded. The row states the type and the time of
+the write. The API can answer the health check while Security Onion refuses the
+writes, so the probe alone cannot show the fault. A pause for a Security Onion
+failure also makes the row degraded, while Continuous Auto-Investigate and
+automatic acknowledge are on. With one of them off, no scheduled sweep ends the
+pause, so the row does not read it.
 
 ## Audit log hardening
 
@@ -467,6 +486,42 @@ The index does not hold these items:
   hunt.
 - The model calls and the tool calls of a chat. The store keeps the messages of
   a chat.
+
+**Where to read the records.** The console shows no audit record. Read the
+records in the index `soc-ai-audit-*` with an Elasticsearch account that can
+read it. The index holds the evidence of each investigation, so limit that
+access.
+
+**The name in a record.** The field `user` of an investigation record holds the
+name that started the investigation. That is the username of the analyst, or a
+name such as `auto-triage:scheduler` for a sweep. The records of an automatic
+acknowledge hold `auto-ack`, because no person made it.
+
+**Credentials in a record.** `AUDIT_REDACT` is on by default. soc-ai then
+removes each credential of captured traffic before the write, in the forms that
+[Egress redaction for a cloud model](#egress-redaction-for-a-cloud-model)
+lists. The rule also covers the names of the fields in a payload. A marker such
+as `[credential removed, 24 characters]` or `[REDACTED:secret]` takes the place
+of the value. soc-ai also opens a base64 text, a URL-safe base64 text, and a hex
+text. It removes the credentials and encodes the text again. The bytes of such a
+payload then differ from the bytes on the wire. The original event on the grid
+does not change.
+
+These values stay in a record:
+
+- A credential in a form that the list does not name.
+- A credential in another encoding, such as UTF-16, or in compressed data.
+- A credential in a base64 text that a second encoding changed. An example is
+  `%2B` for a plus sign.
+- A credential below five layers of base64 or hex.
+- A number under the key `pass` or `secret`, because it can be a count. A number
+  under a key such as `password`, `newPassword`, `pw`, or `api_key` leaves the
+  record.
+- A value that holds the mark of an exploit, because it is the evidence of the
+  alert.
+
+The records from before the release with this rule keep their text and the user
+`unknown`. soc-ai does not change them, because a change breaks the hash chain.
 
 These hardening properties apply:
 
@@ -517,11 +572,15 @@ These hardening properties apply:
     linkage, so soc-ai does not show such a result as one unbroken chain.
 - **Fail-closed for mutating writes.** `AUDIT_FAIL_CLOSED=true` is the default.
   With this setting, soc-ai aborts an action that changes SO state if soc-ai
-  cannot write the audit record for that action. Those actions are ack, escalate, comment and
-  auto-ack. Every acknowledgement and every escalation has an audit trail. The
-  audit writes for a read, a triage and an enrichment stay fail-open. The
-  records of account actions and setting changes also stay fail-open.
-  *Account actions and setting changes* below states the reason.
+  cannot write the audit record for that action. Those actions are ack,
+  escalate, comment and automatic acknowledge. Every acknowledgement and every
+  escalation has an audit trail. The audit writes for a read, a triage and an enrichment
+  stay fail-open. A record that fails open waits in the store of soc-ai. soc-ai
+  writes it when the grid takes an audit write. The store holds at most 20,000
+  waiting records, and soc-ai loses each record after that.
+  [AUDIT-CHAIN.md](AUDIT-CHAIN.md) describes the marks of a late record. The
+  records of account actions and setting changes also stay fail-open. *Account
+  actions and setting changes* below states the reason.
 
 **Credential of the audit index.** The audit writer uses the ES credential of
 soc-ai. soc-ai has no setting for a separate audit credential. The audit index
@@ -722,9 +781,9 @@ no type takes no record of a type that cannot apply a field of the filter.
 The records of a top come from the server. The top rules are the rules with the
 most open false positives in the window, with checked or weak evidence, at any
 age. Two rules with the same count take the order of their names. These are the
-rules of the line "5 rules hold 56%" of the rule section of Needs you. The rows of
-that section sort in another order: this week first, then by the false positives
-with checked evidence. A rule with weak evidence only keeps its place in the top.
+rules of the line "5 rules hold 56% of the open false positives." of the rule
+section of Needs you. The rows of that section sort in another order: this week
+first, then by the false positives with checked evidence. A rule with weak evidence only keeps its place in the top.
 An Acknowledge card counts it as a skip. A request that names the weak evidence
 takes that rule too: "Acknowledge the top 5 rules with weak evidence". For Restore, the top rules are the rules with the most archived false
 positives in the window, and the card states that order. The top alert groups are
@@ -751,7 +810,9 @@ these steps in order:
 4. The count of the press must equal the count on the card. A different count
    answers 409 `count_changed` and changes nothing.
 5. A plan action reads its count again. A larger count answers 409 and changes
-   nothing.
+   nothing. An acknowledge of named alerts reads the verdicts again. When an alert
+   became a true positive after the card, the press answers 409 `verdict_changed`
+   and changes nothing.
 6. One compare-and-set statement claims the proposal. A second press answers 409
    `already_used`. A press of a discarded card answers 409 `discarded`.
 7. soc-ai writes the intent record `chat_action_confirmed`. The record is mutating
@@ -1031,7 +1092,8 @@ query goes out:
   the guard
 - a host name that `ORACLE_EXTRA_HOSTS` lists or that discovery found
 - a user name or a host name of one label that the investigation, the hunt or
-  the chat learned. A logon name such as `CORP\jdoe` counts too.
+  the chat learned. A logon name such as `CORP\jdoe` counts too. A short host name
+  that only a DNS query or a text names stays in the query.
 - a label such as `USER_01`
 
 A punctuation mark next to a part does not hide it: `10.0.0.5?` and
@@ -1083,9 +1145,10 @@ An air-gapped grid can leave these tools off. The local blocklists and the GeoIP
 data then cover the enrichment. No feed data ships with soc-ai. A refresh of the
 blocklists needs the internet. On an air-gapped grid, run the refresh on a host
 with internet access. Then copy the Docker volumes `soc_ai_blocklists` and
-`soc_ai_cloud_prefixes` to the grid. The operator copies the MaxMind GeoIP files
-by hand.
-[Blocklist licenses](#blocklist-licenses) gives the feeds.
+`soc_ai_cloud_prefixes` to the grid. For the install itself, see [Install on a
+host with no internet](DOCKER.md#install-on-a-host-with-no-internet). The
+operator copies the MaxMind GeoIP files by hand. [Blocklist
+licenses](#blocklist-licenses) gives the feeds.
 
 ## Egress redaction for a cloud model
 
@@ -1135,7 +1198,9 @@ fixes after that review do not cover them.
 
 - A user name or a host name in free text that no field and no record taught
   the guard. Examples are a typed hunt objective and the objective of a lead
-  hunt in a hunt row of the store tool.
+  hunt in a hunt row of the store tool. The first request carries a typed name
+  that nothing taught the guard yet. When a tool result names it in a field,
+  each later request of that work carries the label.
 - A name of 2 characters or a name that is a common word, such as `db`, `web`
   or `backup`, in free text.
 - A realm such as `CORP` in an earlier chat answer from the second turn on, and
@@ -1201,7 +1266,13 @@ field-aware pass of the Oracle. It replaces these values:
   `soc_ai/oracle/redact.py` holds the list. A name in a field that the guard
   does not know leaves as it is.
 - a logon name such as `CORP\jdoe`, and a NetBIOS name such as `DESKTOP-AB12`
-- a user name in a home path or after a credential key such as `user=`
+- a user name in a Linux or macOS home path, in a Windows profile path, or
+  after a credential key such as `user=`. A macOS volume, a Windows drive under
+  WSL, or an `smb://` host can stand before `/Users/`.
+- the first label of an internal host name on its own. The label needs more
+  than 3 characters. A field that names a machine, such as `host.name`, teaches
+  it. For a DNS query or a text, exactly one label must stand before the
+  internal suffix.
 - an email address on an internal domain
 - a reverse DNS name of a private address, such as `5.0.0.10.in-addr.arpa`
 - an internal host in the `Host` line of a raw HTTP request
@@ -1257,13 +1328,22 @@ a URL, a TLS server name and a DNS query name the far end of a connection. So
 they teach no domain.
 
 A name that the guard learns from a field gets the same label in all later text
-of the same investigation, hunt or chat turn. Two casings of one name get one
-label. The short name of a host that the guard learns as an FQDN gets the label
-of the FQDN. The restore of that label writes the FQDN. A built-in account such
-as `SYSTEM` or `root` in a user field stays as it is. The model can then see the
-account of a process. A field value that is a common word gets a label in its
-field only. Free text can name a user or a host that no field, no rule and no
-configured name identifies. That name leaves as it is.
+of the same investigation, hunt or chat turn. The model client sends the whole
+message log again with each request. Before each request, the guard replaces
+the names that it learned since the last one in a copy of that log. The copy
+covers the question, the objective, the earlier tool results and the earlier
+answers of the model. This copy pass replaces learned names only. It does not
+search the earlier messages for other names of a domain that the guard learned
+after them. The fixed text of the system prompt stays as the first request
+carried it, because it names the fields of the queries. A field name such as
+`user.name` stays too, when a user has the name `user`. Two casings of one name
+get one label. The short name of a host that the guard learns as an FQDN gets
+the label of the FQDN. The list of values that leave in clear gives the
+exceptions. The restore of that label writes the FQDN. A built-in account such
+as `SYSTEM` or `root` in a user field stays as it is. The model can then see
+the account of a process. A field value that is a common word gets a label in
+its field only. Free text can name a user or a host that no field, no rule and
+no configured name identifies. That name leaves as it is.
 
 The replacement covers everything that crosses the gateway: the
 enriched context JSON, every composed prompt and every tool result. A composed
@@ -1307,7 +1387,52 @@ What redaction does NOT cover:
 - **Names that no rule finds.** Free text can hold a bare user name or a bare
   host name that no field, no list and no earlier payload named. The residue
   check does not find such a name. The strict mode does not block such a name,
-  and it leaves as it is.
+  and it leaves as it is. A tool result can teach the guard the name later. The
+  next request then carries the label. The earlier requests already carried the
+  name.
+- **Other names of a domain that the guard learns late.** A question can hold
+  `other9.corp.example.com` before a field teaches the guard the domain
+  `corp.example.com`. That name, an email and a user principal name of the domain
+  stay in clear in the messages that soc-ai composed before. Each later request
+  carries those messages again. The name gets its label there after a field names
+  it. Add the domain to `ORACLE_INTERNAL_SUFFIXES` to cover it from the first
+  request.
+- **Values that leave in clear.** The rules for names keep these values readable:
+
+    - The short name of a machine, when two conditions are true. Only a field
+      for the far end of a connection names the machine, such as a TLS server
+      name or an HTTP host. The list `related.hosts` counts as such a field.
+      The short name is also in a fixed list of words. That list holds the
+      names of programs, attack tools and malware families, the names of
+      fields, and common words of the prompts. Example: a TLS server name is
+      `fleet.corp.example`. The full name is replaced, and `FLEET` alone in a
+      message leaves in clear. Release 1.6.3 replaced it.
+    - The same short name, when only a DNS query or a text names the machine.
+    - The short name of a machine that is a common English word, such as
+      `rose`, for each field. The full name is replaced.
+    - A machine name that a process field, a command line, a file path, a user
+      agent or a rule text uses as a word, when only a DNS query or a text
+      names the machine by its full name. A name in the place of a host, such
+      as `ssh filesrv`, is replaced. A text such as `user=filesrv` or
+      `\\filesrv\share` teaches the name, and each later text then gets the
+      label.
+    - The first label of a host name with two or more labels before the
+      internal suffix, when only a DNS query or a text names the host. An
+      example is `filesrv` of `filesrv.site.corp.example`. Add the longer
+      suffix to `ORACLE_INTERNAL_SUFFIXES` to cover it.
+    - The first label of a name such as `github.com.corp.example`, when only
+      traffic names it. The labels before the suffix form a public domain.
+    - A user name in the path of a web request, when the name is in the fixed
+      list, such as `/home/powershell/`. soc-ai replaces it in the path only.
+      For `/Users/` in a web request, this applies to each user name.
+    - A user name of a macOS path that a process field or a rule name also uses
+      as a word, or that is the name of a program. soc-ai replaces it in the
+      path only.
+    - A user name under `/Users/` behind another path, such as a backup folder
+      or a network path `\\server\Users\name`.
+    - A learned realm that the replacement misses. The strict mode does not
+      check realms.
+
 - **Earlier answers of a chat.** Each chat answer stores the label map of its
   turn in its meta, in the local store. The next turn of the same chat starts
   its guard from that map. A name that an earlier turn replaced thus gets the
@@ -1329,7 +1454,10 @@ What redaction does NOT cover:
   reused session. The marker states that a credential was in the traffic.
 - **Credentials that the mask does not know.** A credential in a form that the
   list above does not name leaves as it is. A password that holds the mark of
-  an exploit leaves as it is too.
+  an exploit leaves as it is too. In raw traffic, the mask ends a value at the
+  first quote. The rest of a cookie or of a Digest login with a quote leaves as
+  it is. A password that is a number in a JSON text also leaves as it is. The
+  audit records do not have these last two limits.
 - **Lower verdict quality.** The model reasons over opaque labels, so
   the model cannot recognise `dc01` as a domain controller. soc-ai preserves the
   cross-references between labels, so behavioural reasoning still works.

@@ -854,7 +854,7 @@ async def test_a_true_positive_that_joined_after_the_hunt_started_holds_the_lead
     assert alerts == {lead_id} and lead.status == "hunting"
     assert reason == leads_store.HOLD_LATER_FINDING
     assert leads_store.hold_sentence_of(lead, reason) == (
-        "A true-positive alert joined this lead after the hunt started. The hunt did not read it."
+        "A true positive alert joined this lead after the hunt started. The hunt did not read it."
     )
 
 

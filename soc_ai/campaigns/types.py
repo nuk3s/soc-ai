@@ -186,6 +186,9 @@ class RunFacts:
     target_join: str | None = None
     attack_class: str = ""
     impact: str | None = None
+    # True when the report stated the impact ``succeeded`` and the impact
+    # guard lowered it, because the report cites no record that proves it.
+    impact_lowered: bool = False
     stage_claim: str | None = None
     rules: frozenset[str] = frozenset()
     cves: frozenset[str] = frozenset()
@@ -280,6 +283,7 @@ class RunFacts:
             target_join=_text(data.get("target_join")),
             attack_class=str(data.get("attack_class") or ""),
             impact=_text(data.get("impact")),
+            impact_lowered=data.get("impact_lowered") is True,
             stage_claim=_text(data.get("stage_claim")),
             rules=frozenset(_texts(data.get("rules"))),
             cves=frozenset(_texts(data.get("cves"))),

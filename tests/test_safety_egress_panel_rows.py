@@ -2,7 +2,7 @@
 
 The page said that the panel lists "the nine paths from the analyst model to
 the release check", and its table held ten rows in that span. The sentence now
-names the nine rows and the two paths with no row. The test lives in its own
+names the nine rows and the five paths with no row. The test lives in its own
 file, so the cloud route fallback of the installer stays a commit that the
 owner can drop alone.
 """
@@ -34,3 +34,22 @@ def test_the_safety_page_names_the_rows_of_the_egress_panel(settings_kratos: Set
     )
     assert no_row in text
     assert "from the analyst model to the release check" not in text
+
+
+def test_the_panel_and_the_safety_page_name_the_same_paths_with_no_row() -> None:
+    """L8 of the 1.6.2 panel: the panel named two paths, and the page named five."""
+    names = (
+        "no row for the quality eval, the eval commands, the MCP client, the public "
+        "certificate order and the feed refresh."
+    )
+    for path in ("docs/SAFETY_MODEL.md", "frontend/src/screens/EgressPolicyPanel.tsx"):
+        text = " ".join((_ROOT / path).read_text(encoding="utf-8").split())
+        assert names in text, path
+
+
+def test_one_oracle_review_counts_once() -> None:
+    """soc-ai writes ``oracle_escalation`` before each review and
+    ``oracle_adjudication`` after a good one, so the sum counted a review twice."""
+    from soc_ai.api.webui.routes_config import _EGRESS_AUDIT_KINDS
+
+    assert _EGRESS_AUDIT_KINDS["oracle"] == ["oracle_escalation"]

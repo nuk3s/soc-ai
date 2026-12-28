@@ -401,6 +401,59 @@ async def _primaries(db: AsyncSession, runs: Iterable[_Run]) -> dict[str, _Run]:
 # ── Machines ──────────────────────────────────────────────────────────────
 
 
+async def _observing_leads(
+    db: AsyncSession, keys: Iterable[tuple[str, str]]
+) -> dict[tuple[str, str], set[int]]:
+    """The leads that hold an observation of each key, a spec id and a fingerprint."""
+    wanted = set(keys)
+    out: dict[tuple[str, str], set[int]] = {}
+    for part in _chunks(sorted({fingerprint for _spec, fingerprint in wanted})):
+        rows = await db.execute(
+            select(
+                EntityObservation.lead_id,
+                EntityObservation.spec_id,
+                EntityObservation.fingerprint,
+            ).where(
+                EntityObservation.spec_id.in_([ALERT_SPEC_ID, HUNT_SPEC_ID]),
+                EntityObservation.fingerprint.in_(part),
+                EntityObservation.lead_id.is_not(None),
+            )
+        )
+        for lead_id, spec_id, fingerprint in rows.all():
+            if (key := (str(spec_id), str(fingerprint))) in wanted:
+                out.setdefault(key, set()).add(int(lead_id))
+    return out
+
+
+async def leads_of_alerts(db: AsyncSession, alert_ids: Iterable[str]) -> dict[str, list[int]]:
+    """The open leads that hold an observation of each alert, newest lead first.
+
+    The Alerts row names them (panel 1.6.2, M7). It is the read of the walk,
+    with one filter that the walk does not have: a closed or an archived lead
+    is left out, because a row states the present work. A shadow lead stays,
+    because the analyst decides on it. soc-ai records no observation of a
+    false positive, so such an alert has no lead here.
+    """
+    from soc_ai.hunting.leads import MERGEABLE_STATUSES  # noqa: PLC0415 - lazy
+
+    holders = await _observing_leads(db, [(ALERT_SPEC_ID, a) for a in alert_ids if a])
+    live: set[int] = set()
+    for part in _chunks(sorted({i for ids in holders.values() for i in ids})):
+        rows = await db.scalars(
+            select(Lead.id).where(
+                Lead.id.in_(part),
+                Lead.status.in_(MERGEABLE_STATUSES),
+                Lead.archived_at.is_(None),
+            )
+        )
+        live.update(int(i) for i in rows.all())
+    return {
+        alert_id: sorted(found, reverse=True)
+        for (_spec, alert_id), ids in holders.items()
+        if (found := ids & live)
+    }
+
+
 async def _machine_keys(
     db: AsyncSession, addresses: Iterable[str]
 ) -> Callable[[str | None], str | None]:
@@ -890,21 +943,9 @@ class _Walk:
             elif (finding := _finding_of(s)) is not None:
                 key = (HUNT_SPEC_ID, content_fingerprint(finding[0], finding[1]))
                 wanted.setdefault(key, []).append(s.id)
-        for part in _chunks(sorted({fp for _spec, fp in wanted})):
-            rows = await self.db.execute(
-                select(
-                    EntityObservation.lead_id,
-                    EntityObservation.spec_id,
-                    EntityObservation.fingerprint,
-                ).where(
-                    EntityObservation.spec_id.in_([ALERT_SPEC_ID, HUNT_SPEC_ID]),
-                    EntityObservation.fingerprint.in_(part),
-                    EntityObservation.lead_id.is_not(None),
-                )
-            )
-            for lead_id, spec_id, fingerprint in rows.all():
-                for subject_id in wanted.get((str(spec_id), str(fingerprint)), []):
-                    self.observer_of[subject_id].add(int(lead_id))
+        for key, lead_ids in (await _observing_leads(self.db, wanted)).items():
+            for subject_id in wanted[key]:
+                self.observer_of[subject_id] |= lead_ids
 
     async def hunts_and_leads(self) -> None:
         """The hunts and the leads that each subject is a part of.

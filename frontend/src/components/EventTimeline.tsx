@@ -1,7 +1,7 @@
 // The Event timeline section (change D).
 //
 // The step timelines list what the pipeline did, in tool-call order. This
-// section lists what happened on the network, in event time: the documents
+// section lists what happened on the network, in event time: the events
 // the run cites, oldest first, grouped into waves. A new wave starts after a
 // gap longer than the gap the server names. Every time is UTC, and the section
 // says so, because the documents and the queries the server writes are UTC.
@@ -31,9 +31,9 @@ function seconds(fromIso: string, toIso: string): number | null {
   return Number.isNaN(a) || Number.isNaN(b) ? null : (b - a) / 1000;
 }
 
-/** The meta of the section header: "5 documents · 2 waves · UTC". */
+/** The meta of the section header: "5 events · 2 waves · UTC". */
 export function eventTimelineMeta(timeline: EventTimeline): string {
-  return `${count(timeline.entries.length, 'document', 'documents')} · ${count(
+  return `${count(timeline.entries.length, 'event', 'events')} · ${count(
     timeline.waves.length,
     'wave',
     'waves',
@@ -43,16 +43,16 @@ export function eventTimelineMeta(timeline: EventTimeline): string {
 function intro(timeline: EventTimeline): string {
   const what =
     timeline.basis === 'hunt'
-      ? 'This list shows the documents that the findings cite, in the order of their event time.'
+      ? 'This list shows the events that the findings cite, in the order of their event time.'
       : timeline.basis === 'finding'
-        ? 'This list shows the documents that the finding cites and the documents that the verdict cites, in the order of their event time.'
+        ? 'This list shows the events that the finding cites and the events that the verdict cites, in the order of their event time.'
         : timeline.basis === 'hunt_subject'
-          ? 'This list shows the documents that soc-ai loaded for this investigation and the documents that the verdict cites, in the order of their event time.'
-          : 'This list shows the alert and the documents that the verdict cites, in the order of their event time.';
+          ? 'This list shows the events that soc-ai loaded for this investigation and the events that the verdict cites, in the order of their event time.'
+          : 'This list shows the alert and the events that the verdict cites, in the order of their event time.';
   return (
     `${what} The times are UTC. A new wave starts after a gap of more than ` +
-    `${timeline.gapMinutes} minutes between two documents on this list. ` +
-    'A wave groups documents by time only.'
+    `${timeline.gapMinutes} minutes between two events on this list. ` +
+    'A wave groups events by time only.'
   );
 }
 
@@ -64,11 +64,11 @@ function ends(source?: string | null, destination?: string | null, host?: string
   return null;
 }
 
-function waveLine(wave: EventTimelineWave): string {
-  const parts = [
-    utcWindow(wave.start, wave.end, { seconds: true }),
-    count(wave.documents, 'document', 'documents'),
-  ];
+// The header of the section states the count of the list, so the line of the
+// one wave does not state the same count again (HHC-14).
+function waveLine(wave: EventTimelineWave, only: boolean): string {
+  const parts = [utcWindow(wave.start, wave.end, { seconds: true })];
+  if (!only) parts.push(count(wave.documents, 'event', 'events'));
   const flow = ends(wave.sources.join(', '), wave.destinations.join(', '));
   if (flow) parts.push(flow);
   return parts.join(' · ');
@@ -98,7 +98,9 @@ function EntryRow({ entry, markCited }: { entry: EventTimelineEntry; markCited: 
             verdict cites in the brief (B3). */}
         <DocumentChip id={entry.id} />
       </div>
-      {entry.label && (
+      {/* The server falls back to the dataset for an event with no words of
+          its own. The first line prints the dataset (HHC-14). */}
+      {entry.label && entry.label !== entry.dataset && (
         // The label is attacker-written text, shown whole. React escapes it.
         <div className="mt-0.5 whitespace-pre-wrap break-words text-text">{entry.label}</div>
       )}
@@ -125,7 +127,7 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
           <section key={wave.n} data-testid="event-wave" className="border-t border-border-2 pt-1 first:border-t-0">
             <div className="flex flex-wrap items-baseline gap-x-2 px-4 pt-2">
               <span className="text-body font-semibold text-text">{`Wave ${wave.n}`}</span>
-              <span className="font-mono text-meta text-dim"><TimeText text={waveLine(wave)} /></span>
+              <span className="font-mono text-meta text-dim"><TimeText text={waveLine(wave, timeline.waves.length === 1)} /></span>
             </div>
             {previous && gap != null && (
               <p data-testid="event-wave-gap" className="px-4 pt-0.5 text-meta italic text-faint">
@@ -145,21 +147,21 @@ export function EventTimelinePanel({ timeline }: { timeline: EventTimeline }) {
           {timeline.untimed > 0 && (
             <p>
               {timeline.untimed === 1
-                ? 'soc-ai holds no event time for 1 cited document. It is not on this list.'
-                : `soc-ai holds no event time for ${timeline.untimed} cited documents. They are not on this list.`}
+                ? 'soc-ai holds no event time for 1 cited event. It is not on this list.'
+                : `soc-ai holds no event time for ${timeline.untimed} cited events. They are not on this list.`}
             </p>
           )}
           {timeline.omitted > 0 && (
             <p>
               {timeline.omitted === 1
-                ? `This list stops at ${timeline.entries.length} documents. 1 later document is not on it.`
-                : `This list stops at ${timeline.entries.length} documents. ${timeline.omitted} later documents are not on it.`}
+                ? `This list stops at ${timeline.entries.length} events. 1 later event is not on it.`
+                : `This list stops at ${timeline.entries.length} events. ${timeline.omitted} later events are not on it.`}
             </p>
           )}
         </div>
       )}
       {/* The fixed explainer of the list, closed, at the end (triage-8). It
-          stood before the first document on every investigation. */}
+          stood before the first event on every investigation. */}
       <AboutFold testId="event-timeline-about" className="border-t border-border-2 px-4 py-2">
         {intro(timeline)}
       </AboutFold>

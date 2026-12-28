@@ -34,15 +34,17 @@ import {
   useChat,
 } from '../lib/chatScope';
 import { useChatReadiness } from '../lib/chatReadiness';
-import { type ChatActionRef, actionRefs, emitChatActionDone } from '../lib/chatActions';
+import { type ChatActionCard, type ChatActionRef, actionRefs, emitChatActionDone } from '../lib/chatActions';
 import type { ChatMessage, Investigation } from '../lib/types';
 import { demoRefusal, useDemo } from '../lib/demo';
 import { useDemoCopy } from '../lib/demoCopy';
 import { useChatThread } from '../lib/useChatThread';
 import { useToast } from '../lib/toast';
+import { useInlineConfirmFocus } from '../lib/useInlineConfirmFocus';
 import { useOptionalShell } from '../shell/ShellContext';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
+import { LoadingInline } from './States';
 
 // ---------------------------------------------------------------------------
 // Ask soc-ai: the console's one chat.
@@ -164,7 +166,7 @@ const SCOPE_TITLE: Record<ChatScopeKind, string> = {
 // HuntChatMessage.tools is `string | null` where ChatMessage.tools is
 // `string | undefined`, so drop the null. The cards of an answer ride along:
 // the hunt chat carries `actions` as every other chat does.
-function toChatThread(t: HuntChatThread): ChatThread {
+export function toChatThread(t: HuntChatThread): ChatThread {
   return {
     messages: t.messages.map((m) => {
       const actions: ChatActionRef[] | null | undefined = m.actions;
@@ -173,6 +175,8 @@ function toChatThread(t: HuntChatThread): ChatThread {
         text: m.text,
         tools: m.tools ?? undefined,
         consoleHref: m.consoleHref ?? null,
+        failedTools: m.failedTools ?? null,
+        rejectedTools: m.rejectedTools ?? null,
         ...(actions && actions.length > 0 ? { actions } : {}),
       };
     }),
@@ -298,6 +302,9 @@ function OpenPanel() {
         // Focus on the page belongs to the page: an open menu there takes
         // its own Escape. Focus in the panel, or nowhere, closes the panel.
         if (!inside && active && active !== document.body) return;
+        // The question of Clear conversation is the newer layer. It takes the
+        // key itself (lib/useInlineConfirmFocus.ts).
+        if (node.querySelector('[data-ask-confirm]')) return;
         e.stopPropagation();
         closeChat();
         return;
@@ -343,7 +350,7 @@ function OpenPanel() {
           key={scopeKey(scope)}
           scope={scope}
           reg={reg && scopeKey(reg.scope) === scopeKey(scope) ? reg : null}
-          pendingAsk={chat.pendingAsk}
+          pendingAsk={chat.pendingAsks.find((a) => a.key === scopeKey(scope)) ?? null}
         />
       </aside>
     </>
@@ -387,19 +394,35 @@ function ScopedChat({
   // text in the box and no 409.
   const { consumeAsk } = ctx;
   useEffect(() => {
-    if (!pendingAsk || pendingAsk.key !== key || !chat.synced) return;
+    if (!pendingAsk || !chat.synced) return;
     consumeAsk(pendingAsk.n);
-    if (chat.pending || blocked) chat.setDraft(pendingAsk.text);
+    if (chat.pending || blocked) chat.addToDraft(pendingAsk.text);
     else chat.send(pendingAsk.text);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pendingAsk, key, chat.synced]);
+  }, [pendingAsk, chat.synced]);
 
-  const ask = (q: string) => (chat.pending || blocked ? chat.setDraft(q) : chat.send(q));
+  // A quick question leaves the page with its press, and the browser dropped the
+  // focus on the body (visual dogfood, obs-10). The box takes it.
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const ask = (q: string) => {
+    if (chat.pending || blocked) chat.addToDraft(q);
+    else chat.send(q);
+    inputRef.current?.focus();
+  };
 
   const clear = adapter.clear;
+  const count = chat.messages.length;
+  // One press deleted the thread, and a thread of a host or a lead holds the
+  // messages of all analysts (visual dogfood, HHC-47). The panel asks one time.
+  const [clearAsked, setClearAsked] = useState(false);
+  const asking = clearAsked && !!clear && count > 0;
+  const confirm = useInlineConfirmFocus(asking ? 'clear' : null, () => setClearAsked(false));
+  const shared = scope.kind === 'host' || scope.kind === 'lead';
   const clearThread = () => {
     if (!clear) return;
+    setClearAsked(false);
     setClearError(null);
+    inputRef.current?.focus();
     clear()
       // The DELETE returns the emptied thread, but the hook owns the thread
       // state and exposes only a re-read.
@@ -407,7 +430,6 @@ function ScopedChat({
       .catch((e: unknown) => setClearError(demoRefusal(e) ?? 'Could not clear the conversation. Try again.'));
   };
 
-  const count = chat.messages.length;
   const pageKind = ctx.pageScope.kind;
   const scopeSpecial =
     scope.kind === 'investigation'
@@ -438,14 +460,28 @@ function ScopedChat({
     chat.refresh().catch(() => {});
     emitChatActionDone();
   };
+  // A later answer that brings a card can end an earlier card on the server.
+  const cardIds = chat.messages.flatMap((m) => (m.role === 'assistant' ? actionRefs(m).map((ref) => ref.id) : []));
+  const newestCardId = cardIds.length > 0 ? Math.max(...cardIds) : undefined;
+  // The thread shows the last card of the last answer that waits for a press.
+  const waiting = useRef(new Set<number>());
+  const [showCard, setShowCard] = useState<{ id: number } | null>(null);
+  const onCardLoaded = (card: ChatActionCard | null, refs: ChatActionRef[]) => {
+    if (card?.state !== 'open' || new Date(card.expiresAt).getTime() <= Date.now()) return;
+    waiting.current.add(card.id);
+    const last = refs.filter((ref) => waiting.current.has(ref.id)).pop();
+    if (last) setShowCard({ id: last.id });
+  };
   const renderSpecial = (m: ChatMessage, i: number): ReactNode | null =>
     actionRow(m, i, scopeSpecial?.(m, i) ?? null, {
       linkIds: scope.kind === 'investigation' ? (reg?.linkIds ?? []) : undefined,
       onDone: onActionDone,
+      newestCardId,
+      onLoaded: i === count - 1 ? onCardLoaded : undefined,
     });
 
   return (
-    <>
+    <div ref={confirm.rootRef} tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
       <div className="flex flex-none items-center gap-2.5 border-b border-border-2 px-4 py-3">
         <span className="flex text-accent">
           <MessageSquare size={15} />
@@ -462,11 +498,12 @@ function ScopedChat({
           </span>
         )}
         <div className="flex-1" />
-        {clear && count > 0 && (
+        {clear && count > 0 && !asking && (
           <Button
             variant="quiet"
             size="sm"
-            onClick={clearThread}
+            data-confirm-opener="clear"
+            onClick={() => setClearAsked(true)}
             aria-label="Clear conversation"
             title="Clear conversation"
             className="flex-none"
@@ -487,6 +524,29 @@ function ScopedChat({
           className="px-1.5"
         />
       </div>
+      {asking && (
+        <div
+          data-ask-confirm
+          data-testid="ask-clear-confirm"
+          role="group"
+          aria-labelledby="ask-clear-text"
+          className="flex flex-none flex-col gap-2 border-b border-border-2 px-4 py-2.5"
+        >
+          <p id="ask-clear-text" className="text-meta text-text-2">
+            {shared
+              ? 'All analysts share this conversation. This deletes its messages and its cards. No undo exists.'
+              : 'This deletes the messages and the cards of this conversation. No undo exists.'}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button variant="danger" size="sm" onClick={clearThread}>
+              Clear conversation
+            </Button>
+            <Button ref={confirm.cancelRef} variant="quiet" size="sm" aria-describedby="ask-clear-text" onClick={confirm.cancel}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      )}
       {/* The scope: what the panel talks about. The top bar button reads
           "Ask soc-ai" on every page, so the object of the page shows here,
           in a line of its own, in sans (review 2026-12-05, system-14 and
@@ -520,15 +580,23 @@ function ScopedChat({
         placeholder={adapter.placeholder}
         autoFocus
         emptyHint={
-          <div className="flex flex-col gap-2.5 py-1 text-body">
-            <div className="flex items-start gap-1.5 text-faint">
-              <span className="mt-1 flex flex-none">
-                <MessageSquare size={13} />
-              </span>
-              <span>{adapter.hint}</span>
+          // The questions wait for the read. A stored conversation took a
+          // question away under the pointer, and the press asked nothing.
+          !chat.synced ? (
+            <div data-testid="ask-reading" className="py-1 text-body text-faint">
+              <LoadingInline>Reading the conversation</LoadingInline>
             </div>
-            <StarterChips questions={adapter.starters} onAsk={ask} disabledReason={blocked} />
-          </div>
+          ) : (
+            <div className="flex flex-col gap-2.5 py-1 text-body">
+              <div className="flex items-start gap-1.5 text-faint">
+                <span className="mt-1 flex flex-none">
+                  <MessageSquare size={13} />
+                </span>
+                <span>{adapter.hint}</span>
+              </div>
+              <StarterChips questions={adapter.starters} onAsk={ask} disabledReason={blocked} />
+            </div>
+          )
         }
         messages={chat.messages}
         pending={chat.pending}
@@ -541,6 +609,8 @@ function ScopedChat({
         blockedReason={blocked}
         stateNote={chat.notice ?? readiness.note}
         renderSpecial={renderSpecial}
+        inputRef={inputRef}
+        showCard={showCard}
       />
       {(demo || mode === 'open') && count > 0 && !chat.pending && (
         <div data-testid="demo-chat-foot" className="flex flex-none flex-col gap-2 px-4 pb-3 text-meta text-dim">
@@ -554,7 +624,7 @@ function ScopedChat({
       {clearError && (
         <PressError text={clearError} className="flex-none px-4 pb-2 text-right text-micro text-danger" />
       )}
-    </>
+    </div>
   );
 }
 
@@ -567,11 +637,32 @@ export function actionRow(
   m: ChatMessage,
   i: number,
   base: ReactNode | null,
-  { linkIds, onDone }: { linkIds?: string[]; onDone?: () => void } = {},
+  {
+    linkIds,
+    onDone,
+    newestCardId,
+    onLoaded,
+  }: {
+    linkIds?: string[];
+    onDone?: () => void;
+    /** The highest card id of the thread: an open card reads again when it changes. */
+    newestCardId?: number;
+    /** The first read of a card of this answer ended. Takes the cards of the answer. */
+    onLoaded?: (card: ChatActionCard | null, refs: ChatActionRef[]) => void;
+  } = {},
 ): ReactNode | null {
   const refs = m.role === 'assistant' ? actionRefs(m) : [];
   if (refs.length === 0) return base;
-  const cards = refs.map((ref) => <ActionProposalCard key={ref.id} actionRef={ref} onChanged={onDone} />);
+  const cards = refs.map((ref) => (
+    <div key={ref.id} data-chat-card={ref.id} className="min-w-0">
+      <ActionProposalCard
+        actionRef={ref}
+        onChanged={onDone}
+        newestCardId={newestCardId}
+        onLoaded={onLoaded && ((card) => onLoaded(card, refs))}
+      />
+    </div>
+  ));
   if (base != null) {
     return (
       <Fragment key={i}>
@@ -588,7 +679,7 @@ export function actionRow(
       data-testid="chat-action-cards"
       className="flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start"
     >
-      <AssistantBubble text={m.text} tools={m.tools} linkIds={linkIds} linkEntities consoleHref={m.consoleHref} />
+      <AssistantBubble text={m.text} tools={m.tools} linkIds={linkIds} linkEntities consoleHref={m.consoleHref} failedTools={m.failedTools} rejectedTools={m.rejectedTools} />
       {cards}
     </div>
   );
@@ -705,7 +796,7 @@ function VerdictProposalRow({
     // state a refusal of another proposal of the same answer (dogfood
     // 2026-12-15: the panel showed the verdict card alone).
     <div key={i} className="flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start">
-      <AssistantBubble text={m.text} tools={m.tools} linkEntities consoleHref={m.consoleHref} />
+      <AssistantBubble text={m.text} tools={m.tools} linkEntities consoleHref={m.consoleHref} failedTools={m.failedTools} rejectedTools={m.rejectedTools} />
       <div
         data-testid="chat-verdict-proposal"
         className={`min-w-0 break-words rounded-panel border px-3 py-2.5 ${warning.length ? 'border-warn/40 bg-warn/5' : 'border-border-strong bg-surface-3/40'}`}

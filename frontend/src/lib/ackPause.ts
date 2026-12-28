@@ -8,7 +8,7 @@ import { AUDIT_FAILING } from './writeWords';
 // WritePause), in one set of words for each surface that states it.
 //
 // An acknowledge that the audit trail refused, or that Security Onion did not
-// accept, pauses each automatic acknowledge. The investigations go on. The
+// accept or did not answer, pauses each automatic acknowledge. The investigations go on. The
 // walk of 2026-12-12 found the pause on the jobs row of Status only: the
 // Auto-Investigate panel on the same page and the Alerts page said nothing.
 // ---------------------------------------------------------------------------
@@ -22,8 +22,8 @@ type PauseFields = Pick<
 export interface AckPause {
   /** The start of the pause (ISO). */
   since: string;
-  /** `grid`: Security Onion did not accept an acknowledge. Each other cause
-   *  is the audit trail. */
+  /** `grid`: Security Onion refused an acknowledge or did not answer it. Each
+   *  other cause is the audit trail. */
   cause: 'audit' | 'grid';
   /** The alerts that wait for automatic acknowledge. */
   waiting: number;
@@ -50,7 +50,7 @@ export function openAckPause(s: PauseFields | null | undefined, now: number = Da
 /** The cause of a pause in one sentence. */
 export const ACK_PAUSE_CAUSE: Record<AckPause['cause'], string> = {
   audit: AUDIT_FAILING,
-  grid: 'Security Onion did not accept an acknowledge.',
+  grid: 'Security Onion did not accept an acknowledge or did not answer it.',
 };
 
 /** The pause in words: the start, the cause, the alerts that wait and the

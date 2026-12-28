@@ -1,10 +1,11 @@
 import { Link } from 'react-router-dom';
 import type { CampaignMember } from '../../lib/api';
 import { VIEW_HUNT, stageLabel } from '../../lib/campaignWords';
-import { ImpactChip } from '../ConfirmedThreats';
 import { FindingNameNote } from '../FindingNameNote';
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
+import { MemberImpact } from './MemberImpact';
 import { runHref } from './shared';
+import { SidewaysScroll } from '../ui/SidewaysScroll';
 import { UtcTime } from '../UtcTime';
 
 const TH = 'px-2.5 py-2 text-left font-semibold';
@@ -30,7 +31,7 @@ export function CampaignFindings({ members }: { members: CampaignMember[] }) {
   const impact = rows.some((m) => m.impact);
   const stage = rows.some((m) => m.stage);
   return (
-    <div className="overflow-x-auto">
+    <SidewaysScroll label="Findings">
       <table data-testid="campaign-findings" className="w-full text-body">
         <thead className="label-caps border-b border-border bg-surface-2">
           <tr>
@@ -78,7 +79,7 @@ export function CampaignFindings({ members }: { members: CampaignMember[] }) {
                   </div>
                 )}
               </td>
-              {impact && <td className="px-2.5 py-2.5">{m.impact && <ImpactChip impact={m.impact} />}</td>}
+              {impact && <td className="px-2.5 py-2.5">{m.impact && <MemberImpact impact={m.impact} stage={m.stage} />}</td>}
               {stage && (
                 <td data-testid="finding-stage" className="px-4 py-2.5 text-text-2">
                   {m.stage && stageLabel(m.stage)}
@@ -88,6 +89,6 @@ export function CampaignFindings({ members }: { members: CampaignMember[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </SidewaysScroll>
   );
 }

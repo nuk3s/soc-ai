@@ -22,14 +22,15 @@ from __future__ import annotations
 
 import ipaddress
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from typing import Any, Literal
 from urllib.parse import quote
 
 from fastapi import Depends, Query, Request
 from pydantic import BaseModel
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.api.bounds import StoreTime, check_window
@@ -43,6 +44,13 @@ from soc_ai.api.webui._shared import (
 )
 from soc_ai.api.webui._timeline import EntityRefOut
 from soc_ai.config import Settings
+from soc_ai.enrichment.blocklists import (
+    FEED_PROFILES,
+    BlocklistDB,
+    feed_of_hit,
+    feed_with_article,
+)
+from soc_ai.hunting.wording import reword_legacy_summary
 from soc_ai.store import host_machines
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store import investigations as inv_svc
@@ -54,6 +62,8 @@ from soc_ai.store.models import (
     Investigation,
     Lead,
 )
+from soc_ai.tools.enrichment import _stale_feeds
+from soc_ai.webui.feed_hold import loaded_blocklist
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -88,7 +98,46 @@ class EntityTimelineItem(BaseModel):
     # Hunt-finding-only fields.
     severity: str | None = None
     category: str | None = None
+    # The verdict of the investigation of the finding that stands, by the rule
+    # of Needs you. Null when that one is not complete or has no verdict.
+    finding_verdict: str | None = None
     link: str
+
+
+class EntityNewestObservationOut(BaseModel):
+    # The sentence of the observation, and the time soc-ai wrote it.
+    summary: str
+    at: str | None = None
+    # True when the analytic that wrote it is not live.
+    shadow: bool = False
+    # The reason when an analyst marked it benign. The newest observation with
+    # no such mark comes first, so a reason here means that each one has it.
+    dismissed_reason: str | None = None
+    # True when an analyst marked a newer observation benign.
+    newer_dismissed: bool = False
+
+
+class EntityWaitingOut(BaseModel):
+    # An investigation that waits, for a direct link.
+    id: str
+    title: str
+
+
+class EntityNewestLeadOut(BaseModel):
+    # The state and the result of a lead, with the names and the values of the
+    # same fields of a row of ``GET /leads``.
+    id: int
+    status: str
+    hunt_status: str | None = None
+    hunt_outcome: str | None = None
+    hunt_outcome_label: str | None = None
+    # The threat findings of the hunt with no verdict: no investigation, one
+    # in progress, or one that ended with no result.
+    findings_without_verdict: int = 0
+    dismissed_reason: str | None = None
+    closed_by_hunt_verdicts: bool = False
+    # The campaign that holds an open lead: the lead waits on it.
+    campaign_id: int | None = None
 
 
 class EntitySummaryOut(BaseModel):
@@ -108,11 +157,20 @@ class EntitySummaryOut(BaseModel):
     openLeadCount: int = 0
     # Observations on the entity in the last 30 days, from every source.
     observationCount: int = 0
-    # The true positive investigations that name the entity and wait on a
-    # decision, by the rule of Needs you at any age. Null when the read of
-    # that rule failed: the page then states no wait (walk 2026-12-06,
-    # objects-w6).
+    # The newest observation and the newest lead that these two counts hold.
+    # The page states them first (dogfood 2026-12-25, HHC-20).
+    newestObservation: EntityNewestObservationOut | None = None
+    newestLead: EntityNewestLeadOut | None = None
+    # The investigations that name the entity and wait on a decision, by the
+    # rule of Needs you at any age: a true positive that waits, and a verdict
+    # that needs more info and that no person settled (HHC-45). Null when the
+    # read of that rule failed: the page then states no wait (walk
+    # 2026-12-06, objects-w6).
     waitingCount: int | None = None
+    # The part of that count that the entity filter of the Investigations list
+    # does not hold: its alert does not name the entity, and its lead or its
+    # hunt finding does. The page links each one.
+    waitingDirect: list[EntityWaitingOut] = []
 
 
 class EntityOut(BaseModel):
@@ -155,6 +213,10 @@ class EntityOut(BaseModel):
     # ends now. The waiting count reads every age, as Needs you does.
     window_since: str | None = None
     window_until: str | None = None
+    # The loaded feeds that list the value now, in a sentence. Null for a value
+    # that no feed lists, for a type that has no lookup and for a lookup that
+    # failed: a miss needs the scope of the feeds, and this page does not state it.
+    feed_line: str | None = None
 
 
 def _classify(value: str) -> Literal["ip", "host", "unknown"]:
@@ -246,14 +308,38 @@ async def _investigations(
     return list(rows.all()), int(total or 0), int(true_positives or 0)
 
 
-async def _waiting(request: Request, db: AsyncSession, keys: Sequence[str]) -> int | None:
+async def _waiting(
+    request: Request,
+    db: AsyncSession,
+    keys: Sequence[str],
+    findings_naming: Callable[..., Awaitable[list[dict[str, Any]]]],
+) -> tuple[int | None, list[EntityWaitingOut]]:
     """The investigations of *keys* that wait on a decision, by the rule of Needs you.
 
-    The rule is :func:`routes_meta.request_needs_you_runs` at any age, the one
-    that the Hosts list and the sidebar count read. The match is the match of
-    :func:`_investigations`, so the count is a part of the investigation
-    count of the page. A failed read gives None: the page cannot say that
-    nothing waits.
+    Returns ``(the count, the part that needs a direct link)``. *keys* holds
+    the value first, then its aliases.
+
+    Needs you holds two sets at any age: the true positives of
+    :func:`routes_meta.request_needs_you_runs`, and the verdicts that need
+    more info of :func:`inv_svc.waits_unsettled_sql`. The page read the first
+    set only, and it said that nothing waits over an item of the second set
+    (dogfood 2026-12-25, HHC-45). ``inv_svc.query_page`` joins the two sets
+    in the same way for the list that the link of the page opens. The Hosts
+    list keeps its own count, which holds the true positives only.
+
+    An investigation names the value in three ways. Its alert names it, by
+    the match of :func:`_investigations`, which the entity filter of the list
+    reads too. Its lead names it, by the rule of
+    :func:`investigation_entities`. It judges a hunt finding that names it:
+    *findings_naming* reads the findings of given hunts that name it. The page
+    of an account read the first way only, and it said that nothing waits over
+    the investigation of its lead (review of the lane, 2026-12-25). A failed
+    read gives None: the page cannot say that nothing waits.
+
+    The match by finding starts from the investigations that wait, and never
+    from the newest investigation of a finding. When the newest one failed,
+    Needs you holds the older one that it did not replace (review 2 of the
+    lane, 2026-12-26).
 
     The scan reads in a session of its own. On PostgreSQL a SQL error inside
     the scan, such as a statement timeout, aborts the transaction of its
@@ -268,22 +354,101 @@ async def _waiting(request: Request, db: AsyncSession, keys: Sequence[str]) -> i
             waits = await routes_meta.request_needs_you_runs(request, scan_db, since=None)
     except Exception:  # a failed scan is no count
         _LOGGER.warning("entity page: the read of the waiting investigations failed", exc_info=True)
-        return None
-    ids = sorted(waits)
-    if not ids:
-        return 0
-    match = inv_svc.entity_match_sql(keys)
-    total = 0
-    for start in range(0, len(ids), 500):
-        total += int(
-            await db.scalar(
-                select(func.count(Investigation.id)).where(
-                    match, Investigation.id.in_(ids[start : start + 500])
-                )
+        return None, []
+    # One query over both sets, so no investigation counts two times.
+    held = or_(
+        and_(inv_svc.waits_unsettled_sql(), inv_svc.not_backtest()),
+        Investigation.id.in_(sorted(waits)),
+    )
+    by_alert = inv_svc.entity_match_sql(keys)
+    count = await db.scalar(select(func.count(Investigation.id)).where(by_alert, held))
+    # The set that waits is small, so the match by lead runs in Python over it.
+    others = (
+        await db.execute(
+            select(
+                Investigation.id,
+                Investigation.rule_name,
+                Investigation.summary,
+                Investigation.subject_json,
+                Investigation.hunt_id,
+                Investigation.finding_ordinal,
             )
-            or 0
+            # A missing end of the flow makes the match NULL: that is no match.
+            .where(held, func.coalesce(by_alert, false()).is_(False), _real_investigation())
+            .order_by(Investigation.created_at.desc(), Investigation.id.desc())
         )
-    return total
+    ).all()
+    judged = {
+        str(row.id): (str(row.hunt_id), int(row.finding_ordinal))
+        for row in others
+        if row.hunt_id and row.finding_ordinal is not None
+    }
+    findings = await findings_naming(db, hunt_ids={h for h, _o in judged.values()})
+    named = {(str(f["hunt_id"]), int(f["ordinal"])) for f in findings}
+    direct = {inv_id for inv_id, group in judged.items() if group in named}
+    direct |= await _named_by_lead(
+        db, {str(row.id): row.subject_json for row in others}, judged, keys
+    )
+    listed = [
+        EntityWaitingOut(id=row.id, title=row.rule_name or row.summary or "Investigation")
+        for row in others
+        if row.id in direct
+    ]
+    return int(count or 0) + len(listed), listed
+
+
+def _real_investigation() -> Any:
+    return and_(Investigation.is_synth_eval.is_(False), inv_svc.not_backtest())
+
+
+async def _named_by_lead(
+    db: AsyncSession,
+    subjects: dict[str, dict[str, Any] | None],
+    judged: dict[str, tuple[str, int]],
+    keys: Sequence[str],
+) -> set[str]:
+    """The investigations whose lead names the value, of the ones in *subjects*.
+
+    The lead names its investigation, or the subject of the investigation
+    names the lead: a new investigation of one finding keeps the subject. An
+    archived lead counts too, because its investigation still waits.
+
+    A lead can name an earlier investigation of the same hunt finding, which
+    a later one replaced. *judged* holds the finding of each investigation in
+    *subjects* that has one, so the lead leads to the one that waits.
+    """
+    if not subjects:
+        return set()
+    # The investigations that a lead can name, each with the ones that wait.
+    held_by: dict[str, set[str]] = {inv_id: {inv_id} for inv_id in subjects}
+    waits_on: dict[tuple[str, int], set[str]] = {}
+    for inv_id, group in judged.items():
+        waits_on.setdefault(group, set()).add(inv_id)
+    siblings = await db.execute(
+        select(Investigation.id, Investigation.hunt_id, Investigation.finding_ordinal).where(
+            Investigation.hunt_id.in_({h for h, _o in waits_on}),
+            Investigation.finding_ordinal.is_not(None),
+            _real_investigation(),
+        )
+    )
+    for row in siblings.all():
+        group = (str(row.hunt_id), int(row.finding_ordinal))
+        if group in waits_on:
+            held_by.setdefault(str(row.id), set()).update(waits_on[group])
+    by_lead: dict[int, set[str]] = {}
+    for inv_id, subject in subjects.items():
+        lead_id = subject.get("lead_id") if isinstance(subject, dict) else None
+        if isinstance(lead_id, int):
+            by_lead.setdefault(lead_id, set()).add(inv_id)
+    leads = await db.scalars(
+        select(Lead).where(or_(Lead.investigation_id.in_(list(held_by)), Lead.id.in_(by_lead)))
+    )
+    out: set[str] = set()
+    for lead in leads.all():
+        if _lead_kind(lead, keys[0], keys[1:]) is not None:
+            out |= by_lead.get(lead.id, set())
+            out |= held_by.get(lead.investigation_id or "", set())
+    return out
 
 
 def _lead_pairs(lead: Lead) -> list[tuple[str, str]]:
@@ -295,6 +460,17 @@ def _lead_pairs(lead: Lead) -> list[tuple[str, str]]:
         elif isinstance(entry, dict):
             out.append((str(entry.get("kind") or ""), str(entry.get("key") or "")))
     return out
+
+
+def _lead_kind(lead: Lead, value: str, aliases: Sequence[str]) -> str | None:
+    """The kind under which *lead* names *value*, or None. See :func:`_leads_naming`."""
+    folded = value.casefold()
+    host_keys = {a.casefold() for a in aliases} | {folded}
+    for kind, key in _lead_pairs(lead):
+        held = key.casefold()
+        if held == folded or (kind == "host" and held in host_keys):
+            return kind
+    return None
 
 
 async def _leads_naming(
@@ -319,8 +495,6 @@ async def _leads_naming(
     from soc_ai.api.webui.routes_hunts import _where_lead_window  # noqa: PLC0415 - cycle
     from soc_ai.store.archive import not_archived  # noqa: PLC0415 - lazy
 
-    folded = value.casefold()
-    host_keys = {a.casefold() for a in aliases} | {folded}
     stmt = (
         select(Lead)
         .where(not_archived(Lead))
@@ -328,14 +502,8 @@ async def _leads_naming(
         .limit(_LEAD_SCAN_LIMIT)
     )
     rows = (await db.scalars(_where_lead_window(stmt, since, until))).all()
-    out: list[tuple[Lead, str]] = []
-    for lead in rows:
-        for kind, key in _lead_pairs(lead):
-            held = key.casefold()
-            if held == folded or (kind == "host" and held in host_keys):
-                out.append((lead, kind))
-                break
-    return out
+    named = ((lead, _lead_kind(lead, value, aliases)) for lead in rows)
+    return [(lead, kind) for lead, kind in named if kind is not None]
 
 
 async def _observations_naming(
@@ -345,9 +513,12 @@ async def _observations_naming(
     since: datetime,
     aliases: Sequence[str] = (),
     until: datetime | None = None,
-) -> tuple[int, set[str], datetime | None, datetime | None]:
-    """How many observations name *value*, the kinds they record, and the
-    first and last time one was written.
+) -> tuple[int, set[str], datetime | None, datetime | None, EntityNewestObservationOut | None]:
+    """How many observations name *value*, the kinds they record, the first
+    and last time one was written, and the newest one.
+
+    The newest one is the newest that no analyst marked benign. When each one
+    has the mark, it is the newest of all, with its mark.
 
     The alias rule is the leads rule: *value* matches any kind, an alias
     matches a host row only. The observations route reads the same rule.
@@ -378,7 +549,60 @@ async def _observations_naming(
             await db.scalars(select(EntityObservation.entity_kind).where(keyed).distinct().limit(4))
         ).all()
     )
-    return int(row[0] or 0), kinds, row[1], row[2]
+    newest = await db.scalar(
+        select(EntityObservation)
+        .where(keyed, *in_window)
+        .order_by(
+            EntityObservation.dismissed_at.isnot(None),
+            EntityObservation.born_at.desc(),
+            EntityObservation.id.desc(),
+        )
+        .limit(1)
+    )
+    newer = newest is not None and newest.dismissed_at is None and newest.born_at < row[2]
+    return int(row[0] or 0), kinds, row[1], row[2], _newest_observation(newest, newer=newer)
+
+
+def _newest_observation(
+    row: EntityObservation | None, *, newer: bool
+) -> EntityNewestObservationOut | None:
+    if row is None:
+        return None
+    summary = reword_legacy_summary(row.summary, observed_at=row.observed_at, source=row.source)
+    if not (summary or "").strip():
+        return None
+    return EntityNewestObservationOut(
+        summary=str(summary).strip(),
+        at=_iso_utc(row.born_at) or None,
+        shadow=bool(row.shadow),
+        dismissed_reason=(row.dismissed_reason or "other") if row.dismissed_at else None,
+        newer_dismissed=newer,
+    )
+
+
+async def _newest_lead(db: AsyncSession, lead: Lead | None) -> EntityNewestLeadOut | None:
+    """The state and the result of *lead*, by the rules of the Leads list."""
+    from soc_ai.api.webui.routes_hunts import (  # noqa: PLC0415 - cycle
+        _lead_hunt_outcome,
+        _lead_hunt_state,
+    )
+
+    if lead is None:
+        return None
+    hunt = await db.get(Hunt, lead.hunt_id) if lead.hunt_id else None
+    verdicts = (await hunt_svc.finding_verdicts(db, [hunt.id])).get(hunt.id) if hunt else None
+    hunt_status, label = _lead_hunt_state(hunt, verdicts)
+    return EntityNewestLeadOut(
+        id=lead.id,
+        status=lead.status,
+        hunt_status=hunt_status,
+        hunt_outcome=_lead_hunt_outcome(hunt, verdicts),
+        hunt_outcome_label=label,
+        findings_without_verdict=max(0, verdicts.total - verdicts.decided) if verdicts else 0,
+        dismissed_reason=lead.dismissed_reason,
+        closed_by_hunt_verdicts=leads_store.closed_on_verdicts(lead),
+        campaign_id=(await leads_store.campaign_leads(db, [lead.id])).get(lead.id),
+    )
 
 
 async def _domain_machines(db: AsyncSession, value: str) -> int:
@@ -394,6 +618,42 @@ async def _domain_machines(db: AsyncSession, value: str) -> int:
         )
     )
     return int(count or 0)
+
+
+async def _finding_verdicts(
+    db: AsyncSession, groups: Iterable[tuple[str, int]]
+) -> dict[tuple[str, int], str]:
+    """The verdict on each ``(hunt id, finding ordinal)``, of the investigation that stands.
+
+    The rule of the hunt page (:func:`hunt_svc.can_stand_sql`): a new
+    investigation that failed with no verdict replaces no earlier one, so the
+    earlier verdict stands. One in progress replaces it, and the finding then
+    has no verdict.
+    """
+    wanted = set(groups)
+    rows = await db.execute(
+        select(
+            Investigation.hunt_id,
+            Investigation.finding_ordinal,
+            Investigation.status,
+            Investigation.verdict,
+            Investigation.is_fallback,
+        )
+        .where(
+            Investigation.hunt_id.in_({h for h, _o in wanted}),
+            Investigation.finding_ordinal.is_not(None),
+            inv_svc.not_backtest(),
+            hunt_svc.can_stand_sql(),
+        )
+        .order_by(Investigation.created_at.desc(), Investigation.id.desc())
+    )
+    stands: dict[tuple[str, int], str] = {}
+    for row in rows.all():
+        judged = hunt_svc.holds_verdict(row.status, row.verdict, row.is_fallback)
+        stands.setdefault(
+            (str(row.hunt_id), int(row.finding_ordinal)), (row.verdict or "") if judged else ""
+        )
+    return {group: verdict for group, verdict in stands.items() if verdict and group in wanted}
 
 
 def _in_window(at: Any, since: datetime | None, until: datetime | None) -> bool:
@@ -475,6 +735,54 @@ def _entity_type(
     return "name"
 
 
+def _join(names: Sequence[str]) -> str:
+    return " and ".join(filter(None, (", ".join(names[:-1]), names[-1])))
+
+
+def _feed_line(
+    blocklist: BlocklistDB | None, value: str, entity_type: EntityType, settings: Settings
+) -> str | None:
+    """The feeds that list the value now. A read of the loaded files, with no request.
+
+    The page of an address on a loaded feed did not name the feed (panel
+    1.6.2, I08). The Tor exit list has its own sentence, because it names no
+    threat. The operator edits the seed list by hand, so its age says nothing.
+    """
+    if blocklist is None:
+        return None
+    value = value.strip()
+    try:
+        if entity_type == "external_address":
+            noun, hits = "address", blocklist.lookup_ip(value)
+        elif entity_type in ("name", "domain") and "." in value:
+            noun, hits = entity_type, blocklist.lookup_domain(value)
+        else:
+            return None
+    except Exception:
+        _LOGGER.warning("entity page: the blocklist lookup failed", exc_info=True)
+        return None
+    feeds = list(dict.fromkeys(feed_of_hit(hit) for hit in hits))
+    if not feeds:
+        return None
+    lines: list[str] = []
+    labels = [
+        profile.label if (profile := FEED_PROFILES.get(f)) else f for f in feeds if f != "tor"
+    ]
+    if labels:
+        words = "feed" if len(labels) == 1 else "feeds"
+        verb = "lists" if len(labels) == 1 else "list"
+        lines.append(f"The {words} {_join(labels)} {verb} this {noun} now.")
+    if "tor" in feeds:
+        lines.append(f"The Tor exit list names this {noun} now.")
+    for feed in _stale_feeds(blocklist, feeds, settings):
+        if feed == "internal_seed":
+            continue
+        days = (datetime.now(UTC) - blocklist.file_mtimes[feed]).days
+        file = "feed file" if len(feeds) == 1 else f"file of {feed_with_article(feed)}"
+        lines.append(f"The {file} is {days} day{'' if days == 1 else 's'} old.")
+    return " ".join(lines)
+
+
 @router.get("/entity/{value}", response_model=EntityOut)
 async def get_entity(
     request: Request,
@@ -541,11 +849,16 @@ async def get_entity(
         investigations, investigation_total, true_positives = await _investigations(
             db, keys, start, end
         )
-        waiting = await _waiting(request, db, keys)
         leads = await _leads_naming(db, value, aliases, since=start, until=end)
-        observed, observed_kinds, obs_first, obs_last = await _observations_naming(
-            db, value, since=obs_since, aliases=aliases, until=end
-        )
+        (
+            observed,
+            observed_kinds,
+            obs_first,
+            obs_last,
+            newest_observation,
+        ) = await _observations_naming(db, value, since=obs_since, aliases=aliases, until=end)
+        # The leads come newest first.
+        newest_lead = await _newest_lead(db, leads[0][0] if leads else None)
         domain_count = (
             await _domain_machines(db, value)
             if kind == "host" and hint in ("", "domain") and machine is None
@@ -560,13 +873,19 @@ async def get_entity(
             domain_count=domain_count,
             settings=settings,
         )
-        findings = await hunt_svc.findings_for_entity(
-            db,
-            value,
-            scan_limit=_HUNT_SCAN_LIMIT,
+        findings_naming = partial(
+            hunt_svc.findings_for_entity,
+            value=value,
             aliases=aliases,
-            named_in_title=entity_type == "user",
+            # The hosts of a finding are internal hosts. A user, an external
+            # address and a domain are in its title only (HHC-11). A name with
+            # a dot can be a domain that no record knows.
+            named_in_title=entity_type in ("user", "external_address", "domain", "name"),
+            domain=entity_type in ("domain", "name"),
         )
+        findings = await findings_naming(db, scan_limit=_HUNT_SCAN_LIMIT)
+        judged = await _finding_verdicts(db, [(f["hunt_id"], f["ordinal"]) for f in findings])
+        waiting, waiting_direct = await _waiting(request, db, keys, findings_naming)
     if start is not None or end is not None:
         findings = [f for f in findings if _in_window(f.get("ts"), start, end)]
     host_key = machine.key if machine is not None else None
@@ -594,6 +913,7 @@ async def get_entity(
                 title=f["title"] or f["hunt_objective"] or "Hunt finding",
                 severity=_sev(f["severity"]),
                 category=f["category"],
+                finding_verdict=judged.get((f["hunt_id"], f["ordinal"])),
                 link=f"/app/hunts/{f['hunt_id']}",
             )
         )
@@ -625,6 +945,7 @@ async def get_entity(
         domain_machines=domain_count if entity_type == "domain" else None,
         window_since=_iso_utc(start) or None,
         window_until=_iso_utc(end) or None,
+        feed_line=_feed_line(loaded_blocklist(request.app.state), value, entity_type, settings),
         summary=EntitySummaryOut(
             investigationCount=investigation_total,
             huntFindingCount=len(findings),
@@ -634,7 +955,10 @@ async def get_entity(
             leadCount=len(leads),
             openLeadCount=sum(1 for lead, _ in leads if _open(lead)),
             observationCount=observed,
+            newestObservation=newest_observation,
+            newestLead=newest_lead,
             waitingCount=waiting,
+            waitingDirect=waiting_direct,
         ),
     )
 

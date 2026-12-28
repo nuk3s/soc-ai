@@ -51,6 +51,8 @@ export interface ListSelection {
   toggleAll: () => void;
   /** Replace the selection with exactly these ids (the "keep the failures selected" path). */
   select: (ids: string[]) => void;
+  /** Drop only these ids, such as a record that a write finished. */
+  remove: (ids: string[]) => void;
   clear: () => void;
   /** Drop only the ids the current page does not show — the disclosure's escape hatch. */
   clearOffPage: () => void;
@@ -111,6 +113,15 @@ export function useListSelection(visibleIds: string[], filterKey?: string): List
     setSelected(Object.fromEntries(next.map((id) => [id, true])));
   }, []);
 
+  const remove = useCallback((gone: string[]) => {
+    setMatching(false);
+    setSelected((prev) => {
+      const next = { ...prev };
+      for (const id of gone) delete next[id];
+      return next;
+    });
+  }, []);
+
   const clear = useCallback(() => {
     setMatching(false);
     setSelected({});
@@ -145,6 +156,7 @@ export function useListSelection(visibleIds: string[], filterKey?: string): List
     toggle,
     toggleAll,
     select,
+    remove,
     clear,
     clearOffPage,
     allVisibleSelected,

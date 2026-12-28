@@ -203,6 +203,31 @@ describe('HuntVisuals: the order of the pictures', () => {
   });
 });
 
+// O9: a hunt whose findings name no host drew a map panel that held only
+// "No hosts to map".
+describe('HuntVisuals: the map needs a host', () => {
+  const NO_HOST = [finding({ title: 'DNS lookups', category: 'observation' })];
+  const show = (props: { affectedHosts?: string[]; charts?: HuntChart[] } = {}) =>
+    render(
+      <MemoryRouter>
+        <HuntVisuals findings={NO_HOST} {...props} />
+      </MemoryRouter>,
+    );
+
+  it('draws no map when no finding names a host, and keeps a chart', () => {
+    show({ charts: [{ kind: 'bar', title: 'Alert types', xLabel: 'Rule', yLabel: 'alerts', series: [{ x: 'a', y: 1 }] }] });
+    expect(screen.queryByText('Host and finding map')).toBeNull();
+    expect(screen.queryByText(/No hosts to map/)).toBeNull();
+    expect(screen.getByText('Alert types')).toBeInTheDocument();
+    expect(screen.getByTestId('hunt-counts')).toBeInTheDocument();
+  });
+
+  it('NEGATIVE CONTROL: one affected host draws the map', () => {
+    show({ affectedHosts: ['host-a'] });
+    expect(screen.getByText('Host and finding map')).toBeInTheDocument();
+  });
+});
+
 // Review 2026-12-05, hunt-22: a bar series of destinations dropped every
 // second label on a vertical axis. Categories read as horizontal bars.
 describe('xIsOrdered', () => {

@@ -99,6 +99,74 @@ describe('VolumeChart: the departure marks', () => {
     );
   });
 
+  // HHC-43: a departure that started before the window and ended inside it
+  // keeps its mark, on the first point. One that ended before it has none.
+  it('puts a departure that crosses the start of the window on the first point', () => {
+    const hour0 = Date.now() - 24 * HOUR - 30 * 60_000;
+    const at = (h: number) => new Date(hour0 + h * HOUR).toISOString();
+    const volume = Array.from({ length: 25 }, (_, i) => ({ ts: at(i), events: 5 }));
+    render(
+      <VolumeChart
+        volume={volume}
+        win={hostWindowOf('24h')}
+        departures={[
+          { id: 1, summary: 'crosses the start', at: at(-2), end: at(1), leadId: null },
+          { id: 2, summary: 'ended before', at: at(-5), end: at(-3), leadId: null },
+        ]}
+      />,
+    );
+    expect(marks()).toHaveLength(1);
+    expect(marks()[0]).toBeCloseTo(pointX(0, 25), 1);
+    // The title states the true start.
+    expect(screen.getByTestId('volume-departure').textContent).toContain(utcStamp(at(-2)));
+    // The key states the one with no mark, so it agrees with the header.
+    expect(screen.getByTestId('volume-departure-key').textContent).toBe(
+      '1 departure from the baseline. 1 more ended before the start of this chart.',
+    );
+  });
+
+  // Review 2 of HHC-43: the header counts each departure that a sweep found in
+  // the window. The events of one can lie outside the chart, and the key then
+  // counted the marks only.
+  describe('a departure outside the chart', () => {
+    const hour0 = Date.now() - 24 * HOUR - 30 * 60_000;
+    const at = (h: number) => new Date(hour0 + h * HOUR).toISOString();
+    const dep = (id: number, start: string | null, end?: string) => ({ id, summary: `departure ${id}`, at: start, end, leadId: null });
+    /** 25 hours of volume, or the first `n` of them. */
+    const chart = (departures: ReturnType<typeof dep>[], n = 25) =>
+      render(
+        <VolumeChart
+          volume={Array.from({ length: n }, (_, i) => ({ ts: at(i), events: 5 }))}
+          win={hostWindowOf('24h')}
+          departures={departures}
+        />,
+      );
+    const key = () => screen.getByTestId('volume-departure-key');
+
+    it('keeps the key when the chart has no mark, and the key shows no mark', () => {
+      chart([dep(1, at(-6), at(-3))]);
+      expect(screen.queryByTestId('volume-departure')).toBeNull();
+      expect(key().textContent).toBe('1 departure from the baseline ended before the start of this chart.');
+      expect(screen.queryByTestId('volume-departure-swatch')).toBeNull();
+    });
+
+    it('counts each departure one time, on both sides of the chart and with no time', () => {
+      chart([dep(1, at(-6), at(-3)), dep(2, at(-9), at(-8)), dep(3, at(2)), dep(4, at(2.5)), dep(5, at(15), at(16)), dep(6, null)], 10);
+      expect(screen.getAllByTestId('volume-departure')).toHaveLength(1);
+      expect(key().textContent).toBe(
+        '2 departures from the baseline. Each mark holds the departures of one hour. ' +
+          '2 more ended before the start of this chart. 1 more started after the end of this chart. 1 more has no time.',
+      );
+      expect(screen.getByTestId('volume-departure-swatch')).toBeInTheDocument();
+    });
+
+    it('shows no key with no departure', () => {
+      // NEGATIVE CONTROL.
+      chart([]);
+      expect(screen.queryByTestId('volume-departure-key')).toBeNull();
+    });
+  });
+
   // NEGATIVE CONTROL: departures of different hours keep one mark each, and
   // the key states no grouping.
   it('keeps one mark for each departure of a different bucket', () => {

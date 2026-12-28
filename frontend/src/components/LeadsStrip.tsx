@@ -33,10 +33,13 @@ import {
 import { DemoRefusal, actionsClosed, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
 import { huntOutcome, outcomeLabel } from '../lib/labels';
 import { formedFromBacktest, holdSentence } from '../lib/leadDecisions';
+import { observationsReason } from '../lib/leadReason';
 import {
   campaignLeadSentence,
   huntAgainClose,
+  huntedSummaries,
   leadPrimary,
+  openCampaignWords,
   leadHuntResult,
   leadRowSentence,
   moreEntityWords,
@@ -47,8 +50,10 @@ import {
   REASON_LABEL,
   dismissReasonLabel,
   leadClosedWords,
+  leadDecisionFacts,
   leadDismissedWords,
   leadReopenedWords,
+  type LeadDecisionFacts,
 } from '../lib/leadWords';
 import { useSession } from '../shell/Session';
 import { LeadVerdictAsk } from './LeadVerdictAsk';
@@ -106,6 +111,7 @@ import {
   HUNT_RUNNING,
   type LeadState,
   leadState,
+  leadCampaignWaits,
   REOPENED_LABEL,
   REOPENED_TITLE,
   LEAD_STATE_LABEL,
@@ -126,6 +132,7 @@ import { DismissReasonEffect, DismissLeadForm } from './DismissLeadForm';
 import { useChatActionRefresh } from '../lib/chatActions';
 import { TimeText } from './TimeText';
 import { PressError } from './PressError';
+import { useFormInPlace } from '../lib/useInlineConfirmFocus';
 
 // The lead state, the pill and the dismiss form live in their own files
 // (seams Y11). The names stay exported here, so every older import works.
@@ -140,6 +147,7 @@ export {
   closedOnVerdicts,
   closedOnVerdictsLabel,
   leadState,
+  leadCampaignWaits,
   REOPENED_LABEL,
   REOPENED_TITLE,
   LEAD_STATE_LABEL,
@@ -415,13 +423,14 @@ const EMPTY_STATE: Record<LeadTab, string> = {
 /** The scope of each tab, in visible words. The Hunts page and the host page
  *  both have a time filter, and the leads follow neither: a backlog keeps its
  *  full scope. The two tabs of open work say "all open". The tabs that hold
- *  closed leads or fleet conditions say "all time". */
+ *  closed leads or fleet conditions say "at any age": "All time" is the name
+ *  of a preset of the time filter (HHC-33). */
 export const TAB_SCOPE: Record<LeadTab, string> = {
   needs_decision: 'all open',
   in_progress: 'all open',
-  closed: 'all time',
-  fleet_condition: 'all time',
-  all: 'all time',
+  closed: 'at any age',
+  fleet_condition: 'at any age',
+  all: 'at any age',
 };
 
 /** The tabs that hold history. On the Hunts page they read the window of the
@@ -553,7 +562,10 @@ export function openThreatTitles(
 export interface LeadReceipt {
   /** The dismiss reason of a dismissal. Empty for the other writes. */
   reason: string;
-  at: string;
+  at: string | null;
+  /** The person who decided: a colleague can have decided first (NY-06).
+   *  Undefined with no user name. */
+  who: string | undefined;
   /** The write of the row. Absent means a dismissal. */
   kind?: 'dismiss' | 'close' | 'reopen';
   /** A reopen of a dismissed lead: the reason and the note that the undo
@@ -567,14 +579,16 @@ export interface LeadReceipt {
 export const DISMISS_AGAIN_LABEL = 'Dismiss again';
 
 /** The dismissal that a reopen of this lead undoes, or null. A close by
- *  soc-ai, such as the clean-hunt rule or a close on the verdicts, has no
- *  dismiss reason of an analyst to restore. */
+ *  soc-ai, such as the clean-hunt rule, a close with the campaign or a close
+ *  on the verdicts, has no dismiss reason of an analyst to restore. The
+ *  dismiss route refuses the reasons that soc-ai writes. */
 export function reopenRestore(lead: Pick<Lead, 'status' | 'dismissed_reason'> & { dismissed_note?: string | null }): {
   reason: string;
   note: string | null;
 } | null {
-  if (lead.status !== 'dismissed' || !lead.dismissed_reason || lead.dismissed_reason === 'hunt_clean') return null;
-  return { reason: lead.dismissed_reason, note: lead.dismissed_note ?? null };
+  const reason = lead.status === 'dismissed' ? lead.dismissed_reason : null;
+  if (!reason || reason === HUNT_CLEAN_REASON || reason in CAMPAIGN_REASON_LABEL) return null;
+  return { reason, note: lead.dismissed_note ?? null };
 }
 
 /**
@@ -584,10 +598,12 @@ export function reopenRestore(lead: Pick<Lead, 'status' | 'dismissed_reason'> & 
  * The state column holds the compact pill. The headline is the machine, and
  * it links to the lead page. Line 2 holds the facts of the lead as dim words
  * and one sentence: the answer of the hunt in two lines of 80 characters or
- * less (lib/leadWords.ts leadRowSentence). The weight, the observations and
- * the whole answer are on the lead page. Line 3 holds one primary: Read hunt
- * for a hunted lead, Hunt this lead for a lead with no hunt. Dismiss and Hunt
- * again are quiet. The confirm of Hunt again and the Dismiss form open in
+ * less (lib/leadWords.ts leadRowSentence). One dim line over the answer names
+ * the activity, because an answer says "this activity" (dogfood 2026-12-25,
+ * HHC-19). The weight, the list of observations and the whole answer are on
+ * the lead page. Line 3 holds one primary: Read hunt
+ * for a hunted lead, Open campaign for a hunted lead whose campaign waits, and
+ * Hunt this lead for a lead with no hunt. Dismiss and Hunt again are quiet. The confirm of Hunt again and the Dismiss form open in
  * place of the buttons. A dismissal keeps the row in place with a receipt.
  */
 function LeadRow({
@@ -627,13 +643,13 @@ function LeadRow({
   /** The dismissal of this lead on this page, while the row holds it. */
   receipt?: LeadReceipt | null;
   /** The analyst dismissed the lead on this row. */
-  onDismissed?: (reason: string) => void;
+  onDismissed?: (decision: LeadDecisionFacts) => void;
   /** The analyst reopened the lead from the receipt. */
   onReopened?: () => void;
   /** The analyst closed the lead on the verdict of its investigation. */
-  onClosed?: () => void;
+  onClosed?: (decision: LeadDecisionFacts) => void;
   /** The analyst reopened the closed lead on this row. */
-  onRowReopened?: () => void;
+  onRowReopened?: (decision: LeadDecisionFacts) => void;
   /** The analyst dismissed the lead again from the receipt of a reopen. */
   onRedismissed?: () => void;
 }) {
@@ -643,6 +659,8 @@ function LeadRow({
   const who = useSession().me?.username;
   const [busy, setBusy] = useState(false);
   const [dismissing, setDismissing] = useState(false);
+  // Cancel and Escape give the focus back to the button of the form.
+  const dismissForm = useFormInPlace(dismissing, () => setDismissing(false));
   const [confirmAgain, setConfirmAgain] = useState(false);
   // Escape closes the confirm, and the focus goes back to Hunt again
   // (V1-H4). The Dismiss form beside it closed on Escape already.
@@ -720,8 +738,7 @@ function LeadRow({
   // The row stays with a receipt and the undo (review 2026-12-06, hunt-w6).
   const reopen = () =>
     run(async () => {
-      await reopenLead(lead.id);
-      onRowReopened?.();
+      onRowReopened?.(leadDecisionFacts('reopen', await reopenLead(lead.id), who));
       onChanged();
     }, 'The lead was not reopened. Try again.');
 
@@ -755,6 +772,11 @@ function LeadRow({
   // The hunt result, on every row. The pill states the outcome of a hunted
   // lead only, and the sentence states what the hunt said.
   const huntResult = leadHuntResult(lead);
+  // The activity that the finished hunt read, with no observation that is
+  // newer than the hunt. A lead with no hunt states it in its one sentence.
+  const hunted = huntedSummaries(lead);
+  const reason =
+    lead.hunt_status && !HUNT_RUNNING.has(lead.hunt_status) ? observationsReason(hunted.summaries, hunted.whole) : '';
   // Why the finished hunt did not settle the lead, and the repeats a closed
   // lead took after the close. The API sent both and the row printed neither.
   const hold = holdSentence(lead);
@@ -771,12 +793,15 @@ function LeadRow({
     state,
     queued,
     held,
+    campaignWaits: leadCampaignWaits(lead),
     verdictToDecide: Boolean(verdictAsk),
     huntOutcome: huntOutcome({ status: lead.hunt_status, outcome: lead.hunt_outcome }),
   });
 
+  // Each control names its lead: a list of controls reads the names alone.
+  const named = (words: string) => `${words}: lead ${lead.id}`;
   const quiet = (label: string, onClick: () => void, title?: string, ref?: React.Ref<HTMLButtonElement>) => (
-    <Button ref={ref} variant="quiet" size="sm" disabled={busy} onClick={onClick} title={title}>
+    <Button ref={ref} variant="quiet" size="sm" disabled={busy} onClick={onClick} title={title} aria-label={named(label)}>
       {label}
     </Button>
   );
@@ -795,7 +820,7 @@ function LeadRow({
     // the loop is behind.
     buttons = (
       <>
-        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(LEAD_ACTION.dismiss, openDismiss, undefined, dismissForm.openerRef)}
         {quiet(LEAD_ACTION.huntNow, () => void hunt(), ACTION_HUNT_NOW)}
       </>
     );
@@ -810,10 +835,11 @@ function LeadRow({
           disabled={busy}
           onClick={() => void hunt()}
           title={ACTION_HUNT}
+          aria-label={named(LEAD_ACTION.hunt)}
         >
           {LEAD_ACTION.hunt}
         </Button>
-        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(LEAD_ACTION.dismiss, openDismiss, undefined, dismissForm.openerRef)}
       </>
     );
   } else if (state === 'fleet_condition') {
@@ -822,11 +848,11 @@ function LeadRow({
     buttons = (
       <>
         {quiet(LEAD_ACTION.hunt, () => void hunt(), ACTION_HUNT)}
-        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(LEAD_ACTION.dismiss, openDismiss, undefined, dismissForm.openerRef)}
       </>
     );
   } else if (state === 'in_progress') {
-    buttons = <NavArrow to={huntPath}>{LEAD_ACTION.viewHunt}</NavArrow>;
+    buttons = <NavArrow to={huntPath} aria-label={named(LEAD_ACTION.viewHunt)}>{LEAD_ACTION.viewHunt}</NavArrow>;
   } else if (state === 'hunted' && verdictAsk) {
     // The verdict of an investigation of a hunt finding waits on the
     // analyst. The row asks the question of the lead page and the hunt page,
@@ -841,19 +867,24 @@ function LeadRow({
         disabled={busy}
         testId={`lead-verdict-ask-${lead.id}`}
         effectsTestId={`lead-verdict-ask-effects-${lead.id}`}
-        onChanged={(write) => {
+        onChanged={(write, answer) => {
           // A close keeps the row with a receipt and the undo, as a
           // dismissal does (review hunt-r5).
-          if (write === 'close') onClosed?.();
+          if (write === 'close') onClosed?.(leadDecisionFacts('close', answer, who));
           onChanged();
         }}
       >
-        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(LEAD_ACTION.dismiss, openDismiss, undefined, dismissForm.openerRef)}
         {/* The row names the way to the hunt, which the question is about.
             Hunt again left the row: five acts on one row was the most of
             any row, and the h key and the lead page keep Hunt again (review
             2026-12-06, hunt-x6). */}
-        <NavArrow to={huntPath} data-testid={`lead-read-hunt-${lead.id}`} title={LEAD_ACTION_EFFECT.readHunt}>
+        <NavArrow
+          to={huntPath}
+          data-testid={`lead-read-hunt-${lead.id}`}
+          title={LEAD_ACTION_EFFECT.readHunt}
+          aria-label={named(LEAD_ACTION.readHunt)}
+        >
           {LEAD_ACTION.readHunt}
         </NavArrow>
       </LeadVerdictAsk>
@@ -866,6 +897,7 @@ function LeadRow({
       <>
         <Button
           ref={huntAgainRef}
+          aria-label={named(LEAD_ACTION.huntAgain)}
           variant={emphasis ? 'primary' : 'secondary'}
           size="sm"
           disabled={busy}
@@ -876,17 +908,21 @@ function LeadRow({
         >
           {LEAD_ACTION.huntAgain}
         </Button>
-        {quiet(LEAD_ACTION.dismiss, openDismiss)}
-        <NavArrow to={huntPath}>{LEAD_ACTION.readHunt}</NavArrow>
+        {quiet(LEAD_ACTION.dismiss, openDismiss, undefined, dismissForm.openerRef)}
+        <NavArrow to={huntPath} aria-label={named(LEAD_ACTION.readHunt)}>{LEAD_ACTION.readHunt}</NavArrow>
       </>
     );
   } else if (state === 'hunted') {
+    // The campaign of the lead waits on a decision, so the primary opens it,
+    // and Read hunt is the link after the acts (decision D-21).
+    const openCampaign = primaryAct === 'campaign' && lead.campaign ? lead.campaign : null;
+    const words = openCampaign ? openCampaignWords(openCampaign) : LEAD_ACTION.readHunt;
     buttons = (
       <>
-        <ButtonLink to={huntPath} variant={emphasis ? 'primary' : 'secondary'} size="sm">
-          {LEAD_ACTION.readHunt}
+        <ButtonLink to={openCampaign ? `/campaigns/${openCampaign.id}` : huntPath} variant={emphasis ? 'primary' : 'secondary'} size="sm" aria-label={named(words)}>
+          {words}
         </ButtonLink>
-        {quiet(LEAD_ACTION.dismiss, openDismiss)}
+        {quiet(LEAD_ACTION.dismiss, openDismiss, undefined, dismissForm.openerRef)}
         {quiet(
           LEAD_ACTION.huntAgain,
           () => {
@@ -896,6 +932,7 @@ function LeadRow({
           undefined,
           huntAgainRef,
         )}
+        {openCampaign && <NavArrow to={huntPath} aria-label={named(LEAD_ACTION.readHunt)}>{LEAD_ACTION.readHunt}</NavArrow>}
       </>
     );
   } else if (state === 'dismissed' || state === 'promoted') {
@@ -913,7 +950,10 @@ function LeadRow({
               {INVESTIGATION_GONE_LABEL}
             </span>
           ) : (
-            <NavArrow to={`/investigation/${encodeURIComponent(lead.investigation_id)}`}>
+            <NavArrow
+              to={`/investigation/${encodeURIComponent(lead.investigation_id)}`}
+              aria-label={named(LEAD_ACTION.viewInvestigation)}
+            >
               {LEAD_ACTION.viewInvestigation}
             </NavArrow>
           ))}
@@ -955,33 +995,35 @@ function LeadRow({
                 setConfirmAgain(false);
                 void hunt();
               }}
+              aria-label={named('Start another hunt')}
             >
               Start another hunt
             </Button>
             {/* The keyboard lands on Cancel, so Enter starts nothing and Escape
                 closes the confirm. */}
-            <Button variant="quiet" size="sm" autoFocus onClick={closeConfirm}>
+            <Button variant="quiet" size="sm" autoFocus onClick={closeConfirm} aria-label={named('Cancel')}>
               Cancel
             </Button>
           </span>
         </div>
       ) : dismissing ? (
-        <div className="basis-full">
+        <div className="min-w-0 basis-full">
           <DismissLeadForm
             leadId={lead.id}
             reasons={DISMISS_REASONS}
+            rowName={`lead ${lead.id}`}
             threat={
               leadFoundThreat(lead)
                 ? { huntId: lead.hunt_id ?? null, titles: [], earlier: leadThreatIsEarlier(lead) }
                 : null
             }
-            onCancel={() => setDismissing(false)}
-            onDone={(reason) => {
+            onCancel={dismissForm.cancel}
+            onDone={(reason, answer) => {
               setDismissing(false);
               // The row stays in place with its receipt, and the receipt
               // holds the way back (spec: Receipt). The list reads again
               // under it, and the Closed tab counts the lead at once.
-              onDismissed?.(reason);
+              onDismissed?.(leadDecisionFacts('dismiss', answer, who, reason));
               onChanged();
             }}
           />
@@ -1089,7 +1131,7 @@ function LeadRow({
       <>
         {held && lead.campaign && (
           <span data-testid={`lead-campaign-${lead.id}`} className="text-text-2">
-            {campaignLeadSentence(lead.campaign.title)}
+            {campaignLeadSentence(lead.campaign)}
           </span>
         )}{' '}
         {hold && <span data-testid={`lead-hold-${lead.id}`}>{withStop(hold)}</span>}{' '}
@@ -1143,9 +1185,9 @@ function LeadRow({
                 E3). */}
             <span
               data-testid={`lead-machine-${lead.id}`}
-              className={`mr-2 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}
+              className={`mr-1 font-mono text-body font-medium group-hover:text-accent ${decided ? 'text-dim' : 'text-text'}`}
             >
-              {lead.machine_names?.[primary[1]] ? (
+              {lead.machine_names?.[primary[1]] && lead.machine_names[primary[1]] !== primary[1] ? (
                 <>
                   {lead.machine_names[primary[1]]}{' '}
                   <span className="font-normal text-faint">{primary[1]}</span>
@@ -1153,7 +1195,7 @@ function LeadRow({
               ) : (
                 primary[1]
               )}
-            </span>
+            </span>{' '}
             Lead {lead.id}
           </>
         ) : (
@@ -1165,8 +1207,13 @@ function LeadRow({
       sentence={
         decided ? undefined : (
           <>
+            {reason && (
+              <span data-testid={`lead-reason-${lead.id}`} className="mb-0.5 block">
+                {reason}
+              </span>
+            )}
             <span data-testid={`lead-hunt-result-${lead.id}`} data-hunt-result={huntResult.key}>
-              <ToolText text={leadRowSentence(lead, huntResult)} />
+              <ToolText text={leadRowSentence(lead, huntResult, { closedBySocAi })} />
             </span>
             {hasFacts && <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">{data}</span>}
           </>
@@ -1192,22 +1239,23 @@ function LeadRow({
                 receipt.restore
                   ? {
                       label: DISMISS_AGAIN_LABEL,
+                      rowName: `lead ${lead.id}`,
                       onUndo: () => dismissFromReceipt(receipt.restore as { reason: string; note: string | null }),
                       testId: `lead-receipt-undo-${lead.id}`,
                     }
                   : undefined
               }
             >
-              <TimeText text={leadReopenedWords(lead.id, who, receipt.at)} />
+              <TimeText text={leadReopenedWords(lead.id, receipt.who, receipt.at)} />
             </Receipt>
           ) : (
             <Receipt
               testId={`lead-receipt-${lead.id}`}
-              undo={{ label: REOPEN_UNDO_LABEL, onUndo: reopenFromReceipt, testId: `lead-receipt-undo-${lead.id}` }}
+              undo={{ label: REOPEN_UNDO_LABEL, rowName: `lead ${lead.id}`, onUndo: reopenFromReceipt, testId: `lead-receipt-undo-${lead.id}` }}
             >
               <TimeText text={receipt.kind === 'close'
-                ? leadClosedWords(lead.id, who, receipt.at)
-                : leadDismissedWords(lead.id, receipt.reason, who, receipt.at)} />
+                ? leadClosedWords(lead.id, receipt.who, receipt.at)
+                : leadDismissedWords(lead.id, receipt.reason, receipt.who, receipt.at)} />
             </Receipt>
           )
         ) : undefined
@@ -1965,7 +2013,7 @@ export function LeadsStrip({
     () => new Map(),
   );
   // A host filter keeps every lead of the host. The host page link promises
-  // all the leads of the host, and the scope words say "all time".
+  // all the leads of the host, and the scope words say "at any age".
   const win = paramEntity ? undefined : pageWindow;
   const queryOf = (t: LeadTab, inWindow = Boolean(win) && WINDOWED_LEAD_TABS.has(t)) => {
     const q: LeadQuery = {};
@@ -2103,7 +2151,7 @@ export function LeadsStrip({
     if (!win) return title;
     return WINDOWED_LEAD_TABS.has(t)
       ? `${title} The count reads the ${win.label}.`
-      : `${title} The count reads every age.`;
+      : `${title} The count holds leads at any age.`;
   };
   // The leads no tab but All holds. They wait on auto-hunt.
   const inCampaign = tabCounts.data ? inCampaignRef.current : 0;
@@ -2222,20 +2270,20 @@ export function LeadsStrip({
       return next;
     });
   };
-  const dismissedHere = (lead: Lead, reason: string) => {
+  const dismissedHere = (lead: Lead, { who, at, reason }: LeadDecisionFacts) => {
     if (waitsOnDecision(lead)) mark?.('leads_needing_decision', -1);
-    holdReceipt(lead, { reason, at: new Date().toISOString(), kind: 'dismiss' }, leaves);
+    holdReceipt(lead, { reason, who, at, kind: 'dismiss' }, leaves);
   };
   // Close the lead on a row (review hunt-r5).
-  const closedHere = (lead: Lead) => {
+  const closedHere = (lead: Lead, { who, at }: LeadDecisionFacts) => {
     if (waitsOnDecision(lead)) mark?.('leads_needing_decision', -1);
-    holdReceipt(lead, { reason: '', at: new Date().toISOString(), kind: 'close' }, leaves);
+    holdReceipt(lead, { reason: '', who, at, kind: 'close' }, leaves);
   };
   // Reopen on a closed row (review 2026-12-06, hunt-w6).
-  const rowReopenedHere = (lead: Lead) => {
+  const rowReopenedHere = (lead: Lead, { who, at }: LeadDecisionFacts) => {
     holdReceipt(
       lead,
-      { reason: '', at: new Date().toISOString(), kind: 'reopen', restore: reopenRestore(lead) },
+      { reason: '', who, at, kind: 'reopen', restore: reopenRestore(lead) },
       tab === 'closed',
     );
   };
@@ -2400,11 +2448,13 @@ export function LeadsStrip({
           the flow above the list and moved each row down 75 px (review
           2026-12-06, hunt-x12). It then lay over this head row (bulk-chat
           round 2). */}
-      <div className="relative flex min-h-[54px] flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-2 px-4 py-2.5">
+      {/* The box is as tall as the line of the title and stands at the top,
+          so it stays on that line when the filters wrap under it (HHC-36). */}
+      <div className="relative flex min-h-[54px] flex-wrap items-start gap-x-3 gap-y-2 border-b border-border-2 px-4 py-3">
         {/* The box selects every lead on the list. A bulk action takes the
             selected leads. */}
         {selectable && !collapsed && pickable.length > 0 && (
-          <span data-testid="leads-select-all" className="inline-flex items-center">
+          <span data-testid="leads-select-all" className="inline-flex min-h-7 items-center">
             <Checkbox
               checked={sel.allVisibleSelected}
               indeterminate={!sel.allVisibleSelected && sel.someVisibleSelected}
@@ -2675,10 +2725,10 @@ export function LeadsStrip({
                     selected={!receipt && sel.isSelected(String(lead.id))}
                     onToggleSelect={() => sel.toggle(String(lead.id))}
                     receipt={receipt}
-                    onDismissed={(reason) => dismissedHere(lead, reason)}
+                    onDismissed={(decision) => dismissedHere(lead, decision)}
                     onReopened={() => reopenedHere(lead.id)}
-                    onClosed={() => closedHere(lead)}
-                    onRowReopened={() => rowReopenedHere(lead)}
+                    onClosed={(decision) => closedHere(lead, decision)}
+                    onRowReopened={(decision) => rowReopenedHere(lead, decision)}
                     onRedismissed={() => redismissedHere(lead.id)}
                     active={rowKeys && lead.id === focusedId}
                     // Each row that waits on a decision holds its primary,

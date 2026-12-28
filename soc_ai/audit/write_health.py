@@ -74,7 +74,10 @@ NOT_KNOWN_YET = "soc-ai does not know yet whether the grid takes the next audit 
 # be written" in the log, so one fact had three forms.
 AUDIT_FAILING = "soc-ai cannot write the audit trail."
 AUDIT_STOPS = "Each acknowledge, escalation and comment stops until an audit write succeeds."
-AUDIT_LOSES = "soc-ai loses each audit record until an audit write succeeds."
+# With audit_fail_closed off no action stops, and the records wait in the store
+# (soc_ai.store.audit_outbox, MAX_WAITING). The name is from the time when they
+# were lost.
+AUDIT_LOSES = "soc-ai keeps up to 20,000 audit records until an audit write succeeds."
 AUDIT_FALLBACK = "soc-ai writes the audit records to an older index."
 AUDIT_CHECK = "Check the Audit trail row on the Status page."
 # The state of now after a recent failed write: the Dependencies row, the
@@ -166,7 +169,10 @@ class AuditWriteHealth:
     ``dropped`` counts the records that were lost and that stopped nothing:
     a best-effort write, or a mutating write with ``audit_fail_closed`` off.
     ``aborted`` counts the mutating writes that failed under fail-closed, so
-    the action they guarded did not run. ``fallback_index`` is set while the
+    the action they guarded did not run. ``waiting`` counts the records in the
+    store that wait for the grid, and ``late`` the ones that the grid took
+    after a wait. ``failed_retries`` counts the failures of the present series
+    that are a new try of a waiting record. ``fallback_index`` is set while the
     logger writes to an older index, because the grid has no shard to create
     ``fallback_for``, the monthly index.
     """
@@ -177,10 +183,13 @@ class AuditWriteHealth:
     last_failed_at: datetime | None = None
     last_failure: str = ""
     consecutive_failures: int = 0
+    failed_retries: int = 0
     failing_since: datetime | None = None
     writes_ok: int = 0
     dropped: int = 0
     aborted: int = 0
+    waiting: int = 0
+    late: int = 0
     fallback_index: str | None = None
     fallback_for: str | None = None
     # The grid facts at the start, until the first write (see note_outlook).
@@ -219,11 +228,19 @@ class AuditWriteHealth:
         self.last_ok_at = self.clock()
         self.writes_ok += 1
         self.consecutive_failures = 0
+        self.failed_retries = 0
         self.failing_since = None
         self._changed(before, series_ended=ended)
 
-    def note_failure(self, failure: FailureClass, *, aborted: bool) -> None:
-        """One audit record did not land. *aborted* when its action stopped."""
+    def note_failure(
+        self, failure: FailureClass, *, aborted: bool, lost: bool = True, retry: bool = False
+    ) -> None:
+        """One audit record did not land. *aborted* when its action stopped.
+
+        *lost* is False for a record that waits in the store. *retry* is True
+        for a new try of such a record. The state and the alarm read it as any
+        failure, and :meth:`describe` does not count it as one more write.
+        """
         before = self.state()
         now = self.clock()
         self.last_failed_at = now
@@ -231,9 +248,10 @@ class AuditWriteHealth:
         if self.consecutive_failures == 0:
             self.failing_since = now
         self.consecutive_failures += 1
+        self.failed_retries += retry
         if aborted:
             self.aborted += 1
-        else:
+        elif lost:
             self.dropped += 1
         self._changed(before)
 
@@ -302,7 +320,7 @@ class AuditWriteHealth:
         return FAILURE_SENTENCE.get(self.last_failure, FAILURE_SENTENCE["error"])
 
     def losses_sentence(self) -> str:
-        """The counts of stopped actions and lost records since the start, or ''."""
+        """The stopped actions, and the lost, waiting and late records, or ''."""
         parts: list[str] = []
         if self.aborted == 1:
             parts.append(
@@ -319,19 +337,32 @@ class AuditWriteHealth:
                 f"soc-ai lost {self.dropped} audit "
                 f"{'record' if self.dropped == 1 else 'records'} since it started."
             )
+        if self.waiting:
+            one = self.waiting == 1
+            parts.append(
+                f"{self.waiting} audit {'record waits' if one else 'records wait'} in soc-ai. "
+                f"soc-ai writes {'it' if one else 'them'} when the grid takes an audit write."
+            )
+        if self.late:
+            parts.append(
+                f"soc-ai wrote {self.late} audit {'record' if self.late == 1 else 'records'} late."
+            )
         return " ".join(parts)
 
     def describe(self, now: datetime | None = None) -> str:
         """The state in STE sentences, for the health route and the doctor."""
         now = now or self.clock()
-        if not self.tried():
-            return f"{NO_WRITE_YET} {self.outlook_detail or NOT_KNOWN_YET}"
-        state = self.state(now)
         losses = self.losses_sentence()
+        if not self.tried():
+            return f"{NO_WRITE_YET} {self.outlook_detail or NOT_KNOWN_YET} {losses}".strip()
+        state = self.state(now)
         if state == "failing":
             since = self.failing_since or self.last_failed_at or now
+            # The row said "The last 23 audit writes failed." beside "21 audit
+            # records wait in soc-ai." The other 2 were retries (SS-43).
+            writes = max(1, self.consecutive_failures - self.failed_retries)
             text = (
-                f"The last {_writes(self.consecutive_failures)} failed. The first "
+                f"The last {_writes(writes)} failed. The first "
                 f"failure of the series was at {_hhmm(since)}. {self.failure_sentence()}"
             )
             return f"{text} {losses}".strip()
@@ -339,14 +370,19 @@ class AuditWriteHealth:
             text = fallback_sentence(self.fallback_for, self.fallback_index)
             return f"{text} {losses}".strip()
         if state == "degraded" and self.last_failed_at is not None:
+            # The row said "Degraded" beside "The audit writes succeed again."
+            # and gave no time for the end of that state (SS-17).
+            ends = self.last_failed_at + timedelta(seconds=RECENT_FAILURE_S)
             text = (
                 f"An audit write failed at {_hhmm(self.last_failed_at)}. "
-                f"{self.failure_sentence()} Each later audit write succeeded."
+                f"{self.failure_sentence()} Each later audit write succeeded. This state "
+                f"ends at {_hhmm(ends)} if no audit write fails before then."
             )
             return f"{text} {losses}".strip()
         if self.last_ok_at is None:
             return NO_WRITE_YET
-        return f"The last audit write succeeded at {_hhmm(self.last_ok_at)}."
+        text = f"The last audit write succeeded at {_hhmm(self.last_ok_at)}."
+        return f"{text} {losses}" if self.waiting else text
 
     def kind(self, now: datetime | None = None) -> str:
         """The trouble of the leg for the console, or '' while the state is ok.

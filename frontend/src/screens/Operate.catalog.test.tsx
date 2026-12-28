@@ -284,10 +284,10 @@ describe('Operate hunt-catalog panel', () => {
     mount();
     await screen.findByText(SPECS[0].title);
     const rows = screen.getAllByRole('listitem');
-    expect(within(rows[0]).getByText(/last swept 1h ago/i)).toBeInTheDocument();
-    expect(within(rows[1]).getByText(/last swept 2m ago/i)).toBeInTheDocument();
+    expect(within(rows[0]).getByText(/last sweep 1h ago/i)).toBeInTheDocument();
+    expect(within(rows[1]).getByText(/last sweep 2m ago/i)).toBeInTheDocument();
     // The never-swept row says "not yet swept" and nothing about a time.
-    expect(within(rows[3]).queryByText(/last swept/i)).toBeNull();
+    expect(within(rows[3]).queryByText(/last sweep/i)).toBeNull();
   });
 
   // The counters rendered bare, and "these are the last 24h" lived in a title
@@ -337,11 +337,11 @@ describe('Operate hunt-catalog panel', () => {
     mount();
     await screen.findByText(SPECS[1].title);
     const rows = screen.getAllByRole('listitem');
-    const blind = within(rows[1]).getByTitle(/newest run matched nothing that this analytic reads/i);
-    expect(blind).toHaveTextContent('live, blind on the last run');
+    const blind = within(rows[1]).getByTitle(/last sweep matched nothing that this analytic reads/i);
+    expect(blind).toHaveTextContent('live, blind on the last sweep');
     // One meaning of blind (lab round 2026-11-22, AN2).
     expect(blind.getAttribute('title')).toMatch(
-      /^Blind: the grid holds no event of the type that this analytic reads\./,
+      /^Blind: soc-ai had no data to measure with\. The grid holds no event of the type that this analytic reads\./,
     );
     // No second statement of the same state on the row.
     expect(within(rows[1]).queryByTitle(/precondition matched nothing on the last sweep/i)).toBeNull();
@@ -437,7 +437,7 @@ describe('Operate hunt-catalog panel', () => {
   // The row read "live · fired 0 · last fired never" over a run that could not
   // reach its data source (dogfood 2026-10-06). It says when the last run
   // failed, and the swept and fired times that say nothing true go.
-  it('says when the last run failed, with a reason in its tooltip, on that row only', async () => {
+  it('says when the last sweep failed, with a reason in its tooltip, on that row only', async () => {
     mount();
     await screen.findByText(SPECS[2].title);
     const rows = screen.getAllByRole('listitem');
@@ -445,7 +445,7 @@ describe('Operate hunt-catalog panel', () => {
     // exception class (dogfood 2026-10-19 H1-D21).
     const err = within(rows[2]).getByTestId('last-run-failed');
     expect(err.getAttribute('title')).toBe('The application log holds the reason.');
-    expect(err).toHaveTextContent('Last run failed 1h ago');
+    expect(err).toHaveTextContent('Last sweep failed 1h ago');
     expect(within(rows[2]).queryByText(/last fired/i)).toBeNull();
     expect(within(rows[2]).queryByText(/last swept/i)).toBeNull();
     // NEGATIVE CONTROL. A row whose last run worked wears no chip.
@@ -470,18 +470,18 @@ describe('Operate hunt-catalog panel', () => {
     await screen.findByText(SPECS[0].title);
     const legend = screen.getByTestId('counts-legend');
     expect(legend.textContent).toContain(
-      'blind: the grid holds no event of the type that this analytic reads. ' +
+      'blind: soc-ai had no data to measure with. The grid holds no event of the type that this analytic reads. ' +
         'A zero then does not show a clean grid.',
     );
     expect(legend.textContent).toContain(
-      'failed: the grid refused the query, or it did not answer. The run read no document.',
+      'failed: the grid refused the query, or it did not answer. The sweep read no document.',
     );
     const rows = screen.getAllByRole('listitem');
     // The blind row: the blind word and no failed word.
-    expect(within(rows[1]).getByText(/blind on the last run/)).toBeInTheDocument();
+    expect(within(rows[1]).getByText(/blind on the last sweep/)).toBeInTheDocument();
     expect(within(rows[1]).queryByTestId('last-run-failed')).toBeNull();
     // NEGATIVE CONTROL. The refused row: the failed word and no blind word.
-    expect(within(rows[2]).getAllByText(/last run failed/).length).toBeGreaterThan(0);
+    expect(within(rows[2]).getAllByText(/last sweep failed/).length).toBeGreaterThan(0);
     expect(within(rows[2]).queryByText(/blind/)).toBeNull();
   });
 
@@ -518,7 +518,7 @@ describe('Operate hunt-catalog panel', () => {
     expect(tag.closest('[data-tone]')?.getAttribute('data-tone')).toBe('ok');
     expect(screen.getByText(/every hour/)).toBeInTheDocument();
     expect(screen.getByText(/looks back 24 h/)).toBeInTheDocument();
-    expect(screen.getByText(/last sweep 1h ago/i)).toBeInTheDocument();
+    expect(screen.getByText(/· last sweep 1h ago/i)).toBeInTheDocument();
     expect(screen.queryByText(/spec-sweep --shadow/)).toBeNull();
     // "once enabled" is the off branch's qualifier; on, the cadence is live.
     expect(screen.queryByText(/once enabled/)).toBeNull();
@@ -572,7 +572,7 @@ describe('Operate hunt-catalog panel', () => {
     mount();
     expect(await screen.findByText(/sweeps off/i)).toBeInTheDocument();
     expect(screen.getByText(/looks back 24 h/)).toBeInTheDocument();
-    expect(screen.getByText(/last sweep 1h ago/i)).toBeInTheDocument();
+    expect(screen.getByText(/· last sweep 1h ago/i)).toBeInTheDocument();
     // The interval is a schedule that is not running, so the line says so
     // rather than claiming a cadence.
     expect(screen.getByText(/every hour once enabled/)).toBeInTheDocument();
@@ -589,7 +589,7 @@ describe('Operate hunt-catalog panel', () => {
     mount(true);
     expect(await screen.findByText(/sweeps off/i)).toBeInTheDocument();
     expect(screen.getByText(/every hour once enabled/)).toBeInTheDocument();
-    expect(screen.getByText(/last sweep 1h ago/i)).toBeInTheDocument();
+    expect(screen.getByText(/· last sweep 1h ago/i)).toBeInTheDocument();
     expect(screen.getByText(/operator turns sweeps on/i)).toBeInTheDocument();
   });
 
@@ -740,8 +740,8 @@ describe('Operate hunt-catalog panel — profile specs', () => {
     mount();
     const row = (await screen.findByText(PRIOR.title)).closest('li')!;
     expect(within(row).getByText(/measured 0/)).toBeTruthy();
-    expect(within(row).getByText(/blind 251/)).toBeTruthy();
-    expect(within(row).getByText(/last run 1h ago/)).toBeTruthy();
+    expect(within(row).getByText(/blind hosts 251/)).toBeTruthy();
+    expect(within(row).getByText(/last sweep 1h ago/)).toBeTruthy();
     // An unscored spec is marked, in amber, rather than reading as quiet.
     expect(within(row).getByText('Unscored')).toBeTruthy();
     // None of the catalog sweep's vocabulary may appear on this row.

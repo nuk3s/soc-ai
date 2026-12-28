@@ -6,9 +6,15 @@ Subcommands:
   check-fake KIND URL      refuse a server that is not the fake grid or the scripted model
   check-alerts             compare the count of the grid with the fixture file
   check-ports PORT...      refuse a port that is in use on 127.0.0.1
+  check-demo OPTION...     refuse an option when SOC_AI_DEMO is on
   check-store --store DB   refuse a store whose saved settings leave this machine
   credentials              write credentials.txt with mode 0600
   accounts                 make the admin and the two analysts through the API
+  model-mode URL MODE      set the mode of the scripted model
+  model-state URL          print the mode and the type of the answers of the scripted model
+
+Each subcommand that sends a request refuses an address that is not on this machine,
+and an address with a user name. It refuses before any connection and any name lookup, and it follows no redirect.
 
 Standard library only. No subcommand prints a password.
 """
@@ -38,14 +44,33 @@ from urllib.parse import urlsplit
 ADDRESS_SETTINGS = ("es_hosts", "so_host", "litellm_base_url")
 ACCOUNTS = (("admin", "admin"), ("analyst1", "analyst"), ("analyst2", "analyst"))
 MODEL_MODES = ("normal", "garbage", "slow")
+ANSWER_KINDS = ("fixed", "varied")
 # The file in which the app puts its first admin password
 # (soc_ai/bootstrap_credential.py).
 SIDECAR = "bootstrap-admin-password.txt"
 PROBE_LIMIT_S = 5
+# Each subcommand that sends a request, and the argument with its address.
+SENDERS = {
+    "answers": "url",
+    "check-fake": "url",
+    "check-alerts": "url",
+    "model-mode": "url",
+    "model-state": "url",
+    "accounts": "base",
+}
+TRUE_WORDS = {"1", "true", "t", "yes", "y", "on"}  # the words that the app reads as true
+
+
+def has_user_name(url: str) -> bool:
+    """True when ``url`` has a part for a user name before the host."""
+    try:
+        return "@" in urlsplit(url).netloc
+    except ValueError:
+        return False
 
 
 def is_loopback(url: str) -> bool:
-    """True when ``url`` is an http address of this machine."""
+    """True when ``url`` is an http address of this machine with no user name."""
     try:
         parts = urlsplit(url)
         host = parts.hostname or ""
@@ -54,12 +79,25 @@ def is_loopback(url: str) -> bool:
         return False
     if parts.scheme not in {"http", "https"}:
         return False
+    if has_user_name(url):
+        # urllib keeps the user name in the host, and it looks up the whole text as a name.
+        return False
     if host == "localhost":
         return True
     try:
         return ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def address_fault(addresses: Iterable[str], far: str = "is not on this machine") -> str | None:
+    """Why the testbed refuses the first bad address, as the end of a sentence, or None."""
+    for url in addresses:
+        if has_user_name(url):
+            return "holds a user name"
+        if not is_loopback(url):
+            return far
+    return None
 
 
 def _addresses(raw: str) -> list[str]:
@@ -75,11 +113,12 @@ def _addresses(raw: str) -> list[str]:
 def _refuse_remote(pairs: Iterable[tuple[str, str]]) -> int:
     code = 0
     for name, raw in pairs:
-        if not all(is_loopback(url) for url in _addresses(raw)):
+        fault = address_fault(_addresses(raw), far="is not an address of this machine")
+        if fault is not None:
             # The value can hold a user name or a password, so it stays out.
             print(
-                f"REFUSED: {name} is not an address of this machine. "
-                "The testbed accepts only a loopback address.",
+                f"REFUSED: {name} {fault}. "
+                "The testbed accepts only a loopback address with no user name.",
                 file=sys.stderr,
             )
             code = 2
@@ -96,6 +135,18 @@ def check_addresses(urls: list[str]) -> int:
         if name.lower() in ADDRESS_SETTINGS
     ]
     return _refuse_remote(pairs)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A redirect can name another machine, so it counts as an error answer."""
+
+    def redirect_request(self, *_args: Any, **_more: Any) -> None:
+        return None
+
+
+def local_opener(*handlers: urllib.request.BaseHandler) -> urllib.request.OpenerDirector:
+    """An opener for a checked address. It uses no proxy and follows no redirect."""
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect, *handlers)
 
 
 def _direct_get(url: str) -> bytes | None:
@@ -170,7 +221,7 @@ def check_alerts(base: str, fixtures: Path) -> int:
         data=json.dumps(query).encode(),
         headers={"Content-Type": "application/json"},
     )
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    opener = local_opener()
     try:
         data = json.loads(fixtures.read_text(encoding="utf-8"))
         want = len(data["alerts"]) + len(data["documents"])
@@ -182,6 +233,52 @@ def check_alerts(base: str, fixtures: Path) -> int:
     if held != want:
         print(f"ERROR: the grid holds {held} of {want} documents.", file=sys.stderr)
         return 1
+    return 0
+
+
+def demo_is_on() -> bool:
+    """Whether this process belongs to the public demo."""
+    # The settings of the app ignore the case of a name, so this check does too.
+    return any(
+        name.lower() == "soc_ai_demo" and value.strip().lower() in TRUE_WORDS
+        for name, value in os.environ.items()
+    )
+
+
+def check_demo(options: list[str]) -> int:
+    """Refuse the options of the testbed in the public demo."""
+    if not demo_is_on():
+        return 0
+    print(
+        f"REFUSED: SOC_AI_DEMO is on, and the public demo takes no {' and no '.join(f'--{o}' for o in options)}.",
+        file=sys.stderr,
+    )
+    return 2
+
+
+def set_model_mode(base: str, mode: str) -> int:
+    """Set the mode of the scripted model on this machine."""
+    request = urllib.request.Request(f"{base}/__mode/{mode}", data=b"", method="POST")
+    opener = local_opener()
+    try:
+        with opener.open(request, timeout=10) as answer:
+            return 0 if json.load(answer).get("mode") == mode else 1
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: the model did not take its mode: {type(exc).__name__}.", file=sys.stderr)
+        return 1
+
+
+def model_state(base: str) -> int:
+    """Print the state of the scripted model. The model does not give its start number."""
+    found = [_direct_json(f"{base}/{name}") for name in ("__mode", "__answers")]
+    mode, kind = (
+        str(answer.get(key)) if isinstance(answer, dict) else ""
+        for answer, key in zip(found, ("mode", "answers"), strict=True)
+    )
+    if mode not in MODEL_MODES or kind not in ANSWER_KINDS:
+        print("ERROR: the model did not give its state.", file=sys.stderr)
+        return 1
+    print(f"Model mode: {mode}. Answers: {kind}.")
     return 0
 
 
@@ -252,12 +349,10 @@ class ApiError(RuntimeError):
 class Api:
     """A signed-in session on the API of the app."""
 
-    def __init__(self, base: str) -> None:
+    def __init__(self, base: str, wait_s: float = 30) -> None:
         self._base = base
-        self._opener = urllib.request.build_opener(
-            urllib.request.ProxyHandler({}),
-            urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
-        )
+        self._wait_s = wait_s
+        self._opener = local_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()))
 
     def call(self, path: str, body: dict[str, str] | None = None) -> Any:
         request = urllib.request.Request(
@@ -267,7 +362,7 @@ class Api:
             headers={"Content-Type": "application/json", "Origin": self._base},
         )
         try:
-            with self._opener.open(request, timeout=30) as answer:
+            with self._opener.open(request, timeout=self._wait_s) as answer:
                 return json.load(answer)
         except urllib.error.HTTPError as exc:
             raise ApiError(f"{path} answered {exc.code}{_reason(exc.read())}") from None
@@ -334,6 +429,13 @@ def main() -> int:
     alerts.add_argument("--fixtures", type=Path, required=True)
     ports = sub.add_parser("check-ports")
     ports.add_argument("ports", nargs="+", type=int)
+    demo = sub.add_parser("check-demo")
+    demo.add_argument("options", nargs="+")
+    mode = sub.add_parser("model-mode")
+    mode.add_argument("url")
+    mode.add_argument("mode", choices=MODEL_MODES)
+    state = sub.add_parser("model-state")
+    state.add_argument("url")
     store = sub.add_parser("check-store")
     store.add_argument("--store", type=Path, required=True)
     creds = sub.add_parser("credentials")
@@ -344,6 +446,12 @@ def main() -> int:
     accounts.add_argument("--base", required=True)
     accounts.add_argument("--store-dir", type=Path, required=True)
     args = parser.parse_args()
+    if args.command in SENDERS:
+        fault = address_fault([getattr(args, SENDERS[args.command])])
+        if fault is not None:
+            # The address can hold a user name or a password, so it stays out.
+            print(f"REFUSED: the given address {fault}. No request was sent.", file=sys.stderr)
+            return 2
     if args.command == "answers":
         return answers(args.url)
     if args.command == "check-addresses":
@@ -354,6 +462,12 @@ def main() -> int:
         return check_alerts(args.url, args.fixtures)
     if args.command == "check-ports":
         return check_ports(args.ports)
+    if args.command == "check-demo":
+        return check_demo(args.options)
+    if args.command == "model-mode":
+        return set_model_mode(args.url, args.mode)
+    if args.command == "model-state":
+        return model_state(args.url)
     if args.command == "check-store":
         return check_store(args.store)
     if args.command == "credentials":

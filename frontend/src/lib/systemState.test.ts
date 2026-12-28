@@ -68,6 +68,24 @@ describe('downDeps', () => {
     ]);
   });
 
+  // Panel of 1.6.2, F10: an acknowledge and an escalate that landed and lost
+  // their answer read "A write to the Security Onion API failed."
+  it('names a write that Security Onion did not confirm, in amber', () => {
+    const deps = downDeps(health({ so: { ok: false, detail: 'x', kind: 'writes_unconfirmed' } as never }));
+    expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
+      ['so', 'Security Onion did not confirm a write.', 'warn'],
+    ]);
+  });
+
+  // The pause of automatic acknowledge does not hold whether Security Onion
+  // refused the write or did not answer it, so the headline claims neither.
+  it('names a pause of automatic acknowledge, in amber', () => {
+    const deps = downDeps(health({ so: { ok: false, detail: 'x', kind: 'writes_paused' } as never }));
+    expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
+      ['so', 'Automatic acknowledge is paused.', 'warn'],
+    ]);
+  });
+
   // Review 2026-12-12, round 3, state F: an audit trail that soc-ai does not
   // know yet is no failure and no warning. The setup check states the unread
   // fact, and the count holds it once.
@@ -84,7 +102,7 @@ describe('downDeps', () => {
   });
 
   // Review 2026-12-12, round 3: with audit_fail_closed off no write stops, and
-  // the bell says that soc-ai loses each audit record. The strip said that
+  // the bell says that soc-ai keeps the audit records. The strip said that
   // each write stops.
   it('states the effect of the bell under fail-open', () => {
     const open = downDeps(
@@ -106,10 +124,41 @@ describe('downDeps', () => {
 });
 
 describe('systemWarningCount', () => {
-  it('adds the dependencies that are down and the checks that fail or warn', () => {
-    expect(
-      systemWarningCount(state({ health: health({ llm: { ok: false, detail: 'refused' } }), preflight: checks(1, 2) })),
-    ).toBe(4);
+  // Decision D-33 of the dogfood of 2026-12-25 (SS-15): one outage made the
+  // pill say "3 down" and the mark 6, and then 12. Most of the checks failed
+  // for the same cause.
+  it('counts only the dependencies while one is down', () => {
+    const down = { ok: false, detail: 'refused' };
+    expect(systemWarningCount(state({ health: health({ llm: down }), preflight: checks(3, 6) }))).toBe(1);
+    // A degraded dependency beside it is on the pill too, so it counts.
+    const both = health({ llm: down, es: { ok: false, detail: 'late', kind: 'slow' } });
+    expect(systemWarningCount(state({ health: both, preflight: checks(3, 6) }))).toBe(2);
+    // The audit trail is a dependency too.
+    const audit = health({ audit: { ok: false, detail: 'x', kind: 'failing' } } as Partial<Health>);
+    expect(systemWarningCount(state({ health: audit, preflight: checks(1, 0) }))).toBe(1);
+  });
+
+  // The pill counts the sensor PCAP, so the mark counts it during an outage.
+  it('counts the sensor PCAP while a dependency is down, as the pill does', () => {
+    const down = { ok: false, detail: 'refused' };
+    const both = state({ health: health({ es: down, pcap: down }), preflight: checks(3, 6) });
+    expect(systemWarningCount(both)).toBe(2);
+    expect(systemStateSentence(both)).toBe(
+      'The grid is not reachable. The sensor PCAP is not reachable. Setup health lists the checks that fail or warn.',
+    );
+    // NEGATIVE CONTROL: PCAP is optional, so alone it adds nothing to the count.
+    const alone = state({ health: health({ pcap: down }), preflight: checks(1, 0) });
+    expect(systemWarningCount(alone)).toBe(1);
+    expect(systemStateSentence(alone)).toBe('1 setup check fails.');
+    // NEGATIVE CONTROL: PCAP that is up adds nothing.
+    expect(systemWarningCount(state({ health: health({ es: down, pcap: UP }) }))).toBe(1);
+  });
+
+  // NEGATIVE CONTROLS: with no dependency down, each check counts.
+  it('adds the checks that fail or warn while no dependency is down', () => {
+    const slow = health({ es: { ok: false, detail: 'late', kind: 'slow' } });
+    expect(systemWarningCount(state({ health: slow, preflight: checks(1, 2) }))).toBe(4);
+    expect(systemWarningCount(state({ health: health(), preflight: checks(1, 2) }))).toBe(3);
   });
 
   it('is zero when each dependency answers and each check passes', () => {
@@ -127,7 +176,15 @@ describe('systemStateSentence', () => {
   it('states each failure and each count of checks', () => {
     expect(
       systemStateSentence(state({ health: health({ es: { ok: false, detail: 'refused' } }), preflight: checks(1, 2) })),
-    ).toBe('The grid is not reachable. 1 setup check fails. 2 setup checks warn.');
+    ).toBe('The grid is not reachable. Setup health lists the checks that fail or warn.');
+    // With no check to list, the sentence states the outage alone.
+    const down = health({ es: { ok: false, detail: 'refused' } });
+    expect(systemStateSentence(state({ health: down, preflight: checks(0, 0) }))).toBe('The grid is not reachable.');
+    expect(systemStateSentence(state({ health: down }))).toBe('The grid is not reachable.');
+    const slow = health({ es: { ok: false, detail: 'late', kind: 'slow' } });
+    expect(systemStateSentence(state({ health: slow, preflight: checks(1, 2) }))).toBe(
+      'The grid is slow. Counts can be late. 1 setup check fails. 2 setup checks warn.',
+    );
   });
 
   it('states the good state only for the parts that the console read', () => {
@@ -137,13 +194,23 @@ describe('systemStateSentence', () => {
     expect(systemStateSentence(state({ health: health() }))).toBe('Each dependency answers.');
   });
 
+  // An analyst has no setup checks, and the check "audit writes" holds the
+  // unread fact of the audit trail. The hover read "Each dependency answers."
+  it('states an unknown audit trail when no setup check holds it', () => {
+    const unread = health({ audit: { ok: false, detail: 'not read', kind: 'unknown' } } as Partial<Health>);
+    expect(systemStateSentence(state({ health: unread }))).toBe('soc-ai does not know the state of the audit trail yet.');
+    // NEGATIVE CONTROLS: the setup checks hold the fact, and a trail that answers is good.
+    expect(systemStateSentence(state({ health: unread, preflight: checks(0, 1) }))).toBe('1 setup check warns.');
+    expect(systemStateSentence(state({ health: health({ audit: UP } as Partial<Health>) }))).toBe('Each dependency answers.');
+  });
+
   it('says that the read failed, or that the read is in work', () => {
     expect(systemStateSentence(state({ healthFailed: true }))).toBe('The console could not read the system state.');
     expect(systemStateSentence(state({}))).toBe('The console reads the system state.');
   });
 
   // Design refresh review, R45. A good first read and then failed reads: the
-  // top bar reads "soc-ai API unreachable", and the strip kept "Each
+  // top bar reads "soc-ai does not answer", and the strip kept "Each
   // dependency answers." with the green mark from the old answer.
   it('states no good state from an older answer after the newest read of the health route failed', () => {
     const failedAfterGood = state({ health: health(), preflight: checks(0, 0), healthFailed: true });
@@ -164,7 +231,9 @@ describe('systemStateSentence', () => {
   // dependency that is down still counts.
   it('states the read of the system state again after the health route answers', () => {
     const recovered = state({ health: health({ llm: { ok: false, detail: 'refused' } }), preflight: checks(0, 1) });
-    expect(systemStateSentence(recovered)).toBe('The model gateway is not reachable. 1 setup check warns.');
-    expect(systemWarningCount(recovered)).toBe(2);
+    expect(systemStateSentence(recovered)).toBe(
+      'The model gateway is not reachable. Setup health lists the checks that fail or warn.',
+    );
+    expect(systemWarningCount(recovered)).toBe(1);
   });
 });

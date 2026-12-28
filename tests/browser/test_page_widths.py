@@ -288,3 +288,66 @@ def test_the_ask_panel_docks_only_beside_a_wide_column(
         assert abs(column["right"] - width) <= 1, f"{where}: the column gave way {boxes}"
         assert abs(panel["top"] - 52) <= 1, f"{where}: the panel covers the top bar {boxes}"
     _fits(page, f"ask-{'collapsed' if collapsed else 'open'}", width)
+
+
+# Panel of 1.6.2, U5: at 1440 px with the sidebar open the panel lay over the
+# right third of Needs you and cut the Dismiss form of a lead row. The page
+# takes a margin beside the panel from 1380 px, or from 1232 px with the
+# sidebar collapsed. Below that a row has no room for its fixed columns, so the
+# panel lies over the page. _fits reads the document and `main` scrolls by
+# itself, so this check reads `main` and the boxes of the row.
+_BESIDE = """() => {
+  const right = (el) => el.getBoundingClientRect().right;
+  const main = document.querySelector('main');
+  const note = document.querySelector('[data-testid="dismiss-note-input"]');
+  const row = note.closest('[data-testid="needs-you-item"]');
+  const body = row.querySelector('[data-testid="needs-you-item-title"]').closest('div');
+  const confirm = [...row.querySelectorAll('button')]
+    .find((b) => b.textContent.trim() === 'Confirm dismiss');
+  return {panel: document.querySelector('[data-ask-panel]').getBoundingClientRect().left,
+          main: right(main), note: right(note), confirm: right(confirm),
+          body: body.getBoundingClientRect().width,
+          scroll: main.scrollWidth, client: main.clientWidth};
+}"""
+
+
+@pytest.mark.parametrize(
+    ("width", "collapsed", "beside"),
+    [
+        (1440, False, True),
+        (1380, False, True),
+        (1232, True, True),
+        (1379, False, False),
+        (1231, True, False),
+    ],
+)
+def test_needs_you_ends_beside_the_ask_panel(
+    page: Page, demo_mode_stack: dict, width: int, collapsed: bool, beside: bool
+) -> None:
+    base = demo_mode_stack["base_url"]
+    page.add_init_script(f"localStorage.setItem('soc-ai:navCollapsed', '{1 if collapsed else 0}')")
+    page.set_viewport_size({"width": width, "height": 900})
+    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    lead = page.locator('[data-testid="needs-you-item"][data-type="lead"]').first
+    lead.get_by_role("button", name="Dismiss: lead ").click(timeout=_WAIT_MS)
+    page.locator("[data-ask-soc-ai]").first.click(timeout=_WAIT_MS)
+    expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
+    page.wait_for_timeout(400)
+    _fits(page, f"needs-you-ask-{'collapsed' if collapsed else 'open'}", width)
+    box = page.evaluate(_BESIDE)
+    where = f"{width} px, sidebar {'collapsed' if collapsed else 'open'}: {box}"
+    if not beside:
+        # The control: below the limit the page keeps its width.
+        assert abs(box["main"] - width) <= 1, where
+        return
+    for part in ("main", "note", "confirm"):
+        assert box[part] <= box["panel"] + 1, f"{part} runs under the panel at {where}"
+    assert box["body"] >= 280, f"the row body is crushed at {where}"
+    assert box["scroll"] <= box["client"], f"the page scrolls sideways at {where}"
+    # The menu of the time filter places itself by the window.
+    page.get_by_role("button", name="Custom").first.click()
+    menu = page.get_by_role("button", name="Apply").first
+    expect(menu).to_be_visible(timeout=_WAIT_MS)
+    apply_box = menu.bounding_box()
+    assert apply_box, where
+    assert apply_box["x"] + apply_box["width"] <= box["panel"], f"{apply_box} at {where}"

@@ -45,7 +45,8 @@ import {
 } from '../lib/tooltips';
 import { DemoProvider } from '../lib/demo';
 import { ShellProvider } from '../shell/ShellContext';
-import { AnalyticHits } from './AnalyticHits';
+import { AnalyticHits, huntObjective } from './AnalyticHits';
+import { anyRow, onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -238,13 +239,13 @@ describe('the block', () => {
     mount();
     expect(
       await screen.findByText(
-        'No analytic hit in the last 7 days. No analytic matched a document the sweeps read.',
+        'No analytic hit in the last 7 days. No analytic matched an event that the sweeps read.',
       ),
     ).toBeTruthy();
   });
 
   // F2. Production had the sweeps off and no sweep on record, and the empty
-  // list said no analytic matched a document the sweeps read.
+  // list said no analytic matched an event that the sweeps read.
   it('says the sweeps have not run when no sweep ran', async () => {
     vi.mocked(getAnalyticHits).mockResolvedValue({
       hits: [],
@@ -262,7 +263,7 @@ describe('the block', () => {
       'No analytic hit in the last 7 days. Sweeps are off. The match analytics do not run. ' +
         'The profile sweep has not run yet.',
     );
-    expect(line.textContent).not.toContain('matched a document');
+    expect(line.textContent).not.toContain('matched an event');
   });
 
   it('cannot tell when the catalog is unreadable', async () => {
@@ -448,7 +449,7 @@ describe('the card', () => {
     const entity = within(live).getByText('domainadmin');
     // The user carries its type, so a machine of the same name never opens.
     expect(entity.getAttribute('href')).toBe('/entity/domainadmin?type=user');
-    expect(within(live).getByText('2 documents')).toBeTruthy();
+    expect(within(live).getByText('cites 2 events')).toBeTruthy();
     expect(within(live).getByText(/first seen 6h ago/)).toBeTruthy();
     expect(within(live).getByText(/seen 3 times/)).toBeTruthy();
   });
@@ -494,7 +495,7 @@ describe('the card', () => {
     const live = await card(41);
     expect(within(live).getByText('Lead 6').getAttribute('href')).toBe('/leads/6');
     expect(within(live).getByText('Open lead 6').getAttribute('href')).toBe('/leads/6');
-    expect(within(live).queryByRole('button', { name: 'Hunt this entity' })).toBeNull();
+    expect(within(live).queryByRole('button', { name: anyRow('Hunt this entity') })).toBeNull();
     expect(within(live).getByText('The lead holds this hit. Decide there.')).toBeTruthy();
   });
 
@@ -537,7 +538,7 @@ describe('the card', () => {
     mount();
     const shadow = await card(42);
     expect(within(shadow).getByText('no lead').getAttribute('title')).toBe(CHIP_NO_LEAD);
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Hunt this entity' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Hunt this entity') }));
     await waitFor(() => expect(startHuntConsole).toHaveBeenCalledTimes(1));
     expect(vi.mocked(startHuntConsole).mock.calls[0][0]).toContain('10.1.99.5');
   });
@@ -558,7 +559,7 @@ describe('the card', () => {
         </DemoProvider>
       </MemoryRouter>,
     );
-    fireEvent.click(within(await card(42)).getByRole('button', { name: 'Hunt this entity' }));
+    fireEvent.click(within(await card(42)).getByRole('button', { name: onRow('Hunt this entity') }));
     await waitFor(() => expect(startHuntConsole).toHaveBeenCalledTimes(1));
     expect(markShadowHitRead).toHaveBeenCalledTimes(times);
     if (demo) expect(await card(42)).toHaveAttribute('data-read', 'false');
@@ -586,13 +587,13 @@ describe('the card', () => {
   // Show evidence. A card whose stored summary says nothing new now states it.
   it('states the dry run when the stored summary adds nothing', async () => {
     vi.mocked(getAnalyticHits).mockResolvedValue({
-      hits: [{ ...SHADOW, summary: `${SHADOW.entity_key} (3 documents)` }],
+      hits: [{ ...SHADOW, summary: `${SHADOW.entity_key} (3 events)` }],
       counts: COUNTS,
     });
     mount();
     const shadow = await card(42);
     expect(within(shadow).getByTestId('analytic-hit-summary').textContent).toBe(
-      'The 30 day dry run would have fired 2 times on 1 host. No live analytic read these documents.',
+      'The 30 day dry run would have fired 2 times on 1 host. No live analytic read these events.',
     );
   });
 
@@ -615,7 +616,7 @@ describe('the card', () => {
       hits: [
         {
           ...SHADOW,
-          summary: `${SHADOW.analytic_title}: ${SHADOW.entity_key} (3 documents)`,
+          summary: `${SHADOW.analytic_title}: ${SHADOW.entity_key} (3 events)`,
           receipts: { ...RECEIPTS, dry_run: null },
         },
       ],
@@ -624,6 +625,82 @@ describe('the card', () => {
     mount();
     const shadow = await card(42);
     expect(within(shadow).queryByTestId('analytic-hit-summary')).toBeNull();
+  });
+
+  // Review 1, HHC-15. The sweep stores at most three document ids, so the
+  // number of ids is not the number of events. The card read "3 documents"
+  // over a hit of 4 events, and its summary line was hidden.
+  it.each([
+    ['4 events', '(4 events)'],
+    ['500 events', '(500 events)'],
+    ['3 events', '(3 events)'],
+    ['1 event', '(1 event)'],
+    ['4 events', '(4 documents)'],
+  ])('states %s one time for a summary that ends in %s', async (words, tail) => {
+    vi.mocked(getAnalyticHits).mockResolvedValue({
+      hits: [
+        {
+          ...SHADOW,
+          summary: `${SHADOW.analytic_title}: ${SHADOW.entity_key} ${tail}`,
+          document_count: 3,
+          document_ids: ['d-1', 'd-2', 'd-3'],
+          receipts: { ...RECEIPTS, dry_run: null, matched_ids: ['d-1', 'd-2', 'd-3'] },
+        },
+      ],
+      counts: COUNTS,
+    });
+    mount();
+    const shadow = await card(42);
+    expect(within(shadow).getByTestId('analytic-hit-count').textContent).toBe(words);
+    expect(shadow.textContent!.split(words)).toHaveLength(2);
+    expect(within(shadow).queryByTestId('analytic-hit-summary')).toBeNull();
+    // The number of ids stays with the evidence.
+    expect(within(shadow).getByText('3 document ids')).toBeTruthy();
+    expect(shadow.textContent).not.toContain('3 documents');
+  });
+
+  it('keeps the quoted fields of a summary, without the entity and the count', async () => {
+    vi.mocked(getAnalyticHits).mockResolvedValue({
+      hits: [
+        {
+          ...SHADOW,
+          summary: `${SHADOW.analytic_title}: ${SHADOW.entity_key} (4 events). threat: Trojan:Win64/Example; action: Quarantine.`,
+          document_count: 3,
+        },
+      ],
+      counts: COUNTS,
+    });
+    mount();
+    const shadow = await card(42);
+    expect(within(shadow).getByTestId('analytic-hit-count').textContent).toBe('4 events');
+    expect(within(shadow).getByTestId('analytic-hit-summary').textContent).toBe(
+      'threat: Trojan:Win64/Example; action: Quarantine.',
+    );
+  });
+
+  // A departure states its own events in its sentence. The number of ids
+  // beside it is what the hit cites.
+  it('says that a departure cites its events', async () => {
+    const summary = 'New outbound port for this host: 4443. 48 events in the last 24 h.';
+    vi.mocked(getAnalyticHits).mockResolvedValue({
+      hits: [{ ...SHADOW, summary, document_count: 3 }],
+      counts: COUNTS,
+    });
+    mount();
+    const shadow = await card(42);
+    expect(within(shadow).getByTestId('analytic-hit-count').textContent).toBe('cites 3 events');
+    expect(within(shadow).getByTestId('analytic-hit-summary').textContent).toBe(summary);
+  });
+
+  it('gives the hunt the event count and the quoted fields', () => {
+    const head = `${SHADOW.analytic_title}: ${SHADOW.entity_key} (4 events)`;
+    const start = `Investigate ${SHADOW.entity_key}. The shadow analytic "${SHADOW.analytic_title}" matched it`;
+    expect(huntObjective({ ...SHADOW, summary: head })).toBe(`${start} in 4 events.`);
+    expect(huntObjective({ ...SHADOW, summary: `${head}. threat: X.` })).toBe(
+      `${start} in 4 events. threat: X.`,
+    );
+    // Control: no summary gives no count.
+    expect(huntObjective({ ...SHADOW, summary: null })).toBe(`${start}.`);
   });
 
   it('lists a hit whose evidence is incomplete and calls it could not run', async () => {
@@ -644,9 +721,9 @@ describe('the card', () => {
     expect(within(shadow).getByText(/This is not an all-clear/)).toBeTruthy();
     // No hit of the analytic proves itself, so the header offers no approval.
     expect(
-      within(await groupOf(42)).queryByRole('button', { name: 'Approve analytic' }),
+      within(await groupOf(42)).queryByRole('button', { name: anyRow('Approve analytic') }),
     ).toBeNull();
-    expect(within(await groupOf(42)).getByRole('button', { name: 'Reject analytic' })).toBeTruthy();
+    expect(within(await groupOf(42)).getByRole('button', { name: onRow('Reject analytic') })).toBeTruthy();
   });
 });
 
@@ -654,7 +731,7 @@ describe('reading a shadow hit', () => {
   it('reads the hit when the evidence opens, and keeps the card in place', async () => {
     mount();
     const shadow = await card(42);
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Show evidence' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Show evidence') }));
     await waitFor(() => expect(markShadowHitRead).toHaveBeenCalledWith(42));
     // The call is on record before its answer clears the dot.
     await waitFor(() => expect(within(shadow).queryByTitle(UNREAD_DOT)).toBeNull());
@@ -666,10 +743,10 @@ describe('reading a shadow hit', () => {
   it('offers Mark read on an unread hit and takes it away once it is read', async () => {
     mount();
     const shadow = await card(42);
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(() => expect(markShadowHitRead).toHaveBeenCalledWith(42));
     await waitFor(() =>
-      expect(within(shadow).queryByRole('button', { name: 'Mark read' })).toBeNull(),
+      expect(within(shadow).queryByRole('button', { name: anyRow('Mark read') })).toBeNull(),
     );
   });
 
@@ -677,7 +754,7 @@ describe('reading a shadow hit', () => {
     vi.mocked(markShadowHitRead).mockRejectedValue(new ApiError('down', 503));
     mount();
     const shadow = await card(42);
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Mark read') }));
     expect(await within(shadow).findByText('The hit was not marked read. Try again.')).toBeTruthy();
     expect(within(shadow).getByTitle(UNREAD_DOT)).toBeTruthy();
   });
@@ -690,7 +767,7 @@ describe('reading a shadow hit', () => {
     const shadow = await card(42);
     expect(screen.getByRole('button', { name: /^Unread/ }).textContent).toContain('1');
 
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(() => expect(markShadowHitRead).toHaveBeenCalledWith(42));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /^Unread/ }).textContent).toContain('0'),
@@ -720,11 +797,11 @@ describe('deciding on a shadow analytic', () => {
   it('asks for the reason and posts the approval, and reads the hits of the analytic', async () => {
     mount();
     const shadow = await groupOf(42);
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Approve analytic' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Approve analytic') }));
     fireEvent.change(within(shadow).getByPlaceholderText('Why it goes live'), {
       target: { value: 'it proved itself' },
     });
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Confirm') }));
     await waitFor(() =>
       expect(setAnalyticStatus).toHaveBeenCalledWith(
         'local-ntlm-failures',
@@ -741,11 +818,11 @@ describe('deciding on a shadow analytic', () => {
   it('retires the analytic with a reason when it is rejected', async () => {
     mount();
     const shadow = await groupOf(42);
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Reject analytic' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Reject analytic') }));
     fireEvent.change(within(shadow).getByPlaceholderText('Why it is rejected'), {
       target: { value: 'it fires on backups' },
     });
-    fireEvent.click(within(shadow).getByRole('button', { name: 'Confirm' }));
+    fireEvent.click(within(shadow).getByRole('button', { name: onRow('Confirm') }));
     await waitFor(() =>
       expect(setAnalyticStatus).toHaveBeenCalledWith(
         'local-ntlm-failures',
@@ -758,10 +835,10 @@ describe('deciding on a shadow analytic', () => {
   it('offers no analytic decision on a live hit', async () => {
     mount();
     const live = await groupOf(41);
-    expect(within(live).queryByRole('button', { name: 'Approve analytic' })).toBeNull();
-    expect(within(live).queryByRole('button', { name: 'Reject analytic' })).toBeNull();
-    expect(within(live).queryByRole('button', { name: 'Mark read' })).toBeNull();
-    expect(within(live).queryByRole('button', { name: /^Mark \d+ read$/ })).toBeNull();
+    expect(within(live).queryByRole('button', { name: anyRow('Approve analytic') })).toBeNull();
+    expect(within(live).queryByRole('button', { name: anyRow('Reject analytic') })).toBeNull();
+    expect(within(live).queryByRole('button', { name: anyRow('Mark read') })).toBeNull();
+    expect(within(live).queryByRole('button', { name: /^Mark \d+ read/ })).toBeNull();
   });
 });
 
@@ -830,12 +907,12 @@ describe('a hit whose analytic the catalog no longer lists', () => {
     mount();
     const hit = await card(52);
     const header = await groupOf(52);
-    expect(within(header).queryByRole('button', { name: 'Approve analytic' })).toBeNull();
-    expect(within(header).queryByRole('button', { name: 'Reject analytic' })).toBeNull();
+    expect(within(header).queryByRole('button', { name: anyRow('Approve analytic') })).toBeNull();
+    expect(within(header).queryByRole('button', { name: anyRow('Reject analytic') })).toBeNull();
     // The read state is a fact about the hit, so the hit can still be read,
     // and the header still reads the hits of the analytic in one press.
-    expect(within(hit).getByRole('button', { name: 'Mark read' })).toBeTruthy();
-    expect(within(header).getByRole('button', { name: 'Mark 1 read' })).toBeTruthy();
+    expect(within(hit).getByRole('button', { name: onRow('Mark read') })).toBeTruthy();
+    expect(within(header).getByRole('button', { name: onRow('Mark 1 read') })).toBeTruthy();
   });
 
   it('keeps the status chip and the drawer on an analytic that exists', async () => {
@@ -877,8 +954,8 @@ describe('a hit recorded in shadow whose analytic is live now', () => {
   it('offers neither decision on an analytic that is already live', async () => {
     await mountApproved();
     const header = await groupOf(42);
-    expect(within(header).queryByRole('button', { name: 'Approve analytic' })).toBeNull();
-    expect(within(header).queryByRole('button', { name: 'Reject analytic' })).toBeNull();
+    expect(within(header).queryByRole('button', { name: anyRow('Approve analytic') })).toBeNull();
+    expect(within(header).queryByRole('button', { name: anyRow('Reject analytic') })).toBeNull();
   });
 
   it('stays on the shadow half it lists under, and stays readable', async () => {
@@ -887,7 +964,7 @@ describe('a hit recorded in shadow whose analytic is live now', () => {
     // The hit keeps the dashed border of the half it was recorded in.
     expect(hit.style.borderLeft).toContain('dashed');
     expect(within(hit).getByTitle(UNREAD_DOT)).toBeTruthy();
-    fireEvent.click(within(hit).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(hit).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(() => expect(markShadowHitRead).toHaveBeenCalledWith(42));
   });
 
@@ -896,7 +973,7 @@ describe('a hit recorded in shadow whose analytic is live now', () => {
     mount();
     const hit = await card(42);
     expect(screen.getByRole('button', { name: /^Unread/ }).textContent).toContain('1');
-    fireEvent.click(within(hit).getByRole('button', { name: 'Mark read' }));
+    fireEvent.click(within(hit).getByRole('button', { name: onRow('Mark read') }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /^Unread/ }).textContent).toContain('0'),
     );
@@ -907,8 +984,8 @@ describe('a hit recorded in shadow whose analytic is live now', () => {
     const shadow = await groupOf(42);
     expect(within(shadow).getByText('shadow').getAttribute('title')).toBe(CHIP_SHADOW);
     expect(within(shadow).queryByText('recorded in shadow')).toBeNull();
-    expect(within(shadow).getByRole('button', { name: 'Approve analytic' })).toBeTruthy();
-    expect(within(shadow).getByRole('button', { name: 'Reject analytic' })).toBeTruthy();
+    expect(within(shadow).getByRole('button', { name: onRow('Approve analytic') })).toBeTruthy();
+    expect(within(shadow).getByRole('button', { name: onRow('Reject analytic') })).toBeTruthy();
   });
 
   it('leaves the chip off a hit that was born live', async () => {

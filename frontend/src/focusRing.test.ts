@@ -53,6 +53,43 @@ describe('the focus ring', () => {
   });
 });
 
+// Panel of 1.6.2, L7: three fields with no border set outline-none and matched
+// no field rule, so they showed no ring. The rows of a timeline fill a panel
+// that clips its content, so the ring showed two of its four sides.
+describe('the ring that no rule drew, and the ring that a panel cut', () => {
+  /** The opening tag of each `name` element of a source. */
+  const tags = (source: string, name: string) =>
+    [...source.matchAll(new RegExp(`<${name}\\b[\\s\\S]*?\\n\\s*/?>`, 'g'))].map((m) => m[0]);
+
+  it('leaves no field with outline-none and no ring of its own', () => {
+    const bare: string[] = [];
+    let seen = 0;
+    for (const [file, source] of Object.entries(SOURCES)) {
+      for (const name of ['input', 'select', 'textarea']) {
+        for (const tag of tags(source, name)) {
+          seen += 1;
+          if (!/outline-none/.test(tag)) continue;
+          // A ring utility of the field is a ring of its own.
+          if (/input-base|focus:border-accent|focus(-visible)?:ring-/.test(tag)) continue;
+          bare.push(`${file}: ${tag.split('\n')[0]}`);
+        }
+      }
+    }
+    expect(seen).toBeGreaterThan(30);
+    expect(bare).toEqual([]);
+  });
+
+  const rows: [string, RegExp, number][] = [
+    ['./screens/Investigation.tsx', /flex w-full [^'"]*border-b border-border-faint px-4 [^'"]*text-left[^'"]*/g, 3],
+    ['./screens/HuntDetail.tsx', /flex w-full gap-3 border-b border-border-faint px-4 py-3 text-left[^'"]*/g, 1],
+  ];
+  it.each(rows)('draws the ring inside each timeline row of %s', (file, row, count) => {
+    const found = SOURCES[file].match(row) ?? [];
+    expect(found).toHaveLength(count);
+    for (const classes of found) expect(classes).toContain('focus-visible:-outline-offset-2');
+  });
+});
+
 // Seams Y10: a focused field showed the ring and an accent border, so the
 // frame read double. One unlayered rule keeps the rest border of the field.
 const FIELD_FOCUS = ':is(input, textarea, select):is(.input-base, .focus\\:border-accent):focus';

@@ -25,6 +25,9 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getDiscoveryScan: vi.fn(),
   getAuditVerifySchedule: vi.fn(),
   getMaintenance: vi.fn(),
+  getNeedsYou: vi.fn().mockResolvedValue({ unread_shadow_hits: 0, leads_needing_decision: 0, total: 0 }),
+  getHuntSchedules: vi.fn().mockResolvedValue({ schedules: [], masterSwitchEnabled: false }),
+  getHunts: vi.fn().mockResolvedValue([]),
 }));
 
 import {

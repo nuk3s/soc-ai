@@ -132,7 +132,7 @@ describe('needsYouLines', () => {
     });
     expect(every.map((l) => `${l.text}, ${l.scope}`)).toEqual([
       '3 investigations wait on your decision, last 30 days',
-      '7 leads wait on a decision, all open',
+      '7 leads wait on a decision, at any age',
       '4 alert groups have no verdict, last 7 days',
     ]);
   });
@@ -225,7 +225,7 @@ describe('NeedsYouBlock', () => {
     mount(PROD);
     expect(screen.queryByTestId('needs-you-part-unread_shadow_hits')).toBeNull();
     expect(screen.getByTestId('needs-you-review').textContent).toBe('300 shadow hits to review, all unread');
-    expect(lineText('leads_needing_decision')).toBe('7 leads wait on a decision, all open');
+    expect(lineText('leads_needing_decision')).toBe('7 leads wait on a decision, at any age');
     expect(lineText('investigations_waiting')).toBe('2 investigations wait on your decision, last 30 days');
     // A scope never breaks inside.
     const scope = screen.getAllByTestId('scope-of-part')[0];
@@ -254,7 +254,7 @@ describe('NeedsYouBlock', () => {
     mount(PROD);
     const part = screen.getByTestId('needs-you-review-part');
     expect(within(part).getByTestId('needs-you-review-apart').textContent).toBe(
-      'The review of shadow hits is apart. It is not in the sum.',
+      'Shadow hits are not in the sum.',
     );
     expect(part.className).toContain('border-t');
     expect(within(part).getByTestId('needs-you-review').textContent).toBe('300 shadow hits to review, all unread');

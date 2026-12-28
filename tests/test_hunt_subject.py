@@ -1214,6 +1214,141 @@ async def test_a_citation_of_a_document_the_run_never_held_does_not_resolve(
     assert validation["coverage_ratio"] == 0.0
 
 
+# ── the machine names that the subject holds (F3) ─────────────────────────────
+
+_NAMED = "hr-ws-07 started a process that no other host started."
+
+
+def _observation(**over: Any) -> SubjectObservation:
+    fields: dict[str, Any] = {
+        "id": 1,
+        "kind": "novel_process",
+        "entity": "host 10.1.2.3",
+        "summary": "hr-ws-07 started a process that is new for it",
+    }
+    return SubjectObservation(**{**fields, **over})
+
+
+@pytest.mark.parametrize(
+    ("over", "held"),
+    [
+        ({"observations": [_observation()]}, True),
+        ({"observations": [_observation(entity="host hr-ws-07", summary="")]}, True),
+        ({"related_leads": [SubjectRelatedLead(lead_id=9, entities=[["host", "hr-ws-07"]])]}, True),
+        ({"written_records": ["Is hr-ws-07 beaconing?"]}, True),
+        # NEGATIVE CONTROLS: a model writes each of these.
+        ({"narrative": "hr-ws-07 is the source."}, False),
+        ({"findings": [SubjectFinding(ordinal=0, title="hr-ws-07", hosts=["hr-ws-07"])]}, False),
+        ({"observations": [_observation(kind="hunt_finding")]}, False),
+        ({"objective": "Is hr-ws-07 beaconing?"}, False),
+    ],
+    ids=[
+        "summary",
+        "entity",
+        "related lead",
+        "written text",
+        "narrative",
+        "finding",
+        "promoted finding",
+        "objective of an unknown writer",
+    ],
+)
+async def test_a_machine_name_that_the_subject_holds_as_a_record_stays(
+    settings_kratos: Settings, over: dict[str, Any], held: bool
+) -> None:
+    report = TriageReport(
+        verdict="true_positive", confidence=0.9, summary=_NAMED, citations=[CITED_ID]
+    )
+    events, _ = await _run(settings_kratos, subject=_subject(**over), report=report)
+    final = _payload(events, "triage_report")
+    assert final["verdict"] == ("true_positive" if held else "needs_more_info")
+    assert ("hr-ws-07" in final["summary"]) is held
+
+
+async def _records_of(maker: Any, settings: Settings, hunt_id: str) -> str:
+    async with maker() as db:
+        subject = await build_hunt_subject(
+            db, elastic=_fake_grid([]), settings=settings, hunt_id=hunt_id
+        )
+    return "\n".join(subject.machine_name_texts())
+
+
+@pytest.mark.parametrize("head", ["", "[lead 7] "])
+@pytest.mark.parametrize("proposed", ["nothing", "chat", "action", "template"])
+async def test_the_objective_is_a_record_when_no_model_proposed_it(
+    settings_kratos: Settings, proposed: str, head: str
+) -> None:
+    """The press on a hunt card of the chat stores the objective that the model wrote."""
+    from soc_ai.store import action_proposals
+    from soc_ai.store.models import GeneralChatMessage
+
+    # A model can write the head of a lead hunt too.
+    asked = f"{head}Is hr-ws-07 beaconing?"
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        if proposed == "chat":
+            meta = {"kind": "hunt_proposal", "proposal": {"objective": asked, "why": "x"}}
+            db.add(GeneralChatMessage(thread_key="admin", role="assistant", meta=meta))
+            await db.commit()
+        elif proposed != "nothing":
+            key = "objective" if proposed == "action" else "objective_template"
+            await action_proposals.create(
+                db,
+                source="chat",
+                created_by="admin",
+                action="hunt.start",
+                params={"params": {key: asked}},
+                targets=[],
+                sample=[],
+                plans=[],
+            )
+    hunt_id = await _seed_hunt(
+        maker, objective=f"{asked}\n\nTime range: the last day.", narrative="ws-ops-01 did it."
+    )
+    records = await _records_of(maker, settings_kratos, hunt_id)
+    assert ("hr-ws-07" in records) is (proposed == "nothing")
+    assert "ws-ops-01" not in records
+    await engine.dispose()
+
+
+async def test_the_objective_of_a_lead_hunt_gives_the_entities_only(
+    settings_kratos: Settings,
+) -> None:
+    """Its other lines repeat the title of a promoted finding, which a model wrote.
+
+    A proposal of the chat with the words of an observation is not its source.
+    """
+    from soc_ai.store.models import GeneralChatMessage
+
+    objective = (
+        "[lead 7] Investigate hr-ws-07. The lead formed from a hunt finding.\n"
+        "Observations:\n- scan01 attacks the network\n"
+        "Related leads at the start of this hunt:\n- lead 9 on ws-ops-01: same analytic"
+    )
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        meta = {"kind": "hunt_proposal", "proposal": {"objective": "scan01 attacks the network"}}
+        db.add(GeneralChatMessage(thread_key="admin", role="assistant", meta=meta))
+        await db.commit()
+    hunt_id = await _seed_hunt(maker, objective=objective)
+    records = await _records_of(maker, settings_kratos, hunt_id)
+    assert "hr-ws-07" in records and "ws-ops-01" in records
+    assert "scan01" not in records
+    await engine.dispose()
+
+
+async def test_the_report_of_a_catalog_sweep_is_a_record(settings_kratos: Settings) -> None:
+    """The sweep runs with no model, so its findings name the machines of the grid."""
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        hunt = await hunt_svc.create(db, objective="Sweep", started_by="catalog", kind="triggered")
+        report = {"findings": [{"title": "DCSync", "hosts": ["hr-ws-07"], "citations": []}]}
+        await hunt_svc.finalize(db, hunt.id, status="complete", narrative="One.", report=report)
+        hunt_id = hunt.id
+    assert "hr-ws-07" in await _records_of(maker, settings_kratos, hunt_id)
+    await engine.dispose()
+
+
 async def test_an_alert_run_is_unchanged(settings_kratos: Settings) -> None:
     """The same pipeline with no subject still matches a template, reads the
     prior and holds no subject documents."""

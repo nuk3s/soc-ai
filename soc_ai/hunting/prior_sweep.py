@@ -360,10 +360,11 @@ def blind_reasons(results: Sequence[PriorResult]) -> dict[str, str]:
 
 # The noun for a blind entity of one kind. The profile sweep reads hosts, so
 # "35 of 56 blind entities" named a host by the word of the data model.
+# The nouns of "Applies to" on the Analytics page (blindWords in analyticRuns.ts).
 _KIND_NOUNS: dict[str, tuple[str, str]] = {
     "host": ("host", "hosts"),
-    "user": ("user", "users"),
-    "ip": ("IP address", "IP addresses"),
+    "user": ("account", "accounts"),
+    "ip": ("address", "addresses"),
 }
 
 

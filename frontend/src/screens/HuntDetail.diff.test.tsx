@@ -2,7 +2,7 @@
 // read "7 new · 0 persisting · 5 resolved" with "resolved" in green. Two of the
 // five were the exploit of the day before, and it still ran. The comparison
 // knows that this run did not report a finding. It does not know that the
-// activity stopped. The count reads "not reported this run" in a neutral color.
+// activity stopped. The count reads "not reported by this hunt" in a neutral color.
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -89,7 +89,7 @@ describe('HuntDetail vs last run', () => {
     const strip = await screen.findByTestId('hunt-diff-strip');
     expect(strip.textContent).toContain('1new');
     expect(strip.textContent).toContain('1persisting');
-    expect(strip.textContent).toContain('2not reported this run');
+    expect(strip.textContent).toContain('2not reported by this hunt');
     expect(strip.textContent?.toLowerCase()).not.toContain('resolved');
   });
 
@@ -97,7 +97,7 @@ describe('HuntDetail vs last run', () => {
     vi.mocked(getHunt).mockResolvedValue(hunt({}));
     mount();
     const strip = await screen.findByTestId('hunt-diff-strip');
-    const label = within(strip).getByText('not reported this run');
+    const label = within(strip).getByText('not reported by this hunt');
     const count = label.previousElementSibling as HTMLElement;
     const persisting = within(strip).getByText('persisting').previousElementSibling as HTMLElement;
     expect(count.textContent).toBe('2');
@@ -108,12 +108,12 @@ describe('HuntDetail vs last run', () => {
     expect(fresh.style.color).not.toBe(count.style.color);
   });
 
-  it('lists the findings under "Not reported this run" with no green mark', async () => {
+  it('lists the findings under "Not reported by this hunt" with no green mark', async () => {
     vi.mocked(getHunt).mockResolvedValue(hunt({}));
     mount();
     const strip = await screen.findByTestId('hunt-diff-strip');
     fireEvent.click(within(strip).getByRole('button'));
-    const heading = within(strip).getByText('Not reported this run');
+    const heading = within(strip).getByText('Not reported by this hunt');
     expect(heading.style.color).not.toBe(GREEN);
     expect(within(strip).getByText('Periodic flows are NTP')).toBeInTheDocument();
     expect(within(strip).getByText('DNS entropy shows no DGA')).toBeInTheDocument();
@@ -128,6 +128,6 @@ describe('HuntDetail vs last run', () => {
     mount();
     const strip = await screen.findByTestId('hunt-diff-strip');
     fireEvent.click(within(strip).getByRole('button'));
-    expect(within(strip).getByText('Not reported this run')).toBeInTheDocument();
+    expect(within(strip).getByText('Not reported by this hunt')).toBeInTheDocument();
   });
 });

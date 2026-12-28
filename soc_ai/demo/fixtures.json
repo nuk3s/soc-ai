@@ -18031,8 +18031,33 @@
      }
     },
     {
-     "kind": "investigation_transcript",
+     "kind": "tool_call",
      "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"oql\": \"source.ip:10.20.10.21 AND destination.ip:198.51.100.61 AND event.dataset:zeek.conn\"}",
+      "tool_call_id": "call-pkh46y-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 1,
+       "summary": "one session of 38 minutes"
+      },
+      "tool_call_id": "call-pkh46y-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
      "payload": {
       "round": 1,
       "phase": "investigation_loop",
@@ -18045,7 +18070,7 @@
     },
     {
      "kind": "citation_validation",
-     "sequence": 8,
+     "sequence": 10,
      "payload": {
       "round": 1,
       "counts": {
@@ -18072,7 +18097,7 @@
     },
     {
      "kind": "triage_report",
-     "sequence": 9,
+     "sequence": 11,
      "payload": {
       "verdict": "false_positive",
       "confidence": 0.9,
@@ -18088,7 +18113,7 @@
     },
     {
      "kind": "done",
-     "sequence": 10,
+     "sequence": 12,
      "payload": {
       "recommended_count": 0
      }
@@ -18244,8 +18269,33 @@
      }
     },
     {
-     "kind": "investigation_transcript",
+     "kind": "tool_call",
      "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"oql\": \"source.ip:10.20.10.21 AND destination.ip:10.20.30.12 AND event.dataset:zeek.conn\"}",
+      "tool_call_id": "call-papt1m-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 84,
+       "summary": "the connections of ws-mkt-01 to prn-02, 2 of them on tcp/515"
+      },
+      "tool_call_id": "call-papt1m-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
      "payload": {
       "round": 1,
       "phase": "investigation_loop",
@@ -18258,7 +18308,7 @@
     },
     {
      "kind": "citation_validation",
-     "sequence": 8,
+     "sequence": 10,
      "payload": {
       "round": 1,
       "counts": {
@@ -18285,7 +18335,7 @@
     },
     {
      "kind": "triage_report",
-     "sequence": 9,
+     "sequence": 11,
      "payload": {
       "verdict": "false_positive",
       "confidence": 0.85,
@@ -18301,7 +18351,7 @@
     },
     {
      "kind": "done",
-     "sequence": 10,
+     "sequence": 12,
      "payload": {
       "recommended_count": 0
      }
@@ -18825,8 +18875,33 @@
      }
     },
     {
-     "kind": "investigation_transcript",
+     "kind": "tool_call",
      "sequence": 9,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"oql\": \"source.ip:10.20.10.17 AND destination.ip:10.20.0.21 AND event.dataset:zeek.http\"}",
+      "tool_call_id": "call-fhvmd3-2",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 10,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 3,
+       "summary": "the earlier requests of ws-ops-01 to the Tomcat manager of app01"
+      },
+      "tool_call_id": "call-fhvmd3-2",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 11,
      "payload": {
       "round": 1,
       "phase": "investigation_loop",
@@ -18839,7 +18914,7 @@
     },
     {
      "kind": "citation_validation",
-     "sequence": 10,
+     "sequence": 12,
      "payload": {
       "round": 1,
       "counts": {
@@ -18873,7 +18948,7 @@
     },
     {
      "kind": "triage_report",
-     "sequence": 11,
+     "sequence": 13,
      "payload": {
       "verdict": "true_positive",
       "confidence": 0.84,
@@ -18891,7 +18966,7 @@
     },
     {
      "kind": "done",
-     "sequence": 12,
+     "sequence": 14,
      "payload": {
       "recommended_count": 0
      }
@@ -19974,8 +20049,33 @@
      }
     },
     {
-     "kind": "investigation_transcript",
+     "kind": "tool_call",
      "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"oql\": \"source.ip:10.20.0.25 AND destination.ip:10.20.0.20 AND event.dataset:zeek.conn\"}",
+      "tool_call_id": "call-0fw69j-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 81,
+       "summary": "the reads of the backup job of bkp01, on each night"
+      },
+      "tool_call_id": "call-0fw69j-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
      "payload": {
       "round": 1,
       "phase": "investigation_loop",
@@ -19988,7 +20088,7 @@
     },
     {
      "kind": "citation_validation",
-     "sequence": 8,
+     "sequence": 10,
      "payload": {
       "round": 1,
       "counts": {
@@ -20015,7 +20115,7 @@
     },
     {
      "kind": "triage_report",
-     "sequence": 9,
+     "sequence": 11,
      "payload": {
       "verdict": "false_positive",
       "confidence": 0.62,
@@ -20035,7 +20135,7 @@
     },
     {
      "kind": "done",
-     "sequence": 10,
+     "sequence": 12,
      "payload": {
       "recommended_count": 0
      }
@@ -20192,8 +20292,33 @@
      }
     },
     {
-     "kind": "investigation_transcript",
+     "kind": "tool_call",
      "sequence": 7,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "args": "{\"oql\": \"source.ip:10.20.0.50 AND destination.ip:10.20.0.20 AND event.dataset:zeek.dce_rpc\"}",
+      "tool_call_id": "call-j2nc1m-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "tool_result",
+     "sequence": 8,
+     "payload": {
+      "tool_name": "t_query_events_oql",
+      "result": {
+       "total": 4,
+       "summary": "the WMI call, and the calls that create and start the PsExec service"
+      },
+      "tool_call_id": "call-j2nc1m-1",
+      "phase": "investigation_loop",
+      "round": 1
+     }
+    },
+    {
+     "kind": "investigation_transcript",
+     "sequence": 9,
      "payload": {
       "round": 1,
       "phase": "investigation_loop",
@@ -20206,7 +20331,7 @@
     },
     {
      "kind": "citation_validation",
-     "sequence": 8,
+     "sequence": 10,
      "payload": {
       "round": 1,
       "counts": {
@@ -20233,7 +20358,7 @@
     },
     {
      "kind": "triage_report",
-     "sequence": 9,
+     "sequence": 11,
      "payload": {
       "verdict": "true_positive",
       "confidence": 0.88,
@@ -20256,7 +20381,7 @@
     },
     {
      "kind": "done",
-     "sequence": 10,
+     "sequence": 12,
      "payload": {
       "recommended_count": 0
      }
@@ -58532,7 +58657,7 @@
     "member_count": 1,
     "detail": {},
     "built_at": "2026-10-20T12:00:00",
-    "created_at": "2026-10-20T12:00:00"
+    "created_at": "2026-10-21T23:00:00"
    },
    {
     "id": 2,
@@ -58546,7 +58671,7 @@
     "member_count": 1,
     "detail": {},
     "built_at": "2026-10-20T12:00:00",
-    "created_at": "2026-10-20T12:00:00",
+    "created_at": "2026-10-20T17:00:00",
     "decision": "authorized",
     "decided_at": "2026-10-22T03:00:00",
     "decided_by": "r.patel",
@@ -58572,7 +58697,7 @@
     "member_count": 1,
     "detail": {},
     "built_at": "2026-10-20T12:00:00",
-    "created_at": "2026-10-20T12:00:00",
+    "created_at": "2026-10-22T06:00:00",
     "decision": "closed",
     "close_reason": "false_positive",
     "decided_by": "j.chen",

@@ -12,7 +12,13 @@ from typing import Any
 import httpx
 import pytest
 from soc_ai.config import Settings
-from soc_ai.tools.write_exec import CAMPAIGN_CASE_TOOL, FINDING_CASE_TOOL, execute_write_tool
+from soc_ai.tools.write_exec import (
+    ATTACH_TOOL,
+    CAMPAIGN_CASE_TOOL,
+    FINDING_CASE_TOOL,
+    GROUP_CASE_TOOL,
+    execute_write_tool,
+)
 
 from tests.test_escalate_case_kept import _ALERT, _Audit
 
@@ -34,7 +40,7 @@ async def _record(settings: Settings, tool: str, faults: dict[str, Any]) -> dict
     audit = _Audit()
     await execute_write_tool(
         tool,
-        {"case_title": "t", "case_description": "d", **ids},
+        {"case_title": "t", "case_description": "d", "case_id": "case-1", **ids},
         auth=_So(),  # type: ignore[arg-type]
         settings=settings,
         audit=audit,  # type: ignore[arg-type]
@@ -92,7 +98,7 @@ async def test_the_raw_answer_of_a_refused_attach_goes_to_the_audit_record_and_t
     linked, sentence = _escalate_outcome(record)
     assert linked is False
     assert sentence == (
-        "Security Onion created case case-1 and refused the attach of the alert. "
+        "Security Onion opened the case case-1 and refused the attach of the alert. "
         "soc-ai recorded no escalation. Close or reuse case case-1."
     )
 
@@ -107,3 +113,17 @@ async def test_the_case_of_a_finding_or_a_campaign_names_the_alerts_it_does_not_
     assert record["alerts_attached"] == []
     assert list(record["alerts_unattached"]) == [_ALERT]
     assert record["alerts_attach_unknown"] == [_ALERT]
+
+
+@pytest.mark.parametrize("tool", [GROUP_CASE_TOOL, ATTACH_TOOL])
+async def test_a_write_of_a_group_with_no_alert_on_the_case_is_not_ok(
+    settings_kratos: Settings, tool: str
+) -> None:
+    """The alerts are the subject, as they are in the escalate of one alert."""
+    for fault in (httpx.ReadTimeout("x"), httpx.Response(200, json={"count": 0})):
+        record = await _record(settings_kratos, tool, {_ATTACH: fault})
+        assert (record["ok"], record["alerts_attached"]) == (False, [])
+        assert list(record["alerts_unattached"]) == [_ALERT]
+    # The control: the alert is on the case.
+    record = await _record(settings_kratos, tool, {})
+    assert (record["ok"], record["alerts_attached"]) == (True, [_ALERT])

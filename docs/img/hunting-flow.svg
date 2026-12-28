@@ -124,7 +124,7 @@
 <text x="1430" y="572" font-size="13.5" fill="#adbac7" text-anchor="start">soc-ai acknowledges a</text>
 <text x="1430" y="588" font-size="13.5" fill="#adbac7" text-anchor="start">confident false positive</text>
 <text x="1430" y="610" font-size="13.5" fill="#adbac7" text-anchor="start">if the operator turns on</text>
-<text x="1430" y="626" font-size="13.5" fill="#adbac7" text-anchor="start">auto-acknowledge</text>
+<text x="1430" y="626" font-size="13.5" fill="#adbac7" text-anchor="start">automatic acknowledge</text>
 <path d="M 1320,492 L 1320,360" fill="none" stroke="#0d1117" stroke-width="8"/>
 <path d="M 1320,492 L 1320,352" fill="none" stroke="#ed9235" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-orange)"/>
 <text x="1330" y="374" font-size="13.5" fill="#adbac7" text-anchor="start">a change starts</text>

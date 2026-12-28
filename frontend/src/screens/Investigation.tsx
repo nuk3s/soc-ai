@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Briefcase,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -17,7 +18,6 @@ import {
   Shield,
   Sparkles,
   Terminal,
-  Triangle,
   Wrench,
   X,
   Zap,
@@ -25,7 +25,14 @@ import {
 import { Fragment, type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { DECIDE_ON_RULE, ruleDecisionHeadWords } from '../lib/ruleDecision';
-import { INVESTIGATE_AGAIN, NO_UNDO, failedCauseWords } from '../lib/writeWords';
+import {
+  INVESTIGATE_AGAIN,
+  INVESTIGATE_WITH_QUESTIONS,
+  INVESTIGATE_WITH_TOOLS,
+  NO_UNDO,
+  STARTING_INVESTIGATION,
+  failedCauseWords,
+} from '../lib/writeWords';
 import { AskSocAiButton, investigationStarters } from '../components/AskPanel';
 import { AuthorizedActivityDialog } from '../components/AuthorizedActivityDialog';
 import { ConfidenceRing } from '../components/ConfidenceRing';
@@ -45,20 +52,25 @@ import { KindBadge, RunClassChip, SeverityTag, SyntheticEvalBadge, VerdictPill }
 import { BacktestReplayChip, isBacktestReplay } from '../components/BacktestReplayChip';
 import { Spinner } from '../components/States';
 import {
-  ACK_RULE_NOT_KNOWN,
+  ACTION_VERB,
   ActionCard,
+  CaseId,
   CasesText,
+  PairCasesLine,
+  escalateSpent,
   type ActionDecision,
   type ActionDismissalState,
 } from '../components/ActionCard';
+import { AboutFold } from '../components/AboutFold';
 import { EntityLink, EntityRefLink } from '../components/EntityLink';
 import { FlowStrip } from '../components/FlowStrip';
-import { investigationFlow } from '../lib/flowSteps';
+import { failedAfterReport, FALLBACK_SUMMARY_RE, investigationFlow } from '../lib/flowSteps';
 import { objectiveParagraph } from '../lib/huntBrief';
 import { guessEntityType } from '../lib/entityPath';
 import {
   ApiError,
   ackGroup,
+  type ActionScope,
   dismissAction,
   dismissInvestigationError,
   undoInvestigationErrorDismissal,
@@ -74,22 +86,33 @@ import {
   restoreAction,
   startHunt,
 } from '../lib/api';
-import { campaignHolds } from '../lib/campaignDecision';
-import { campaignDecidedNoWait } from '../lib/campaignWords';
-import { ackMessage, escalateMessage } from '../lib/groupWriteMessages';
+import { campaignHolds, stateWaits } from '../lib/campaignDecision';
+import { OPEN_CAMPAIGN, campaignDecidedNoWait } from '../lib/campaignWords';
+import { ackMarkState, ackMessage, escalateMessage } from '../lib/groupWriteMessages';
 import { AUTHORIZED_MARK, authorizedSentence, markHolds } from '../lib/authorizedActivity';
+import { actorWords } from '../lib/personWords';
 import { plural } from '../lib/plural';
-import { firstSentence, objectiveHeadline } from '../lib/text';
+import { firstSentence } from '../lib/text';
+import { impactWords } from '../lib/impactWords';
 import { VERDICT_OPTIONS, confidenceWord, verdictLabel } from '../lib/labels';
 import { useToast } from '../lib/toast';
-import { gapSentence } from '../lib/openQuestions';
+import { earlierReceiptWords } from '../lib/earlierReceipts';
+import { pressWrote } from '../lib/repeatedWrite';
+import { gapLine } from '../lib/openQuestions';
 import { plainHeadline, plainText, splitHeadline } from '../lib/headline';
 import { toolLabel } from '../lib/toolLabels';
 import { ToolText } from '../components/ToolText';
-import { fieldChipLabel, fieldChipTitle, fieldWords, findingCitation } from '../lib/citations';
-import { asSentence, failureAction, failureCause, failureKind } from '../lib/runFailure';
 import {
-  CHIP_IMPACT,
+  fieldChipLabel,
+  fieldChipTitle,
+  fieldWords,
+  findingCitation,
+  isSenderText,
+  UNRESOLVED_CITATION,
+  UNRESOLVED_DOCUMENT,
+} from '../lib/citations';
+import { INVESTIGATE_FOR_VERDICT, asSentence, failureAction, failureCause, failureKind } from '../lib/runFailure';
+import {
   CHIP_SUBJECT_HUNT,
   ORACLE_REASON,
   SUBJECT_DOCUMENTS,
@@ -102,7 +125,11 @@ import {
   SUBJECT_OBJECTIVE_CONTEXT,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
+import { useSettingsLinks } from '../shell/settingsLinks';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { useChat, useChatScope } from '../lib/chatScope';
+import { useDialogOverDrawer, useInlineConfirmFocus } from '../lib/useInlineConfirmFocus';
+import { DRAWER_ESCALATE_TITLE, JOIN_SENTENCE } from '../lib/escalateScope';
 import { citedEventIds, splitEventIds } from '../lib/eventIds';
 import { DemoOriginChip } from '../components/DemoOriginChip';
 import { DemoRefusal, actionsClosed, demoRefusal, useActionsClosed, useDemo } from '../lib/demo';
@@ -128,6 +155,8 @@ import type {
   TimelineStep,
 } from '../lib/types';
 import { UtcTime } from '../components/UtcTime';
+import { RECORD_AS_DONE, SettledAck, recordsOnly } from '../components/SettledAck';
+import { SettledCase } from '../components/SettledCase';
 import { CloseNoVerdict, PutBackInNeedsYou } from '../components/CloseNoVerdict';
 import {
   MARKED_HANDLED_LINE,
@@ -137,11 +166,10 @@ import {
   WORK_BY_HAND_KEEP,
   workByHandBody,
 } from '../components/MarkHandled';
-import type { HandledResult } from '../lib/api';
+import type { CampaignStage, HandledResult } from '../lib/api';
 import { Brief, BriefSection, type BriefTone } from '../components/ui/Brief';
 import { Button, ButtonLink } from '../components/ui/Button';
 import { INLINE_LINK, NavArrow } from '../components/ui/NavArrow';
-import { useOptionalShell } from '../shell/ShellContext';
 import { StateChip } from '../components/ui/Chip';
 import { Receipt } from '../components/ui/Receipt';
 import { cn } from '../lib/cn';
@@ -171,9 +199,14 @@ interface InvestigationProps {
    *  returned promise settles when the new read shows, and the page then
    *  shows the receipt of an override in the same render (review N6). */
   onVerdictApplied?: () => void | Promise<unknown>;
-  /** Called with the detection (rule) name after a successful group-scoped ack —
-   * lets the Alerts list hide the group optimistically while ES catches up. */
-  onAcked?: (ruleName: string) => void;
+  /** Called with the detection (rule) name and its type after a successful
+   * group-scoped ack — lets the Alerts list hide the group optimistically while
+   * ES catches up. The ack covers the last 24 hours, and the list decides
+   * whether its own window holds more. */
+  onAcked?: (name: string, kind: Inv['kind']) => void;
+  /** Called after an acknowledge on a card that wrote and can leave alerts of
+   * the rule open. The Alerts list reads its rows again and hides none. */
+  onAckedPart?: () => void;
   /** Show a same-flow sibling on the screen around the report. The Alerts
    *  drawer passes it. Without it, Show links to the Alerts list. */
   onShowSibling?: (sibling: AlertSibling) => void;
@@ -359,10 +392,6 @@ export const SUPERSEDED_LOCK = 'A newer investigation replaced this one. Act on 
 /** Why Re-run is off on a run whose recorded cause a re-run cannot change. */
 export const PERMANENT_FAILURE_LOCK = 'A new investigation cannot change the recorded cause.';
 
-/** The tooltip of a citation the validator could not resolve (R2-D5). */
-export const UNRESOLVED_CITATION =
-  'The validator did not resolve this citation. The investigation retrieved nothing that it names.';
-
 /** The hint under the rationale of a true positive that turns into a false
  *  positive (review 2, B5). */
 export const RATIONALE_REQUIRED_HINT = 'A change from true positive to false positive needs a reason. Write why the activity is benign.';
@@ -373,16 +402,6 @@ export function rationaleRequiredFor(from: string | null | undefined, to: string
   return from === 'true_positive' && to === 'false_positive';
 }
 
-/** The hover of the citation counts under Cited evidence (B1). */
-export const UNRESOLVED_COUNT_TITLE =
-  'A citation that did not resolve names a fact that the validator did not find in the evidence of the investigation.';
-
-/** "15 valid, 2 not resolved." The count of the citations under Cited
- *  evidence, as the citation step of the timeline states it (B1). */
-export function citationCountWords(valid: number, unresolved: number): string {
-  return `${valid} valid, ${unresolved} not resolved.`;
-}
-
 /** The words of an unresolved tool citation. The part after the tool stays:
  *  it tells two citations of one tool apart. */
 export function unresolvedToolWords(text: string, tool?: string | null): string {
@@ -391,12 +410,16 @@ export function unresolvedToolWords(text: string, tool?: string | null): string 
 }
 
 /** The note under the headline when citations of the verdict did not
- *  resolve. `fields` names the fields of the headline among them (B1). */
-export function headlineUnresolvedNote(unresolved: number, fields: readonly string[]): string {
+ *  resolve. `fields` names the fields of the headline among them (B1).
+ *  `total` counts all citations of the verdict: when none is in the evidence,
+ *  "in part" is false (CI-04). */
+export function headlineUnresolvedNote(unresolved: number, fields: readonly string[], total: number): string {
   const head =
-    unresolved === 1
-      ? 'This verdict rests in part on 1 citation that did not resolve.'
-      : `This verdict rests in part on ${unresolved} citations that did not resolve.`;
+    unresolved >= total
+      ? 'No citation of this verdict is in the evidence of this investigation.'
+      : unresolved === 1
+        ? 'This verdict rests in part on 1 citation that is not in the evidence of this investigation.'
+        : `This verdict rests in part on ${unresolved} citations that are not in the evidence of this investigation.`;
   if (fields.length === 0) return head;
   const list = fields.length === 1 ? fields[0] : `${fields.slice(0, -1).join(', ')} and ${fields[fields.length - 1]}`;
   return `${head} The headline names ${fields.length === 1 ? 'a field' : 'fields'} among them: ${list}.`;
@@ -405,9 +428,11 @@ export function headlineUnresolvedNote(unresolved: number, fields: readonly stri
 /** The first line with the impact in the words of the impact chip: "Attack
  *  attempted." The server writes "Impact: attempted.", and the list row of
  *  the same investigation read "Attack attempted" (walk 2026-11-23, Q12). A
- *  line that does not state the impact of the run keeps its words. */
-export function firstLineChipWords(line: string, impact: string): string {
-  const meta = (CHIP_IMPACT as Record<string, { label: string } | undefined>)[impact];
+ *  line that does not state the impact of the run keeps its words. `stage` is
+ *  the stage of the campaign of the investigation: below Access the line says
+ *  that the target answered (CI-06). */
+export function firstLineChipWords(line: string, impact: string, stage?: CampaignStage | null): string {
+  const meta = impactWords(impact, stage);
   return meta ? line.replace(`Impact: ${impact}.`, `${meta.label}.`) : line;
 }
 
@@ -454,16 +479,32 @@ export const OPTIONAL_HEAD: Record<RecommendedAction['tag'], string> = {
   escalate: 'One optional step: open a Security Onion case for the alert.',
   comment: 'One optional step: add a comment to a Security Onion case.',
 };
+/** The head of an escalate whose alert is on a case: the press opens none. */
+const OPTIONAL_RECORD_HEAD = 'One optional step: record the escalate as done.';
+const NOTHING_WAITS = 'Nothing waits on you.';
+/** The heading of the block on the page of a replaced investigation. The
+ *  newer investigation holds what waits (CI-29). */
+const RECORD_HEADING = 'This page is a record';
 export const HANDLED_HEAD = 'An analyst marked this investigation as handled. No action waits on you.';
 
-/** The toggle of the cards that a rule blocks, after a mark. */
-export function lockedFoldLabel(n: number, open = false): string {
+/** The codes of a block that a campaign causes: the case of the activity opens
+ *  on the campaign, and a comment waits on that case. */
+const CAMPAIGN_LOCKS = new Set(['campaign', 'no_campaign_case']);
+
+/** The toggle of the cards that a rule blocks, after a mark. `byCampaign`: a
+ *  campaign locks each of the cards, and the label says so (CI-41). */
+export function lockedFoldLabel(n: number, open = false, byCampaign = false): string {
   const verb = open ? 'Hide' : 'Show';
+  if (byCampaign) return `${verb} the ${n === 1 ? 'action' : `${n} actions`} that the campaign covers`;
   return n === 1 ? `${verb} the locked action` : `${verb} the ${n} locked actions`;
 }
 
 /** The two actions that start a new run of the alert from this page. */
 export type NewRunAction = 'rerun' | 'request_info';
+
+/** The name of the button that starts each one. */
+const newRunName = (action: NewRunAction, hasQuestions: boolean): string =>
+  action === 'request_info' && hasQuestions ? INVESTIGATE_WITH_QUESTIONS : INVESTIGATE_AGAIN;
 
 /** What the run judged: an alert, or the claim of a hunt finding. */
 export type NewRunSubject = 'alert' | 'finding';
@@ -487,6 +528,8 @@ export function newRunConfirmText(
   action: NewRunAction,
   stakes: NewRunStakes,
   subject: NewRunSubject = 'alert',
+  /** False when the page lists no question: the button names none (CI-05). */
+  hasQuestions = true,
 ): string[] | null {
   if (!stakes.analyst && !stakes.replay) return null;
   const lines: string[] = [];
@@ -496,7 +539,7 @@ export function newRunConfirmText(
     );
     if (stakes.analyst.otherRun) lines.push(`That verdict is on another investigation of the ${subject}.`);
   }
-  const name = action === 'rerun' ? 'Re-run investigation' : `"${INVESTIGATE_AGAIN}"`;
+  const name = `"${newRunName(action, hasQuestions)}"`;
   if (subject === 'finding' && !stakes.replay) {
     // The hunt page reads the newest run of the finding, so the new verdict
     // replaces the analyst verdict there. The buttons say the same.
@@ -527,20 +570,21 @@ export function newRunConfirmText(
   return lines;
 }
 
-/** The direction of the flow in the collapsed entity bar (R2-D10). Lateral
- *  movement is internal to internal. Null says nothing. */
+/** The direction of the flow in the collapsed entity bar (R2-D10). The server
+ *  checks the two ends only, so an internal pair names no technique: a scan
+ *  that reached nothing read "lateral movement" (decision D-08). */
 export const GRAPH_SCOPE_LABEL: Record<string, string> = {
-  lateral: 'lateral movement',
+  lateral: 'internal to internal',
   inbound: 'inbound from an external source',
   outbound: 'outbound to an external host',
   external: 'external to external',
 };
 
 const GRAPH_SCOPE_SENTENCE: Record<string, string> = {
-  lateral: 'The graph shows lateral movement.',
-  inbound: 'The flow is inbound from an external source.',
-  outbound: 'The flow is outbound to an external host.',
-  external: 'Both ends of the flow are external.',
+  lateral: 'Both ends of the connection are internal.',
+  inbound: 'The connection is inbound from an external source.',
+  outbound: 'The connection is outbound to an external host.',
+  external: 'Both ends of the connection are external.',
 };
 
 /** "Verdict changed to true positive. Recorded under alice." */
@@ -573,6 +617,13 @@ export function runEstimate(t: Inv['typicalRun']): string {
   return `An investigation on this grid takes ${span}. The median of the last ${t.samples} investigations is ${t.medianMin} minute${t.medianMin === 1 ? '' : 's'}.`;
 }
 
+/** The line in the place of the estimate after a read of the grid failed
+ *  (panel 1.6.2, F4). A stall ran for nine minutes under "1 to 5 minutes". */
+function stallLine(failed: number, limit: number | null | undefined): string {
+  const reads = `${failed} ${failed === 1 ? 'read' : 'reads'} of the grid failed.`;
+  return limit ? `${reads} The investigation can take up to ${limit} minutes.` : reads;
+}
+
 /** What the Oracle is, on hover of the word. */
 export const ORACLE_TIP =
   'The Oracle is a second model. soc-ai sends it a verdict to review when the confidence is low.';
@@ -580,11 +631,11 @@ export const ORACLE_TIP =
 /** The question "Resolve in chat" asks. */
 export const RESOLVE_PROMPT = 'What would resolve this verdict?';
 
-/** What each settled-bar write does, said in its confirm step. */
-const SETTLED_SCOPE: Record<'ack' | 'escalate', string> = {
-  ack: 'Acknowledge every unacknowledged alert of this rule.',
-  escalate: 'Open one Security Onion case for each alert of this rule.',
-};
+/** The result of an acknowledge with nothing to write: the alerts are done in
+ *  Security Onion, and the investigation holds the decision. */
+const SETTLED_RECORDED = 'soc-ai recorded your decision. It wrote nothing to Security Onion.';
+/** What the escalate of the settled bar does, said in its confirm step. */
+const SETTLED_ESCALATE_SCOPE = `${DRAWER_ESCALATE_TITLE} ${JOIN_SENTENCE}`;
 
 /** Why Re-run is off while a run is in flight (fleet P4, 2026-10-01). */
 export const RERUN_BUSY_REASON =
@@ -603,8 +654,6 @@ export const FINDING_RUN_STILL_RUNS =
  *  phase and the exception class, which is internal detail (fleet P11). */
 export const FALLBACK_HEADLINE = 'The pipeline stopped. This investigation has no verdict.';
 
-// The fallback report's summary, for a row that lacks the fallback marker.
-const FALLBACK_SUMMARY_RE = /^Synth-first pipeline fallback:/;
 
 /** The count the page shows for tool calls: the rows of the "Tool calls"
  *  section. The backend counts the same rows, so the two cannot disagree. */
@@ -641,10 +690,11 @@ export function toolCallCount(inv: Pick<Inv, 'timeline'>): number {
 
 /** The hunt a promoted finding came from, named by the head line of its
  *  objective. The API cut the objective at 160 characters in the middle of a
- *  word, with no mark of the cut. The link shows the head line whole and the
- *  hover holds the whole objective. A deleted hunt reads as its id. */
+ *  word, with no mark of the cut. The link shows the head line whole, with
+ *  no "[lead 7]" mark, and the hover holds the whole objective. A deleted hunt
+ *  reads as its id. */
 function SourceHuntLink({ huntId, objective }: { huntId: string; objective?: string | null }) {
-  const headline = objectiveHeadline(objective);
+  const headline = objectiveParagraph(objective ?? '');
   return (
     <Link
       to={`/hunts/${huntId}`}
@@ -726,7 +776,19 @@ const linkedText = (text: string): string => utcTimesInText(plainText(text, { to
 /** Text with each document id rendered as a control that opens the document,
  *  and each entity it names as a link to its page (dogfood 2026-10-06,
  *  hosts F1). */
-function CitedText({ text, ids, entities }: { text: string; ids: string[]; entities?: EntityRef[] }) {
+function CitedText({
+  text,
+  ids,
+  notFound,
+  entities,
+}: {
+  text: string;
+  ids: string[];
+  /** The ids that the citation check did not find. Each one is dim, with the
+   *  title that the list of the cited evidence has (CI-44). */
+  notFound?: ReadonlySet<string>;
+  entities?: EntityRef[];
+}) {
   return (
     <>
       {splitEventIds(text, ids).map((seg, i) =>
@@ -734,11 +796,15 @@ function CitedText({ text, ids, entities }: { text: string; ids: string[]; entit
           <DocumentChip
             key={i}
             id={seg.v}
+            title={notFound?.has(seg.v) ? UNRESOLVED_DOCUMENT : undefined}
             // The look of a DataToken that is a link, at the meta size, with
             // no border and no padding above or below: a chip of 0.72 em with
             // a border broke the line height of the headline (review
             // 2026-12-05, shell-f9).
-            className="rounded-chip bg-surface-3 px-1.5 py-0 align-baseline font-mono text-meta font-normal tracking-normal text-accent transition-colors duration-120 ease-out hover:text-text hover:underline"
+            className={cn(
+              'rounded-chip bg-surface-3 px-1.5 py-0 align-baseline font-mono text-meta font-normal tracking-normal transition-colors duration-120 ease-out hover:text-text hover:underline',
+              notFound?.has(seg.v) ? 'text-faint' : 'text-accent',
+            )}
           />
         ) : (
           <EntityText key={i} text={seg.v} entities={entities} />
@@ -787,6 +853,7 @@ export function Investigation({
   onReHunt,
   onVerdictApplied,
   onAcked,
+  onAckedPart,
   onShowSibling,
   menuItems,
   menuReplace,
@@ -819,6 +886,9 @@ export function Investigation({
   const copies = useDemoCopy().mode !== 'closed';
   const [actions, setActions] = useState<Record<string, ActionDecision>>({});
   const [actionMsg, setActionMsg] = useState<Record<string, string>>({});
+  // The cards whose last press wrote nothing. The card reads it beside the
+  // decision `approved`, and each press that ends so sets both (NY-06).
+  const [noWrite, setNoWrite] = useState<Record<string, boolean>>({});
   // Dismissals this tab made or undid, over the server's record until the
   // next poll carries it. `null` is an undo.
   const [dismissals, setDismissals] = useState<Record<string, ActionDismissalState | null>>({});
@@ -829,11 +899,21 @@ export function Investigation({
   // The answer of the bar. An escalate keeps its cases, and the bar links
   // each case id of the text to its case in Security Onion (M5).
   const [settledMsg, setSettledMsg] = useState<{ tone: 'ok' | 'info' | 'err'; text: string; cases?: CaseLink[] } | null>(null);
+  // The cases that the escalates of the bar named, and whether the last one
+  // left an alert with no case. They outlive the message: a later press of
+  // the bar clears it, and the bar offered the escalate again (M8).
+  const [barCases, setBarCases] = useState<{ cases: CaseLink[]; more: boolean } | null>(null);
   // The settled bar writes to the whole detection group. It asks first, the
   // way Override verdict does (dogfood 2026-10-06, investigation S2).
   // Only the escalate asks first. The console Acknowledge never asks first
   // (owner rule, round 2 integration).
   const [settledConfirm, setSettledConfirm] = useState<'escalate' | null>(null);
+  const settledFocus = useInlineConfirmFocus(settledConfirm, () => setSettledConfirm(null));
+  // The count that the Acknowledge of the bar states, by investigation, and
+  // the key that reads it again after a press.
+  const [settledScopeOf, setSettledScopeOf] = useState<{ inv: string; scope: ActionScope | null } | null>(null);
+  const settledScope = settledScopeOf?.inv === inv.id ? settledScopeOf.scope : null;
+  const [settledRead, setSettledRead] = useState(0);
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   // The runs of follow-up queries that the analyst unfolded (triage-9).
   const [openRuns, setOpenRuns] = useState<Record<string, boolean>>({});
@@ -946,6 +1026,8 @@ export function Investigation({
   // Entity graph always starts collapsed — for most investigations the blast
   // radius is noise, and the collapsed bar narrative carries the gist.
   const [graphOpen, setGraphOpen] = useState(false);
+  const wideHead = useMediaQuery('(min-width: 640px)');
+  const toolbarBelow = layout === 'page' && !wideHead;
 
   // Derived from the live status, NOT a state — so a 2.5s poll (which hands us a
   // new inv object with the same id) never resets it. The reset effect below is
@@ -958,6 +1040,15 @@ export function Investigation({
   const cancelled = inv.status === 'cancelled';
   const interrupted = inv.status === 'interrupted';
   const failed = inv.status === 'error' || cancelled || interrupted || (investigating && stuck);
+  // The verdict an analyst set on this run. The label over the card reads it.
+  const analystVerdict = analystVerdictOf(inv);
+  // A failed run states no verdict until an analyst sets one. The page then
+  // shows that verdict, its receipt and its actions above the failure. The
+  // press stored the verdict, and the page still read "did not finish" with
+  // no verdict and no name (CI-36).
+  const noAnswer = failed && !analystVerdict;
+  // The investigation failed after its report, so soc-ai reached a verdict.
+  const reportKept = failedAfterReport(inv);
   // A triage that DIED: the run ended in a failure state having reached no
   // verdict. Narrower than `failed` on purpose: a cancel was asked for and a
   // restart orphan is re-huntable by design, so neither is an unattended hole,
@@ -969,8 +1060,9 @@ export function Investigation({
   const running = investigating && !stuck;
   // A newer run replaced this one. The page stays a record: it names the
   // newer run and its verdict, and every write on it is off. A failed run
-  // has its own forward link in the failure panel.
-  const supersededLock = inv.supersededBy && !failed ? SUPERSEDED_LOCK : null;
+  // has its own forward link in the failure panel, unless an analyst set a
+  // verdict on it: the page then shows that verdict as a record.
+  const supersededLock = inv.supersededBy && !noAnswer ? SUPERSEDED_LOCK : null;
   // Why Re-run is off on this record: a newer run replaced it, or the recorded
   // cause is one a re-run cannot change (R2-D4). The failure panel already
   // hides its own Re-run for both. The toolbar and the strip agree with it.
@@ -991,8 +1083,6 @@ export function Investigation({
   // A run of a hunt finding with no finding to re-run. Its panels point at
   // the hunt page, the way every finding run did before Re-run.
   const huntPointer = inv.kind === 'hunt' && !findingRun;
-  // The verdict an analyst set on this run. The label over the card reads it.
-  const analystVerdict = analystVerdictOf(inv);
   // The analyst verdict on ANY run of the alert, and what a new run from
   // this page can replace. Re-run and Request more info ask first (V1-A3).
   const standingAnalyst = standingAnalystOf(inv);
@@ -1008,9 +1098,13 @@ export function Investigation({
     live: inv.alertLiveRun ?? null,
   };
   const newRunSubject: NewRunSubject = findingRun ? 'finding' : 'alert';
+  // The questions that the investigation recorded. With none, no control and
+  // no heading names a question (CI-05).
+  const recordedQuestions = (inv.openQuestions?.length ?? 0) > 0;
   // A verdict the model did not commit to. It never reads as settled, and it
   // always offers the two ways forward (fleet P2).
   const unsettledVerdict = inv.verdict === 'needs_more_info' || inv.verdict === 'inconclusive';
+  // The summary covers a row that lacks the fallback marker.
   const isFallback =
     !!inv.fallback || FALLBACK_SUMMARY_RE.test(inv.rationale ?? '');
   const citedIds = citedEventIds(inv.citations);
@@ -1040,7 +1134,7 @@ export function Investigation({
   const statesImpact = rawImpact === 'succeeded' || rawImpact === 'attempted' || rawImpact === 'none';
   const firstLine =
     statesImpact && typeof rawFirstLine === 'string' && rawFirstLine.trim()
-      ? firstLineChipWords(rawFirstLine.trim(), rawImpact)
+      ? firstLineChipWords(rawFirstLine.trim(), rawImpact, inv.campaign?.stage)
       : null;
   // The headline in plain words: field paths out, tool ids named in words.
   const headline = plainHeadline(split ? split.headline : inv.rationale ?? '', citedIds);
@@ -1082,29 +1176,33 @@ export function Investigation({
     ),
   );
   // The unresolved citations that no chip above shows: a tool, and a text
-  // that names no field, tool or document. Each one has a struck chip, also
+  // that names no field, tool or document. Each one has a chip, also
   // beside a resolved citation of the same tool. The count of the citations
   // named more than the chips showed (final review F9).
   const unresolvedOthers = (inv.citations ?? []).filter(
     (c) => c.resolved === false && c.kind !== 'path' && c.kind !== 'id' && (c.text || c.target),
   );
+  // The found citations of another type, such as "classtype=trojan-activity".
+  // The checks line counted them, and no chip showed them (CI-12).
+  const foundOthers = Array.from(
+    new Set(
+      (inv.citations ?? [])
+        .filter((c) => c.resolved === true && c.kind !== 'path' && c.kind !== 'id' && c.kind !== 'tool')
+        .map((c) => c.text || c.target || '')
+        .filter(Boolean),
+    ),
+  );
   const unresolvedIds = new Set(
     (inv.citations ?? []).filter((c) => c.kind === 'id' && c.resolved === false).map((c) => (c.target ?? '').trim()),
   );
   const unresolvedCount = (inv.citations ?? []).filter((c) => c.resolved === false).length;
-  const validCount = (inv.citations ?? []).filter((c) => c.resolved === true).length;
   // The fields that the headline names and that did not resolve (B1). The
   // headline then carries a note: it rests on a fact that the validator did
   // not find in the evidence.
   const headlineUnresolved = headline.paths.filter((path) =>
     (inv.citations ?? []).some((c) => c.kind === 'path' && (c.target || c.text) === path && c.resolved === false),
   );
-  // The gap the rationale or the summary names, for an unsettled verdict
-  // with no recorded question.
-  const gapFromText = gapSentence(
-    inv.rationale,
-    inv.summary.map((seg) => ('v' in seg ? seg.v : '')).join(' '),
-  );
+  const gap = gapLine(inv);
   const tools = toolCallCount(inv);
 
   // elapsed ticker while running
@@ -1145,6 +1243,7 @@ export function Investigation({
     setDismissMsg({});
     setSettledAction(null);
     setSettledMsg(null);
+    setBarCases(null);
     setSettledConfirm(null);
     // A confirm or a dialog of A does not stay open on B, where its press
     // writes for B (I3). The cards and the close controls take the key of
@@ -1192,51 +1291,7 @@ export function Investigation({
   const overrideBoxRef = useRef<HTMLDivElement>(null);
   const overrideSelectRef = useRef<HTMLSelectElement>(null);
   const overrideTitleId = useId();
-  const shell = useOptionalShell();
-  const pushModal = shell?.pushModal;
-  const popModal = shell?.popModal;
-  const paletteOpenRef = useRef(false);
-  paletteOpenRef.current = !!shell?.paletteOpen;
-  useEffect(() => {
-    if (!overrideOpen) return;
-    const opener = document.activeElement as HTMLElement | null;
-    pushModal?.();
-    const t = window.setTimeout(() => overrideSelectRef.current?.focus(), 0);
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !paletteOpenRef.current) {
-        // The drawer under the dialog closes on Escape too. One press
-        // closes one layer.
-        e.stopPropagation();
-        setOverrideOpen(false);
-        return;
-      }
-      if (e.key === 'Tab') {
-        const node = overrideBoxRef.current;
-        if (!node) return;
-        const items = Array.from(
-          node.querySelectorAll<HTMLElement>('button:not([disabled]),select:not([disabled]),textarea:not([disabled])'),
-        );
-        if (items.length === 0) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        const active = document.activeElement;
-        if (e.shiftKey && (active === first || !node.contains(active))) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && (active === last || !node.contains(active))) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
-    };
-    document.addEventListener('keydown', onKey, true);
-    return () => {
-      window.clearTimeout(t);
-      document.removeEventListener('keydown', onKey, true);
-      popModal?.();
-      if (opener && opener.isConnected) opener.focus();
-    };
-  }, [overrideOpen, pushModal, popModal]);
+  useDialogOverDrawer(overrideOpen, () => setOverrideOpen(false), overrideBoxRef, overrideSelectRef);
   // The dialog that records the activity of this run as authorized.
   const [authorizeOpen, setAuthorizeOpen] = useState(false);
   // Nothing preselected: a confirm on the current verdict changed nothing
@@ -1278,9 +1333,10 @@ export function Investigation({
   // The one line of a gate that changed the verdict. An analyst verdict and a
   // pipeline error replace the verdict of the gate, so they show no line.
   const gateChange = !isFallback && !overridden ? inv.verdictChange ?? null : null;
-  // The text of the model, when a gate refuted its claim. The headline and
-  // the summary are then the reason of the gate, so the headline never
-  // contradicts the verdict. The line states the change, and the reason is
+  // The text of the model, when a gate changed its verdict (decision D-38). The
+  // headline and the summary are then a sentence of soc-ai and the reason of
+  // the gate, so the headline never contradicts the verdict. A report with no
+  // stored text of the model keeps that text as its headline. The line states the change, and the reason is
   // not printed a third time.
   const modelWrote = gateChange ? inv.modelText ?? null : null;
   const gateLine = gateChange
@@ -1376,7 +1432,7 @@ export function Investigation({
       title="Acknowledge the failed investigation. Status stops counting it. The bell stops showing it. The Investigations list keeps it under Handled. Undo removes the dismissal."
       icon={errDismiss === 'dismissing' ? <Spinner size={13} /> : <X size={13} />}
     >
-      {errDismiss === 'dismissing' ? 'Dismissing' : 'Dismiss'}
+      {errDismiss === 'dismissing' ? 'Dismissing' : 'Dismiss this investigation'}
     </Button>
   );
 
@@ -1403,6 +1459,9 @@ export function Investigation({
   const [requestInfoError, setRequestInfoError] = useState<string | null>(null);
   // The confirm step of a new run that can replace a verdict.
   const [newRunAsk, setNewRunAsk] = useState<{ action: NewRunAction; deep: boolean } | null>(null);
+  const newRunBoxRef = useRef<HTMLDivElement>(null);
+  const newRunCancelRef = useRef<HTMLButtonElement>(null);
+  useDialogOverDrawer(newRunAsk !== null, () => setNewRunAsk(null), newRunBoxRef, newRunCancelRef);
 
   // Close a sentence somebody else wrote — the wire's `detail.hint`, or api.ts's
   // transport message. How it is punctuated is not ours to decide (api.ts's
@@ -1480,7 +1539,7 @@ export function Investigation({
         if (!shown()) return;
         const refused = demoRefusal(err);
         if (refused) setDemoStart({ rerun: refused });
-        else setReRunError(startFailure(err, 'Re-run investigation'));
+        else setReRunError(startFailure(err, `"${INVESTIGATE_AGAIN}"`));
       })
       .finally(() => setReHuntingOn((m) => withoutId(m, id)));
   };
@@ -1488,6 +1547,7 @@ export function Investigation({
   const reRunDeep = () => startReRun(true);
   const wasHeuristic = inv.status === 'complete' && inv.meta?.toolCalls === 0;
 
+  const settingsLinks = useSettingsLinks();
   // The verdict consulted the rule-tuning tool (the rationale/summary cites
   // t_suggest_rule_tuning) — offer a direct link to the tuning screen.
   const tuningCited = /suggest_rule_tuning/.test(
@@ -1504,7 +1564,7 @@ export function Investigation({
     if (requestingInfo) return;
     // The new run replaces the verdict of the alert. On a replay it is a live
     // run, and it replaced a live true positive with no word (V1-A2).
-    if (!confirmed && newRunConfirmText('request_info', newRunStakes)) {
+    if (!confirmed && newRunConfirmText('request_info', newRunStakes, newRunSubject, recordedQuestions)) {
       setNewRunAsk({ action: 'request_info', deep: false });
       return;
     }
@@ -1521,7 +1581,7 @@ export function Investigation({
         if (!shown()) return;
         const refused = demoRefusal(err);
         if (refused) setDemoStart({ request_info: refused });
-        else setRequestInfoError(startFailure(err, `"${INVESTIGATE_AGAIN}"`));
+        else setRequestInfoError(startFailure(err, `"${newRunName('request_info', recordedQuestions)}"`));
       })
       .finally(() => setRequestingOn((m) => withoutId(m, id)));
   };
@@ -1623,6 +1683,22 @@ export function Investigation({
     onVerdictApplied?.();
   };
 
+  const alertOnCase = (inv.alertCases?.length ?? 0) > 0;
+  // No second case: the alert is on one, the campaign opens the one case, or
+  // a press of the bar "No automatic action" opened it (panel 1.6.2, M8). A
+  // press that left an alert with no case keeps the escalate, because it can
+  // continue.
+  const caseSettled =
+    campaignHolds(inv.campaign) || (!barCases?.more && (alertOnCase || (barCases?.cases.length ?? 0) > 0));
+  // The buttons of that bar that take a press, for the flow strip. The strip
+  // named "Escalate to case" beside a bar with no such button.
+  const barControls: string[] = [];
+  if (!inv.writeBlockedReason) {
+    if (recordsOnly(settledScope)) barControls.push(RECORD_AS_DONE);
+    else if (settledScope?.count !== 0) barControls.push(ACTION_VERB.ack);
+    if (!caseSettled) barControls.push(ACTION_VERB.escalate);
+  }
+
   // ── composable section blocks (arranged differently per layout) ──────────
   // The flow, under the header of the drawer and the page (owner,
   // 2026-10-07): Alert, Investigation, Verdict, Action in Security Onion. The
@@ -1640,6 +1716,7 @@ export function Investigation({
         ruleDecision: inv.ruleDecision ?? null,
         markHandled: canMarkHandled,
         waitsStep: inv.waitsNoActionStep ?? null,
+        barControls,
         // The mark states the step only while it holds the investigation out
         // of Needs you. A later write waits again.
         handled: canUndoHandled ? handledLine : null,
@@ -1668,11 +1745,11 @@ export function Investigation({
   if (inv.kind !== 'hunt' && wasHeuristic) {
     moreItems.push({
       key: 'deep-rerun',
-      label: 'Deep re-run',
+      label: INVESTIGATE_WITH_TOOLS,
       icon: reHunting ? <Spinner size={13} /> : <Crosshair size={13} />,
       onSelect: reRunDeep,
       disabled: reHunting || running || !!rerunLock,
-      title: rerunLock ?? 'The model wrote this verdict with no tool call. Re-run it to investigate with the read tools.',
+      title: rerunLock ?? 'The model wrote this verdict with no tool call. The new investigation uses the read tools.',
     });
   }
   // A true positive alert run can start an authorized activity record. The
@@ -1697,7 +1774,15 @@ export function Investigation({
     label: 'Export decision record',
     icon: <Download size={13} />,
     onSelect: () => {
-      void downloadInvestigationExport(inv.id);
+      downloadInvestigationExport(inv.id).then(
+        () =>
+          toast({
+            tone: 'success',
+            // The page cannot know that the browser saved the file.
+            message: `soc-ai gave the decision record to the browser. The file name is soc-ai-${inv.id}.json.`,
+          }),
+        () => toast({ tone: 'danger', message: 'soc-ai could not export the decision record. Try again.' }),
+      );
     },
     title:
       'Download the decision record. The JSON file holds the tools, the cited events, the verdict and a sha256 integrity checksum.',
@@ -1715,17 +1800,31 @@ export function Investigation({
     },
   });
   if (menuItems) moreItems.push(...menuItems);
+  // A failed investigation has no verdict to override (CI-36), unless it failed
+  // after its report. After an analyst set one, the name is that of the hint
+  // under the receipt.
+  const noVerdictYet = (failed || isFallback) && !analystVerdict && !reportKept;
+  const verdictActionName = noVerdictYet ? 'Set a verdict' : 'Override verdict';
   const openOverride = () => {
     setOverrideVerdictVal('');
     setOverrideRationale('');
     setOverrideError(null);
     setOverrideOpen(true);
   };
+  // On a phone the buttons stood between the title and the verdict, and the
+  // verdict sat at 70 percent of the first screen (CI-42).
+  const menuLeft = layout === 'drawer' || toolbarBelow;
   const toolbarEl = (
     <div
       data-testid="verdict-toolbar"
       data-tour="investigation-toolbar"
-      className={cn('flex flex-wrap items-center gap-2', layout === 'page' ? 'justify-end' : '-ml-2.5 justify-start')}
+      className={cn(
+        'relative flex flex-wrap items-center gap-2',
+        // The words of the first quiet button start at the text column. The
+        // margin was on the whole bar, and a menu button that wrapped to the
+        // second line stood outside the column (CI-42).
+        menuLeft ? 'justify-start [&>button:first-child]:-ml-2.5' : 'justify-end',
+      )}
     >
       {!running && (
         <Button
@@ -1735,7 +1834,7 @@ export function Investigation({
           disabled={!!supersededLock}
           title={supersededLock ?? undefined}
         >
-          Override verdict
+          {verdictActionName}
         </Button>
       )}
       {showRerun && (
@@ -1746,14 +1845,14 @@ export function Investigation({
           title={running ? RERUN_BUSY_REASON : rerunLock ?? (findingRun ? FINDING_RERUN_TIP : undefined)}
           icon={reHunting ? <Spinner size={13} color="currentColor" /> : <RotateCw size={13} />}
         >
-          {reHunting ? 'Re-running' : 'Re-run investigation'}
+          {reHunting ? STARTING_INVESTIGATION : INVESTIGATE_AGAIN}
         </Button>
       )}
       {/* The drawer covers the top bar and its Ask soc-ai button, so the
           brief of the drawer carries the same button, quiet as the other
           buttons of the toolbar. */}
       {layout === 'drawer' && <AskSocAiButton quiet />}
-      {menuReplace ?? <MoreMenu items={moreItems} resetKey={inv.id} />}
+      {menuReplace ?? <MoreMenu items={moreItems} resetKey={inv.id} left={menuLeft} />}
     </div>
   );
 
@@ -1906,7 +2005,8 @@ export function Investigation({
         className="flex flex-wrap items-center gap-x-2 gap-y-1 text-body"
       >
         <span className="text-text-2">{supersededSentence(inv.supersededRun, newRunSubject)}</span>
-        <span className="text-dim">This page is a record. Its actions are off.</span>
+        {/* The heading of the block says that the page is a record. */}
+        <span className="text-dim">The actions of this page are off.</span>
         {/* The newer investigation is the one next step of a record, so its
             link is the one primary of the brief. It was a small text link
             under a disabled blue button (review 2026-12-06, triage-x6). */}
@@ -2011,7 +2111,7 @@ export function Investigation({
     <div data-testid="running-block">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
         <Spinner size={15} />
-        <div className="text-lead font-semibold">Investigating</div>
+        <div className="text-lead font-semibold">Investigation in progress</div>
         <div className="flex-1" />
         <div className="text-meta text-dim">
           elapsed <span className="font-mono text-text">{fmt(elapsed)}</span>
@@ -2023,11 +2123,20 @@ export function Investigation({
         <span className="font-mono text-text-2">{tools}</span>
       </div>
       <div className="mt-3 flex flex-col gap-1.5 text-body text-dim">
-        {inv.timeline.slice(-3).map((s) => (
-          <div key={s.id} className="flex items-center gap-2">
-            <span className="text-success">✓</span> {s.title}
-          </div>
-        ))}
+        {inv.timeline.slice(-3).map((s) => {
+          const failed = failedToolStep(s);
+          return failed ? (
+            <div key={s.id} data-testid="running-step-failed" className="flex items-center gap-2">
+              <AlertTriangle size={12} className="flex-none text-warn" aria-hidden />
+              <span>{failed.refused ? `${failed.tool}: soc-ai refused the call` : `${failed.tool} could not run`}</span>
+            </div>
+          ) : (
+            <div key={s.id} className="flex items-center gap-2">
+              {/* A step with no answer yet is no finished step. */}
+              {s.title.endsWith(': running') ? <Spinner size={11} /> : <span className="text-success">✓</span>} {s.title}
+            </div>
+          );
+        })}
         <div data-testid="running-now" className="flex items-center gap-2 text-text-2">
           <Spinner size={11} />{' '}
           {inv.currentStep ? `Now ${inv.currentStep}.` : 'Working'}
@@ -2041,10 +2150,12 @@ export function Investigation({
           <span className="mr-2">
             <DemoOriginChip type="investigation" id={inv.id} alertId={inv.groupId} servedModel={inv.meta?.servedModel} />
           </span>
+        ) : inv.gridReadsFailed ? (
+          <span className="text-warn">{stallLine(inv.gridReadsFailed, inv.runLimitMinutes)}</span>
         ) : (
           runEstimate(inv.typicalRun)
         )}{' '}
-        You can close this page. Notifications tells you when the investigation ends.
+        You can close this page. The bell lists the investigation when it ends.
       </div>
       {onCancelRun && !noCancel && (
         <div className="mt-3">
@@ -2088,7 +2199,7 @@ export function Investigation({
   const noRerunAdvice = !!inv.supersededBy || !!failure?.permanent;
   const tryAgain = huntPointer
     ? 'Open an investigation on it again from its hunt.'
-    : 'Re-run it to try again.';
+    : INVESTIGATE_FOR_VERDICT;
   // The plain cause leads, then the step the analyst can take (K2). The raw
   // error is behind a toggle: it opened the card with an SSL context dump.
   const failKind = failureKind(failure);
@@ -2097,6 +2208,34 @@ export function Investigation({
       : failure
         ? `${failureCause(failKind)} ${huntPointer ? tryAgain : failureAction(failKind)}`
         : `The investigation reached no verdict. soc-ai recorded no cause. ${tryAgain}`;
+
+  // The words of an investigation that failed after its report. The words of
+  // each cause say that there is no verdict, so they do not show. The receipt
+  // of an analyst names the verdict before, so the card does not.
+  const failedAfter = `The investigation ${cancelled || interrupted ? 'stopped' : 'failed'} after its report.`;
+  const keptSentence = [
+    failedAfter,
+    `The verdict of the report is ${verdictLabel(inv.verdict).toLowerCase()}.`,
+    cancelled ? 'An operator cancel or a service restart stopped it.' : interrupted ? 'The service restarted.' : '',
+    inv.status === 'error' && !failure ? 'soc-ai recorded no cause.' : '',
+    inv.supersededBy
+      ? ''
+      : failure?.permanent
+        ? 'The grid no longer holds its alert or its hunt. A new investigation cannot change the recorded cause.'
+        : huntPointer
+          ? tryAgain
+          : failKind === 'gateway' || failKind === 'grid'
+            ? failureAction(failKind)
+            : // A verdict stands, so the step offers a new one.
+              `${INVESTIGATE_AGAIN} to get a new verdict.`,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  // The hints of these two causes say that there is no verdict, and the first
+  // one offers a way to get one.
+  const hintDenies =
+    (failKind === 'stopped' && (reportKept || !!analystVerdict)) || (failKind === 'time_limit' && reportKept);
+  const failureHint = hintDenies ? null : failure?.hint;
 
   // Terminal failure: a reaped/interrupted run (status 'error') OR one the
   // client-side stuck-guard gave up on. Replaces both the spinner and the
@@ -2140,18 +2279,30 @@ export function Investigation({
             below instead of telling the analyst to "re-run it" here too, so
             the two instructions never mean different things at the same
             spot. A finding run with Re-run reads the alert words. */}
-        {inv.supersededBy
+        {analystVerdict
+          ? // The verdict stands above this card, so the text offers no way to
+            // get one.
+            `${reportKept ? failedAfter : 'soc-ai reached no verdict.'}${
+              interrupted
+                ? ' The service restarted during the investigation.'
+                : cancelled
+                  ? ' An operator cancel or a service restart stopped the investigation before it finished.'
+                  : ''
+            }`
+          : reportKept
+          ? keptSentence
+          : inv.supersededBy
           ? 'The investigation reached no verdict.'
           : interrupted
           ? huntPointer
-            ? 'There is no verdict. The service restarted during the investigation. soc-ai re-investigates this finding if Auto-Investigate is on. Open an investigation on it again from its hunt.'
+            ? 'There is no verdict. The service restarted during the investigation. soc-ai investigates this finding again if Auto-Investigate is on. Open an investigation on it again from its hunt.'
             : findingRun
-              ? 'There is no verdict. The service restarted during the investigation. Re-run it now to get a verdict.'
-              : 'There is no verdict. The service restarted during the investigation. soc-ai re-investigates this alert if Auto-Investigate is on. Re-run it now to get a verdict.'
+              ? `There is no verdict. The service restarted during the investigation. ${INVESTIGATE_FOR_VERDICT}`
+              : `There is no verdict. The service restarted during the investigation. soc-ai investigates this alert again if Auto-Investigate is on. ${INVESTIGATE_FOR_VERDICT}`
           : cancelled
             ? huntPointer
               ? 'The investigation reached no verdict. An operator cancel or a service restart stopped it before it finished. Open an investigation on it again from its hunt.'
-              : 'The investigation reached no verdict. An operator cancel or a service restart stopped it before it finished. Re-run it to get a verdict.'
+              : `The investigation reached no verdict. An operator cancel or a service restart stopped it before it finished. ${INVESTIGATE_FOR_VERDICT}`
             : stuck && inv.status === 'investigating'
               ? `The investigation made no progress for 5 minutes. It may have stalled. ${tryAgain}`
               : failureSentence}
@@ -2173,12 +2324,12 @@ export function Investigation({
                 Recorded error:{' '}
                 <span className="break-words font-mono text-meta text-text-2">{failure.cause}</span>
               </div>
-              {failure.hint && <div className="mt-1">{asSentence(failure.hint)}</div>}
+              {failureHint && <div className="mt-1">{asSentence(failureHint)}</div>}
             </div>
           )}
         </div>
       )}
-      {inv.supersededBy && (
+      {inv.supersededBy && !supersededLock && (
         <div data-testid="superseded-by" className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-2 text-body text-text-2">
           A later investigation replaced this one.
           <ButtonLink variant="primary" to={`/investigation/${inv.supersededBy}`}>
@@ -2191,12 +2342,12 @@ export function Investigation({
           !inv.supersededBy && reRunOrPromoteLine('text-body leading-[1.5] text-dim')
         ) : noRerunAdvice ? null : (
           <Button
-            variant="primary"
+            variant={analystVerdict ? 'secondary' : 'primary'}
             onClick={reRun}
             disabled={reHunting}
             icon={reHunting ? <Spinner size={13} color="currentColor" /> : <RotateCw size={13} />}
           >
-            {reHunting ? 'Re-running' : 'Re-run investigation'}
+            {reHunting ? STARTING_INVESTIGATION : INVESTIGATE_AGAIN}
           </Button>
         )}
         {/* Only where there is something to clear. A cancel was asked for and a
@@ -2222,7 +2373,7 @@ export function Investigation({
         {/* A run that failed after its report keeps the verdict and waits in
             Needs you. The verdict block is not on this page, so the close
             is here (lab round, EX4). */}
-        {inv.canCloseNoVerdict && (
+        {inv.canCloseNoVerdict && !analystVerdict && (
           <CloseNoVerdict key={inv.id} invId={inv.id} onDone={() => onVerdictApplied?.()} />
         )}
       </div>
@@ -2256,52 +2407,61 @@ export function Investigation({
   // page said "Nothing waits on you" and "Its actions are off", then offered
   // a blue Investigate again with no question listed (review 2026-12-06,
   // triage-x6).
-  const recordedQuestions = (inv.openQuestions?.length ?? 0) > 0;
-  const openQuestionsEl =
+  // The questions belong to the newer investigation now, so the record keeps
+  // them in a closed fold (CI-29).
+  const questionList = recordedQuestions ? (
+    <ul className="mb-2.5 max-w-[80ch] list-disc pl-5 text-body text-text-2">
+      {inv.openQuestions!.map((q, i) => {
+        // What the page knows that answers the question (B2). The
+        // question stays: the model asked it with what it saw.
+        const note = inv.openQuestionNotes?.[i];
+        return (
+          <li key={i} className="mb-0.5">
+            {q}
+            {note && (
+              <span data-testid="open-question-note" className="mt-0.5 block text-meta text-dim">
+                {note}
+              </span>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  ) : null;
+  const openQuestionsEl = supersededLock ? (
+    questionList && !isFallback ? (
+      <AboutFold key={inv.id} label="Open questions of this record" testId="open-questions">
+        {questionList}
+      </AboutFold>
+    ) : null
+  ) :
     !isFallback &&
     !analystNoQuestion &&
-    !(supersededLock && !recordedQuestions) &&
     (recordedQuestions || unsettledVerdict) ? (
       <div data-testid="open-questions" data-secondary={!unsettledVerdict}>
-        <div className="mb-1 text-body font-semibold text-text">
-          {inv.verdict === 'needs_more_info' || inv.verdict === 'inconclusive'
-            ? 'Open questions'
-            : 'Residual open questions'}
-        </div>
-        {(inv.openQuestions?.length ?? 0) > 0 ? (
-          <ul className="mb-2.5 max-w-[80ch] list-disc pl-5 text-body text-text-2">
-            {inv.openQuestions!.map((q, i) => {
-              // What the page knows that answers the question (B2). The
-              // question stays: the model asked it with what it saw.
-              const note = inv.openQuestionNotes?.[i];
-              return (
-                <li key={i} className="mb-0.5">
-                  {q}
-                  {note && (
-                    <span data-testid="open-question-note" className="mt-0.5 block text-meta text-dim">
-                      {note}
-                    </span>
-                  )}
-                </li>
-              );
-            })}
-          </ul>
-        ) : inv.kind !== 'hunt' ? (
+        {recordedQuestions && (
+          <div className="mb-1 text-body font-semibold text-text">
+            {inv.verdict === 'needs_more_info' || inv.verdict === 'inconclusive'
+              ? 'Open questions'
+              : 'Residual open questions'}
+          </div>
+        )}
+        {recordedQuestions ? (
+          questionList
+        ) : gap || inv.kind !== 'hunt' ? (
           <div data-testid="open-question-gap" className="mb-2.5 max-w-[80ch] text-body text-text-2">
-            {/* The run recorded no question. The rationale names the gap, so
-                the block shows that sentence (dogfood 2026-10-06, W2). */}
-            {gapFromText ? (
-              <ul className="list-disc pl-5">
-                <li>{gapFromText}</li>
-              </ul>
-            ) : inv.verdict === 'needs_more_info' ? (
-              'The model needs more evidence to settle this verdict.'
-            ) : (
-              'The model could not reach a verdict.'
+            {/* The investigation recorded no question. The server reads the
+                gap out of the reasoning, so the block names that source
+                (dogfood 2026-10-06, W2; pilot item 5). */}
+            {gap ??
+              (inv.verdict === 'needs_more_info'
+                ? 'The model needs more evidence to settle this verdict.'
+                : 'The model could not reach a verdict.')}
+            {inv.kind !== 'hunt' && (
+              <div className="mt-1.5 text-body text-dim">
+                Start a new investigation. You can also resolve the verdict in chat.
+              </div>
             )}
-            <div className="mt-1.5 text-body text-dim">
-              Start a focused re-investigation. You can also resolve it in chat.
-            </div>
           </div>
         ) : null}
         {/* Wayfinding for a finding run: Request more info and Deep re-run
@@ -2310,19 +2470,18 @@ export function Investigation({
             does not exist on this screen. A finding run has Re-run here
             (the promote route with rerun). A finding run with no finding to
             re-run points at its hunt. */}
-        {supersededLock ? null : findingRun ? (
+        {findingRun ? (
           <div className="mb-2.5 max-w-[80ch] text-body text-text-2">
-            Re-run the investigation of this finding to refine it. You can also ask a follow-up
+            Investigate again to refine the verdict of this finding. You can also ask a follow-up
             in Ask soc-ai.
           </div>
         ) : huntPointer ? (
           <div className="mb-2.5 max-w-[80ch] text-body text-text-2">
             Open an investigation on this finding again from its hunt to refine it. You can
-            also ask a follow-up in Ask soc-ai. This screen cannot re-run the investigation of
-            a finding.
+            also ask a follow-up in Ask soc-ai. This page cannot start a new investigation of
+            the finding.
           </div>
         ) : null}
-        {!supersededLock && (
         <div className="flex flex-wrap items-center gap-2">
           {/* A finding run has no Request more info: the server refuses it
               (409 hunt_kind_no_rerun). Its Re-run takes the place. */}
@@ -2335,7 +2494,7 @@ export function Investigation({
               title={rerunLock ?? FINDING_RERUN_TIP}
               icon={reHunting ? <Spinner size={13} color="currentColor" /> : <RotateCw size={13} />}
             >
-              {reHunting ? 'Re-running' : 'Re-run investigation'}
+              {reHunting ? STARTING_INVESTIGATION : INVESTIGATE_AGAIN}
             </Button>
           )}
           {/* The server takes this press for a verdict that is not settled only.
@@ -2345,11 +2504,15 @@ export function Investigation({
               variant={newRunVariant}
               size="md"
               onClick={requestInfo}
-              disabled={requestingInfo || !!supersededLock}
-              title={supersededLock ?? 'This button starts a new investigation. The new investigation targets the open questions above.'}
+              disabled={requestingInfo}
+              title={
+                recordedQuestions
+                  ? 'This button starts a new investigation. The new investigation targets the open questions above.'
+                  : 'This button starts a new investigation of the alert.'
+              }
               icon={requestingInfo ? <Spinner size={13} color="currentColor" /> : <Crosshair size={13} />}
             >
-              {requestingInfo ? 'Starting the investigation' : INVESTIGATE_AGAIN}
+              {requestingInfo ? STARTING_INVESTIGATION : newRunName('request_info', recordedQuestions)}
             </Button>
           )}
           <Button
@@ -2363,12 +2526,12 @@ export function Investigation({
           </Button>
           {/* An item that waits with no verdict can leave Needs you with a
               reason (lab round, EX4). The server decides by the rule of the
-              queue. A closed item states its line above. */}
-          {inv.canCloseNoVerdict && (
+              queue. A closed item states its line above. The card of a failed
+              investigation offers the same close. */}
+          {inv.canCloseNoVerdict && !noAnswer && (
             <CloseNoVerdict key={inv.id} invId={inv.id} onDone={() => onVerdictApplied?.()} />
           )}
         </div>
-        )}
         {/* The focused re-investigation that never started, kept beside the
             button that was supposed to start it. */}
         {requestInfoError &&
@@ -2412,21 +2575,25 @@ export function Investigation({
               <>
                 <HostLabel value={ends.src} />
                 <span data-testid="endpoint-src" className="inline-block max-w-full break-all text-mono-amber"><EndLink inv={inv} value={ends.src} /></span>
+                <HostLabel value={ends.src} after />
                 <span className="text-faint"> → </span>
                 <HostLabel value={ends.dst} />
                 <span data-testid="endpoint-dst" className="inline-block max-w-full break-all text-mono-green"><EndLink inv={inv} value={ends.dst} /></span>
+                <HostLabel value={ends.dst} after />
               </>
             ) : ends.src ? (
               <>
                 <span className="text-faint">from </span>
                 <HostLabel value={ends.src} />
                 <span data-testid="endpoint-src" className="inline-block max-w-full break-all text-mono-amber"><EndLink inv={inv} value={ends.src} /></span>
+                <HostLabel value={ends.src} after />
               </>
             ) : ends.dst ? (
               <>
                 <span className="text-faint">to </span>
                 <HostLabel value={ends.dst} />
                 <span data-testid="endpoint-dst" className="inline-block max-w-full break-all text-mono-green"><EndLink inv={inv} value={ends.dst} /></span>
+                <HostLabel value={ends.dst} after />
               </>
             ) : null}
             {ends.on && (
@@ -2482,7 +2649,13 @@ export function Investigation({
           </p>
         )}
         {!promotedFindingEl && !huntSubjectEl && !alertContextEl && !(inv.kind === 'hunt' && inv.huntId) && (
-          <p className="text-body text-text-2">{inv.kind === 'hunt' ? 'A hunt promoted this activity.' : 'An alert fired.'}</p>
+          <p className="text-body text-text-2">
+            {inv.kind === 'hunt'
+              ? 'A hunt promoted this activity.'
+              : running
+                ? 'soc-ai reads the facts of the alert.'
+                : 'An alert fired.'}
+          </p>
         )}
       </div>
     </BriefSection>
@@ -2492,6 +2665,43 @@ export function Investigation({
   // server writes "Verdict set by <user>:" in front of it, and the right
   // column states who set the verdict once (triage-4).
   const shownHeadline = overridden ? analystNote(headline.text, inv.resolution?.resolved_by) : headline.text;
+  // The drawer is narrow, so the whole summary above the action pushed the
+  // action to the bottom edge of the window (panel 1.6.2, U2). In the drawer
+  // the summary and the check of the validator stand below the action. The
+  // headline and the limits of the verdict stay above it. With no headline
+  // the summary is the answer, so it stays.
+  const summaryBelow = layout === 'drawer' && !isFallback && !overridden && !!shownHeadline;
+
+  // The summary with its citations. A fallback's stored summary is the
+  // exception text; the pipeline-error block says what an analyst needs.
+  const bodyEl =
+    !isFallback && !overridden && bodySegments.length > 0 ? (
+      <p
+        data-testid="verdict-body"
+        className={cn('max-w-[80ch] text-body text-text-2', !summaryBelow && 'mt-2.5')}
+        style={{ textWrap: 'pretty' }}
+      >
+        <Summary segments={bodySegments} onCite={goToCite} ids={citedIds} notFound={unresolvedIds} entities={inv.entities} />
+      </p>
+    ) : null;
+  // The gate line under the headline states the change. This line would state
+  // it a second time.
+  const validatorEl =
+    inv.validatorNote && !gateLine && !(overridden && !isFallback) ? (
+      <p data-testid="validator-note" className="mt-2 max-w-[80ch] text-meta text-dim">
+        <span className="font-semibold text-text-2">Verdict check</span>
+        {': '}
+        <TimeText text={pageText(inv.validatorNote)} />
+      </p>
+    ) : null;
+
+  // An override and an apply in chat replace the actions, so no card names the
+  // person who opened the case or acknowledged the alert (panel 1.6.2, F6).
+  const earlierEl = (inv.earlierReceipts ?? []).map((e, i) => (
+    <Receipt key={i} testId="earlier-receipt" className="mt-1" who={e.by?.trim() || 'An analyst'} at={e.at}>
+      {earlierReceiptWords(e)}
+    </Receipt>
+  ));
 
   const answerEl = (
     <div data-tour="investigation-verdict">
@@ -2527,7 +2737,9 @@ export function Investigation({
             servedModel={inv.meta?.servedModel}
           />
           {inv.oracle?.escalated && <OracleBadge oracle={inv.oracle} />}
-          {inv.status === 'complete' && inv.meta?.toolCalls === 0 &&
+          {/* The chip limits a verdict of the model. After an override no
+              model stands behind the verdict (panel 1.6.2, L4). */}
+          {!analystVerdict && inv.status === 'complete' && inv.meta?.toolCalls === 0 &&
             (inv.kind === 'hunt' ? <HuntEvidenceBadge huntId={inv.huntId ?? null} /> : <HeuristicBadge />)}
         </div>
         {firstLine && !isFallback && (
@@ -2542,19 +2754,21 @@ export function Investigation({
             className="max-w-[72ch] text-lead font-semibold text-text"
             style={{ textWrap: 'pretty' }}
           >
-            {isFallback ? FALLBACK_HEADLINE : <CitedText text={utcTimesInText(shownHeadline ?? '')} ids={citedIds} entities={inv.entities} />}
+            {isFallback ? FALLBACK_HEADLINE : <CitedText text={utcTimesInText(shownHeadline ?? '')} ids={citedIds} notFound={unresolvedIds} entities={inv.entities} />}
           </div>
         ) : overridden ? (
           <div data-testid="verdict-headline" className="text-body text-dim">
             The override states no reason.
           </div>
         ) : null}
-        {/* The verdict rests in part on citations that did not resolve
-            (B1). The count sat under Cited evidence only, far from the
+        {/* The verdict rests on citations that did not resolve (B1). The count sat under Cited evidence only, far from the
             sentence that leans on it. */}
         {!isFallback && !overridden && unresolvedCount > 0 && (
-          <p data-testid="headline-unresolved" className="mt-1 max-w-[80ch] text-meta text-dim" style={{ textWrap: 'pretty' }}>
-            {headlineUnresolvedNote(unresolvedCount, headlineUnresolved.map(fieldWords))}
+          // Small grey text under a bold claim hid the limit of the claim
+          // (panel 1.6.2, M7).
+          <p data-testid="headline-unresolved" className="mt-1.5 flex max-w-[80ch] items-start gap-2 text-body text-text-2" style={{ textWrap: 'pretty' }}>
+            <AlertTriangle size={14} className="mt-1 flex-none text-warn" aria-hidden />
+            <span className="min-w-0">{headlineUnresolvedNote(unresolvedCount, headlineUnresolved.map(fieldWords), inv.citations?.length ?? 0)}</span>
           </p>
         )}
         {/* The override of this page (triage-3). It has no undo: a second
@@ -2567,19 +2781,21 @@ export function Investigation({
           <div className="mt-2">
             <Receipt testId="override-receipt" who={shownOverride.by} at={shownOverride.at}>
               {`set the verdict to ${verdictLabel(shownOverride.to).toLowerCase()}.`}
-              {shownOverride.from && shownOverride.from !== shownOverride.to
+              {shownOverride.from && shownOverride.from !== 'untriaged' && shownOverride.from !== shownOverride.to
                 ? ` The verdict before was ${verdictLabel(shownOverride.from).toLowerCase()}.`
                 : ''}
             </Receipt>
+            {earlierEl}
             <p data-testid="override-change-hint" className="mt-1 text-meta text-dim">
               To change this verdict, use Override verdict again.
             </p>
           </div>
         )}
+        {!shownOverride && analystVerdict && earlierEl.length > 0 && <div className="mt-2">{earlierEl}</div>}
         {standingAnalystEl && <div className="mt-2">{standingAnalystEl}</div>}
-        {/* A gate changed the verdict. The headline above is the sentence of
-            the model, and this one line states the change and its reason
-            (review 2026-11-12). Open questions lists the missing evidence. */}
+        {/* A gate changed the verdict. This one line states the change (review
+            2026-11-12). It adds the reason only when the headline above is
+            still the sentence of the model (decision D-38). Open questions lists the missing evidence. */}
         {gateLine && (
           <p data-testid="gate-line" className="mt-2 max-w-[80ch] text-body text-dim" style={{ textWrap: 'pretty' }}>
             <span className="font-semibold text-text-2">Verdict change</span>
@@ -2587,15 +2803,9 @@ export function Investigation({
             {gateLine}
           </p>
         )}
-        {/* summary with citations. A fallback's stored summary is the exception
-            text; the pipeline-error block says what an analyst needs. */}
-        {!isFallback && !overridden && bodySegments.length > 0 && (
-          <p data-testid="verdict-body" className="mt-2.5 max-w-[80ch] text-body text-text-2" style={{ textWrap: 'pretty' }}>
-            <Summary segments={bodySegments} onCite={goToCite} ids={citedIds} entities={inv.entities} />
-          </p>
-        )}
-        {/* A gate refuted the claim of the model. The text above is the reason
-            of the gate. The text of the model stays readable, under a label
+        {!summaryBelow && bodyEl}
+        {/* A gate changed the verdict of the model. The text above is a sentence
+            of soc-ai and the reason of the gate. The text of the model stays readable, under a label
             that says whose text it is. */}
         {modelWrote && (
           <p data-testid="model-wrote" className="mt-2.5 max-w-[80ch] text-body text-dim" style={{ textWrap: 'pretty' }}>
@@ -2607,7 +2817,7 @@ export function Investigation({
         {/* After an analyst override the model's paragraph no longer explains
             the verdict. It stays readable, folded, under a label that says
             whose text it is (dogfood 2026-10-06, first hour S3). */}
-        {!isFallback && overridden && (
+        {!isFallback && overridden && (inv.validatorNote || inv.summary.some((seg) => seg.t === 'cite' || seg.v.trim())) && (
           <div data-testid="pre-override-summary" className="mt-2 text-body text-dim">
             <Button
               variant="quiet"
@@ -2620,7 +2830,7 @@ export function Investigation({
             </Button>
             {priorOpen && (
               <p className="mt-1.5 max-w-[80ch] text-dim" style={{ textWrap: 'pretty' }}>
-                <Summary segments={inv.summary} onCite={goToCite} ids={citedIds} entities={inv.entities} />
+                <Summary segments={inv.summary} onCite={goToCite} ids={citedIds} notFound={unresolvedIds} entities={inv.entities} />
               </p>
             )}
             {/* The check of the validator judged the verdict of the model.
@@ -2636,19 +2846,14 @@ export function Investigation({
             )}
           </div>
         )}
-        {/* The gate line under the headline states the change. This line
-            would state it a second time. */}
-        {inv.validatorNote && !gateLine && !(overridden && !isFallback) && (
-          <p data-testid="validator-note" className="mt-2 max-w-[80ch] text-meta text-dim">
-            <span className="font-semibold text-text-2">Verdict check</span>
-            {': '}
-            <TimeText text={pageText(inv.validatorNote)} />
-          </p>
-        )}
+        {!summaryBelow && validatorEl}
         {/* Close the tuning loop: a verdict that cites the rule-tuning tool
             ("tuning recommends mute") gets a direct path to the Mute button.
             The recommendation used to dead-end in prose (dogfood 2026-07-15). */}
-        {tuningCited && (
+        {tuningCited && !settingsLinks && (
+          <p className="mt-2 text-meta text-dim">An admin can review the detection tuning for this rule in Settings.</p>
+        )}
+        {tuningCited && settingsLinks && (
           <Button
             variant="quiet"
             className="-ml-2.5 mt-2"
@@ -2667,60 +2872,58 @@ export function Investigation({
     </div>
   );
 
+  // Text that the sender of the traffic sets proves no origin. A false
+  // positive of the model that cites it draws those chips apart (L11).
+  const foundPathItems = citedPathItems.filter((item) => item.resolved !== false);
+  const senderItems =
+    inv.verdict === 'false_positive' && !analystVerdict ? foundPathItems.filter((item) => isSenderText(item.path)) : [];
+  const citedPathChip = ({ path, resolved, documentId, value, valueTruncated }: (typeof citedPathItems)[number]) => {
+    const label = fieldChipLabel(path, value);
+    const title = fieldChipTitle(path, { documentId, value, resolved });
+    return documentId ? (
+      <button
+        key={path}
+        type="button"
+        data-testid="cited-path"
+        data-resolved={resolved === null ? undefined : String(resolved)}
+        title={title}
+        onClick={() =>
+          setCitedDoc({ id: documentId, cited: { label: fieldWords(path), path, value, valueTruncated } })
+        }
+        className="rounded-chip bg-surface-3 px-1.5 py-px text-meta text-text-2 transition-colors duration-120 ease-out hover:text-accent"
+      >
+        {label}
+      </button>
+    ) : (
+      <span
+        key={path}
+        data-testid="cited-path"
+        data-resolved={resolved === null ? undefined : String(resolved)}
+        title={title}
+        // Dim is the look of a citation with no proof (CI-44).
+        className={cn('rounded-chip bg-surface-3 px-1.5 py-px text-meta', resolved ? 'text-text-2' : 'text-dim')}
+      >
+        {label}
+      </span>
+    );
+  };
   // The right column of the answer: the confidence, or who set an analyst
   // verdict, and every document the report cites (P3). The column holds the
   // facts that back the answer, so the frame has no empty half (R3).
   const citedEvidenceEl =
-    !isFallback && (citedIds.length > 0 || citedPaths.length > 0 || citedTools.length > 0 || unresolvedOthers.length > 0) ? (
-      <BriefSection label="Cited evidence">
+    !isFallback && (citedIds.length > 0 || citedPaths.length > 0 || citedTools.length > 0 || foundOthers.length > 0 || unresolvedOthers.length > 0) ? (
+      // The chips belong to the verdict of soc-ai, also after an analyst set
+      // another one (CI-49).
+      <BriefSection label={analystVerdict ? 'Evidence that soc-ai cited' : 'Cited evidence'}>
         <div data-testid="cited-evidence" data-tour="investigation-evidence" className="flex flex-wrap items-center gap-1.5 text-meta text-faint">
-          {citedIds.map((id) =>
-            unresolvedIds.has(id) ? (
-              // A line-through on a box around the chip drew no strike: the
-              // chip is a button, and a decoration does not enter one.
-              <span key={id} data-resolved="false" title={UNRESOLVED_CITATION} className="inline-flex max-w-full">
-                <DocumentChip id={id} struck title={UNRESOLVED_CITATION} />
-              </span>
-            ) : (
-              <DocumentChip key={id} id={id} />
-            ),
-          )}
+          {citedIds.filter((id) => !unresolvedIds.has(id)).map((id) => (
+            <DocumentChip key={id} id={id} />
+          ))}
           {/* A field the verdict cites, in words with its value when the
               value is short. The chip opens the document that holds the
               field, at the field (K1). The raw path stays in the tooltip.
-              A field no stored document holds is a plain chip, and an
-              unresolved one is struck through. */}
-          {citedPathItems.map(({ path, resolved, documentId, value, valueTruncated }) => {
-            const label = fieldChipLabel(path, value);
-            const title = fieldChipTitle(path, { documentId, value, resolved });
-            return resolved !== false && documentId ? (
-              <button
-                key={path}
-                type="button"
-                data-testid="cited-path"
-                data-resolved={resolved === null ? undefined : String(resolved)}
-                title={title}
-                onClick={() =>
-                  setCitedDoc({ id: documentId, cited: { label: fieldWords(path), path, value, valueTruncated } })
-                }
-                className="rounded-chip bg-surface-3 px-1.5 py-px text-meta text-text-2 transition-colors duration-120 ease-out hover:text-accent"
-              >
-                {label}
-              </button>
-            ) : (
-              <span
-                key={path}
-                data-testid="cited-path"
-                data-resolved={resolved === null ? undefined : String(resolved)}
-                title={title}
-                className={`rounded-chip bg-surface-3 px-1.5 py-px text-meta ${
-                  resolved === false ? 'text-faint line-through' : 'text-dim'
-                }`}
-              >
-                {label}
-              </span>
-            );
-          })}
+              A field no stored document holds is a plain chip. */}
+          {foundPathItems.filter((item) => !senderItems.includes(item)).map(citedPathChip)}
           {/* A tool the verdict cites. The chip shows its step in the
               timeline when the page has one. */}
           {citedTools.map((tool) => {
@@ -2744,27 +2947,67 @@ export function Investigation({
                 key={tool}
                 data-testid="cited-tool"
                 title={`Tool ${tool}. The investigation timeline has no step for this tool call.`}
-                className="rounded-chip bg-surface-3 px-1.5 py-px text-meta text-dim"
+                className="rounded-chip bg-surface-3 px-1.5 py-px text-meta text-text-2"
               >
                 {words}
               </span>
             );
           })}
-          {unresolvedOthers.map((c) => (
+          {foundOthers.map((text) => (
             <span
-              key={c.text}
-              data-testid={c.kind === 'tool' ? 'cited-tool' : 'cited-other'}
-              data-resolved="false"
-              title={c.kind === 'tool' ? `Tool ${c.target || c.text}. ${UNRESOLVED_CITATION}` : UNRESOLVED_CITATION}
-              className="min-w-0 max-w-full break-words rounded-chip bg-surface-3 px-1.5 py-px text-meta text-faint line-through"
+              key={text}
+              data-testid="cited-other"
+              data-resolved="true"
+              title="This citation is in the evidence of this investigation."
+              className="min-w-0 max-w-full break-words rounded-chip bg-surface-3 px-1.5 py-px text-meta text-text-2"
             >
-              {c.kind === 'tool' ? unresolvedToolWords(c.text, c.target) : c.text}
+              {text}
             </span>
           ))}
+          {senderItems.length > 0 && (
+            <div data-testid="sender-citations" className="flex w-full flex-wrap items-center gap-1.5">
+              <span className="text-dim">Set by the sender of the traffic:</span>
+              {senderItems.map(citedPathChip)}
+            </div>
+          )}
+          {/* The citations that the validator did not find, in one group with
+              its state in words. A strike on a chip said nothing (panel
+              1.6.2, U2). The note under the headline holds the count. */}
           {unresolvedCount > 0 && (
-            <span data-testid="citation-counts" className="text-faint" title={UNRESOLVED_COUNT_TITLE}>
-              {citationCountWords(validCount, unresolvedCount)}
-            </span>
+            <div data-testid="unresolved-citations" className="flex w-full flex-wrap items-center gap-1.5">
+              <span className="text-dim">Not found in the evidence:</span>
+              {citedIds.filter((id) => unresolvedIds.has(id)).map((id) => (
+                <span key={id} data-resolved="false" title={UNRESOLVED_DOCUMENT} className="inline-flex max-w-full">
+                  <DocumentChip
+                    id={id}
+                    title={UNRESOLVED_DOCUMENT}
+                    className="rounded-chip bg-surface-3 px-1.5 font-mono text-meta text-faint transition-colors duration-120 ease-out hover:text-text"
+                  />
+                </span>
+              ))}
+              {citedPathItems.filter((item) => item.resolved === false).map(({ path, documentId, value, resolved }) => (
+                <span
+                  key={path}
+                  data-testid="cited-path"
+                  data-resolved="false"
+                  title={fieldChipTitle(path, { documentId, value, resolved })}
+                  className="rounded-chip bg-surface-3 px-1.5 py-px text-meta text-faint"
+                >
+                  {fieldChipLabel(path, value)}
+                </span>
+              ))}
+              {unresolvedOthers.map((c) => (
+                <span
+                  key={c.text}
+                  data-testid={c.kind === 'tool' ? 'cited-tool' : 'cited-other'}
+                  data-resolved="false"
+                  title={c.kind === 'tool' ? `Tool ${c.target || c.text}. ${UNRESOLVED_CITATION}` : UNRESOLVED_CITATION}
+                  className="min-w-0 max-w-full break-words rounded-chip bg-surface-3 px-1.5 py-px text-meta text-faint"
+                >
+                  {c.kind === 'tool' ? unresolvedToolWords(c.text, c.target) : c.text}
+                </span>
+              ))}
+            </div>
           )}
         </div>
       </BriefSection>
@@ -2772,6 +3015,7 @@ export function Investigation({
   // An analyst verdict has no confidence of the model: the server stores
   // 1.00, and the ring read "1.00 high confidence" over a note (triage-3).
   // The receipt under the headline states who set it and when (triage-x2).
+  const confWord = unresolvedCount > 0 && confidenceWord(inv.conf) === 'High' ? null : confidenceWord(inv.conf);
   const confidenceEl = overridden ? null : (
     <BriefSection label="Confidence">
       <div className="flex items-center gap-3" title={CONFIDENCE_TIP}>
@@ -2779,10 +3023,22 @@ export function Investigation({
         <div>
           <div className="font-mono text-title font-semibold tabular-nums leading-none">{inv.conf.toFixed(2)}</div>
           {/* The word under the number (dogfood 2026-10-06, W1): 0.62 read
-              like 0.90. The thresholds are the server's. */}
-          <div data-testid="confidence-word" className="mt-1 text-meta text-dim">
-            {confidenceWord(inv.conf)} confidence
-          </div>
+              like 0.90. The thresholds are the server's. "High" does not
+              stand beside a citation that is not in the evidence (panel
+              1.6.2, M7). The number and the lower words stay. */}
+          {confWord && (
+            <div data-testid="confidence-word" className="mt-1 text-meta text-dim">
+              {confWord} confidence
+            </div>
+          )}
+          {/* The reason in the place of the word (CI-19). */}
+          {!confWord && unresolvedCount > 0 && (
+            <div data-testid="confidence-reason" className="mt-1 text-meta text-dim">
+              {unresolvedCount === 1
+                ? '1 citation is not in the evidence'
+                : `${unresolvedCount} citations are not in the evidence`}
+            </div>
+          )}
         </div>
       </div>
       {/* The evidence checks in one summary (review 1, D5): the checks that
@@ -2795,10 +3051,23 @@ export function Investigation({
           {inv.gateSummary}
         </p>
       )}
+      {/* The reads of the grid that failed or left out a cluster. A Needs more
+          info verdict can have no summary, so the line stands on its own. */}
+      {!isFallback && inv.gridNote && (
+        <p data-testid="grid-note" className="mt-2 max-w-[48ch] text-meta text-warn" style={{ textWrap: 'pretty' }}>
+          {inv.gridNote}
+        </p>
+      )}
     </BriefSection>
   );
   const answerAside = (
     <div data-testid="investigation-aside" className="flex flex-col gap-5">
+      {summaryBelow && (bodyEl || validatorEl) && (
+        <BriefSection label="Summary" testId="investigation-summary">
+          {bodyEl}
+          {validatorEl}
+        </BriefSection>
+      )}
       {/* The receipt of an override states who set the verdict and when, so
           the right column does not state it a second time (triage-4). */}
       {isFallback ? null : confidenceEl}
@@ -2825,7 +3094,7 @@ export function Investigation({
             verdict, so this sentence must agree with it. */}
         {huntPointer
           ? ' Open an investigation on it again from its hunt.'
-          : ' Re-run it to get a real verdict.'}
+          : ` ${INVESTIGATE_FOR_VERDICT}`}
       </p>
       <div className="flex flex-wrap items-center gap-2">
         {huntPointer ? (
@@ -2839,7 +3108,7 @@ export function Investigation({
             title={rerunLock ?? undefined}
             icon={reHunting ? <Spinner size={13} color="currentColor" /> : <RotateCw size={13} />}
           >
-            {reHunting ? 'Re-running' : 'Re-run investigation'}
+            {reHunting ? STARTING_INVESTIGATION : INVESTIGATE_AGAIN}
           </Button>
         )}
         {dismissControl}
@@ -2911,6 +3180,9 @@ export function Investigation({
     // nothing when its plan holds another count, and the card reads the
     // scope again after the failed press.
     expected?: number,
+    // The confirm of an escalate stated the other alerts of the rule on the
+    // same machines, so the press puts them on the case too.
+    pairAlerts?: number,
   ) => {
     const blocked = actionsClosed(demo);
     if (blocked) { setActionMsg((m) => ({ ...m, [a.id]: blocked })); return; } // demo: no doomed grid write
@@ -2923,7 +3195,9 @@ export function Investigation({
     const caseId = a.tag === 'comment' ? a.case?.id : undefined;
     (a.tag === 'ack' && scope === 'group' && expected != null
       ? executeAction(inv.id, index, scope, retry, caseId, expected)
-      : executeAction(inv.id, index, a.tag === 'ack' ? scope : undefined, retry, caseId)
+      : pairAlerts
+        ? executeAction(inv.id, index, undefined, retry, caseId, null, pairAlerts)
+        : executeAction(inv.id, index, a.tag === 'ack' ? scope : undefined, retry, caseId)
     )
       .then((res) => {
         // A group ack covers the detection. Let the Alerts list hide the
@@ -2939,7 +3213,12 @@ export function Investigation({
         // An older server sends no count, and its cause still keeps the rule.
         const failedWrite = (res.failed ?? 0) > 0 || !!res.failed_cause;
         if (res.status === 'executed' && a.tag === 'ack' && res.covered === 'group' && !failedWrite) {
-          onAcked?.(inv.name);
+          onAcked?.(inv.name, inv.kind);
+        } else if (res.status === 'executed' && a.tag === 'ack' && pressWrote(a.tag, res)) {
+          // A press that left alerts of the rule open changed the count of the
+          // row, and older alerts can stay on a longer list. The list reads its
+          // rows again. The card keeps its own receipt (review of AL-18).
+          onAckedPart?.();
         }
         if (!waits()) return;
         // The reason of the failed writes of a group ack, in words. The error
@@ -2947,7 +3226,12 @@ export function Investigation({
         const why = failedCauseWords(res.failed_cause, 'acknowledge', res.failed_no_answer ?? false);
         const withWhy = (text: string) => [text, why].filter(Boolean).join(' ');
         if (res.status === 'executed') {
+          const wrote = pressWrote(a.tag, res);
+          setNoWrite((m) => ({ ...m, [a.id]: !wrote }));
           setActions((s) => ({ ...s, [a.id]: 'approved' }));
+          // The stored record names the person who wrote. The read of an
+          // escalate and of a comment is below.
+          if (!wrote && a.tag === 'ack') readRecord.current?.();
           setActionMsg((m) => ({ ...m, [a.id]: withCaseNote(withWhy(res.detail), a.tag === 'escalate') }));
         } else {
           setActions((s) => ({ ...s, [a.id]: 'failed' }));
@@ -2982,7 +3266,7 @@ export function Investigation({
         setDismissals((d) => ({ ...d, [a.id]: r.dismissed ? { by: r.by, at: r.at } : null }));
         // The head counts by the `waits` of the server, and the record of the
         // load said that a dismissed action waits for no one. After an Undo
-        // the head read "0 actions wait for you" over a live card until a
+        // the head read "0 actions wait on you" over a live card until a
         // reload (second walk 2026-11-23, K1). One read gives the head the
         // rule of the server for the restored action.
         if (!r.dismissed) readRecord.current?.();
@@ -3009,8 +3293,9 @@ export function Investigation({
   };
   // An open false positive waits on one decision for its rule, and no queue
   // holds its acknowledge alone. The head of the actions names that step in
-  // place of "0 actions wait for you" (dogfood 2026-11-19, D8).
+  // place of "0 actions wait on you" (dogfood 2026-11-19, D8).
   const ruleWaits =
+    !supersededLock &&
     !!inv.ruleDecision &&
     inv.ruleDecision.count > 0 &&
     pendingCount === 0 &&
@@ -3052,7 +3337,13 @@ export function Investigation({
           actions[a.id] !== 'executing' &&
           !dismissalOf(a),
       );
-  const writable = offers.filter((a) => !a.blockedReason);
+  // The alert is on a case, so its escalate offers no write. One step stays
+  // while a comment needs the receipt of it: "Record as done" (M8).
+  const recordCase =
+    alertOnCase && inv.actions.some(
+      (a) => a.tag === 'comment' && !a.applied && !dismissalOf(a) && a.blockedCode === 'no_case_for_comment',
+    );
+  const writable = offers.filter((a) => !a.blockedReason && !escalateSpent(a, inv.alertCases, recordCase));
   // The server states that Needs you holds the investigation with no waiting
   // action and no mark. An open card that a rule blocks then holds the step
   // of the row, its Dismiss. The page read "Nothing waits on you." with that
@@ -3071,6 +3362,16 @@ export function Investigation({
   const onlyBlocked =
     headCount === 0 && !canMarkHandled && !waitsOnBlocked && writable.length === 0 && offers.length > 0;
   const foldedCards = handledStands || onlyBlocked ? offers.filter((a) => !!a.blockedReason) : [];
+  // The campaign that holds the investigation has no decision, so the decision
+  // waits there. The block names it one time, in the place of "Nothing waits on
+  // you.": a true positive read that sentence while its campaign waited, and
+  // the drawer named no campaign (WK-05). The analyst still decides one time,
+  // on the campaign, so no action of this page counts.
+  const campaignDecision =
+    !supersededLock && !failed && !running && headCount === 0 && inv.campaign &&
+    campaignHolds(inv.campaign) && stateWaits(inv.campaign)
+      ? inv.campaign
+      : null;
   // One primary at most in the block: the write of the first card that
   // waits. A Work by hand card holds the primary "Mark as handled", and an
   // open verdict holds the primary "Investigate again".
@@ -3078,21 +3379,34 @@ export function Investigation({
     headCount > 0 && !canMarkHandled && !unsettledVerdict
       ? writable.find((a) => !ruled || a.waits === true)
       : undefined;
+  // An open comment that waits on the case is a card of the block, and the
+  // count does not hold it. The head states it in a second sentence: "1 action
+  // waits on you" stood above two cards (CI-30).
+  const followers = offers.filter(
+    (a) => a.tag === 'comment' && a.blockedCode === 'no_case_for_comment' && a.waits !== true,
+  ).length;
+  const waitsWords = headCount === 1 ? '1 action waits on you' : `${headCount} actions wait on you`;
   const actionsHead =
-    headCount === 1
-      ? '1 action waits for you'
-      : headCount > 1
-        ? `${headCount} actions wait for you`
-        : canMarkHandled || waitsOnBlocked
-          ? // The sentence of Needs you for the same investigation.
-            'This true positive waits for a decision.'
-          : handledStands && writable.length === 0
-            ? HANDLED_HEAD
-          : writable.length === 1
-            ? OPTIONAL_HEAD[writable[0].tag]
-            : writable.length > 1
-              ? `${writable.length} optional steps in Security Onion. No step waits on you.`
-              : 'Nothing waits on you.';
+    headCount > 0
+      ? followers === 0
+        ? waitsWords
+        : `${waitsWords}. ${followers} more ${followers === 1 ? 'action follows' : 'actions follow'} the case.`
+      : canMarkHandled || waitsOnBlocked
+        ? // The sentence of Needs you for the same investigation.
+          'This true positive waits for a decision.'
+        : handledStands && writable.length === 0
+          ? HANDLED_HEAD
+        : writable.length === 1
+          ? alertOnCase && writable[0].tag === 'escalate'
+            ? OPTIONAL_RECORD_HEAD
+            : OPTIONAL_HEAD[writable[0].tag]
+          : writable.length > 1
+            ? `${writable.length} optional steps in Security Onion. No step waits on you.`
+            : supersededLock || campaignDecision
+              ? // The heading says that the page is a record (CI-29), or
+                // the block names the campaign that holds the decision.
+                null
+              : NOTHING_WAITS;
   // The recommended actions, in the brief under "What waits on you". The
   // head line states the count by the rule of Needs you, or the decision on
   // the rule that waits. A divider parts two cards: the brief is the frame.
@@ -3109,41 +3423,52 @@ export function Investigation({
         invId={inv.id}
         decision={actions[a.id]}
         message={actionMsg[a.id]}
+        wroteNothing={noWrite[a.id]}
         executedBy={me ?? 'you'}
         dismissal={dismissalOf(a)}
         dismissError={dismissMsg[a.id]}
-        onExecute={(scope, opts) => runAdvisory(a, i, scope, opts?.retry, opts?.expected)}
+        onExecute={(scope, opts) => runAdvisory(a, i, scope, opts?.retry, opts?.expected, opts?.pairAlerts)}
         onDismiss={() => setDismissal(a, i, true)}
         onUndoDismiss={() => setDismissal(a, i, false)}
         lockedReason={supersededLock ?? undefined}
         cases={inv.alertCases}
         casesComplete={inv.alertCasesComplete ?? false}
+        pairCases={inv.pairCases}
+        recordCase={recordCase}
         findingCase={inv.promotedKind === 'finding'}
         campaign={inv.campaign}
         confirmRequest={confirmRequest?.inv === inv.id && confirmRequest.id === a.id ? confirmRequest.n : undefined}
         ruleDecision={inv.ruleDecision ?? null}
+        ruleInHead={ruleWaits}
         onEscalateFirst={a.tag === 'comment' ? escalateFirst : undefined}
         headline={[split?.headline, inv.rationale, headline.text]}
         primary={primaryCard?.id === a.id}
+        verdict={inv.verdict}
         waitsBlocked={!!a.blockedReason && (a.waits === true || waitsOnBlocked)}
         overriddenBy={overridden ? inv.resolution?.resolved_by || null : null}
       />
     </div>
   );
-  const actionsEl = (
+  // With no head and each card in the fold, the block has nothing to draw, and
+  // an empty block left a gap. The fold is then the block of the tour.
+  const actionsInFold =
+    foldedCards.length > 0 && foldedCards.length === inv.actions.length && !ruleWaits && !actionsHead;
+  const actionsEl = actionsInFold ? null : (
     <div data-tour="investigation-actions" data-testid="recommended-actions">
-      <p data-testid="actions-head" className="mb-1 text-meta text-dim">
-        {ruleWaits && inv.ruleDecision ? (
-          <span data-testid="actions-rule-decision">
-            {ruleDecisionHeadWords(inv.ruleDecision.count)}{' '}
-            <Link to={inv.ruleDecision.href} className="font-medium text-accent hover:underline">
-              {DECIDE_ON_RULE}
-            </Link>
-          </span>
-        ) : (
-          actionsHead
-        )}
-      </p>
+      {(ruleWaits || actionsHead) && (
+        <p data-testid="actions-head" className="mb-1 text-meta text-dim">
+          {ruleWaits && inv.ruleDecision ? (
+            <span data-testid="actions-rule-decision">
+              {ruleDecisionHeadWords(inv.ruleDecision.count)}{' '}
+              <Link to={inv.ruleDecision.href} className="font-medium text-accent hover:underline">
+                {DECIDE_ON_RULE}
+              </Link>
+            </span>
+          ) : (
+            actionsHead
+          )}
+        </p>
+      )}
       <div className="flex flex-col divide-y divide-border-2">
         {inv.actions.map((a, i) => (foldedCards.includes(a) ? null : cardEl(a, i)))}
       </div>
@@ -3153,7 +3478,11 @@ export function Investigation({
   // is closed, and it opens on a press.
   const lockedFoldEl =
     foldedCards.length > 0 ? (
-      <div data-testid="locked-actions-fold" className="text-body text-dim">
+      <div
+        data-tour={actionsInFold ? 'investigation-actions' : undefined}
+        data-testid="locked-actions-fold"
+        className="text-body text-dim"
+      >
         <Button
           variant="quiet"
           onClick={() => setLockedOpen((o) => !o)}
@@ -3161,7 +3490,11 @@ export function Investigation({
           icon={<ChevronDown size={13} style={{ transform: lockedOpen ? 'none' : 'rotate(-90deg)' }} />}
           className="-ml-2.5"
         >
-          {lockedFoldLabel(foldedCards.length, lockedOpen)}
+          {lockedFoldLabel(
+            foldedCards.length,
+            lockedOpen,
+            foldedCards.every((a) => CAMPAIGN_LOCKS.has(a.blockedCode ?? '')),
+          )}
         </Button>
         {lockedOpen && (
           <div className="mt-1.5 flex flex-col divide-y divide-border-2">
@@ -3188,7 +3521,7 @@ export function Investigation({
   // 1 event to a case") and never named the case id somebody has to close, and
   // an ack that changed nothing visible because Security Onion had already
   // recorded it read as a button that did not work.
-  const runSettled = (kind: 'ack' | 'escalate') => {
+  const runSettled = (kind: 'ack' | 'escalate', expected?: number) => {
     setSettledAction(kind);
     setSettledMsg(null);
     // The bar is one card of the page. The escalate of A answered after Next,
@@ -3199,36 +3532,62 @@ export function Investigation({
     // taken: a green line over "0 written" read as a write (R2-D15). A press
     // with a failed write is a fault, in red, with the reason: a press where
     // every write failed read in the ok tone (walk 2026-12-12, state C).
-    const call: Promise<{ text: string; wrote: boolean; failed: boolean; cases?: CaseLink[] }> =
+    const call: Promise<{ text: string; wrote: boolean; failed: boolean; done?: boolean; whole?: boolean; cases?: CaseLink[]; more?: boolean }> =
       kind === 'ack'
-        ? ackGroup(group, {}, inv.id).then((r) => ({
-            text: ackMessage(r, inv.name),
-            wrote: r.acked > 0,
-            failed: r.failed > 0,
-          }))
+        ? ackGroup(group, {}, inv.id, expected).then((r) => {
+            // The press had nothing to write and recorded the decision.
+            const done = r.recorded === true && r.acked === 0 && r.failed === 0;
+            return {
+              text: done ? SETTLED_RECORDED : ackMessage(r, inv.name),
+              wrote: r.acked > 0,
+              failed: r.failed > 0,
+              done,
+              // The mark of the row on Alerts has the same rule. A press that
+              // stopped at its limit left alerts of the rule open.
+              whole: ackMarkState(r) === 'done' && !r.capped,
+            };
+          })
         : escalateGroup(group, {}, inv.id).then((r) => ({
             text: escalateMessage(r, inv.name),
             wrote: r.escalated > 0,
             failed: r.failed > 0,
             // The message names the cases that the press opened and the cases
             // that the skipped alerts are on.
-            cases: [...(r.cases ?? []), ...(r.existing_cases ?? [])],
+            cases: [...(r.cases ?? []), ...(r.joined_cases ?? []), ...(r.existing_cases ?? [])],
+            // The press left an alert that a new press can put on a case, and
+            // the message asks for that press, so the button stays.
+            more: r.failed > 0 || (r.remaining ?? 0) > 0 || (r.retry_now ?? 0) > 0 || (r.case_unread ?? 0) + (r.case_waits ?? 0) + (r.case_unsure ?? 0) > 0 || (r.found_cases?.length ?? 0) > 0,
           }));
     call
-      .then(({ text, wrote, failed, cases }) => {
+      .then(({ text, wrote, failed, done, whole, cases, more }) => {
         // The fact belongs to the Alerts list, so it goes there before the
-        // bind (C6). A press with a failed write left alerts of the rule, so
-        // the list keeps the rule.
-        if (kind === 'ack' && wrote && !failed) onAcked?.(inv.name);
+        // bind (C6). A press that left alerts of the rule, by a failed write or
+        // at its limit, keeps the rule on the list. The list then reads its
+        // rows again, because their counts changed.
+        if (kind === 'ack' && whole) onAcked?.(inv.name, inv.kind);
+        else if (kind === 'ack' && wrote) readRecord.current?.();
+        // The record and the row behind the drawer name the cases of the alerts.
+        if (kind === 'escalate' && cases?.length) readRecord.current?.();
         if (!shown()) return;
-        setSettledMsg({ tone: failed ? 'err' : wrote ? 'ok' : 'info', text, cases });
+        setSettledMsg({ tone: failed ? 'err' : wrote || done ? 'ok' : 'info', text, cases });
+        if (cases) {
+          setBarCases((was) => {
+            const named = [...(was?.cases ?? []), ...cases];
+            return { cases: named.filter((c, i) => named.findIndex((x) => x.id === c.id) === i), more: more ?? false };
+          });
+        }
       })
       .catch((e) => {
         if (!shown()) return;
         setSettledMsg({ tone: demoRefusal(e) ? 'info' : 'err', text: e instanceof Error ? e.message : 'request failed' });
       })
       .finally(() => {
-        if (shown()) setSettledAction(null);
+        if (!shown()) return;
+        setSettledAction(null);
+        // The press or a refused count changed the number on the button. An
+        // escalate changes it too: Security Onion holds an alert on a case as
+        // acknowledged, and the escalate records the decision.
+        setSettledRead((n) => n + 1);
       });
   };
   // Suppressed for a pipeline fallback: the run FAILED before reaching a
@@ -3238,6 +3597,10 @@ export function Investigation({
   // ack — the promoted finding's anchor is telemetry, not an alert, and the
   // server refuses the write too (Task 6). This is the honest-UI half.
   const settledHold = inv.ackHold;
+  // The message of the escalate names its cases. After it goes, the bar does.
+  const pressedCases = settledMsg?.cases?.length
+    ? []
+    : (barCases?.cases ?? []).filter((c) => !inv.alertCases?.some((x) => x.id === c.id));
   const settledActionEl =
     inv.status === 'complete' &&
     inv.actions.length === 0 &&
@@ -3250,13 +3613,30 @@ export function Investigation({
     // A backtest replay measures the model on an alert an analyst already
     // closed. Its page offers no write, so no group ack and no escalate.
     !isBacktestReplay(inv.meta?.ranBy) ? (
-      <div data-tour="investigation-actions" data-testid="settled-bar">
+      <div
+        ref={settledFocus.rootRef}
+        tabIndex={-1}
+        role="group"
+        aria-label="No automatic action"
+        data-tour="investigation-actions"
+        data-testid="settled-bar"
+      >
         <div className="mb-1 text-body font-semibold text-text">No automatic action</div>
         <p className="mb-2.5 max-w-[80ch] text-body text-text-2">
           The investigation recommended no automatic actions.{' '}
-          {settledHold ? null : 'Acknowledge this detection to close it. '}
-          Escalate this detection to open a Security Onion case.
+          {recordsOnly(settledScope)
+            ? `Security Onion already holds the alerts of this rule as acknowledged or on a case. Press ${RECORD_AS_DONE} to record your decision. `
+            : settledHold || settledScope?.count === 0
+              ? null
+              : 'Acknowledge this alert group to close it. '}
+          {!caseSettled && 'Escalate this alert group to open a Security Onion case.'}
         </p>
+        <SettledCase
+          cases={inv.alertCases ?? []}
+          complete={inv.alertCasesComplete ?? false}
+          pressed={pressedCases}
+          campaign={inv.campaign}
+        />
         {/* A guard held the acknowledge, so the bar states the reason and
             does not ask for the acknowledge. It said "Acknowledge this
             detection to close it" on an alert with a blocklist hit. */}
@@ -3269,16 +3649,16 @@ export function Investigation({
         {inv.alertAcked && (
           <p className="mb-2.5 max-w-[80ch] text-meta text-dim">
             <span className="text-success">✓ Security Onion records this alert as acknowledged.</span>
-            {' '}The Acknowledge button acknowledges the whole detection group again.
           </p>
         )}
         <div className="flex flex-wrap items-center gap-2">
-          {settledConfirm ? (
+          {settledConfirm && !caseSettled ? (
             <div data-testid="settled-confirm" className="w-full">
               <p className="mb-2.5 flex max-w-[80ch] items-start gap-2 text-body text-text-2">
                 <span className="mt-0.5 flex flex-none text-warn"><AlertTriangle size={13} /></span>
                 <span>
-                  This writes to Security Onion. {SETTLED_SCOPE[settledConfirm]} {NO_UNDO}
+                  This writes to Security Onion. {SETTLED_ESCALATE_SCOPE} {NO_UNDO}
+                  {(inv.pairCases?.length ?? 0) > 0 && <PairCasesLine cases={inv.pairCases ?? []} className="mt-1" />}
                 </span>
               </p>
               <div className="flex flex-wrap gap-2">
@@ -3288,13 +3668,14 @@ export function Investigation({
                   icon={<Check size={13} />}
                   onClick={() => {
                     const kind = settledConfirm;
+                    settledFocus.holdFocus();
                     setSettledConfirm(null);
                     runSettled(kind);
                   }}
                 >
                   Confirm escalate
                 </Button>
-                <Button variant="quiet" size="md" onClick={() => setSettledConfirm(null)}>
+                <Button ref={settledFocus.cancelRef} variant="quiet" size="md" onClick={settledFocus.cancel}>
                   Cancel
                 </Button>
               </div>
@@ -3302,35 +3683,39 @@ export function Investigation({
           ) : (
           <>
           {/* One primary: Escalate on a true positive, Acknowledge on any
-              other verdict, and none while a guard holds the acknowledge. The Acknowledge writes on one press, and its
-              label states the write in the words of the row buttons. The
-              bar reads no count before the press (owner rule, round 2
-              integration: the console Acknowledge never asks first). */}
-          <Button
-            data-testid="settled-ack"
-            variant={inv.verdict === 'true_positive' || settledHold ? 'secondary' : 'primary'}
-            // The label wraps inside its border, as on the rows and the
-            // card. At 390 px the button ran past the card and the window
-            // (recheck of round 2, RC-CON-02).
-            className="wrap-label shrink max-w-full"
-            size="md"
-            onClick={() => runSettled('ack')}
-            disabled={settledAction !== null || !!supersededLock}
-            title={supersededLock ?? `This writes to Security Onion. ${SETTLED_SCOPE.ack} ${NO_UNDO}`}
-            icon={settledAction === 'ack' ? <Spinner size={13} color="currentColor" /> : <Check size={13} />}
-          >
-            {settledAction === 'ack' ? 'Acknowledging' : ACK_RULE_NOT_KNOWN}
-          </Button>
+              other verdict, and none while a guard holds the acknowledge. The
+              Acknowledge states its count and writes on one press
+              (components/SettledAck). */}
+          <SettledAck
+            key={inv.id}
+            invId={inv.id}
+            name={inv.name}
+            kind={inv.kind}
+            primary={inv.verdict !== 'true_positive' && !settledHold}
+            busy={settledAction === 'ack'}
+            disabled={settledAction !== null}
+            lockedReason={supersededLock ?? undefined}
+            readKey={settledRead}
+            known={settledScope}
+            onScope={(scope) => setSettledScopeOf({ inv: inv.id, scope })}
+            onPress={(expected) => {
+              settledFocus.holdFocus();
+              runSettled('ack', expected);
+            }}
+          />
+          {!caseSettled && (
           <Button
             variant={inv.verdict === 'true_positive' ? 'primary' : 'secondary'}
             size="md"
+            data-confirm-opener="escalate"
             onClick={() => setSettledConfirm('escalate')}
             disabled={settledAction !== null || !!supersededLock}
             title={supersededLock ?? undefined}
-            icon={settledAction === 'escalate' ? <Spinner size={13} color="currentColor" /> : <Triangle size={13} />}
+            icon={settledAction === 'escalate' ? <Spinner size={13} color="currentColor" /> : <Briefcase size={13} />}
           >
             {settledAction === 'escalate' ? 'Escalating' : 'Escalate to case'}
           </Button>
+          )}
           </>
           )}
           {settledMsg && (
@@ -3424,14 +3809,18 @@ export function Investigation({
     // flag is hot-editable, so this is a live path, not a dead end.
     <div className="text-meta text-faint">
       Sigma export is off.{' '}
-      <Link
-        to="/config#triage-automation"
-        state={{ highlightKey: 'sigma_authoring_enabled' }}
-        data-testid="sigma-settings-link"
-        className={INLINE_LINK}
-      >
-        Turn it on in Settings
-      </Link>
+      {settingsLinks ? (
+        <Link
+          to="/config#triage-automation"
+          state={{ highlightKey: 'sigma_authoring_enabled' }}
+          data-testid="sigma-settings-link"
+          className={INLINE_LINK}
+        >
+          Turn it on in Settings
+        </Link>
+      ) : (
+        'An admin can turn it on in Settings.'
+      )}
     </div>
   ) : null;
 
@@ -3460,6 +3849,7 @@ export function Investigation({
           if (item.kind === 'step') return row(item.step);
           // A run of queries shows whole when the analyst opened it, or when a
           // citation jumped to one of its steps.
+          const notRun = item.steps.filter((st) => failedToolStep(st)).length;
           const shown =
             !!openRuns[item.key] || item.steps.some((st) => openSteps[st.id] || flashStep === st.id);
           return shown ? (
@@ -3476,7 +3866,7 @@ export function Investigation({
                     return next;
                   });
                 }}
-                className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-1.5 text-left text-meta text-faint transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover hover:text-text-2"
+                className="flex w-full items-center gap-3 border-b border-border-faint px-4 py-1.5 text-left text-meta text-faint transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover hover:text-text-2 focus-visible:-outline-offset-2"
               >
                 <span data-testid="timeline-fold-mark" className="flex flex-none self-center text-ghost">
                   <ChevronRight size={14} aria-hidden className="rotate-90" />
@@ -3492,7 +3882,7 @@ export function Investigation({
               data-testid="timeline-queries"
               aria-expanded={false}
               onClick={() => setOpenRuns((m) => ({ ...m, [item.key]: true }))}
-              className="flex w-full cursor-pointer items-baseline gap-3 border-b border-border-faint px-4 py-2 text-left transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover"
+              className="flex w-full cursor-pointer items-baseline gap-3 border-b border-border-faint px-4 py-2 text-left transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover focus-visible:-outline-offset-2"
             >
               <span data-testid="timeline-fold-mark" className="flex flex-none self-center text-ghost">
                 <ChevronRight size={14} aria-hidden />
@@ -3505,6 +3895,11 @@ export function Investigation({
               </span>
               <span className="min-w-0 flex-1 text-body font-medium">
                 {item.steps.length} follow-up queries
+                {notRun > 0 && (
+                  <span data-testid="timeline-queries-failed" className="text-warn">
+                    {` · ${notRun} could not run`}
+                  </span>
+                )}
               </span>
               <span className="flex-none font-mono text-meta text-faint">{stepTimeUtc(item.steps[0].time)}</span>
             </button>
@@ -3561,16 +3956,19 @@ export function Investigation({
     ) : null;
 
   // The escalate a chat answer points at, inline in the chat (C4). It opens
-  // the confirm of the escalate card, or of the settled bar.
-  const escalateCard = inv.actions.find((a) => a.tag === 'escalate' && !a.applied && !a.dismissed);
+  // the confirm of the escalate card, or of the settled bar. An answer of this
+  // tab counts too: a card that the analyst dismissed or executed opens none.
+  const escalateCard = offers.find((a) => a.tag === 'escalate');
   const canSettledEscalate =
     inv.status === 'complete' &&
     inv.actions.length === 0 &&
     !isFallback &&
     inv.kind !== 'hunt' &&
+    !caseSettled &&
     !inv.writeBlockedReason;
   // An escalate card the server turned off is no target for the chat either.
-  const escalateBlocked = !!escalateCard?.blockedReason || !!inv.writeBlockedReason;
+  // An alert on a case takes no second one, so the chat offers none (M8).
+  const escalateBlocked = !!escalateCard?.blockedReason || !!inv.writeBlockedReason || (!!escalateCard && alertOnCase);
   const escalateFromChat =
     supersededLock || inv.kind === 'hunt' || escalateBlocked || (!escalateCard && !canSettledEscalate)
       ? undefined
@@ -3578,6 +3976,7 @@ export function Investigation({
           if (escalateCard) {
             openCardConfirm(escalateCard);
           } else {
+            settledFocus.noteOpener();
             setSettledConfirm('escalate');
           }
         };
@@ -3596,9 +3995,9 @@ export function Investigation({
 
   // ── New-run confirm (R2-D1, R2-I5, V1-A2, V1-A3) ────────────────────────
   const newRunLines = newRunAsk
-    ? newRunConfirmText(newRunAsk.action, newRunStakes, newRunSubject)
+    ? newRunConfirmText(newRunAsk.action, newRunStakes, newRunSubject, recordedQuestions)
     : null;
-  const newRunTitle = newRunAsk?.action === 'request_info' ? INVESTIGATE_AGAIN : 'Re-run investigation';
+  const newRunTitle = newRunName(newRunAsk?.action ?? 'rerun', recordedQuestions);
   const confirmNewRun = () => {
     const ask = newRunAsk;
     setNewRunAsk(null);
@@ -3611,9 +4010,9 @@ export function Investigation({
         className="fixed inset-0 z-50 flex items-center justify-center"
         style={{ background: 'rgba(0,0,0,.65)' }}
         onClick={(e) => { if (e.target === e.currentTarget) setNewRunAsk(null); }}
-        onKeyDown={(e) => { if (e.key === 'Escape') setNewRunAsk(null); }}
       >
         <div
+          ref={newRunBoxRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="new-run-confirm-title"
@@ -3629,7 +4028,7 @@ export function Investigation({
             ))}
           </div>
           <div className="flex flex-wrap justify-end gap-2.5">
-            <Button size="md" autoFocus onClick={() => setNewRunAsk(null)}>
+            <Button ref={newRunCancelRef} size="md" onClick={() => setNewRunAsk(null)}>
               {newRunStakes.analyst ? 'Keep the analyst verdict' : 'Cancel'}
             </Button>
             <Button
@@ -3650,6 +4049,28 @@ export function Investigation({
   // record. The server answers 422 rationale_required without one (review 2,
   // B5), so the field is required for that change and the save waits on it.
   const rationaleRequired = rationaleRequiredFor(inv.verdict, overrideVerdictVal);
+  // The cases that only the escalate of this investigation names. `alertCases`
+  // holds the cases that the server knows, and the ledger of soc-ai gives them
+  // on a page with no escalate. The server sends none for a hunt finding. A
+  // done escalate names its case on its card, and an override moves that
+  // escalate to the earlier receipts (CI-10).
+  const recordedCases: CaseLink[] = [];
+  for (const c of [
+    ...inv.actions.map((a) => (a.tag === 'escalate' && a.applied ? a.case : null)),
+    ...(inv.earlierReceipts ?? []).map((e) => (e.action === 'escalated' && e.caseId ? { id: e.caseId, url: null } : null)),
+  ]) {
+    if (c?.id && ![...(inv.alertCases ?? []), ...recordedCases].some((x) => x.id === c.id)) recordedCases.push(c);
+  }
+  const caseUnchanged = noVerdictYet
+    ? '. The new verdict does not change the case.'
+    : '. The override does not change the case.';
+  const caseLine = (c: CaseLink, before: string) => (
+    <p key={c.id} data-testid="override-case" className="mb-4 max-w-[80ch] break-words text-body leading-[1.5] text-dim">
+      {before}
+      <CaseId c={c} />
+      {caseUnchanged}
+    </p>
+  );
   const overrideModalEl = overrideOpen ? (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
@@ -3668,13 +4089,22 @@ export function Investigation({
         <div className="absolute right-3 top-3">
           <Button variant="quiet" onClick={() => setOverrideOpen(false)} aria-label="Close" icon={<X size={16} />} />
         </div>
-        <h2 id={overrideTitleId} className="mb-4 text-lead font-semibold">Override verdict</h2>
+        <h2 id={overrideTitleId} className="mb-4 text-lead font-semibold">{verdictActionName}</h2>
         {/* A neutral note: the override has an undo, so it is no threat and
             no red box (triage-11). */}
         <p data-testid="override-note" className="mb-4 max-w-[80ch] text-body leading-[1.5] text-dim">
-          This override replaces the current verdict and its recommended actions. soc-ai records the override
-          with your name. You can change it later.
+          {noVerdictYet
+            ? 'soc-ai reached no verdict. This change sets a verdict and replaces the recommended actions. soc-ai records the change with your name. You can change it later.'
+            : 'This override replaces the current verdict and its recommended actions. soc-ai records the override with your name. You can change it later.'}
         </p>
+        {/* The cases that hold the alert. The console does not read the state
+            of a case, so the line does not say that the case is open (CI-10). */}
+        {(inv.alertCases ?? []).map((c) =>
+          caseLine(c, inv.alertCasesComplete ? 'The alert is on the case ' : 'soc-ai found the alert on the case '),
+        )}
+        {recordedCases.map((c) =>
+          caseLine(c, `soc-ai recorded the ${inv.promotedKind === 'finding' ? 'finding' : 'alert'} on the case `),
+        )}
         <div className="mb-3">
           <label htmlFor={`${overrideTitleId}-verdict`} className="mb-1.5 block text-meta font-semibold text-dim">
             New verdict
@@ -3690,15 +4120,15 @@ export function Investigation({
               Choose a verdict
             </option>
             {VERDICT_OPTIONS.map((o) => (
-              <option key={o.value} value={o.value} disabled={o.value === inv.verdict}>
-                {o.value === inv.verdict ? `${o.label} (the current verdict)` : o.label}
+              <option key={o.value} value={o.value} disabled={!noVerdictYet && o.value === inv.verdict}>
+                {!noVerdictYet && o.value === inv.verdict ? `${o.label} (the current verdict)` : o.label}
               </option>
             ))}
           </select>
         </div>
         <div className="mb-5">
           <label htmlFor={`${overrideTitleId}-rationale`} className="mb-1.5 block text-meta font-semibold text-dim">
-            Rationale{' '}
+            Reason{' '}
             <span data-testid="override-rationale-mark" className="text-faint font-normal">
               {rationaleRequired ? 'required · recorded' : 'optional · recorded'}
             </span>
@@ -3778,7 +4208,7 @@ export function Investigation({
                 .finally(() => setOverridingOn((m) => withoutId(m, id)));
             }}
           >
-            {overriding ? 'Applying' : 'Confirm override'}
+            {overriding ? 'Applying' : noVerdictYet ? 'Set the verdict' : 'Confirm override'}
           </Button>
         </div>
       </div>
@@ -3795,6 +4225,13 @@ export function Investigation({
   ) : inv.alert ? (
     <AlertDetailsPanel alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} />
   ) : null;
+  const drawerAlertEl =
+    !huntSubject && inv.alert ? (
+      <div data-testid="drawer-alert-details">
+        <AlertDetailsPanel alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} brief />
+      </div>
+    ) : null;
+  const failedAlert = !huntSubject && !!inv.alert;
   // One panel per end of the alert, each named. A run stored before the per-end
   // split has only the pooled list, so its panel says it covers both ends.
   // The counts have a window. The panel stated none (R2-D21).
@@ -3810,9 +4247,10 @@ export function Investigation({
           host={h.ip}
           role={h.end === 'destination' ? 'destination' : 'source'}
           summary={h.end === 'destination' ? 'Destination of this alert' : 'Source of this alert'}
+          gap={inv.hostContextGap ? 'soc-ai could not read all alerts on this host.' : undefined}
           sections={[
-            { label: `Alerts with this host as source${hostWindow}`, signals: h.asSource },
-            { label: `Alerts with this host as destination${hostWindow}`, signals: h.asDestination },
+            { label: `Alerts with this host as source${hostWindow}`, signals: h.asSource, total: h.hostSignalsTotal?.asSource },
+            { label: `Alerts with this host as destination${hostWindow}`, signals: h.asDestination, total: h.hostSignalsTotal?.asDestination },
           ]}
         />
       ))}
@@ -3820,15 +4258,23 @@ export function Investigation({
   ) : inv.hostContext?.length ? (
     <HostContextPanel
       host="Both ends"
-      summary={`${inv.hostContext.length} alert types on either end of this alert${hostWindow}`}
-      sections={[{ label: `Alerts on either end of this alert${hostWindow}`, signals: inv.hostContext }]}
+      summary={`${Math.max(inv.hostContext.length, inv.hostSignalsTotal ?? 0)} alert types on either end of this alert${hostWindow}`}
+      sections={[{ label: `Alerts on either end of this alert${hostWindow}`, signals: inv.hostContext, total: inv.hostSignalsTotal }]}
+      gap={inv.hostContextGap ? 'soc-ai could not read all alerts on these hosts.' : undefined}
+    />
+  ) : inv.hostContextGap ? (
+    // The read failed and gave no list. The panel left the page with no word.
+    <HostContextPanel
+      host="Both ends"
+      summary="soc-ai could not read the alerts"
+      sections={[]}
+      gap="soc-ai could not read the alerts on the hosts of this alert."
     />
   ) : null;
-  // The server knows the time of the event when the investigation ends. Until then
-  // it sends the start time in its place, and the demo with copies shows no such time.
-  // The two clocks of the start differ by less than 2 s: only one has fractions.
-  const noEventTime =
-    copies && investigating && Date.parse(inv.meta?.ranAt ?? '') - Date.parse(inv.meta?.eventAt ?? '') < 2000;
+  // The server sends an empty event time while it holds no alert (panel L1).
+  // The page then states no event time. The type is still the default
+  // "suricata" of the store, so the head names no detector.
+  const noEventTime = inv.meta?.eventAt === '';
   const metaEl_ = inv.meta ? (
     <InvMetaPanel meta={inv.meta} id={inv.id} toolCalls={tools} noEventTime={noEventTime} />
   ) : null;
@@ -3873,7 +4319,7 @@ export function Investigation({
   // wears the one amber wash of the page around this block.
   const briefWaits =
     !supersededLock &&
-    !failed &&
+    !noAnswer &&
     !running &&
     (pendingCount > 0 ||
       canMarkHandled ||
@@ -3883,7 +4329,7 @@ export function Investigation({
       (unsettledVerdict && !analystNoQuestion && !isFallback) ||
       (isFallback && !errorDismissed));
   const decisionEl =
-    decisionBody || handledEl || secondaryQuestions ? (
+    decisionBody || actionsInFold || handledEl || secondaryQuestions ? (
       <div data-testid="investigation-decision" className="flex flex-col gap-4">
         {decisionWarn()}
         {decisionBody}
@@ -3933,30 +4379,43 @@ export function Investigation({
     failed ? null : pipelineErrorEl,
     primaryQuestions,
     analystClose,
-    failed || running ? null : decisionEl,
+    noAnswer || running ? null : decisionEl,
   ].filter(Boolean);
   // The line when no block of the section says it: no action card and no
   // other step.
-  const nothingWaits = !briefWaits && !decisionBody && !failed && !running;
+  const nothingWaits = !supersededLock && !campaignDecision && !briefWaits && !decisionBody && !noAnswer && !running;
   // A write of the screen around the report sits after the block of what
   // waits, under its own label. Under "Nothing waits on you." it read as a
   // wait (review N4).
   const otherActionsEl = waitsExtra ? (
     <div data-testid="other-actions" className="flex flex-col gap-2">
-      <div className="label-caps">Other actions</div>
+      <h2 className="label-caps">Other actions</h2>
       {waitsExtra}
     </div>
   ) : null;
   const waitsBlock =
-    waitParts.length > 0 || nothingWaits ? (
+    waitParts.length > 0 || nothingWaits || campaignDecision ? (
       <div
         data-waits={briefWaits}
+        // The focus goes here when a close or a write removes its control.
+        tabIndex={-1}
         className={cn('flex flex-col gap-4', briefWaits && 'rounded-control bg-warn/[0.06] px-4 py-3')}
       >
-        <div className="label-caps -mb-2.5">What waits on you</div>
+        <h2 className="label-caps -mb-2.5">{supersededLock ? RECORD_HEADING : 'What waits on you'}</h2>
         {nothingWaits && (
           <p data-testid="nothing-waits" className="text-body text-text-2">
-            Nothing waits on you.
+            {NOTHING_WAITS}
+          </p>
+        )}
+        {campaignDecision && (
+          <p
+            data-testid="decision-on-campaign"
+            className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-body text-text"
+          >
+            <span>{`The decision is on campaign ${campaignDecision.id}.`}</span>
+            <NavArrow to={`/campaigns/${campaignDecision.id}`} size="body">
+              {OPEN_CAMPAIGN}
+            </NavArrow>
           </p>
         )}
         {waitParts.map((el, i) => (
@@ -3975,8 +4434,10 @@ export function Investigation({
     );
 
   // ── The head of the brief ─────────────────────────────────────────────────
+  // The running block states the time of an investigation in progress. The line
+  // said it a second time, in another form (CI-50).
   const statusWords = running
-    ? `investigating for ${durationLabel(elapsed)}`
+    ? null
     : inv.status === 'complete'
       ? `complete in ${inv.elapsedLabel}`
       : inv.status === 'error'
@@ -3985,15 +4446,30 @@ export function Investigation({
   const eventAt = noEventTime ? null : inv.meta?.eventAt || inv.meta?.ranAt || null;
   const metaEl = (
     <>
-      {investigationTypeWords(inv.kind, !!inv.promotedFinding)}
+      {investigationTypeWords(noEventTime && inv.kind === 'suricata' ? 'alert' : inv.kind, !!inv.promotedFinding)}
+      {/* A dot and the words after it are one block, so a wrap moves both. At
+          390 px a line ended with the dot of the next part (CI-43). */}
       {eventAt && (
         <>
-          {' · event '}
-          <span className="font-mono"><UtcTime iso={eventAt} seconds={false} /></span>
+          {' '}
+          <span className="inline-block">
+            {'· event '}
+            <span className="font-mono"><UtcTime iso={eventAt} seconds={false} /></span>
+          </span>
         </>
       )}
-      {` · ${statusWords}`}
-      {inv.meta?.ranBy ? ` · by ${inv.meta.ranBy}` : ''}
+      {statusWords && (
+        <>
+          {' '}
+          <span className="inline-block">{`· ${statusWords}`}</span>
+        </>
+      )}
+      {inv.meta?.ranBy ? (
+        <>
+          {' '}
+          <span className="inline-block">{`· started by ${actorWords(inv.meta.ranBy)}`}</span>
+        </>
+      ) : null}
     </>
   );
   // A run in progress states itself in the running block, under a sweep of
@@ -4004,7 +4480,7 @@ export function Investigation({
     </StateChip>
   ) : null;
   const briefTone: BriefTone =
-    !failed && !running && inv.verdict === 'true_positive' ? 'threat' : briefWaits ? 'waits' : 'neutral';
+    !noAnswer && !running && inv.verdict === 'true_positive' ? 'threat' : briefWaits ? 'waits' : 'neutral';
 
   const briefEl = (
     <Brief
@@ -4017,9 +4493,14 @@ export function Investigation({
       // The head of the brief does not let its toolbar shrink. The drawer is
       // narrow, and its toolbar holds the wide Ask soc-ai button, so there
       // the toolbar is the first line of the body, where it wraps.
-      toolbar={layout === 'page' ? toolbarEl : undefined}
+      // Under 640 px the page draws it after the answer (CI-42).
+      toolbar={layout === 'page' && !toolbarBelow ? toolbarEl : undefined}
       stack={layout === 'drawer'}
-      aside={!failed && !running && showVerdict ? answerAside : undefined}
+      // The column of a failed investigation can hold nothing: an override has
+      // no confidence, and the run cited no record.
+      aside={
+        !noAnswer && !running && showVerdict && !(failed && overridden && !citedEvidenceEl) ? answerAside : undefined
+      }
       below={waitsEl}
       belowTestId="investigation-waits"
       footer={flowEl}
@@ -4028,23 +4509,28 @@ export function Investigation({
       ariaLabel="Investigation brief"
     >
       {layout === 'drawer' && toolbarEl}
-      {reRunErrorEl}
+      {!toolbarBelow && reRunErrorEl}
       {whyEl}
       {/* The analyst verdict that stands on the alert shows in every state.
           It sat inside the answer only, so a failed or running investigation
           said nothing of it (review 2026-12-06, triage-r3). The answer holds
           it under the headline. */}
       {failed ? (
-        <BriefSection label="soc-ai verdict" testId="investigation-answer">
-          {standingAnalystEl && <div className="mb-3">{standingAnalystEl}</div>}
-          {failedEl}
-        </BriefSection>
+        <>
+          {analystVerdict && answerEl}
+          <BriefSection label="soc-ai verdict" testId={analystVerdict ? 'investigation-failure' : 'investigation-answer'}>
+            {!analystVerdict && standingAnalystEl && <div className="mb-3">{standingAnalystEl}</div>}
+            {failedEl}
+          </BriefSection>
+        </>
       ) : (
         <>
           {running && runningEl}
           {showVerdict ? answerEl : standingAnalystEl}
         </>
       )}
+      {toolbarBelow && toolbarEl}
+      {toolbarBelow && reRunErrorEl}
     </Brief>
   );
 
@@ -4067,8 +4553,17 @@ export function Investigation({
       <div className="mx-auto max-w-workstation font-sans text-text">
         {briefEl}
         {failed ? (
-          // Whatever partial steps ran before the failure are still useful.
-          inv.timeline.length > 0 && <div className="mt-6">{timelineEl}</div>
+          // Whatever partial steps ran before the failure are still useful. The
+          // analyst decides by hand, so the facts of the alert show too (CI-36).
+          <div
+            className={cn(
+              'mt-6 grid grid-cols-1 items-start gap-6',
+              inv.timeline.length > 0 && failedAlert && 'lg:grid-cols-[minmax(0,1fr)_360px]',
+            )}
+          >
+            {inv.timeline.length > 0 && <div className="min-w-0">{timelineEl}</div>}
+            {failedAlert && alertEl}
+          </div>
         ) : (
           <div className="mt-6 grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,1fr)_360px]">
             <div data-testid="investigation-column" className="flex min-w-0 flex-col gap-6">
@@ -4105,16 +4600,15 @@ export function Investigation({
     <div className="px-4 pb-8 pt-4 font-sans text-text">
       {briefEl}
       {failed ? (
-        inv.timeline.length > 0 && <div className="mt-6">{timelineEl}</div>
+        <div className="mt-6 flex flex-col gap-5">
+          {failedAlert && drawerAlertEl}
+          {inv.timeline.length > 0 && timelineEl}
+        </div>
       ) : (
         <div className="mt-6 flex flex-col gap-5">
           {eventTimelineEl}
           <RelatedVerdicts related={inv.related} />
-          {!huntSubject && inv.alert && (
-            <div data-testid="drawer-alert-details">
-              <AlertDetailsPanel alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} brief />
-            </div>
-          )}
+          {drawerAlertEl}
           {!flowFirst && sameFlowEl()}
           {inv.nodes.length > 0 && entityEl}
           {draftDetectionEl}
@@ -4186,7 +4680,7 @@ function HuntSubjectPanel({
           <span title={CHIP_SUBJECT_HUNT}>Subject: hunt</span>
         )
       }
-      summary={objective}
+      summary={objectiveLead}
     >
       <div data-testid="investigation-subject" className="flex flex-col">
         <div className="border-b border-border-faint px-4 py-2">
@@ -4255,10 +4749,12 @@ function HuntSubjectPanel({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-meta">
           <Link
             to={`/hunts/${subject.hunt_id}`}
-            title={SUBJECT_HUNT_LINK}
-            className={`font-mono text-meta ${INLINE_LINK}`}
+            title={`${SUBJECT_HUNT_LINK} The id of the hunt is ${subject.hunt_id}.`}
+            className={cn('min-w-0 break-words', INLINE_LINK)}
           >
-            {subject.hunt_id}
+            {/* The headline of the objective, as SourceHuntLink prints it. A
+                deleted hunt with no objective reads as its id (HHC-14). */}
+            {objectiveLead || subject.hunt_id}
           </Link>
           {subject.lead_id != null && (
             <Link
@@ -4271,7 +4767,7 @@ function HuntSubjectPanel({
           )}
           {subject.document_ids && (
             <span data-testid="subject-documents" className="text-dim" title={SUBJECT_DOCUMENTS}>
-              {plural(subject.document_ids.length, 'document')}
+              {plural(subject.document_ids.length, 'event')}
             </span>
           )}
         </div>
@@ -4447,17 +4943,24 @@ function HostContextPanel({
   role,
   summary,
   sections,
+  gap,
 }: {
   host: string;
   /** Which end of the alert this host is. Absent on a pooled list. */
   role?: string;
   summary: string;
-  sections: { label?: string; signals: HostSignal[] }[];
+  /** `total`: all alert types of the list, before the server cut it. */
+  sections: { label?: string; signals: HostSignal[]; total?: number | null }[];
+  /** Why the lists can miss an alert. No panel then claims an absence. */
+  gap?: string;
 }) {
   const shown = sections.filter((sec) => sec.signals.length > 0);
   return (
     <CollapsiblePanel
       title="Host context"
+      // A page can hold two of these panels, and the host stands outside the
+      // button, so the name of the button holds it (panel 1.6.2, L15).
+      toggleLabel={`Host context: ${role ? `${role} ` : ''}${host}`}
       right={
         <div className="flex items-center gap-1.5 text-micro">
           {role ? <span className="text-faint">{role}</span> : null}
@@ -4471,7 +4974,9 @@ function HostContextPanel({
       summary={summary}
     >
       <div className="flex flex-col gap-2.5 p-4">
-        {shown.length === 0 ? (
+        {gap ? (
+          <div className="text-meta text-warn">{gap}</div>
+        ) : shown.length === 0 ? (
           <div className="text-meta text-faint">No other alerts on this host in the window.</div>
         ) : null}
         {shown.map((sec, si) => (
@@ -4492,6 +4997,11 @@ function HostContextPanel({
                 </div>
               </div>
             ))}
+            {sec.total != null && sec.total > sec.signals.length && (
+              <div data-testid="host-context-cut" className="text-meta text-dim">
+                {`The list shows ${sec.signals.length} of ${sec.total} alert types.`}
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -4540,7 +5050,7 @@ function HeuristicBadge() {
       className="flex cursor-help items-center gap-1.5 rounded-chip bg-surface-3 px-1.5 text-meta font-medium text-dim"
     >
       <Wrench size={11} />
-      heuristic · no tools
+      No tool call
     </span>
   );
 }
@@ -4726,10 +5236,10 @@ function InvMetaPanel({
     ['oracle', meta.oracle ?? '—'],
     ['tool calls', `${toolCalls}`],
     ['pivots', `${meta.pivots}`],
-    ['run by', meta.ranBy],
+    ['started by', meta.ranBy && actorWords(meta.ranBy)],
     // The time of the event first, then the time of the investigation.
     ['event time', <UtcTime key="event-time" iso={meta.eventAt || meta.ranAt} />],
-    ['ran at', <UtcTime key="ran-at" iso={meta.ranAt} />],
+    ['started at', <UtcTime key="started-at" iso={meta.ranAt} />],
   ];
   if (noEventTime) rows.splice(rows.findIndex(([name]) => name === 'event time'), 1);
   return (
@@ -4772,12 +5282,15 @@ function InvMetaPanel({
 // one section recipe on the page (review 2026-12-06, round 4, fC).
 function CollapsiblePanel({
   title,
+  toggleLabel,
   right,
   summary,
   defaultOpen = true,
   children,
 }: {
   title: ReactNode;
+  /** The name of the fold button, when the title alone repeats on the page. */
+  toggleLabel?: string;
   right?: ReactNode;
   summary?: ReactNode;
   defaultOpen?: boolean;
@@ -4789,6 +5302,7 @@ function CollapsiblePanel({
       <SectionHead
         framed
         title={title}
+        toggleLabel={toggleLabel}
         open={open}
         onToggle={() => setOpen((o) => !o)}
         actions={right}
@@ -4836,11 +5350,13 @@ function Summary({
   segments,
   onCite,
   ids = [],
+  notFound,
   entities,
 }: {
   segments: SummarySegment[];
   onCite: (n: number) => void;
   ids?: string[];
+  notFound?: ReadonlySet<string>;
   entities?: EntityRef[];
 }) {
   return (
@@ -4849,7 +5365,7 @@ function Summary({
         if (seg.t === 'text')
           return (
             <span key={i}>
-              <CitedText text={linkedText(seg.v)} ids={ids} entities={entities} />
+              <CitedText text={linkedText(seg.v)} ids={ids} notFound={notFound} entities={entities} />
             </span>
           );
         if (seg.t === 'mono')
@@ -4884,18 +5400,26 @@ function Summary({
   );
 }
 
-/** A tool call that failed: "Event search: failed: unknown or forbidden
- *  field ...". Returns the tool noun, or null for any other step. */
-export function failedToolStep(step: Pick<TimelineStep, 'group' | 'title'>): { tool: string } | null {
+/** A tool call that failed, or that soc-ai refused: "Event search: failed:
+ *  unknown or forbidden field ...". Returns the tool noun, or null for any
+ *  other step. The server marks the step, because the title of a follow-up
+ *  check does not say it. A server from before the marks gives the title. */
+export function failedToolStep(
+  step: Pick<TimelineStep, 'group' | 'title' | 'failed' | 'refused'>,
+): { tool: string; refused: boolean } | null {
   if (step.group !== 'Tool calls') return null;
-  const m = step.title.match(/^(.+?): failed(?::|$)/);
-  return m ? { tool: m[1] } : null;
+  const m = step.title.match(/^(.+?): (?:failed(?::|$)|(refused)$)/);
+  if (m) return { tool: m[1], refused: !!m[2] };
+  if (!step.failed && !step.refused) return null;
+  return { tool: step.title.split(':')[0], refused: !!step.refused };
 }
 
 /** The overflow menu of the brief: the writes that do not wait on the
  *  analyst, and the id of the investigation. Escape and a press outside
  *  close it. A change of the investigation closes it too. */
-function MoreMenu({ items, resetKey }: { items: MoreItem[]; resetKey: string }) {
+// The list hangs from the toolbar, on its left or its right edge. It hung from
+// the button, and on a phone it opened outside the window.
+function MoreMenu({ items, resetKey, left }: { items: MoreItem[]; resetKey: string; left: boolean }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => setOpen(false), [resetKey]);
@@ -4918,7 +5442,7 @@ function MoreMenu({ items, resetKey }: { items: MoreItem[]; resetKey: string }) 
     };
   }, [open]);
   return (
-    <div ref={box} className="relative">
+    <div ref={box}>
       <Button
         variant="secondary"
         data-testid="investigation-more"
@@ -4933,7 +5457,10 @@ function MoreMenu({ items, resetKey }: { items: MoreItem[]; resetKey: string }) 
         <div
           role="menu"
           aria-label="More actions"
-          className="absolute right-0 top-full z-20 mt-1 w-[260px] animate-fadeUp rounded-panel border border-border-2 bg-surface-1 p-1 shadow-palette"
+          className={cn(
+            'absolute top-full z-20 mt-1 w-[260px] animate-fadeUp rounded-panel border border-border-2 bg-surface-1 p-1 shadow-palette',
+            left ? 'left-0' : 'right-0',
+          )}
         >
           {items.map((item) => (
             <button
@@ -4999,7 +5526,7 @@ function TimelineRow({
         aria-expanded={open}
         data-last={last || undefined}
         className={cn(
-          'flex w-full scroll-mt-24 cursor-pointer gap-3 border-b border-border-faint px-4 py-2 text-left transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover',
+          'flex w-full scroll-mt-24 cursor-pointer gap-3 border-b border-border-faint px-4 py-2 text-left transition-colors duration-120 ease-out last:border-b-0 hover:bg-surface-hover focus-visible:-outline-offset-2',
           flash && 'bg-accent/[0.12] shadow-[inset_2px_0_0_rgb(var(--accent))]',
           evidence && 'border-b-0',
         )}
@@ -5009,8 +5536,8 @@ function TimelineRow({
         <span data-testid="timeline-fold-mark" className="mt-0.5 flex flex-none text-ghost">
           <ChevronRight size={14} aria-hidden className={cn('transition-transform', open && 'rotate-90')} />
         </span>
-        <span className="mt-0.5 flex flex-none text-faint">
-          <Icon size={14} />
+        <span className={cn('mt-0.5 flex flex-none', failedCheck ? 'text-warn' : 'text-faint')}>
+          {failedCheck ? <AlertTriangle size={14} aria-hidden /> : <Icon size={14} />}
         </span>
         {/* One line for each step: the category in a fixed column, then the
             title, then the time (triage-9). Two lines made a step 55 px tall. */}
@@ -5022,13 +5549,13 @@ function TimelineRow({
             // A failed query folds (dogfood 2026-10-06, W4). The raw tool
             // error read as a fault of the run. soc-ai went on without it.
             <>
-              <div data-testid="failed-check" className="text-body font-medium text-text-2">
-                A follow-up check could not run
+              <div data-testid="failed-check" className="text-body font-medium text-warn">
+                {failedCheck.refused ? 'soc-ai refused a follow-up check' : 'A follow-up check could not run'}
               </div>
               <div className="mt-0.5 text-meta text-dim">
                 {failedCheck.tool}. soc-ai went on with the other checks.{' '}
                 <span className="text-faint underline decoration-dotted">
-                  {open ? 'Hide the error' : 'Show the error'}
+                  {open ? 'Hide' : 'Show'} the {failedCheck.refused ? 'reason' : 'error'}
                 </span>
               </div>
             </>

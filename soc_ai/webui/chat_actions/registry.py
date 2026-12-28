@@ -82,7 +82,9 @@ class Resolved:
     or a ``plan`` action freezes the window and the count only. ``sample``
     holds at most five rows ``{type, id, title, event_at}`` from the store.
     ``high_alerts`` counts the high or critical alerts of a ``grid_write``
-    action, when the read knows it. ``since`` and ``until`` are naive UTC.
+    action, and ``true_positives`` its alerts with the verdict true positive,
+    when the read knows them. ``since`` and ``until`` are naive UTC.
+    ``facts`` holds plain values that the row keeps for ``TargetSpec.reread``.
     """
 
     ids: tuple[str, ...] = ()
@@ -91,9 +93,45 @@ class Resolved:
     total: int | None = None
     alerts: int | None = None
     high_alerts: int | None = None
+    true_positives: int | None = None
     since: datetime | None = None
     until: datetime | None = None
     console_href: str | None = None
+    facts: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class Reread:
+    """What the store says now about the frozen targets of an open card.
+
+    ``sample`` replaces the sample of the card, and ``true_positives`` its
+    count, when the action counts them. ``new_true_positives`` counts the
+    targets that became a true positive after the card. The press of a card
+    with one or more is refused. ``changed`` counts the investigations of a
+    bulk card that changed after it. The press leaves each of them.
+    """
+
+    sample: tuple[dict[str, Any], ...]
+    true_positives: int | None = None
+    new_true_positives: int = 0
+    changed: int = 0
+
+
+class TargetRefusal(str):
+    """The reason of a refusal, with a sentence that names a record of the request.
+
+    It is the reason itself, so each reader of a reason takes it. ``say`` is
+    the sentence for the operator, from fixed words and the ids of the
+    proposal. ``hint`` is the sentence for the model.
+    """
+
+    say: str
+    hint: str
+
+    def __new__(cls, reason: str, *, say: str, hint: str) -> TargetRefusal:
+        found = super().__new__(cls, reason)
+        found.say, found.hint = say, hint
+        return found
 
 
 # The reverse check of the gate: (params, texts) -> a refusal reason or None.
@@ -105,9 +143,19 @@ RequestCheck = Callable[[BaseModel, Sequence[str]], "str | None"]
 # A resolver reads the targets of one action: (ctx, params, window) -> Resolved.
 # ``ctx`` is a :class:`soc_ai.webui.chat_actions.propose.TurnCtx`: the state,
 # the caller and the app of the replays. ``window`` is (since, until), naive UTC.
-# A resolver answers the targets, or the reason of a refusal.
+# A resolver answers the targets, or the reason of a refusal. A
+# :class:`TargetRefusal` is a reason with its own sentence.
 Resolver = Callable[
     [Any, BaseModel, tuple[datetime | None, datetime | None]], Awaitable["Resolved | str"]
+]
+
+# A second read of the frozen targets of an open card, from the store alone:
+# (state, targets, sample, facts) -> Reread. The card and the press call it.
+# ``targets`` holds the frozen targets of the row: ``{type, id}``, and ``seen``
+# of a bulk card.
+Rereader = Callable[
+    [Any, Sequence[Mapping[str, Any]], Sequence[Mapping[str, Any]], Mapping[str, Any]],
+    Awaitable[Reread],
 ]
 
 
@@ -121,7 +169,8 @@ class TargetSpec:
     view; the press reads it again and refuses a larger count) or ``bulk``
     (the frozen scope of :func:`soc_ai.webui.bulk_verbs.freeze`).
     ``resolve`` replaces the generic read of the freeze mode, for a route
-    whose count comes from its own preview.
+    whose count comes from its own preview. ``reread`` reads the verdicts of
+    the frozen targets again, for a card that states them.
     """
 
     record_type: str
@@ -129,6 +178,7 @@ class TargetSpec:
     freeze: FreezeMode
     max_targets: int
     resolve: Resolver | None = None
+    reread: Rereader | None = None
 
 
 @dataclass(frozen=True)
@@ -366,6 +416,7 @@ NOUNS: dict[str, tuple[str, str]] = {
     "leads": ("lead", "leads"),
     "campaign": ("campaign", "campaigns"),
     "campaigns": ("campaign", "campaigns"),
+    "alert": ("alert", "alerts"),
     "alert_group": ("group", "groups"),
     "alert_groups": ("group", "groups"),
     "hunt": ("hunt", "hunts"),
@@ -435,9 +486,12 @@ __all__ = [
     "FrozenAction",
     "InnerCall",
     "RequestCheck",
+    "Reread",
+    "Rereader",
     "Resolved",
     "Resolver",
     "Stakes",
+    "TargetRefusal",
     "TargetSpec",
     "actions_on",
     "count_noun",

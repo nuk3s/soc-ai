@@ -30,10 +30,10 @@ const DATA: NeedsYouCount = {
   alert_floor: false,
 };
 
-function mount(showTotal = true) {
+function mount() {
   render(
     <MemoryRouter>
-      <NeedsYouBlock state={{ data: DATA, failed: false } as never} showTotal={showTotal} />
+      <NeedsYouBlock state={{ data: DATA, failed: false } as never} />
     </MemoryRouter>,
   );
 }
@@ -63,9 +63,35 @@ describe('NeedsYouBlock: the two parts of the decisions', () => {
   });
 });
 
+// Review of the lane shell-bell: "Housekeeping 23" stood over "12+ alert
+// groups have no verdict".
+describe('the plus of the Housekeeping number', () => {
+  const heading = (part: object) => {
+    render(
+      <MemoryRouter>
+        <NeedsYouBlock state={{ data: { ...DATA, ...part }, failed: false } as never} />
+      </MemoryRouter>,
+    );
+    return screen.getByTestId('needs-you-housekeeping-heading').textContent;
+  };
+  it.each([
+    ['the grid left a part out', { alert_incomplete: true }, 'Housekeeping9+'],
+    ['the read stopped at the group limit', { alert_floor: true }, 'Housekeeping9+'],
+    ['the alert groups are unknown', { untriaged_groups: null, unknown: ['untriaged_groups'] }, 'Housekeeping9+'],
+    ['the rules are unknown', { rules_waiting: null, unknown: ['rules_waiting'] }, 'Housekeeping9+'],
+    ['NEGATIVE CONTROL: each part is whole', { alert_incomplete: false }, 'Housekeeping9'],
+    ['NEGATIVE CONTROL: a threat part is unknown', { campaigns: null, unknown: ['campaigns'] }, 'Housekeeping9'],
+  ])('%s', (_, part, text) => {
+    expect(heading(part)).toBe(text);
+  });
+});
+
 describe('notificationSummary of a cut list', () => {
   it('states the loaded rows and the count of the window', () => {
-    expect(notificationSummary(10, 12, false, true, 33)).toBe('12 loaded of 33 notifications');
+    expect(notificationSummary(10, 12, false, true, { n: 33, floor: false })).toBe('12 loaded of 33 notifications');
+    expect(notificationSummary(10, 12, false, true, { n: 1200, floor: true })).toBe(
+      '12 loaded of 1,200+ notifications',
+    );
   });
 
   it('says "loaded" for a cut list with no count of the window', () => {
@@ -73,7 +99,7 @@ describe('notificationSummary of a cut list', () => {
   });
 
   it('NEGATIVE CONTROL: a whole list keeps its count', () => {
-    expect(notificationSummary(10, 12, false, true, 12)).toBe('12 notifications');
+    expect(notificationSummary(10, 12, false, true, { n: 12, floor: false })).toBe('12 notifications');
     expect(notificationSummary(10, 12, false, true)).toBe('12 notifications');
   });
 });

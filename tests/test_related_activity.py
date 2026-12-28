@@ -920,6 +920,7 @@ async def test_the_read_model_writes_nothing(maker: async_sessionmaker[AsyncSess
         await related.related_for_runs(db, ["inv-a", "inv-b", "f-mac", "f-sched-new"])
         await related.related_for_lead(db, seeded["lead_mac"])
         await related.related_for_hunt(db, "hunt-sched")
+        await related.leads_of_alerts(db, ["es-a", "es-b"])
         assert not db.new and not db.dirty and not db.deleted
     await related.queue_facts(maker, ["inv-a", "f-res-new"])
     async with maker() as db:
@@ -929,6 +930,7 @@ async def test_the_read_model_writes_nothing(maker: async_sessionmaker[AsyncSess
 _MODULE = Path(related.__file__)
 # The read routes that serve the related objects. No other module imports it.
 _READERS = {
+    "soc_ai/api/webui/routes_alerts.py",
     "soc_ai/api/webui/routes_investigations.py",
     "soc_ai/api/webui/routes_hunts.py",
     "soc_ai/api/webui/routes_meta.py",

@@ -52,7 +52,6 @@ def _settings(tmp_path: Path, **changes: Any) -> Settings:
     ],
 )
 def test_the_profile_tool_accepts_only_this_machine(tmp_path: Path, url: str, local: bool) -> None:
-    assert warm_profiles.is_loopback(url) is local
     assert (warm_profiles.refusal(_settings(tmp_path, es_hosts=[url])) is None) is local
 
 

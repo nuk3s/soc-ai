@@ -215,7 +215,9 @@ async def review_grid_gap_hits(request: Request, gap_id: StoreInt) -> GridGapHit
                 entity_key=str(hit.row.entity_key),
                 kind=str(hit.row.kind),
                 kind_label=kind_label(hit.row.kind),
-                summary=reword_legacy_summary(hit.row.summary, observed_at=hit.row.observed_at),
+                summary=reword_legacy_summary(
+                    hit.row.summary, observed_at=hit.row.observed_at, source=hit.row.source
+                ),
                 recorded_in_shadow=bool(hit.row.shadow),
                 lead_id=hit.row.lead_id,
                 event_start=_z(hit.start),

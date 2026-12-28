@@ -748,3 +748,42 @@ def test_the_answer_of_a_card_of_the_host_chat_names_the_host(client: TestClient
     first = answer["answers"][0]
     assert first["recorded"] is True, first
     assert "The filter keeps the records of the host 192.0.2.5." in first["filter"]
+
+
+# ── an escalate of an alert that is on a case (panel 1.6.2, M8) ───────────────
+
+
+def _on_case(client: TestClient) -> None:
+    from soc_ai.store.models import AlertEscalation
+
+    async def work(maker: Any) -> None:
+        async with maker() as db:
+            db.add(AlertEscalation(alert_id=ALERT, case_id="case-7", escalated_by="ana"))
+            await db.commit()
+
+    run(client, work)
+
+
+def test_an_alert_on_a_case_gets_no_escalate_card(client: TestClient) -> None:
+    """The note of the card said that the press opens or updates a case."""
+    _seed(client, "INV-E", "true_positive", [_ESCALATE])
+    _on_case(client)
+    out = turn(
+        client,
+        "Escalate investigation INV-E to a case",
+        [action_call("investigation.escalate", {"inv_id": "INV-E"})],
+    )
+    (answer,) = out["answers"]
+    assert (answer["recorded"], answer.get("reason")) == (False, "alert_on_case"), answer
+    assert "soc-ai opens no second case." in answer["say"]
+
+
+def test_an_escalate_of_an_alert_on_a_case_can_still_be_dismissed(client: TestClient) -> None:
+    """NEGATIVE CONTROL. A dismissal writes nothing to Security Onion."""
+    _seed(client, "INV-E", "true_positive", [_ESCALATE])
+    _on_case(client)
+    card(
+        client,
+        "Dismiss the escalate of investigation INV-E",
+        action_call("investigation.dismiss_action", {"inv_id": "INV-E", "step": "escalate"}),
+    )

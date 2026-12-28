@@ -67,4 +67,19 @@ describe('the summary of the evidence checks', () => {
     } as Partial<Inv>);
     expect(screen.queryByTestId('gate-summary')).toBeNull();
   });
+
+  // Panel 1.6.2, F4: the summary named the four calls with data and left out
+  // the twelve that failed. A Needs more info verdict can have no summary.
+  const NOTE = '12 reads of the grid failed. The verdict rests on an incomplete read.';
+
+  it.each([SUMMARY, null])('states the failed reads of the grid, with the summary %s', (gateSummary) => {
+    mount({ verdict: 'needs_more_info', gateSummary, gridNote: NOTE });
+    expect(screen.getByTestId('grid-note')).toHaveTextContent(NOTE);
+    expect(screen.getByTestId('grid-note').className).toContain('text-warn');
+  });
+
+  it('NEGATIVE CONTROL: a healthy grid adds no line', () => {
+    mount({ gateSummary: SUMMARY, gridNote: null });
+    expect(screen.queryByTestId('grid-note')).toBeNull();
+  });
 });

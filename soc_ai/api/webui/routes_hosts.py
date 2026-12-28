@@ -22,6 +22,7 @@ import ipaddress
 import re
 import time
 import weakref
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
@@ -38,6 +39,7 @@ from soc_ai.api.bounds import StoreInt, StoreTime, check_window
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.webui._campaign_link import HostCampaignOut, host_campaign_out
 from soc_ai.api.webui._errors import api_error
+from soc_ai.api.webui._host_name import HostNameOut
 from soc_ai.api.webui._shared import _iso_utc, router
 from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
 from soc_ai.api.webui.routes_dossier import DossierOut, _current_dossier, last_finished_sweep
@@ -332,17 +334,6 @@ class MachineResolveOut(BaseModel):
     key: str | None = None
     primary_ip: str | None = None
     matched: _AsMatched | None = None
-
-
-class HostNameOut(BaseModel):
-    """The name and the role of the machine that holds one address."""
-
-    key: str
-    name: str | None = None
-    # The role slug. A role the resolver withheld as a guess carries
-    # ``roleGuess`` True, and the console marks it as a guess.
-    role: str | None = None
-    roleGuess: bool = False
 
 
 class HostNamesOut(BaseModel):
@@ -1716,8 +1707,15 @@ async def host_names(
         raise api_error(
             422, "too_many_addresses", f"Send at most {_NAMES_MAX} addresses in one read."
         )
+    return HostNamesOut(hosts=await names_of_addresses(request, settings, wanted))
+
+
+async def names_of_addresses(
+    request: Request, settings: Settings, wanted: Collection[str]
+) -> dict[str, HostNameOut]:
+    """The machine of each address that a machine with a name or a role holds."""
     if not wanted:
-        return HostNamesOut()
+        return {}
     knobs = _knobs(settings)
     async with request.app.state.db_sessionmaker() as db:
         machine_ids = {
@@ -1753,7 +1751,7 @@ async def host_names(
         for member in view.members:
             if member.ip in wanted:
                 out[member.ip] = entry
-    return HostNamesOut(hosts=out)
+    return out
 
 
 @router.get("/hosts/{key}", response_model=MachineDetailOut)

@@ -26,7 +26,7 @@ async def test_set_assignment_defaults_to_owned(settings_kratos: Settings) -> No
         await assign_svc.set_assignment(db, "ET RULE A", "alice")
     async with maker() as db:
         recs = await assign_svc.assignments_for_rules(db, ["ET RULE A"])
-    assert recs["ET RULE A"] == {"owner": "alice", "state": "owned"}
+    assert recs["ET RULE A"] == {"owner": "alice", "state": "owned", "state_by": None}
     await engine.dispose()
 
 
@@ -34,11 +34,11 @@ async def test_set_state_persists(settings_kratos: Settings) -> None:
     engine, maker = await _db(settings_kratos)
     async with maker() as db:
         await assign_svc.set_assignment(db, "ET RULE B", "bob")
-        applied = await assign_svc.set_state(db, "ET RULE B", "in_review")
+        applied = await assign_svc.set_state(db, "ET RULE B", "in_review", "alice")
     assert applied is True
     async with maker() as db:
         recs = await assign_svc.assignments_for_rules(db, ["ET RULE B"])
-    assert recs["ET RULE B"] == {"owner": "bob", "state": "in_review"}
+    assert recs["ET RULE B"] == {"owner": "bob", "state": "in_review", "state_by": "alice"}
     await engine.dispose()
 
 
@@ -46,7 +46,7 @@ async def test_set_state_no_row_returns_false(settings_kratos: Settings) -> None
     """State requires an owner: setting state on an unassigned rule is a no-op."""
     engine, maker = await _db(settings_kratos)
     async with maker() as db:
-        applied = await assign_svc.set_state(db, "ET NEVER ASSIGNED", "done")
+        applied = await assign_svc.set_state(db, "ET NEVER ASSIGNED", "done", "alice")
     assert applied is False
     await engine.dispose()
 
@@ -56,9 +56,9 @@ async def test_set_state_rejects_unknown_state(settings_kratos: Settings) -> Non
     async with maker() as db:
         await assign_svc.set_assignment(db, "ET RULE C", "carol")
         with pytest.raises(ValueError):
-            await assign_svc.set_state(db, "ET RULE C", "unassigned")
+            await assign_svc.set_state(db, "ET RULE C", "unassigned", "alice")
         with pytest.raises(ValueError):
-            await assign_svc.set_state(db, "ET RULE C", "bogus")
+            await assign_svc.set_state(db, "ET RULE C", "bogus", "alice")
     await engine.dispose()
 
 
@@ -67,11 +67,11 @@ async def test_reassign_resets_state_to_owned(settings_kratos: Settings) -> None
     engine, maker = await _db(settings_kratos)
     async with maker() as db:
         await assign_svc.set_assignment(db, "ET RULE D", "dan")
-        await assign_svc.set_state(db, "ET RULE D", "in_review")
+        await assign_svc.set_state(db, "ET RULE D", "in_review", "alice")
         await assign_svc.set_assignment(db, "ET RULE D", "erin")
     async with maker() as db:
         recs = await assign_svc.assignments_for_rules(db, ["ET RULE D"])
-    assert recs["ET RULE D"] == {"owner": "erin", "state": "owned"}
+    assert recs["ET RULE D"] == {"owner": "erin", "state": "owned", "state_by": None}
     await engine.dispose()
 
 
@@ -79,7 +79,7 @@ async def test_clear_removes_owner_and_state(settings_kratos: Settings) -> None:
     engine, maker = await _db(settings_kratos)
     async with maker() as db:
         await assign_svc.set_assignment(db, "ET RULE E", "frank")
-        await assign_svc.set_state(db, "ET RULE E", "done")
+        await assign_svc.set_state(db, "ET RULE E", "done", "alice")
         await assign_svc.clear_assignment(db, "ET RULE E")
     async with maker() as db:
         recs = await assign_svc.assignments_for_rules(db, ["ET RULE E"])
@@ -92,7 +92,7 @@ async def test_owners_for_rules_backcompat(settings_kratos: Settings) -> None:
     engine, maker = await _db(settings_kratos)
     async with maker() as db:
         await assign_svc.set_assignment(db, "ET RULE F", "gina")
-        await assign_svc.set_state(db, "ET RULE F", "in_review")
+        await assign_svc.set_state(db, "ET RULE F", "in_review", "alice")
     async with maker() as db:
         owners = await assign_svc.owners_for_rules(db, ["ET RULE F", "ET UNSEEN"])
     assert owners == {"ET RULE F": "gina"}

@@ -123,10 +123,10 @@ describe('the drawer escalate states the window of its write (walk Q4)', () => {
   it('says that the window of the write holds no alert of the rule, and offers no write', async () => {
     answer([group(50)], []);
     mount('range=30d&');
-    const confirm = await openConfirm('Open cases · last 24 hours');
+    const confirm = await openConfirm('Open one case for each pair of machines · last 24 hours');
 
     await waitFor(() =>
-      expect(confirm).toHaveTextContent(`No alert of ${RULE} fired in the last 24 hours. soc-ai opens no case.`),
+      expect(confirm).toHaveTextContent(`No alert of ${RULE} fired in the last 24 hours.soc-ai opens no case.`),
     );
     expect(confirm).toHaveTextContent('The page shows another window.');
     expect(within(confirm).queryByRole('button', { name: /^Open/ })).toBeNull();
@@ -136,28 +136,44 @@ describe('the drawer escalate states the window of its write (walk Q4)', () => {
   it('states the count of a read of the window, and the write keeps its scope', async () => {
     answer([group(50)], [group(3)]);
     mount('range=30d&');
-    const confirm = await openConfirm('Open cases · last 24 hours');
+    const confirm = await openConfirm('Open one case for each pair of machines · last 24 hours');
 
     await waitFor(() =>
       expect(confirm).toHaveTextContent(
-        `Open 3 Security Onion cases, one for each alert of ${RULE} in the last 24 hours.`,
+        `Open one Security Onion case for each pair of machines and attach the 3 alerts of ${RULE} in the last 24 hours.`,
       ),
     );
     expect(confirm).toHaveTextContent('The page shows another window.');
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Open 3 cases' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Open cases for 3 alerts' }));
     await waitFor(() => expect(escalateGroup).toHaveBeenCalledTimes(1));
     // The write sends no window: the server takes the last 24 hours.
     expect(vi.mocked(escalateGroup).mock.calls[0][1]).toEqual({});
+    // It takes no more alerts than the confirm stated.
+    expect(vi.mocked(escalateGroup).mock.calls[0][3]).toBe(3);
+    // The record names the cases of the alert, so the drawer reads it again
+    // (final review, pages 2).
+    await waitFor(() => expect(getInvestigation).toHaveBeenCalledTimes(2));
+  });
+
+  it('drops the button when a campaign holds the one alert of the row', async () => {
+    const campaign = { id: 7, title: '10.0.0.5 to web01', status: 'open', differs: false, decision: null } as never;
+    const held = { ...group(1), invId: 'inv-1', campaign };
+    vi.mocked(getInvestigation).mockResolvedValue({ ...REPORT, campaign });
+    answer([held], [held]);
+    mount('range=30d&');
+    await waitFor(() => expect(getInvestigation).toHaveBeenCalled());
+    await screen.findAllByText(/10\.0\.0\.5 to web01/);
+    expect(screen.queryByTestId('drawer-escalate')).toBeNull();
   });
 
   it('states the window when the read fails', async () => {
     answer([group(50)], new Error('The grid did not answer.'));
     mount('range=30d&');
-    const confirm = await openConfirm('Open cases · last 24 hours');
+    const confirm = await openConfirm('Open one case for each pair of machines · last 24 hours');
     await waitFor(() => expect(getAlerts).toHaveBeenCalledWith({ range: '24h', includeMuted: true }));
 
     expect(confirm).toHaveTextContent(
-      `Open one Security Onion case for each alert of ${RULE} in the last 24 hours. One press opens at most 25 cases.`,
+      `Open one Security Onion case for each pair of machines and attach the alerts of ${RULE} in the last 24 hours.One press takes at most 25 alerts.`,
     );
     expect(within(confirm).getByRole('button', { name: 'Open the cases' })).toBeTruthy();
   });
@@ -167,11 +183,28 @@ describe('the drawer escalate states the window of its write (walk Q4)', () => {
   it('counts from the rows when the page shows the last 24 hours', async () => {
     answer([group(9)], []);
     mount('hide_acked=false&');
-    const confirm = await openConfirm('Open 9 cases · last 24 hours');
+    const confirm = await openConfirm('Open cases for 9 alerts · last 24 hours');
 
-    expect(confirm).toHaveTextContent(`Open 9 Security Onion cases, one for each alert of ${RULE} in the last 24 hours.`);
+    expect(confirm).toHaveTextContent(`Open one Security Onion case for each pair of machines and attach the 9 alerts of ${RULE} in the last 24 hours.`);
     expect(confirm).not.toHaveTextContent('another window');
     expect(getAlerts).not.toHaveBeenCalledWith({ range: '24h', includeMuted: true });
+  });
+});
+
+// Panel 1.6.2, F4. The rows of an incomplete read are a minimum, so neither
+// the button nor the confirm counts from them.
+describe('the drawer escalate after a read that left out a cluster', () => {
+  it.each([
+    ['open alerts', 0],
+    ['acknowledged alerts only', 9],
+  ])('states no count over %s', async (_what, ackedCount) => {
+    vi.mocked(getAlerts).mockResolvedValue(
+      queueOf([{ ...group(9), ackedCount }], { incomplete: 'sensor-b skipped' }),
+    );
+    mount('hide_acked=false&');
+    const confirm = await openConfirm('Open one case for each pair of machines · last 24 hours');
+    expect(confirm).toHaveTextContent(`Open one Security Onion case for each pair of machines and attach the alerts of ${RULE} in the last 24 hours.`);
+    expect(within(confirm).getByRole('button', { name: 'Open the cases' })).toBeTruthy();
   });
 });
 
@@ -188,10 +221,19 @@ describe('the drawer escalate of a row older than the window of the write', () =
     expect(screen.queryByTestId('drawer-escalate')).toBeNull();
   });
 
+  // The skipped cluster can hold a newer alert of the rule (panel 1.6.2, F4).
+  it('keeps the button, with no count, when a cluster did not answer', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(
+      queueOf([{ ...group(50), latestTs: at(95 * 24) }], { incomplete: 'sensor-b skipped' }),
+    );
+    mount('range=all&');
+    expect(await screen.findByTestId('drawer-escalate')).toHaveTextContent('Open one case for each pair of machines · last 24 hours');
+  });
+
   it('NEGATIVE CONTROL: keeps the button for a row that fired an hour ago', async () => {
     answer([{ ...group(50), latestTs: at(1) }], [group(3)]);
     mount('range=30d&');
-    expect(await screen.findByTestId('drawer-escalate')).toHaveTextContent('Open cases · last 24 hours');
+    expect(await screen.findByTestId('drawer-escalate')).toHaveTextContent('Open one case for each pair of machines · last 24 hours');
   });
 
   it('reads no answer from a row with no time', () => {

@@ -72,6 +72,16 @@ describe('the reason of an Alerts row', () => {
   });
 });
 
+describe('the density of an open row', () => {
+  it.each(['comfortable', 'compact'])('states the sensor one time in the %s density', async (density) => {
+    const row = await mount([group({ host: 'so-sensor' })]);
+    if (density === 'compact') fireEvent.click(screen.getByRole('button', { name: 'Compact density' }));
+    fireEvent.click(within(row).getByTestId('alert-name'));
+    expect(within(row).getByTestId('alert-row-more')).toBeInTheDocument();
+    expect(within(row).getAllByText('so-sensor')).toHaveLength(1);
+  });
+});
+
 describe('the compact density of Alerts', () => {
   it('puts the name and the flow on one line, and moves the reason to the expanded row', async () => {
     const row = await mount([group()]);

@@ -38,7 +38,7 @@ const inv = (over: Partial<Inv> = {}): Inv =>
     elapsedLabel: '3m',
     actions: [],
     timeline: [
-      { id: 'e4', group: 'Tool calls', title: 'Indicator prevalence: rare', time: '', detail: '', tool: 't_prevalence' },
+      { id: 'e4', group: 'Tool calls', title: 'Prevalence check: rare', time: '', detail: '', tool: 't_prevalence' },
     ],
     nodes: [],
     edges: [],
@@ -183,7 +183,7 @@ describe('a cited document and a cited tool', () => {
 // count said "9 valid, 1 not resolved." beside 9 chips, while an unresolved
 // field showed as a struck chip on the Emotet page.
 describe('an unresolved tool citation', () => {
-  it('shows as a struck chip, so each counted citation has a chip', () => {
+  it('shows under the words that name the state, with no strike', () => {
     mount(
       inv({
         citations: [
@@ -198,8 +198,14 @@ describe('an unresolved tool citation', () => {
       .getAllByTestId('cited-tool')
       .filter((el) => el.getAttribute('data-resolved') === 'false');
     expect(struck).toHaveLength(1);
-    expect(struck[0].className).toContain('line-through');
-    expect(within(box).getByTestId('citation-counts')).toHaveTextContent('2 valid, 1 not resolved.');
+    // Panel 1.6.2, U2: a strike says nothing. A label over the group does.
+    const group = within(box).getByTestId('unresolved-citations');
+    expect(group.textContent).toContain('Not found in the evidence:');
+    expect(group.contains(struck[0])).toBe(true);
+    expect(within(group).queryAllByTestId('cited-tool')).toHaveLength(1);
+    expect(box.innerHTML).not.toContain('line-through');
+    // The note under the headline holds the count.
+    expect(screen.queryByTestId('citation-counts')).toBeNull();
   });
 
   it('shows beside the plain chip of a resolved citation of the same tool', () => {
@@ -216,14 +222,14 @@ describe('an unresolved tool citation', () => {
     const tools = within(box).getAllByTestId('cited-tool');
     expect(tools.map((t) => t.getAttribute('data-resolved'))).toEqual([null, 'false', 'false']);
     // The resolved citation keeps its plain chip.
-    expect(tools[0].className).not.toContain('line-through');
-    // The part after the tool tells the two struck chips apart.
+    const group = within(box).getByTestId('unresolved-citations');
+    expect(tools.map((t) => group.contains(t))).toEqual([false, true, true]);
+    // The part after the tool tells the two unresolved chips apart.
     expect(tools[1].textContent).toMatch(/: x=1$/);
     expect(tools[2].textContent).toMatch(/: y=2$/);
-    expect(within(box).getByTestId('citation-counts')).toHaveTextContent('1 valid, 2 not resolved.');
   });
 
-  it('gives a struck chip to a citation that names no field, tool or document', () => {
+  it('gives a chip in the group to a citation that names no field, tool or document', () => {
     mount(
       inv({
         citations: [
@@ -234,14 +240,36 @@ describe('an unresolved tool citation', () => {
     );
     const other = within(screen.getByTestId('cited-evidence')).getByTestId('cited-other');
     expect(other.textContent).toBe('the earlier note of the shift');
-    expect(other.className).toContain('line-through');
+    expect(screen.getByTestId('unresolved-citations').contains(other)).toBe(true);
+  });
+
+  it('puts a document, a field and a tool result in the one group, after the resolved chips', () => {
+    mount(
+      inv({
+        citations: [
+          { text: 'made-up-id-000000xyz', kind: 'id', target: 'made-up-id-000000xyz', resolved: false },
+          { text: 'alert.src_ip', kind: 'path', target: 'alert.src_ip', resolved: false },
+          { text: 'tool t_prevalence', kind: 'tool', target: 't_prevalence', resolved: true },
+        ],
+      }),
+    );
+    const group = screen.getByTestId('unresolved-citations');
+    expect(group.querySelectorAll('[data-resolved="false"]')).toHaveLength(2);
+    const resolved = screen.getByTestId('cited-tool');
+    expect(resolved.compareDocumentPosition(group) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: shows no group when each citation resolved', () => {
+    mount(inv({ citations: [{ text: 'tool t_prevalence', kind: 'tool', target: 't_prevalence', resolved: true }] }));
+    expect(screen.getByTestId('cited-evidence')).toBeInTheDocument();
+    expect(screen.queryByTestId('unresolved-citations')).toBeNull();
   });
 });
 
 // A line-through on the box around a chip drew no strike, because the chip is
 // a button. The chip of an unresolved document was only dimmer.
 describe('an unresolved document citation', () => {
-  it('strikes the chip itself, and a resolved one keeps its plain chip', () => {
+  it('stands in the group and still opens, and a resolved one stands before the group', () => {
     mount(
       inv({
         citations: [
@@ -251,7 +279,74 @@ describe('an unresolved document citation', () => {
       }),
     );
     const box = screen.getByTestId('cited-evidence');
-    expect(within(box).getByRole('button', { name: ZEEK_ID }).className).toContain('line-through');
-    expect(within(box).getByRole('button', { name: ALERT_ID }).className).not.toContain('line-through');
+    const group = within(box).getByTestId('unresolved-citations');
+    // Pilot item 7: the chip opened a real record, and the page said that the
+    // citation "did not resolve". The hover states what the check knows.
+    const chip = within(group).getByRole('button', { name: ZEEK_ID });
+    expect(chip).toBeEnabled();
+    expect(chip).toHaveAttribute(
+      'title',
+      'This investigation has no record that it read this document. The citation check gives it no credit. The grid can still hold the document.',
+    );
+    expect(within(group).queryByRole('button', { name: ALERT_ID })).toBeNull();
+    expect(within(box).getByRole('button', { name: ALERT_ID })).toBeInTheDocument();
+  });
+});
+
+// Panel 1.6.2, L11: a verdict cleared an SQL injection alert as a scan because
+// of the Nessus/OpenVAS User-Agent. Each client can send that text.
+describe('text that the sender of the traffic sets', () => {
+  const LABEL = 'Set by the sender of the traffic:';
+  const agent = (resolved: boolean | null) => ({
+    text: 'community_id_events.0.zeek_http_user_agent',
+    kind: 'path',
+    target: 'community_id_events.0.zeek_http_user_agent',
+    resolved,
+    documentId: ZEEK_ID,
+    value: 'OpenVAS',
+  });
+  const status = {
+    text: 'community_id_events.0.zeek_http_status',
+    kind: 'path',
+    target: 'community_id_events.0.zeek_http_status',
+    resolved: true,
+    documentId: ZEEK_ID,
+    value: '200',
+  };
+  const tool = { text: 'tool t_prevalence', kind: 'tool', target: 't_prevalence', resolved: true };
+  const lost = { text: 'alert.src_ip', kind: 'path', target: 'alert.src_ip', resolved: false };
+  const before = (a: Element, b: Element) =>
+    (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+
+  it('stands under a label of its own on a false positive, after the other resolved chips', async () => {
+    mount(inv({ verdict: 'false_positive', citations: [agent(true), lost, status, tool] } as Partial<Inv>));
+    const group = screen.getByTestId('sender-citations');
+    expect(group.textContent).toBe(`${LABEL}User agent OpenVAS`);
+    expect(within(group).queryByText('HTTP status 200')).toBeNull();
+    expect(before(chip('HTTP status 200'), group)).toBe(true);
+    expect(before(chip('Prevalence check'), group)).toBe(true);
+    expect(before(group, screen.getByTestId('unresolved-citations'))).toBe(true);
+    // The chip shows once, and it still opens its document.
+    expect(screen.getAllByText('User agent OpenVAS')).toHaveLength(1);
+    fireEvent.click(chip('User agent OpenVAS'));
+    await waitFor(() => expect(getEvent).toHaveBeenCalledWith(ZEEK_ID));
+  });
+
+  it.each<[string, Partial<Inv>]>([
+    ['the false positive cites no such field', { verdict: 'false_positive', citations: [status] } as Partial<Inv>],
+    ['the verdict is a true positive', { verdict: 'true_positive', citations: [agent(true), status] } as Partial<Inv>],
+    [
+      'an analyst set the verdict',
+      {
+        verdict: 'false_positive',
+        citations: [agent(true), status],
+        resolution: { resolved_via: 'manual', resolved_by: 'tester' },
+      } as Partial<Inv>,
+    ],
+    ['the citation is not in the evidence', { verdict: 'false_positive', citations: [agent(false), status] } as Partial<Inv>],
+  ])('NEGATIVE CONTROL: no label when %s', (_why, over) => {
+    mount(inv(over));
+    expect(screen.getByTestId('cited-evidence').textContent).not.toContain(LABEL);
+    expect(chip('HTTP status 200')).toBeInTheDocument();
   });
 });

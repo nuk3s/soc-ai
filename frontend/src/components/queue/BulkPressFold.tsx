@@ -10,9 +10,10 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { ApiError, emitNeedsYouChanged, onNeedsYouChanged } from '../../lib/api';
-import { getBulkPress, listBulkPresses, undoBulkPress, type BulkPress } from '../../lib/bulkApi';
-import { bulkResultLine, bulkTone } from '../../lib/bulkWords';
+import { getBulkPress, listBulkPresses, type BulkPress } from '../../lib/bulkApi';
+import { bulkResultLine, bulkTone, countNoun } from '../../lib/bulkWords';
 import { actionsClosed, useDemo } from '../../lib/demo';
+import { undoDismissPress } from '../../lib/notifications';
 import { utcStamp } from '../../lib/timeRange';
 import { useToast } from '../../lib/toast';
 import { useAsync } from '../../lib/useAsync';
@@ -32,6 +33,29 @@ export const pressFoldWords = (n: number) => `${PRESS_FOLD_LABEL} · ${n}`;
 /** One line of a press: "2026-12-16 01:20 UTC · admin · Archived 1 item." */
 export function pressLineWords(press: BulkPress): string {
   return `${utcStamp(press.at)} · ${press.by} · ${bulkResultLine(press)}`;
+}
+
+/** The heading of the closed list of the alerts of each rule. */
+export const RULE_ALERTS_LABEL = 'Alerts of each rule';
+
+/** The alerts that an Acknowledge of rules wrote, one line for each rule. The
+ *  press stated one sum, and no page said which rule it came from (panel
+ *  1.6.2, L17). */
+function RuleAlerts({ rows }: { rows: NonNullable<BulkPress['rule_alerts']> }) {
+  return (
+    <details data-testid="press-rule-alerts" className="basis-full">
+      <summary className="cursor-pointer select-none text-dim transition-colors duration-120 ease-out hover:text-text">
+        {RULE_ALERTS_LABEL}
+      </summary>
+      <ul className="mt-1 space-y-0.5">
+        {rows.map((r) => (
+          <li key={r.id} className="min-w-0 break-words">
+            {`${r.id} · ${countNoun(r.alerts, 'alert', 'alerts')}`}
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
 }
 
 function errorText(e: unknown): string {
@@ -76,13 +100,15 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
     setBusy(press.press_id);
     setError(null);
     try {
-      let result = await undoBulkPress(press.press_id);
+      // The undo of a notification press also shows its rows on this page again.
+      // For another press it is the plain undo (panel 1.6.2, O12).
+      let result = await undoDismissPress(press.press_id);
       // An undo of more than 500 records works in the background.
       while (result.state === 'running') {
         await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
         result = await getBulkPress(result.press_id);
       }
-      toast({ message: bulkResultLine(result), tone: bulkTone(result), duration: 0 });
+      toast({ message: bulkResultLine(result), tone: bulkTone(result) });
       onDone?.(result);
       emitNeedsYouChanged();
     } catch (e) {
@@ -112,6 +138,7 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
                 size="sm"
                 loading={busy === press.press_id}
                 disabled={busy !== null}
+                aria-label={`Undo: ${pressLineWords(press)}`}
                 onClick={() => void undo(press)}
               >
                 Undo
@@ -120,6 +147,7 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
             {error?.id === press.press_id && (
               <PressError as="span" alert text={error.text} className="text-danger" />
             )}
+            {(press.rule_alerts?.length ?? 0) > 0 && <RuleAlerts rows={press.rule_alerts ?? []} />}
           </li>
         ))}
       </ol>

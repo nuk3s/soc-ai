@@ -55,7 +55,7 @@ ANSWER = "The card is in the chat. Press the card to make the change."
 # sentence repeats the fixed line, so it goes, and the fixed line stands one
 # time (round 2 dogfood, chat-C10).
 ANSWER_KEPT = "The card is in the chat."
-CARD_LINE = "Nothing changed yet. Press the card under this answer to make the change."
+CARD_LINE = "Nothing changed yet. Read the card under this answer, then press its button."
 # An answer with no card loses each sentence that states a card or a press,
 # and ends with the reason of the refusal (S-first9-4).
 REFUSAL_LINE = "Your message does not ask for this change. Ask for the change in a message."

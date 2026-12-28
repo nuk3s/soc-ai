@@ -41,7 +41,7 @@ import asyncio
 import logging
 import time
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, NoReturn
@@ -61,8 +61,10 @@ from soc_ai.api.webui._shared import _iso_utc, router
 from soc_ai.config import Settings
 from soc_ai.secret_scrub import scrub_secrets
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import detection_overrides as override_svc
 from soc_ai.store import first_line as first_line_svc
+from soc_ai.store import host_machines
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store import rule_decisions as rd_store
 from soc_ai.store.archive import ArchivedMode
@@ -172,6 +174,20 @@ class TruePositiveOut(BaseModel):
     id: str
     eventAt: str | None = None
     title: str
+
+
+class MachineThreatOut(BaseModel):
+    """A true positive of another rule that stands on a machine of the open false positives."""
+
+    # The address or the host name that the open false positive holds.
+    machine: str
+    name: str | None = None
+    address: str | None = None
+    # The role from the Hosts data, in words.
+    role: str | None = None
+    ruleName: str
+    investigationId: str
+    eventAt: str | None = None
 
 
 class PlanOut(BaseModel):
@@ -347,6 +363,13 @@ class RulePageOut(BaseModel):
     histogram: list[DayOut] = Field(default_factory=list)
     samples: list[SampleOut] = Field(default_factory=list)
     truePositives: list[TruePositiveOut] = Field(default_factory=list)
+    # The newest true positive of each other rule on each internal machine of
+    # the open false positives, at most MACHINE_THREATS_MAX (pilot item 3).
+    machineThreats: list[MachineThreatOut] = Field(default_factory=list)
+    # The machines with such a true positive, before the bound.
+    machineThreatMachines: int = 0
+    # The entries of the list, before the bound.
+    machineThreatTotal: int = 0
     openAlerts: int | None = None
     standing: RuleDecisionOut | None = None
     history: list[RuleDecisionOut] = Field(default_factory=list)
@@ -505,7 +528,7 @@ def record_out(row: RuleDecision) -> RuleDecisionOut:
 RuleRow = rd.OpenFalsePositive | inv_svc.HeldInheritedAlert
 
 
-def _ends(row: RuleRow) -> tuple[str | None, str | None]:
+def _ends(row: RuleRow | rd_store.MachineEnds) -> tuple[str | None, str | None]:
     return first_line_svc.alert_ends(row.src_ip, row.dest_ip, row.host_name)
 
 
@@ -549,6 +572,110 @@ def machine_counts(
     ]
 
 
+MACHINE_THREATS_MAX = 10
+# The roles of a machine that many machines and many rules touch. One true
+# positive on such a machine would put the warning on most rule pages.
+_SHARED_ROLES = frozenset(
+    {"domain controller", "hypervisor", "network device", "security appliance"}
+)
+
+
+def _machine_ends(row: RuleRow | rd_store.MachineEnds) -> set[str]:
+    """Every value of ``row`` that names a machine of its alert.
+
+    :func:`_ends`, and the host name of an alert with no source address. A
+    host alert can name an outside destination and its machine by name only.
+    On an alert with a whole flow, the host name is the sensor that wrote the
+    document, and one sensor sees the alerts of many rules. So that name is
+    left out.
+    """
+    ends = {end for end in _ends(row) if end}
+    host = (row.host_name or "").strip()
+    if host and not (row.src_ip or "").strip():
+        ends.add(host)
+    return ends
+
+
+class _Machines:
+    """The machines of the open false positives, and the one that a value names.
+
+    Two values name one machine when the Hosts data gives them one record. The
+    record holds each address and each name of the machine, in any case and
+    with or without a domain. Two values with no record compare as text, and
+    two names by the name rule of the Hosts data.
+    """
+
+    def __init__(self, ends: Iterable[str], labels: Mapping[str, Any]) -> None:
+        self._labels = labels
+        self._by_key: dict[str, str] = {}
+        self._unknown: list[str] = []
+        # An address stands for the machine before a name of it.
+        for end in sorted(ends, key=lambda e: (not first_line_svc.is_address(e), e)):
+            label = labels.get(end)
+            if label is None:
+                if self.of(end) is None:
+                    self._unknown.append(end)
+            elif label.role not in _SHARED_ROLES:
+                self._by_key.setdefault(str(label.machine_key), end)
+
+    def of(self, value: str) -> str | None:
+        """The end of the open false positives that is the machine of ``value``, or None."""
+        label = self._labels.get(value)
+        if label is not None:
+            return self._by_key.get(str(label.machine_key))
+        for end in self._unknown:
+            if end.casefold() == value.casefold():
+                return end
+            if first_line_svc.is_address(end) or first_line_svc.is_address(value):
+                continue
+            if host_machines._answers_to([end], value):
+                return end
+        return None
+
+
+async def machine_threats(
+    db: Any, settings: Settings, rule_name: str, rows: Sequence[RuleRow], *, since: datetime
+) -> list[MachineThreatOut]:
+    """The true positives of other rules on the internal machines of ``rows``, the newest first.
+
+    A shared server and an outside address give no entry. The list changes no
+    selection and no write.
+    """
+    ends = {end for row in rows for end in _machine_ends(row)}
+    # A name that is no address comes from the host of an alert, an own machine.
+    inside = {
+        e for e in ends if not first_line_svc.is_address(e) or settings.network_is_internal(e)
+    }
+    if not inside:
+        return []
+    threats = await rd_store.other_rule_true_positive_ends(db, rule_name, since=since)
+    ends_of = {threat.id: _machine_ends(threat) for threat in threats}
+    labels = await ny_facts.labels_for(db, settings, inside.union(*ends_of.values()))
+    machines = _Machines(inside, labels)
+    on: dict[str, list[str]] = {}
+    for run_id, values in ends_of.items():
+        named = sorted({m for value in values if (m := machines.of(value)) is not None})
+        if named:
+            on[run_id] = named
+    out: dict[tuple[str, str], MachineThreatOut] = {}
+    for inv in await rd_store.unanswered(db, on):
+        for machine in on[str(inv.id)]:
+            if (machine, str(inv.rule_name)) in out:
+                continue
+            label = labels.get(machine)
+            shown = ny_facts.machine_of(machine, labels)
+            out[(machine, str(inv.rule_name))] = MachineThreatOut(
+                machine=machine,
+                name=shown.name if shown else None,
+                address=shown.address if shown else None,
+                role=label.role if label is not None else None,
+                ruleName=str(inv.rule_name),
+                investigationId=str(inv.id),
+                eventAt=_iso(inv.event_at),
+            )
+    return list(out.values())
+
+
 def histogram(rows: Sequence[rd.OpenFalsePositive]) -> list[DayOut]:
     """The open false positives of each UTC day, by group, the oldest day first."""
     days: dict[str, DayOut] = {}
@@ -584,16 +711,28 @@ def sample_rows(rows: Sequence[rd.OpenFalsePositive]) -> list[rd.OpenFalsePositi
     return picked[:SAMPLES_MAX]
 
 
+async def _headlines(db: Any, runs: Sequence[Investigation]) -> dict[str, str]:
+    """The headline of each run under its mark, as the lists state it, with no credential."""
+    from soc_ai.api.webui._timeline import list_headline  # noqa: PLC0415 - cycle
+
+    marks = await authorized_svc.marks_for(db, [inv.authorization_id for inv in runs])
+    return {
+        inv.id: list_headline(
+            inv.report,
+            rationale=inv.rationale,
+            summary=inv.summary,
+            mark=marks.get(inv.authorization_id or 0),
+        ).strip()
+        for inv in runs
+    }
+
+
 async def _summaries(db: Any, run_ids: Sequence[str]) -> dict[str, str]:
-    """The headline of each run, with no credential."""
+    """The headline of each run of ``run_ids`` (:func:`_headlines`)."""
     if not run_ids:
         return {}
-    rows = await db.execute(
-        select(Investigation.id, Investigation.rationale, Investigation.summary).where(
-            Investigation.id.in_(list(run_ids))
-        )
-    )
-    return {str(i): scrub_secrets(str(r or s or "")) for i, r, s in rows.all()}
+    found = await db.scalars(select(Investigation).where(Investigation.id.in_(list(run_ids))))
+    return await _headlines(db, found.all())
 
 
 async def _alert_kind(db: Any, rule_name: str, rows: Sequence[rd.OpenFalsePositive]) -> str | None:
@@ -747,6 +886,7 @@ async def get_rule_decision(
         )
         held = await rd.held_alerts(db, settings, rule_names=[rule_name])
         true_positives = await rd_store.standing_true_positives(db, rule_name)
+        titles = await _headlines(db, true_positives)
         standing = await rd_store.in_force(db, rule_name, now=now)
         left = (await rd_store.left_open(db, [rule_name], now=now)).get(rule_name)
         history = await rd_store.history(db, rule_name)
@@ -756,6 +896,9 @@ async def get_rule_decision(
         machines = machine_counts(rows)[:MACHINES_MAX]
         labels = await ny_facts.labels_for(db, settings, [value for _r, value, _n in machines])
         tp_pairs = await rd.true_positive_pairs(db, rule_name)
+        threats = await machine_threats(
+            db, settings, rule_name, [*rows, *held], since=now - timedelta(days=rd.CLUSTER_DAYS)
+        )
         # With automatic acknowledge off, soc-ai acknowledges nothing by itself.
         alone = await rd.acknowledges_alone(db, rule_name) if settings.auto_ack_fp_enabled else None
         kind = await _alert_kind(db, rule_name, rows)
@@ -818,10 +961,13 @@ async def get_rule_decision(
             TruePositiveOut(
                 id=inv.id,
                 eventAt=_iso(inv.event_at),
-                title=scrub_secrets(inv.rationale or inv.summary or f"Investigation {inv.id}"),
+                title=titles[inv.id] or f"Investigation {inv.id}",
             )
             for inv in true_positives
         ],
+        machineThreats=threats[:MACHINE_THREATS_MAX],
+        machineThreatMachines=len({t.machine for t in threats}),
+        machineThreatTotal=len(threats),
         openAlerts=open_alerts,
         standing=record_out(standing) if standing is not None else None,
         history=[record_out(row) for row in history],
@@ -924,6 +1070,10 @@ class RuleSummary:
     machines: list[ny_facts.NeedsYouMachineOut]
     machines_more: int
     event_at: datetime | None
+    # The oldest event of the members, and the start of the wait on the
+    # analyst (:func:`wait_start`). They are two times: the first starts the
+    # span of the events, the second the words "Waits for".
+    oldest_event: datetime | None
     since: datetime | None
     end_cause: str | None
     # The count of each hold reason of the false positives of the rule.
@@ -1061,6 +1211,18 @@ async def _read_rules(state: Any, *, archived: ArchivedMode = "exclude") -> Rule
     )
 
 
+def wait_start(row: RuleRow) -> datetime | None:
+    """Since when one member of a rule waits on the analyst.
+
+    The end of the investigation, as an investigation item of Needs you
+    states it, else its start. A held alert carries the time of the
+    investigation whose verdict it inherits, and that one can be days older
+    than the alert. The wait then starts at the alert: the later time decides.
+    """
+    judged = getattr(row, "finished_at", None) or row.created_at
+    return max((at for at in (judged, row.event_at) if at is not None), default=None)
+
+
 def _held_by_rule(
     held: Iterable[inv_svc.HeldInheritedAlert],
 ) -> dict[str, list[inv_svc.HeldInheritedAlert]]:
@@ -1091,6 +1253,7 @@ def _summaries_of(
         confident = rd.in_group(group, rd.CONFIDENT)
         members: list[RuleRow] = [*group, *alerts]
         times = [r.event_at for r in members if r.event_at is not None]
+        starts = [at for r in members if (at := wait_start(r)) is not None]
         values = list(dict.fromkeys(value for _r, value, _n in tops))
         machines = [
             machine
@@ -1110,7 +1273,8 @@ def _summaries_of(
                 machines=machines,
                 machines_more=max(0, len(values) - ny_facts.MAX_MACHINES),
                 event_at=max(times) if times else None,
-                since=min(times) if times else None,
+                oldest_event=min(times) if times else None,
+                since=min(starts) if starts else None,
                 end_cause=read.end_causes.get(name),
                 reasons=dict(Counter(r.reason for r in group)),
                 acknowledges=min(

@@ -64,7 +64,7 @@ beforeEach(() => {
 });
 
 describe('a run that died without a verdict', () => {
-  it('offers Dismiss beside Re-run', async () => {
+  it('offers Dismiss beside Investigate again', async () => {
     mount();
     fireEvent.click(screen.getByRole('button', { name: /^Dismiss/ }));
     await waitFor(() => expect(dismissInvestigationError).toHaveBeenCalledWith('INV-DEAD'));
@@ -98,7 +98,7 @@ describe('a run that died without a verdict', () => {
     await waitFor(() => expect(dismissButton()).toBeEnabled());
     expect(screen.queryByText(DISMISSED)).toBeNull();
     expect(undoButton()).toBeNull();
-    expect(screen.getAllByRole('button', { name: /Re-run investigation/ }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /^Investigate again$/ }).length).toBeGreaterThan(0);
   });
 
   it('keeps the line and states why when the Undo fails', async () => {

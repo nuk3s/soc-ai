@@ -60,8 +60,17 @@ const SUBJECT_WORDS = {
 
 export type PeerGraphSubject = keyof typeof SUBJECT_WORDS;
 
-export function peerGraphView(ip: string, peers: HostPeer[], subject: PeerGraphSubject = 'host'): GraphView {
+export function peerGraphView(
+  ip: string,
+  peers: HostPeer[],
+  subject: PeerGraphSubject = 'host',
+  machineName?: string | null,
+): GraphView {
   const words = SUBJECT_WORDS[subject];
+  // The machine reads as each peer does: its name, then its address. The
+  // center had the address alone beside peers with names (HHC-43).
+  const named = machineName && machineName !== ip ? machineName : null;
+  const self = named ?? ip;
   // The subject is never its own peer. The server filters this too, but a row
   // for the host itself would draw a second node with the same id.
   const others = peers.filter((p) => p.ip !== ip);
@@ -74,14 +83,15 @@ export function peerGraphView(ip: string, peers: HostPeer[], subject: PeerGraphS
     {
       id: ip,
       lines: [
-        { text: ip, tone: 'primary' },
+        { text: self, tone: 'primary' },
+        ...(named ? [{ text: ip, tone: 'secondary' as const }] : []),
         { text: words.label, tone: 'secondary' },
       ],
       shape: 'circle',
       size: PEER_SIZE.self,
       color: PEER_COLOR.self,
       subject: true,
-      tooltip: [ip, words.sentence, `${plural(others.length, 'peer')} in this window.`, `${plural(total, 'connection event')} with them.`],
+      tooltip: [named ? `${named} · ${ip}` : ip, words.sentence, `${plural(others.length, 'peer')} in this window.`, `${plural(total, 'connection event')} with them.`],
     },
   ];
   const edges: GraphEdgeView[] = [];
@@ -129,7 +139,7 @@ export function peerGraphView(ip: string, peers: HostPeer[], subject: PeerGraphS
       color: peer.alerted ? PEER_COLOR.threat : PEER_COLOR.line,
       threat: peer.alerted,
       arrows: peer.direction === 'both' ? 'both' : peer.direction === 'out' ? 'end' : 'start',
-      tooltip: [`${ip} and ${name}`, ...facts],
+      tooltip: [`${self} and ${name}`, ...facts],
     });
   }
 

@@ -21,31 +21,44 @@ const group = (over: Partial<AlertGroup>): AlertGroup =>
   }) as AlertGroup;
 
 describe('hideOptimisticallyAcked', () => {
-  const ackedAt = { 'ET TEST Rule': Date.parse('2026-07-15T12:00:00Z') };
+  const ackedAt = { 'suricata:ET TEST Rule': Date.parse('2026-07-15T12:00:00Z') };
+
+  // A read of the last 24 hours that each cluster answered.
+  const read = { from: Date.parse('2026-07-14T12:00:01Z'), incomplete: false };
 
   it('hides a just-acked group while Hide acknowledged is on', () => {
     const gs = [group({ latestTs: '2026-07-15T11:00:00Z' })];
-    expect(hideOptimisticallyAcked(gs, ackedAt, true)).toEqual([]);
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, read)).toEqual([]);
   });
 
   it('keeps the group when new events arrived after the ack', () => {
     const gs = [group({ latestTs: '2026-07-15T12:30:00Z' })];
-    expect(hideOptimisticallyAcked(gs, ackedAt, true)).toHaveLength(1);
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, read)).toHaveLength(1);
   });
 
   it('never hides when Hide acknowledged is off', () => {
     const gs = [group({ latestTs: '2026-07-15T11:00:00Z' })];
-    expect(hideOptimisticallyAcked(gs, ackedAt, false)).toHaveLength(1);
+    expect(hideOptimisticallyAcked(gs, ackedAt, false, read)).toHaveLength(1);
   });
 
   it('ignores groups that were never acked this session', () => {
     const gs = [group({ name: 'ET OTHER Rule', latestTs: '2026-07-15T11:00:00Z' })];
-    expect(hideOptimisticallyAcked(gs, ackedAt, true)).toHaveLength(1);
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, read)).toHaveLength(1);
+  });
+
+  // The ack writes the last 24 hours and one type of detection.
+  it('never hides rows that the ack may not have reached', () => {
+    const gs = [group({ latestTs: '2026-07-15T11:00:00Z' })];
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, { ...read, from: Date.parse('2026-07-14T11:59:59Z') })).toEqual(gs);
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, { ...read, incomplete: true })).toEqual(gs);
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, { ...read, from: Number.NaN })).toEqual(gs);
+    const sigma = [group({ kind: 'sigma', latestTs: '2026-07-15T11:00:00Z' })];
+    expect(hideOptimisticallyAcked(sigma, ackedAt, true, read)).toEqual(sigma);
   });
 
   it('hides a group with no latestTs (cannot prove newer events)', () => {
     const gs = [group({ latestTs: undefined })];
-    expect(hideOptimisticallyAcked(gs, ackedAt, true)).toEqual([]);
+    expect(hideOptimisticallyAcked(gs, ackedAt, true, read)).toEqual([]);
   });
 });
 

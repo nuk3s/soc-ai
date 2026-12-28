@@ -18,8 +18,8 @@
 
 import { LEAD_COVERED } from './campaignWords';
 import { DECIDE_ON_RULE, ruleDecisionHeadWords } from './ruleDecision';
-import { INVESTIGATE_AGAIN } from './writeWords';
-import { ACTION_VERB } from '../components/ActionCard';
+import { INVESTIGATE_AGAIN, INVESTIGATE_WITH_QUESTIONS } from './writeWords';
+import { ACTION_VERB, RECORD_ESCALATE } from '../components/ActionCard';
 import type { LeadDetail } from './api';
 import {
   VERDICT_LABELS,
@@ -39,6 +39,9 @@ export interface FlowStep {
   /** A short noun: "Hunt", "Verdict". */
   label: string;
   state: FlowStepState;
+  /** The object of the current step is finished. The step keeps its box and
+   *  gets the tick of a done step (CI-41). */
+  complete?: boolean;
   /** The page of the object. A done or current step links to it. */
   to?: string;
   /** On the next step: the control that moves the flow to this step. */
@@ -121,10 +124,13 @@ function verdictNote(verdict: string): string {
 const SETTLED = new Set(['true_positive', 'false_positive']);
 
 /** The words of each write, "Acknowledge or Escalate to case", in the order the
- *  card lists them. */
-function controlWords(tags: string[]): string {
-  const verbs = [...new Set(tags.map((t) => ACTION_VERB[t as keyof typeof ACTION_VERB] ?? t))];
-  return verbs.join(' or ');
+ *  card lists them. The card of an escalate whose alert is on a case opens no
+ *  second one, and its button records the escalate (panel 1.6.2, M8). */
+function controlWords(tags: string[], onCase = false): string {
+  const verbs = tags.map((t) =>
+    t === 'escalate' && onCase ? RECORD_ESCALATE : ACTION_VERB[t as keyof typeof ACTION_VERB] ?? t,
+  );
+  return [...new Set(verbs)].join(' or ');
 }
 
 /** The control of the settled bar, on a run that recommended no write. */
@@ -173,6 +179,10 @@ export interface InvestigationFlowOptions {
   /** The row step of Needs you when the investigation waits there with no
    *  waiting action and no mark, or null (R2C-02). */
   waitsStep?: string | null;
+  /** The buttons that the bar "No automatic action" of the page offers. The
+   *  bar offers no escalate for an alert on a case (panel 1.6.2, M8). Empty
+   *  when the page offers none. Absent, the strip names both. */
+  barControls?: readonly string[];
 }
 
 /** The control and the words of "Mark as handled" in the strip. */
@@ -185,6 +195,29 @@ const WAITS_DECISION_STEP = 'This true positive waits for a decision.';
 /** The label of the action step after a mark: the words of the card. */
 export const WORK_BY_HAND_STEP = 'Work by hand';
 
+/** The summary of the report that a pipeline error writes. */
+export const FALLBACK_SUMMARY_RE = /^Synth-first pipeline fallback:/;
+
+/** True when the investigation failed after its report, so a verdict of
+ *  soc-ai stands on it, or stood before an analyst changed it (CI-36). The
+ *  report of a pipeline error holds no verdict of soc-ai. */
+export function failedAfterReport(
+  inv: Pick<
+    Investigation,
+    'status' | 'verdict' | 'fallback' | 'rationale' | 'summary' | 'citations' | 'resolution'
+  >,
+): boolean {
+  if (inv.status !== 'error' && inv.status !== 'cancelled' && inv.status !== 'interrupted') return false;
+  const text = (inv.summary ?? []).map((seg) => ('v' in seg ? seg.v : '')).join('').trim();
+  if (inv.fallback || FALLBACK_SUMMARY_RE.test(inv.rationale ?? '') || FALLBACK_SUMMARY_RE.test(text)) return false;
+  const via = inv.resolution?.resolved_via;
+  if (via !== 'manual' && via !== 'chat') return inv.verdict !== 'untriaged';
+  // A second change of the verdict stores the verdict of the first analyst as
+  // the original one. So the text of the report must be there too.
+  const before = inv.resolution?.original_verdict;
+  return !!before && before !== 'untriaged' && (text !== '' || (inv.citations ?? []).length > 0);
+}
+
 /** The flow of one investigation, for the alert drawer and the page. */
 export function investigationFlow(
   inv: Pick<
@@ -195,6 +228,8 @@ export function investigationFlow(
     | 'actions'
     | 'alertAcked'
     | 'huntId'
+    | 'huntObjective'
+    | 'promotedFinding'
     | 'subject'
     | 'supersededBy'
     | 'fallback'
@@ -202,15 +237,18 @@ export function investigationFlow(
     | 'failure'
     | 'resolution'
     | 'openQuestions'
+    | 'alertCases'
+    | 'rationale'
+    | 'summary'
+    | 'citations'
   >,
   opts: InvestigationFlowOptions = {},
 ): FlowStep[] {
   const fromHunt = inv.kind === 'hunt' || inv.subject?.type === 'hunt';
-  // An analyst verdict with no open question: the page offers no questions,
-  // so the strip names the Re-run (walk 2026-11-23, Q13).
-  const analystNoQuestion =
-    (inv.resolution?.resolved_via === 'manual' || inv.resolution?.resolved_via === 'chat') &&
-    (inv.openQuestions?.length ?? 0) === 0;
+  const byAnalyst = inv.resolution?.resolved_via === 'manual' || inv.resolution?.resolved_via === 'chat';
+  // With no recorded question the page offers no questions, so the strip names
+  // the plain start (walk 2026-11-23, Q13, and CI-05).
+  const noQuestion = (inv.openQuestions?.length ?? 0) === 0;
   const steps: FlowStep[] = [];
   if (fromHunt) {
     const leadId = inv.subject?.lead_id ?? null;
@@ -242,26 +280,36 @@ export function investigationFlow(
     inv.status === 'interrupted' ||
     !!inv.fallback ||
     (inv.status === 'complete' && inv.verdict === 'untriaged');
+  // An analyst set the verdict of an investigation that failed. The strip
+  // read "no verdict" beside it (CI-36).
+  const noVerdict = failed && !byAnalyst;
+  // It failed after its report, so "no verdict" is false. The page offers a
+  // new investigation and none of the actions, so the step stays the next one.
+  const kept = noVerdict && failedAfterReport(inv);
+  const permanent = inv.status === 'error' && !!inv.failure?.permanent;
   steps.push({
     key: 'investigation',
     label: 'Investigation',
     state: 'current',
-    note: running ? 'running' : failed ? 'no verdict' : undefined,
+    complete: inv.status === 'complete' && !failed,
+    note: running ? 'in progress' : noVerdict && !kept ? 'no verdict' : failed ? 'did not finish' : undefined,
     title: 'This investigation. It ends in a verdict, recommended actions and an audit record.',
   });
 
-  // The control that starts the run again. A hunt finding runs again from
-  // its hunt: this page refuses a re-run of it.
-  const again = fromHunt ? 'Open an investigation' : 'Re-run investigation';
+  // The control that starts a new investigation. The page of a finding holds
+  // the button when it can name the finding. Without it, the page points at
+  // the hunt, so the strip does too.
+  const fromHuntPage = fromHunt && !(inv.promotedFinding && inv.huntObjective != null);
+  const again = fromHuntPage ? 'Open an investigation' : INVESTIGATE_AGAIN;
   let verdict: FlowStep;
   if (running) {
     verdict = { key: 'verdict', label: 'Verdict', state: 'next', title: 'soc-ai reaches the verdict.' };
-  } else if (failed) {
+  } else if (noVerdict) {
     verdict = inv.supersededBy
       ? { key: 'verdict', label: 'Verdict', state: 'next', title: 'A newer investigation replaced this one.' }
-      : inv.status === 'error' && inv.failure?.permanent
-        ? // The failure panel says no re-run can help, so the strip names no
-          // Re-run either (R2-D4).
+      : permanent
+        ? // The failure panel says no new investigation can help, so the
+          // strip names none either (R2-D4).
           {
             key: 'verdict',
             label: 'Verdict',
@@ -269,6 +317,7 @@ export function investigationFlow(
             title: 'A new investigation cannot change the recorded cause.',
           }
         : { key: 'verdict', label: 'Verdict', state: 'next', control: again };
+    if (kept) verdict.note = verdictNote(inv.verdict);
   } else if (!SETTLED.has(inv.verdict)) {
     verdict = inv.supersededBy
       ? // A newer run answered or replaced this one, and every action here is
@@ -289,7 +338,9 @@ export function investigationFlow(
           label: 'Verdict',
           state: 'next',
           note: verdictNote(inv.verdict),
-          control: fromHunt || analystNoQuestion ? again : INVESTIGATE_AGAIN,
+          ...(permanent
+            ? { title: 'A new investigation cannot change the recorded cause.' }
+            : { control: fromHunt || noQuestion ? again : INVESTIGATE_WITH_QUESTIONS }),
         };
   } else {
     verdict = { key: 'verdict', label: 'Verdict', state: 'done', note: verdictNote(inv.verdict) };
@@ -312,6 +363,7 @@ export function investigationFlow(
     // settle an escalate: after an override to true positive the strip read
     // the old auto-ack as the action (R2-D22).
     const waiting = waits.filter((a) => a.tag !== 'ack');
+    const onCase = (inv.alertCases?.length ?? 0) > 0;
     if (opts.campaignDecided && !applied) {
       // The analyst decided on the campaign that holds the run. No action
       // waits, and the strip asked for an escalate (dogfood 2026-11-17, N12).
@@ -357,11 +409,11 @@ export function investigationFlow(
       action.title = WAITS_DECISION_STEP;
     } else if (!opts.actedHere && !inv.supersededBy && waiting.length > 0) {
       action.state = 'next';
-      action.control = controlWords(waiting.map((a) => a.tag));
+      action.control = controlWords(waiting.map((a) => a.tag), onCase);
     } else if (opts.ruleDecision && opts.ruleDecision.count > 0 && !applied && !inv.supersededBy) {
       // The acknowledge waits on one decision for the rule, and no queue
       // holds it alone. The strip read "Acknowledge, next" beside "0 actions
-      // wait for you" (dogfood 2026-11-19, D8).
+      // wait on you" (dogfood 2026-11-19, D8).
       action.state = 'next';
       action.control = DECIDE_ON_RULE;
       action.to = opts.ruleDecision.href;
@@ -372,7 +424,7 @@ export function investigationFlow(
       action.title = 'A newer investigation replaced this one. Its actions are off.';
     } else if (waits.length > 0) {
       action.state = 'next';
-      action.control = controlWords(waits.map((a) => a.tag));
+      action.control = controlWords(waits.map((a) => a.tag), onCase);
     } else if (pending.length > 0) {
       action.note = 'none waits';
       action.title = 'No action waits on you. The open actions stay on the page.';
@@ -381,9 +433,9 @@ export function investigationFlow(
       // nothing went to Security Onion.
       action.state = 'done';
       action.note = 'none taken';
-    } else if (!fromHunt && !opts.noWrites) {
+    } else if (!fromHunt && !opts.noWrites && opts.barControls?.length !== 0) {
       action.state = 'next';
-      action.control = SETTLED_BAR_CONTROL;
+      action.control = opts.barControls?.join(' or ') ?? SETTLED_BAR_CONTROL;
     } else {
       action.note = 'none recommended';
     }
@@ -623,8 +675,10 @@ function huntTail(hunt: FlowHunt | null, retry: string): FlowStep[] {
   const waiting = known.reduce((n, i) => n + (i.pendingActions ?? 0), 0);
   if (waiting > 0) {
     actions.state = 'next';
-    actions.note = `${waiting} wait for you`;
-    actions.control = SETTLED_BAR_CONTROL;
+    actions.note = waiting === 1 ? '1 action waits on you' : `${waiting} actions wait on you`;
+    // An investigation of a hunt finding has no alert to acknowledge, so the
+    // step names the page that holds the action (HHC-08).
+    actions.control = 'View investigation';
   } else if (known.length > 0 && known.length === runs.length) {
     actions.state = 'done';
     actions.note = 'none waiting';

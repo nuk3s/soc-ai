@@ -24,6 +24,7 @@ from typing import Any
 
 import httpx
 
+from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT
 from soc_ai.demo.guard import assert_egress_allowed
 from soc_ai.event_time import context_documents
 
@@ -99,7 +100,9 @@ async def _fetch_window(settings: Any, base: str, model: str) -> int | None:
     secret = getattr(settings, "litellm_api_key", None)
     if secret is not None:
         api_key = secret.get_secret_value()
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    headers = {"User-Agent": GATEWAY_USER_AGENT}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
     verify = bool(getattr(settings, "litellm_verify_ssl", True))
     try:
         # Demo guard inside the try: blocked discovery degrades to "window

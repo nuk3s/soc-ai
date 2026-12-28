@@ -3,7 +3,7 @@
 // The range grid was down for 93 hours. After it came back, the host charts
 // and KPIs read the hole as a quiet host. The strip at the top of the activity
 // section names each recorded gap that overlaps the 24h or 7d window.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { utcStamp } from '../lib/timeRange';
@@ -257,5 +257,31 @@ describe('the host page grid gap strip', () => {
         '300 per hour in and out over the 4 hours with data',
       ),
     );
+  });
+
+  // Panel of 1.6.2, M12: the host page owns the read of the ledger, and an
+  // open gap stayed for up to 5 minutes after the grid came back.
+  it('reads an open gap again each 60 s', async () => {
+    vi.mocked(getGridGaps).mockImplementation(async (window) => ({
+      since: window.since,
+      until: new Date().toISOString(),
+      gaps: [{ ...GAP, open: true, ended_at: null }],
+    }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mount('/hosts/agent%3Aea2d');
+      expect((await screen.findByTestId('grid-gap')).textContent).toContain('so far');
+      const before = vi.mocked(getGridGaps).mock.calls.length;
+      vi.mocked(getGridGaps).mockImplementation(async (window) => ({
+        since: window.since,
+        until: new Date().toISOString(),
+        gaps: [],
+      }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(61_000); });
+      expect(vi.mocked(getGridGaps).mock.calls.length).toBe(before + 1);
+      expect(screen.queryByTestId('grid-gap')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

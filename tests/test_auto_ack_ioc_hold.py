@@ -192,7 +192,8 @@ def test_each_surface_names_the_hold_of_an_ioc_hit() -> None:
     note = _ack_pending_note(held)
     # The hit is a reason to examine the alert, so the card orders no acknowledge.
     assert note == (
-        "Auto-ack is on. An indicator of this alert matched a blocklist or a MISP event. "
+        "The automatic acknowledge is on. An indicator of this alert matched a blocklist or a "
+        "MISP event. "
         "Examine the hit before you acknowledge the alert."
     )
     assert (
@@ -1173,13 +1174,14 @@ def test_each_surface_names_a_flow_that_soc_ai_did_not_read() -> None:
     held = [type("E", (), {"kind": "auto_ack_skipped", "payload": payload})()]
     note = _ack_pending_note(held)
     assert note is not None and "blocklist" not in note
-    assert "soc-ai could not read the records of the flow of this alert." in note
+    assert "soc-ai could not read the records of the connection of this alert." in note
     assert "Investigate the alert again." in note
-    assert _auto_ack_skip_reason(payload) == "soc-ai could not read the records of the flow"
+    assert _auto_ack_skip_reason(payload) == "soc-ai could not read the records of the connection"
     code = rd._reason_of(held, confidence=0.9, threshold=0.7, empty_read=False)
     assert code == "flow_unread"
     assert rd.hold_label(code) == (
-        "soc-ai could not read the records of the flow of the alert. Investigate the alert again."
+        "soc-ai could not read the records of the connection of the alert. "
+        "Investigate the alert again."
     )
     assert rd.group_of(code) == rd.WEAK
 

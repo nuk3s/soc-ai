@@ -24,6 +24,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { closeLeadAsPromoted, dismissLead, getLeadCounts, getLeads, getNeedsYou, reopenLead, type Lead } from '../lib/api';
 import { leadCountsOf } from '../test/leadCounts';
 import { LEAD_ACTION, LeadsStrip } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 const HUNTED: Lead = {
@@ -53,9 +54,9 @@ const mount = () =>
 
 async function dismiss() {
   const row = await screen.findByTestId('lead-16');
-  fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+  fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
   fireEvent.change(within(row).getByLabelText('Reason'), { target: { value: 'lab_host' } });
-  fireEvent.click(within(row).getByRole('button', { name: 'Confirm dismiss' }));
+  fireEvent.click(within(row).getByRole('button', { name: onRow('Confirm dismiss') }));
 }
 
 beforeEach(() => {
@@ -75,7 +76,7 @@ describe('the count of leads after a Dismiss on the list', () => {
     await waitFor(() => expect(mark).toHaveBeenCalledWith('leads_needing_decision', -1));
     expect(mark).toHaveBeenCalledTimes(1);
     const receipt = await screen.findByTestId('lead-receipt-16');
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Reopen the lead' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Reopen the lead') }));
     await waitFor(() => expect(mark).toHaveBeenCalledWith('leads_needing_decision', 1));
     expect(mark).toHaveBeenCalledTimes(2);
   });
@@ -122,12 +123,12 @@ describe('the count of leads after Close the lead on the list', () => {
     vi.mocked(getLeads).mockReset().mockResolvedValue([ASKS]);
     mount();
     const row = await screen.findByTestId('lead-16');
-    fireEvent.click(within(row).getByRole('button', { name: 'Close the lead' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close the lead: / }));
     await waitFor(() => expect(closeLeadAsPromoted).toHaveBeenCalledWith(16, 'inv-16'));
     await waitFor(() => expect(mark).toHaveBeenCalledWith('leads_needing_decision', -1));
     expect(mark).toHaveBeenCalledTimes(1);
     const receipt = await screen.findByTestId('lead-receipt-16');
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Reopen the lead' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Reopen the lead') }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(16));
     await waitFor(() => expect(mark).toHaveBeenCalledWith('leads_needing_decision', 1));
     expect(mark).toHaveBeenCalledTimes(2);
@@ -138,7 +139,7 @@ describe('the count of leads after Close the lead on the list', () => {
     vi.mocked(closeLeadAsPromoted).mockRejectedValue(new Error('The lead was not closed.'));
     mount();
     const row = await screen.findByTestId('lead-16');
-    fireEvent.click(within(row).getByRole('button', { name: 'Close the lead' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close the lead: / }));
     await waitFor(() => expect(closeLeadAsPromoted).toHaveBeenCalled());
     await new Promise((r) => setTimeout(r, 20));
     expect(mark).not.toHaveBeenCalled();

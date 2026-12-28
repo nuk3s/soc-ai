@@ -7,18 +7,21 @@ import { Button } from '../components/ui/Button';
 import { GLOSSARY } from '../lib/glossary';
 
 /** The words of the glossary that a filter keeps: a match in the term or in
- *  its sentence, with no regard to case. */
+ *  its sentence, with no regard to case. The exact term comes first: "lead"
+ *  matches five entries, and the reader asked for one. */
 export function filterGlossary(q: string) {
   const query = q.trim().toLowerCase();
   if (!query) return GLOSSARY;
-  return GLOSSARY.filter(
+  const found = GLOSSARY.filter(
     (e) => e.term.toLowerCase().includes(query) || e.definition.toLowerCase().includes(query),
   );
+  const exact = (e: (typeof GLOSSARY)[number]) => e.term.toLowerCase() === query;
+  return [...found.filter(exact), ...found.filter((e) => !exact(e))];
 }
 
 /**
  * The glossary of the console, from the Help menu (review 1 F3, review 2 E5
- * and finding 12). One plain sentence for each product term, from the guide
+ * and finding 12) and from a word on a page (components/Term). One plain sentence for each product term, from the guide
  * where the guide defines the term.
  *
  * The drawer renders in a portal on the body: the top bar holds the Help
@@ -28,12 +31,15 @@ export function GlossaryDrawer({
   open,
   onClose,
   returnFocusRef,
+  initialTerm = '',
 }: {
   open: boolean;
   onClose: () => void;
   returnFocusRef?: RefObject<HTMLElement | null>;
+  /** The term that the drawer opens at: it fills the filter. */
+  initialTerm?: string;
 }) {
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialTerm);
   const shown = useMemo(() => filterGlossary(q), [q]);
   if (!open) return null;
   return createPortal(

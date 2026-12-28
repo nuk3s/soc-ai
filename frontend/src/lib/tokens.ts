@@ -4,9 +4,11 @@
 // classes still come from tailwind.config tokens elsewhere.
 // ---------------------------------------------------------------------------
 
-import { VERDICT_LABELS } from './labels';
 import { CHIP_CATALOG_RUN, TYPE_LEAD, TYPE_MANUAL, TYPE_SCHEDULE } from './tooltips';
-import type { DetectionKind, HuntKind, Severity, Verdict } from './types';
+import type { DetectionKind, HuntKind, Severity } from './types';
+
+// The colors of a verdict are in lib/verdictTokens.ts, because the bell reads them.
+export { VERDICT, type VerdictMeta } from './verdictTokens';
 
 export interface SevMeta {
   label: string;
@@ -29,29 +31,6 @@ export const SEVERITY: Record<Severity, SevMeta> = {
   // a position between them. SeverityTag draws its dot hollow for the same
   // reason. See the Severity union in lib/types.ts.
   unknown: { label: 'Unknown', color: '#9a8fb0', glow: 'rgba(154,143,176,.3)' },
-};
-
-export interface VerdictMeta {
-  label: string;
-  color: string;
-  bg: string;
-  border: string;
-  wash: string;
-}
-// The words and colours come from lib/labels.ts, the one map every screen
-// reads. This record keeps the older shape for the screens that index it.
-// needs_more_info read "Needs info" here and "Needs more info" on the override
-// select; a false positive wore sage green, the colour of a clean hunt.
-function verdictToken(v: Verdict): VerdictMeta {
-  const m = VERDICT_LABELS[v];
-  return { label: m.label, color: m.color, bg: m.bg, border: m.border, wash: m.bg.replace(/,\.\d+\)$/, ',.07)') };
-}
-export const VERDICT: Record<Verdict, VerdictMeta> = {
-  true_positive: verdictToken('true_positive'),
-  false_positive: verdictToken('false_positive'),
-  needs_more_info: verdictToken('needs_more_info'),
-  inconclusive: verdictToken('inconclusive'),
-  untriaged: verdictToken('untriaged'),
 };
 
 export interface KindMeta {

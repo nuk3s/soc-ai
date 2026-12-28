@@ -236,7 +236,7 @@ describe('the escalate strip', () => {
 
     const strip = await screen.findByText(/soc-ai opened no case for/);
     expect(strip.textContent).toMatch(
-      /Security Onion created case case-9f3 with no alert on it\. The empty case stays in Security Onion\./,
+      /Security Onion opened the case case-9f3 with no alert on it\. The empty case stays in Security Onion\./,
     );
   });
 
@@ -265,7 +265,7 @@ describe('the escalate strip', () => {
 // Dogfood 2026-10-06, investigation S2: the list's Escalate opened one case per
 // alert on the first key press. It now asks first and names the count.
 describe('the escalate confirm', () => {
-  it('names the count of cases and writes nothing before the confirm', async () => {
+  it('names the count of alerts and writes nothing before the confirm', async () => {
     render(
       <ToastProvider>
         <MemoryRouter initialEntries={['/alerts']}>
@@ -285,9 +285,9 @@ describe('the escalate confirm', () => {
     });
     const dialog = await screen.findByTestId('escalate-confirm');
     expect(dialog.textContent).toContain(
-      `Open 18 Security Onion cases, one for each alert of ${GROUP.name}.`,
+      `Open one Security Onion case for each pair of machines and attach the 18 alerts of ${GROUP.name}.`,
     );
-    expect(within(dialog).getByRole('button', { name: 'Open 18 cases' })).toBeTruthy();
+    expect(within(dialog).getByRole('button', { name: 'Open cases for 18 alerts' })).toBeTruthy();
     // RU3f: no route closes a case, and the form says so.
     expect(dialog.textContent).toContain('soc-ai has no undo for this write. Change it in Security Onion.');
     expect(escalateGroup).not.toHaveBeenCalled();
@@ -296,11 +296,23 @@ describe('the escalate confirm', () => {
     expect(escalateGroup).not.toHaveBeenCalled();
   });
 
-  it('says "each alert" when a group is not on the page', () => {
+  it('names the campaign that keeps its alerts from a case', () => {
+    const campaign = { id: 3, title: 'devbox against mainsrv', status: 'open', differs: false, decision: null } as never;
+    const text = (g: AlertGroup) => escalateConfirmText([g], pressPlan([g], [g], ESCALATE_CAP)).lines.join(' ');
+    expect(text({ ...GROUP, campaign })).toContain(
+      'The campaign devbox against mainsrv holds alerts of this alert group. soc-ai opens no case for them.',
+    );
+    // NEGATIVE CONTROL: a campaign that does not hold the investigation, and none.
+    expect(text({ ...GROUP, campaign: { ...(campaign as object), differs: true } as never })).not.toContain('campaign');
+    expect(text(GROUP)).not.toContain('campaign');
+  });
+
+  it('states no count when a group is not on the page', () => {
     expect(pressPlan([{ name: 'X', kind: 'suricata' }], [GROUP], ESCALATE_CAP)).toBeNull();
     expect(pressPlan([{ name: GROUP.name, kind: GROUP.kind }], [GROUP], ESCALATE_CAP)?.press).toBe(18);
-    expect(escalateConfirmText([{ name: 'X', kind: 'suricata' }], null)).toBe(
-      'Open one Security Onion case for each alert of X. One press opens at most 25 cases.',
-    );
+    expect(escalateConfirmText([{ name: 'X', kind: 'suricata' }], null).lines).toEqual([
+      'Open one Security Onion case for each pair of machines and attach the alerts of X.',
+      'One press takes at most 25 alerts.',
+    ]);
   });
 });

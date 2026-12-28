@@ -261,7 +261,7 @@ describe('the repeats after the close', () => {
     mount();
     const line = await screen.findByTestId('lead-repeats-after-close');
     expect(line.textContent).toBe('4 repeats after the close. Newest: 2h ago.');
-    expect(line.getAttribute('title')).toContain('207 hours');
+    expect(line.getAttribute('title')).toContain('8.6 days');
   });
 
   it('NEGATIVE CONTROL: prints no line for a closed lead with zero repeats', async () => {

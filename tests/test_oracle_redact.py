@@ -1782,3 +1782,128 @@ class TestKerberosClientPrincipal:
         )
         assert "jdoe/ACME.COM" not in out["message"]
         assert "USER_" in out["message"]
+
+
+class TestNamesNextToADot:
+    """Panel finding F7: a full stop ends a name, and a public name stays whole."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "box DESKTOP-AB12. Next",
+            "box FINANCE-PC.",
+            "logon ACMECORP\\jdoe. Next",
+            "mac /Users/jdoe.smith/x",
+            "mail /home/jdoe.smith@corp.lan",
+        ],
+    )
+    def test_the_oracle_payload_is_clean(self, text: str) -> None:
+        m = _mapping()
+        wire = json.dumps(sanitize_case({"message": text}, m))
+        for name in ("ab12", "finance", "acmecorp", "jdoe", "smith"):
+            assert name not in wire.lower(), wire
+        assert unsafe_residue(wire, known_values=m.learned_values(), wire_escaped=True) == []
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "site desktop-themes.microsoft.com. Next",
+            "file mimikatz.exe and setup-pc.exe",
+            "GET evil.com/Users/list",
+            "key HKLM\\Software. Next",
+        ],
+    )
+    def test_public_names_stay(self, text: str) -> None:
+        assert sanitize_case({"message": text}, _mapping()) == {"message": text}
+        assert unsafe_residue(json.dumps({"message": text}), wire_escaped=True) == []
+
+    def test_a_text_name_is_replaced_before_a_full_stop_in_another_field(self) -> None:
+        out = sanitize_case({"a": "user=jdoe logged on", "b": "it was jdoe. Next"}, _mapping())
+        assert out["b"] == "it was USER_01. Next"
+        out = sanitize_case({"a": "user=mimikatz", "b": "ran mimikatz.exe"}, _mapping())
+        assert out["b"] == "ran mimikatz.exe"
+
+    def test_a_learned_part_of_a_dotted_user_does_not_split_the_path(self) -> None:
+        m = _mapping()
+        out = sanitize_case({"user": {"name": "jdoe"}, "message": "/home/jdoe.smith/x"}, m)
+        assert out["message"] == "/home/USER_02/x"
+        assert m.reverse["USER_02"] == "jdoe.smith"
+
+
+class TestFirstLabelOfAnInternalName:
+    """Panel finding F7: the bare first label of an internal host name."""
+
+    def test_the_label_leaves_the_oracle_payload_in_every_field(self) -> None:
+        m = _mapping()
+        case = {"a": "it was APPHOST7.", "b": "to apphost7.lan", "c": {"apphost7": 1}}
+        wire = json.dumps(sanitize_case(case, m))
+        assert "apphost7" not in wire.lower(), wire
+        assert unsafe_residue(wire, known_values=m.learned_values(), wire_escaped=True) == []
+        assert unsafe_residue('{"a": "APPHOST7"}', known_values=m.learned_values()) != []
+
+    def test_a_token_that_holds_the_label_is_no_residue(self) -> None:
+        m = _mapping()
+        case = {"a": "apphost7.lan", "b": "apphost7.exe apphost7-x.com cdn.apphost7.net"}
+        for _ in range(2):
+            out = sanitize_case(case, m)
+            assert out["b"] == case["b"]
+        assert unsafe_residue(json.dumps(out), known_values=m.learned_values()) == []
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            {"destination": {"domain": "github.com.corp.lan"}},
+            {"dns": {"query": {"name": "github.com.corp.lan"}}},
+            {"related": {"hosts": ["github.com.corp.lan"]}},
+            {"typed_zeek": {"dns_queries": ["github.com.corp.lan"]}},
+        ],
+    )
+    def test_two_labels_before_the_suffix_teach_no_first_label(self, field: dict[str, Any]) -> None:
+        out = sanitize_case({**field, "message": "beacon to github.com now"}, _mapping())
+        assert out["message"] == "beacon to github.com now"
+
+    def test_a_machine_field_teaches_its_first_label_at_any_depth(self) -> None:
+        case = {"host": {"name": "apphost7.site.corp.lan"}, "message": "on APPHOST7-old"}
+        assert sanitize_case(case, _mapping())["message"] == "on HOST_01-old"
+
+    def test_a_machine_field_lifts_the_strict_border(self) -> None:
+        m = _mapping()
+        sanitize_case({"message": "to apphost7.lan"}, m)
+        assert sanitize_case({"message": "x apphost7-old"}, m)["message"] == "x apphost7-old"
+        sanitize_case({"host": {"name": "apphost7"}}, m)
+        assert sanitize_case({"message": "x apphost7-old"}, m)["message"] == "x HOST_01-old"
+
+    def test_a_query_never_rewrites_an_evidence_word(self) -> None:
+        """Review 1 of F7: the sender of the traffic chooses the queried name."""
+        words = ("powershell", "mimikatz", "severity", "malware", "beacon")
+        case = {
+            "typed_zeek": {"dns_queries": [f"{w}.lan" for w in words]},
+            "message": "powershell.lan then powershell -enc x; mimikatz sekurlsa",
+            "event": {"severity": 3},
+            "rule": {"name": "ET MALWARE Mimikatz beacon via PowerShell"},
+        }
+        m = _mapping()
+        out = sanitize_case(case, m)
+        assert out["message"] == "HOST_01 then powershell -enc x; mimikatz sekurlsa"
+        assert (out["event"], out["rule"]) == (case["event"], case["rule"])
+        wire = json.dumps(out)
+        assert unsafe_residue(wire, known_values=m.learned_values(), wire_escaped=True) == []
+
+    def test_the_evidence_fields_protect_a_word_that_no_list_holds(self) -> None:
+        case = {
+            "dns": {"query": {"name": "kvtoolone.lan"}},
+            "rule": {"name": "ET MALWARE KvToolOne tunnel"},
+            "process": {"command_line": "cmd /c kvtoolone ifm"},
+        }
+        m = _mapping()
+        out = sanitize_case(case, m)
+        assert (out["rule"], out["process"]) == (case["rule"], case["process"])
+        assert out["dns"]["query"]["name"] == "HOST_01"
+        wire = json.dumps(out)
+        assert unsafe_residue(wire, known_values=m.learned_values(), wire_escaped=True) == []
+
+    def test_two_keys_with_one_label_keep_both_values(self) -> None:
+        out = sanitize_case(
+            {"hits": {"apphost7.lan": 5, "APPHOST7.LAN": 6, "apphost7": 7}}, _mapping()
+        )
+        assert out["hits"] == {"HOST_01": 5, "HOST_01 (2)": 6, "HOST_01 (3)": 7}

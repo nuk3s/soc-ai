@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { LeadDetail } from './LeadDetail';
 
 vi.mock('../lib/api', async () => {
@@ -209,6 +209,11 @@ describe('LeadDetail', () => {
   });
 
   it('dates an observation by its event time and keeps the record time in the hover', async () => {
+    // An age counts from the start of its minute. So the clock stands still
+    // here: with a new minute before the render, 5m ago reads as 6m ago.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-06T11:27:55Z'));
+    onTestFinished(() => void vi.useRealTimers());
     const event = new Date(Date.now() - 20 * 3_600_000).toISOString();
     const recorded = new Date(Date.now() - 5 * 60_000).toISOString();
     vi.mocked(getLead).mockResolvedValue({
@@ -255,7 +260,7 @@ describe('LeadDetail', () => {
     mount();
     const line = await screen.findByTestId('observation-statistic-2');
     expect(line.textContent).toBe(
-      '6 documents in the recent window. The set it is new to holds 2 members.',
+      '6 events in the recent window. The set it is new to holds 2 values.',
     );
     const row = screen.getByTestId('observation-query-2');
     expect(within(row).getByText(query)).toBeTruthy();
@@ -586,7 +591,7 @@ describe('LeadDetail hunts on the lead', () => {
     const confirm = screen.getByTestId('lead-hunt-again-confirm');
     expect(confirm.textContent).toMatch(/^This lead has a hunt( from .+ ago)?\. Read that hunt first\./);
     expect(confirm.textContent).toContain(
-      'soc-ai closes the lead when the new hunt finds no threat, or when every threat finding of the hunt that names an entity has a verdict.',
+      'soc-ai closes the lead when the new hunt finds no threat, or when every threat finding of the hunt that names a machine, an address, a user or a domain has a verdict.',
     );
     expect(within(confirm).getByRole('link', { name: 'that hunt' }).getAttribute('href')).toBe(
       '/hunts/H-LEAD-1',
@@ -1091,7 +1096,7 @@ describe('LeadDetail hunted leads', () => {
   // lead as waiting on the analyst. The page read "In progress" over it and
   // offered nothing but the hunt, so the lead could never be closed. Every
   // restart interrupts the running hunts, so this is the ordinary case.
-  it.each(['cancelled', 'interrupted'])('reads a %s hunt as Hunted and offers the acts', async (status) => {
+  it.each(['cancelled', 'interrupted'])('reads a %s hunt as stopped and offers the acts', async (status) => {
     vi.mocked(getLead).mockResolvedValue({
       ...HUNTED,
       hunt_status: status,
@@ -1099,7 +1104,8 @@ describe('LeadDetail hunted leads', () => {
     } as never);
     mount();
     const chip = await screen.findByTestId('lead-status');
-    expect(chip.textContent).toMatch(/^Hunted/);
+    expect(chip.textContent).toBe('Hunt stopped');
+    expect(chip).toHaveAttribute('data-lead-state', 'hunted');
     expect(screen.getByRole('button', { name: 'Dismiss' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Hunt again' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'View hunt' })).toBeNull();

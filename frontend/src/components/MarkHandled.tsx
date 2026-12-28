@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { markHandled, undoHandled, type HandledResult } from '../lib/api';
+import { ApiError, emitNeedsYouChanged, getInvestigation, markHandled, undoHandled, type HandledResult } from '../lib/api';
 import { actionsClosed, useDemo } from '../lib/demo';
 import type { RecommendedAction } from '../lib/types';
 import { PUT_BACK_ACTION, PUT_BACK_FAILED, PUT_BACK_TITLE } from './CloseNoVerdict';
@@ -72,17 +72,23 @@ const always = () => () => true;
 
 /** The control "Mark as handled": one press writes. `onDone` gets the answer
  *  of the server. The caller shows it only when the server sends
- *  `canMarkHandled`. */
+ *  `canMarkHandled`.
+ *
+ *  A colleague can mark the item first. `onDone` then gets the line of that
+ *  mark, and `colleague` is true, as on a close (NY-05). */
 export function MarkHandled({
   invId,
   onDone,
   guard = always,
   testId = 'mark-handled',
+  rowName,
 }: {
   invId: string;
-  onDone: (answer: HandledResult) => void;
+  onDone: (answer: HandledResult, colleague?: boolean) => void;
   guard?: Guard;
   testId?: string;
+  /** The name of the row in a list, for the name of the button. */
+  rowName?: string;
 }) {
   const demo = useDemo();
   const [busy, setBusy] = useState(false);
@@ -100,8 +106,13 @@ export function MarkHandled({
       .then((answer) => {
         if (shown()) onDone(answer);
       })
-      .catch((err: unknown) => {
-        if (shown()) setError(message(err, MARK_HANDLED_FAILED));
+      .catch(async (err: unknown) => {
+        const markedFirst = err instanceof ApiError && err.reason === 'already_handled';
+        const inv = markedFirst ? await getInvestigation(invId).catch(() => null) : null;
+        if (inv?.needsYouHandled) emitNeedsYouChanged();
+        if (!shown()) return;
+        if (!inv?.needsYouHandled) return setError(message(err, MARK_HANDLED_FAILED));
+        onDone({ needsYouHandled: inv.needsYouHandled, canUndoHandled: inv.canUndoHandled === true }, true);
       })
       .finally(() => setBusy(false));
   };
@@ -111,7 +122,7 @@ export function MarkHandled({
       {/* The pending write keeps the label and the width and shows the
           spinner. "Marking" was 48 px narrower, and the sentence beside it
           moved (walk 4 2026-12-07, decide-y4). */}
-      <Button variant="primary" data-testid={testId} loading={busy} onClick={press} title={MARK_HANDLED_TITLE}>
+      <Button variant="primary" data-testid={testId} loading={busy} onClick={press} title={MARK_HANDLED_TITLE} aria-label={rowName && `${MARK_HANDLED_ACTION}: ${rowName}`}>
         {MARK_HANDLED_ACTION}
       </Button>
       {error && (

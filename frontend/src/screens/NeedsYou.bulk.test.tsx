@@ -248,6 +248,28 @@ describe('Needs you: the bulk bar', () => {
     );
   });
 
+  // Dogfood 2026-12-25, WK-16: the two boxes were the 13 px boxes of the browser.
+  it('draws the console checkbox on a row and on a group, with the mixed state', async () => {
+    mount();
+    await screen.findAllByTestId('needs-you-item');
+    const boxes = () => screen.getAllByTestId('needs-you-select');
+    const group = () => screen.getAllByTestId('needs-you-group-select')[0];
+    expect(boxes()[0].tagName).toBe('BUTTON');
+    expect(boxes()[0]).toHaveAttribute('role', 'checkbox');
+    expect(group().tagName).toBe('BUTTON');
+    expect(group()).toHaveAttribute('aria-checked', 'false');
+    // One of two rows: a part of the group.
+    fireEvent.click(boxes()[0]);
+    expect(boxes()[0]).toBeChecked();
+    expect(group()).toBePartiallyChecked();
+    fireEvent.click(group());
+    expect(group()).toBeChecked();
+    expect(boxes()[1]).toBeChecked();
+    // NEGATIVE CONTROL: a second press clears the group.
+    fireEvent.click(group());
+    expect(boxes()[0]).not.toBeChecked();
+  });
+
   // Recheck of round 2, WALK-08: the offer came only after the sixth group
   // box. Needs you has no box in a head line, so one tick offers it.
   it('offers "Select all that match the filter" after the first tick', async () => {
@@ -317,21 +339,40 @@ describe('Needs you: the bulk bar', () => {
     act(() => screen.getByTestId('needs-you-rules-show').click());
     for (const box of screen.getAllByTestId('needs-you-select')) fireEvent.click(box);
     const offer = await screen.findByTestId('select-all-matching');
-    expect(offer.textContent).toBe('Select all 30 that match the filter');
-    fireEvent.click(offer);
     // The header counts the alert groups, and the press takes none. The
     // strip names its scope, so its 30 and the 34 of the list agree
-    // (integration 2026-12-15). The test above, with no alert group, keeps
-    // the plain noun.
+    // (integration 2026-12-15). With no filter the strip names the types that
+    // the press takes (panel of 1.6.2, M13).
+    expect(offer.textContent).toBe('Select all 30: 21 threat decisions and 9 rules');
+    fireEvent.click(offer);
     await waitFor(() =>
       expect(screen.getByTestId('list-toolbar-selection')).toHaveTextContent(
-        'All 30 items with a check box that match the filter are selected.',
+        'All 30 are selected: 21 threat decisions and 9 rules.',
       ),
     );
     const bar = await mainBar();
     await waitFor(() => expect(bar.getByTestId('bulk-archive').textContent).toBe('Archive 30 items'));
     const last = lastOf(previews());
     expect(last.filter?.types).toBeUndefined();
+  });
+
+  it('names the check boxes under a page window with alert groups', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      ...LIST,
+      matching: 34,
+      counts_by_type: { investigation: 21, rule: 9, lead: 0, campaign: 0, alert_group: 4 },
+    });
+    mount('/needs-you?range=older:30d');
+    await screen.findAllByTestId('needs-you-item');
+    fireEvent.click(screen.getAllByTestId('needs-you-select')[0]);
+    const offer = await screen.findByTestId('select-all-matching');
+    expect(offer.textContent).toBe('Select all 30 that match the filter');
+    fireEvent.click(offer);
+    await waitFor(() =>
+      expect(screen.getByTestId('list-toolbar-selection')).toHaveTextContent(
+        'All 30 items with a check box that match the filter are selected.',
+      ),
+    );
   });
 
   it('presses the row button of a rule with the filter of the one rule', async () => {
@@ -399,7 +440,7 @@ describe('Needs you: the bulk bar', () => {
     mount();
     expect((await screen.findByTestId('needs-you-rule-summary')).textContent).toBe('1 rule, 523 open false positives.');
     expect(screen.getByTestId('needs-you-reason-auto_ack_failed').textContent).toBe('Automatic acknowledge failed387');
-    expect(screen.getByTestId('needs-you-reason-high_stakes').textContent).toBe('High or critical136');
+    expect(screen.getByTestId('needs-you-reason-high_stakes').textContent).toBe('High, critical, malware or exploit136');
     // NEGATIVE CONTROL: a reason with no false positive has no chip.
     expect(screen.queryByTestId('needs-you-reason-auto_ack_off')).toBeNull();
   });
@@ -448,6 +489,6 @@ describe('Needs you: the fold of the bulk presses', () => {
     const fold = await screen.findByTestId('needs-you-presses');
     expect(bulk.listBulkPresses).toHaveBeenCalled();
     expect(within(fold).getByTestId('needs-you-press').textContent).toContain('admin · Archived 1 item.');
-    expect(within(fold).getByRole('button', { name: 'Undo' })).toBeTruthy();
+    expect(within(fold).getByRole('button', { name: /^Undo: .*Archived 1 item\./ })).toBeTruthy();
   });
 });

@@ -347,6 +347,48 @@ ipv4_host(){
   [[ $1 =~ ^${octet}\.${octet}\.${octet}\.${octet}$ ]]
 }
 
+# The subjectAltName entry of one certificate name: IP:<address> or DNS:<name>.
+# Status 1 for any other text. openssl takes a URL or a space as a DNS name, and a
+# comma adds an entry, so the check is here.
+cert_name(){
+  local label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+  if ipv4_host "$1" || { [[ $1 == *:*:* ]] && ipv6_ok "$1"; }; then printf 'IP:%s' "$1"
+  # Digits and dots are an address with an error. They are no name.
+  elif [[ ! $1 =~ ^[0-9.]+$ && ${#1} -le 253 && $1 =~ ^${label}(\.${label})*$ ]]; then printf 'DNS:%s' "$1"
+  else return 1; fi
+}
+
+# Refuse a CERT_HOST that is no certificate name. --auto stops here. An
+# interactive install gets a warning and status 1, and the caller asks again.
+cert_host_ok(){
+  cert_name "$CERT_HOST" >/dev/null && return 0
+  [[ $AUTO -eq 1 ]] \
+    && die "CERT_HOST must be an IP address or a DNS name with no scheme and no port. The value is '${CERT_HOST}'."
+  warn "Type an IP address or a DNS name with no scheme and no port. The value is '${CERT_HOST}'."
+  return 1
+}
+
+# Refuse an HTTPS domain or a certificate source that scripts/tls-proxy.sh
+# refuses. The domain rule is valid_domain of that script. Both work as
+# cert_host_ok does. A blank domain passes, because it is the direct path.
+https_domain_ok(){ local msg
+  [[ -z $1 || $1 =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] && return 0
+  msg="The HTTPS domain may hold letters, digits, dots and hyphens, with at least one dot. The value is '$1'."
+  [[ $AUTO -eq 1 ]] && die "$msg"
+  warn "$msg"
+  return 1
+}
+https_ca_ok(){
+  [[ $1 == auto || $1 == internal ]] && return 0
+  [[ $AUTO -eq 1 ]] && die "HTTPS_CA must be auto or internal. The value is '$1'."
+  warn "The certificate source must be auto or internal. The value is '$1'."
+  return 1
+}
+
+# True when both files of the certificate exist. setup.sh then makes no new pair
+# and reads no CERT_HOST.
+have_certs(){ [[ -f certs/cert.pem && -f certs/key.pem ]]; }
+
 # True for a loopback name or address. In the soc-ai container, such a host is
 # the container itself (cloud review 3, I16c).
 loopback_host(){
@@ -438,6 +480,14 @@ fi
 # defaults and fail later — stop with a clear instruction instead.
 if [[ $AUTO -eq 1 && -z $CONF && ! -f .env && -z ${SO_HOST:-} ]]; then
   die "--auto needs settings but found none. Run:  cp setup.conf.example setup.conf  → edit it → ./setup.sh --auto"
+fi
+# --auto reads the values of the steps after .env here, so a bad value stops the
+# install before it writes a file. --env-only does not reach those steps.
+if [[ $AUTO -eq 1 && $ENVONLY -eq 0 ]]; then
+  [[ -z ${CERT_HOST:-} ]] || have_certs || cert_host_ok
+  _domain=${HTTPS_DOMAIN:-$(env_readback SOC_AI_DOMAIN)}
+  https_domain_ok "$_domain"
+  [[ -z $_domain || -z ${HTTPS_CA:-} ]] || https_ca_ok "$HTTPS_CA"
 fi
 hr
 
@@ -599,7 +649,10 @@ if [[ $RECFG == y ]]; then
     LITELLM_BASE_URL=""
   done
   asksecret LITELLM_API_KEY "  Gateway API key (blank if none)"
-  yesno LLM_TLS "  Verify the gateway's TLS cert? (No for a self-signed gateway)" "$_llm_tls"
+  # An http:// gateway has no certificate, so the setting keeps its value.
+  LLM_TLS=$_llm_tls
+  [[ ${LITELLM_BASE_URL,,} != https://* ]] \
+    || yesno LLM_TLS "  Verify the gateway's TLS cert? (No for a self-signed gateway)" "$_llm_tls"
   if [[ $_given_base != "$LITELLM_BASE_URL" ]]; then
     info "The base URL ends in /v1. soc-ai adds /v1 to each call, so setup.sh writes ${LITELLM_BASE_URL}."
   fi
@@ -822,6 +875,14 @@ if [[ $RECFG == y ]]; then
     fi
     echo "# <<< soc-ai setup.sh <<<"
   } >> .env
+  # In a new .env, each key of the block replaces its line of the template, so
+  # one line gives the value. An existing .env can hold a line that was set by
+  # hand, so its lines stay.
+  if [[ $FRESH_ENV -eq 1 ]]; then
+    while read -r _key; do
+      sed -i "1,/^# >>> soc-ai setup.sh >>>/s|^${_key}=.*|# ${_key}: see the setup.sh block at the end of this file.|" .env
+    done < <(sed -n '/^# >>> soc-ai setup.sh >>>/,$ s/^\([A-Z][A-Z0-9_]*\)=.*/\1/p' .env)
+  fi
   # The compose profile goes outside the managed block: scripts/tls-proxy.sh
   # adds and removes "proxy" in the same COMPOSE_PROFILES list.
   [[ $PG_COMPOSE == y ]] && add_compose_profile postgres
@@ -875,20 +936,45 @@ fi
 
 # ── 3. TLS certificate ────────────────────────────────────────────────────────
 hr
-if [[ -f certs/cert.pem && -f certs/key.pem ]]; then ok "Reusing existing certs/."
+_cert_unnamed=""
+if have_certs; then
+  # A certificate from an older setup.sh can hold no name. The pair can be the
+  # operator's own, so setup.sh replaces nothing. The warning comes after the
+  # HTTPS domain question, because on the proxy path no client reads this pair.
+  if _names=$(openssl x509 -in certs/cert.pem -noout -ext subjectAltName 2>/dev/null) \
+     && [[ $_names != *DNS:* && $_names != *"IP Address:"* ]]; then
+    _cert_unnamed=y
+    info "Reusing existing certs/."
+  else
+    ok "Reusing existing certs/."
+  fi
   key_readable_by_container || make_key_readable
 else
-  ipdef=$(hostname -I 2>/dev/null | awk '{print $1}'); ipdef=${ipdef:-127.0.0.1}
-  ask CERT_HOST "Host IP/DNS for the TLS cert" "${CERT_HOST:-$ipdef}"
+  ipdef=$(hostname -I 2>/dev/null | awk '{print $1}') || true
+  cert_name "$ipdef" >/dev/null || ipdef=127.0.0.1
+  # A refused value is no default of the next question.
+  while :; do
+    ask CERT_HOST "Host IP/DNS for the TLS cert" "${CERT_HOST:-$ipdef}"
+    cert_host_ok && break
+    CERT_HOST=""
+  done
+  # The summary prints the address of the host, so a DNS answer gets it too.
+  _san="$(cert_name "$CERT_HOST"),DNS:soc-ai.local"
+  [[ $_san != DNS:* ]] || _san+=",$(cert_name "$ipdef")"
   mkdir -p certs
-  openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=soc-ai" \
-    -addext "subjectAltName=IP:${CERT_HOST},DNS:soc-ai.local" \
-    -keyout certs/key.pem -out certs/cert.pem 2>/dev/null \
-    || openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=soc-ai" \
-         -keyout certs/key.pem -out certs/cert.pem 2>/dev/null
+  # openssl writes to new names, so a failure leaves no half of a pair.
+  if ! _ssl_out=$(openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=soc-ai" \
+      -addext "subjectAltName=${_san}" \
+      -keyout certs/key.pem.new -out certs/cert.pem.new 2>&1); then
+    rm -f certs/key.pem.new certs/cert.pem.new
+    printf '%s\n' "$_ssl_out" >&2
+    die "openssl did not make the certificate. The error is above. setup.sh needs openssl 1.1.1 or later."
+  fi
+  mv certs/key.pem.new certs/key.pem
+  mv certs/cert.pem.new certs/cert.pem
   chmod 644 certs/cert.pem   # the cert is public; the key stays as tight as uid 1000 allows
   make_key_readable
-  ok "Generated self-signed certs/ (your browser warns once — accept it)."
+  ok "Generated self-signed certs/ for ${CERT_HOST}. Your browser warns once. Accept it."
 fi
 
 # ── 3b. HTTPS domain: the proxy path ─────────────────────────────────────────
@@ -899,17 +985,52 @@ fi
 # so a re-run keeps the proxy path.
 echo
 info "HTTPS:"
-ask HTTPS_DOMAIN "  HTTPS domain served by Caddy (blank = self-signed on 8443)" "${HTTPS_DOMAIN:-$(env_readback SOC_AI_DOMAIN)}"
+_domain=$(env_readback SOC_AI_DOMAIN)
+while :; do
+  ask HTTPS_DOMAIN "  HTTPS domain served by Caddy (blank = self-signed on 8443)" "${HTTPS_DOMAIN:-$_domain}"
+  https_domain_ok "$HTTPS_DOMAIN" && break
+  # A refused value is no default of the next question.
+  [[ $HTTPS_DOMAIN != "$_domain" ]] || _domain=""
+  HTTPS_DOMAIN=""
+done
+if [[ -n $_cert_unnamed && -z ${HTTPS_DOMAIN:-} ]]; then
+  warn "certs/cert.pem holds no host name. A client that verifies the certificate refuses it."
+  warn "  To make a new one, move certs/cert.pem and certs/key.pem away. Run ./setup.sh again. Then run ${DC} restart soc-ai."
+fi
 if [[ -n ${HTTPS_DOMAIN:-} ]]; then
+  # scripts/tls-proxy.sh can hold a source that HTTPS_CA has no word for: your
+  # own ACME CA, or your own files. A re-run on the same domain keeps it, also
+  # when a saved setup.conf names another one. Before, the re-run replaced the
+  # certificate, and each client lost its trust. A source whose file is gone is
+  # not kept.
+  _own=""; _tls=$(env_readback SOC_AI_CADDY_TLS)
+  if [[ $HTTPS_DOMAIN == "$(env_readback SOC_AI_DOMAIN)" ]]; then
+    if [[ $_tls == "import acme_ca "* && -f certs/acme-ca-root.pem ]]; then
+      _own="your own ACME CA"; _tls=${_tls#import acme_ca }
+      PROXY_SOURCE=(acme "${_tls%% *}" certs/acme-ca-root.pem)
+    elif [[ $_tls == "tls /certs/proxy-cert.pem "* && -f certs/proxy-cert.pem && -f certs/proxy-key.pem ]]; then
+      _own="your own files"; PROXY_SOURCE=(certs/proxy-cert.pem certs/proxy-key.pem)
+    fi
+  fi
+  if [[ -n $_own ]]; then
+    yesno KEEP_SOURCE "Keep the certificate source of .env, ${_own}?" y
+    [[ $KEEP_SOURCE == y ]] || _own=""
+  fi
   # The default follows .env on a re-run: an empty SOC_AI_CADDY_TLS next to a
   # domain means Let's Encrypt. A fresh install defaults to Caddy's own CA.
-  _ca_default=${HTTPS_CA:-}
-  if [[ -z $_ca_default && -n $(env_readback SOC_AI_DOMAIN) && -z $(env_readback SOC_AI_CADDY_TLS) ]]; then _ca_default=auto; fi
-  ask HTTPS_CA "  Certificate source: auto (Let's Encrypt) or internal (Caddy CA)" "${_ca_default:-internal}"
-  case $HTTPS_CA in
-    auto|internal) ;;
-    *) die "HTTPS_CA must be auto or internal. Got '${HTTPS_CA}'." ;;
-  esac
+  _ca_default=""
+  if [[ -n $(env_readback SOC_AI_DOMAIN) && -z $(env_readback SOC_AI_CADDY_TLS) ]]; then _ca_default=auto; fi
+  while [[ -z $_own ]]; do
+    ask HTTPS_CA "  Certificate source: auto (Let's Encrypt) or internal (Caddy CA)" "${_ca_default:-internal}"
+    https_ca_ok "$HTTPS_CA" && break
+    HTTPS_CA=""
+  done
+  if [[ -n $_own ]]; then
+    HTTPS_CA=$_own
+    ok "soc-ai keeps the certificate source of .env, ${_own}. scripts/tls-proxy.sh enable changes it."
+  else
+    PROXY_SOURCE=("$HTTPS_CA")
+  fi
 fi
 
 # The direct path starts the stack here. The proxy path builds or pulls
@@ -920,7 +1041,7 @@ start_stack(){
   if [[ -n ${HTTPS_DOMAIN:-} ]]; then
     [[ ${1:-} == --build ]] && $DC build
     info "The proxy path: Caddy serves https://${HTTPS_DOMAIN}/ with a certificate from ${HTTPS_CA}…"
-    scripts/tls-proxy.sh enable "$HTTPS_DOMAIN" "$HTTPS_CA"
+    scripts/tls-proxy.sh enable "$HTTPS_DOMAIN" "${PROXY_SOURCE[@]}"
   elif [[ $(env_readback COMPOSE_PROFILES) == *proxy* ]]; then
     [[ ${1:-} == --build ]] && $DC build
     warn "The proxy path is on in .env and no HTTPS domain was given. Turning it off."
@@ -947,7 +1068,9 @@ if [[ $PREBUILT -eq 1 ]]; then
       warn "Couldn't resolve a release version to pin — this pull will use :latest. Set SOC_AI_IMAGE_TAG in .env to pin it."
     fi
   fi
-  info "Pulling the prebuilt image (ghcr.io/nuk3s/soc-ai) and starting the stack…"
+  # A tag in the environment wins over .env for compose, so it wins here too.
+  _tag=${SOC_AI_IMAGE_TAG:-$(env_readback SOC_AI_IMAGE_TAG)}
+  _image="ghcr.io/nuk3s/soc-ai:${_tag:-latest}"
   # If the image isn't published yet (no release tag), the registry answers
   # `denied` — catch that and offer to build from source in the same run, so a
   # stranger who copy-pasted --prebuilt still gets to a running stack. Everything
@@ -959,10 +1082,18 @@ if [[ $PREBUILT -eq 1 ]]; then
   # Docker socket is a local fault, so it is kept out of the registry match.
   _pull_log=$(mktemp)
   _pull_rc=0
-  $DC pull soc-ai 2>&1 | tee "$_pull_log" || _pull_rc=${PIPESTATUS[0]}
+  # A pinned image that the host holds needs no pull, so an image from
+  # `docker load` works on a host with no internet. The tag latest moves, so
+  # setup.sh always pulls it.
+  if [[ -n $_tag && $_tag != latest ]] && ${DC% compose} image inspect "$_image" >/dev/null 2>&1; then
+    info "The image ${_image} is on this host. setup.sh does not pull it."
+  else
+    info "Pulling the prebuilt image (ghcr.io/nuk3s/soc-ai) and starting the stack…"
+    $DC pull soc-ai 2>&1 | tee "$_pull_log" || _pull_rc=${PIPESTATUS[0]}
+  fi
   if [[ $_pull_rc -ne 0 ]]; then
     echo
-    warn "Couldn't pull the prebuilt image ghcr.io/nuk3s/soc-ai:${SOC_AI_IMAGE_TAG:-<unpinned>}."
+    warn "Couldn't pull the prebuilt image ${_image}."
     _pull_reg=$(grep -v -i 'permission denied' "$_pull_log" || true)
     if grep -qiE 'manifest unknown|manifest for [^ ]+ not found|requested access to the resource is denied|(registry|daemon|response): denied|^denied' <<<"$_pull_reg"; then
       warn "The registry refused this tag or holds no image for it. Check SOC_AI_IMAGE_TAG in .env against the releases page."
@@ -971,7 +1102,10 @@ if [[ $PREBUILT -eq 1 ]]; then
       grep -v '^[[:space:]]*$' "$_pull_log" | tail -n 5 | sed 's/^/    /' || true
     fi
     rm -f "$_pull_log"
-    yesno BUILD_NOW "Build the image from source instead? (~3 min)" y
+    # Enter does not start a build. --auto has no operator to ask, and it still
+    # ends with a stack.
+    _build_def=n; [[ $AUTO -eq 1 ]] && _build_def=y
+    yesno BUILD_NOW "Build the image from source? The build takes about 3 minutes." "$_build_def"
     if [[ $BUILD_NOW == y ]]; then
       info "Building and starting the stack (first build pulls deps — ~3 min)…"
       start_stack --build
@@ -1144,7 +1278,8 @@ fi
 if [[ $(env_readback SOC_AI_DATABASE_URL) == postgres* ]]; then
   echo "      • Back up before every upgrade. See docs/DOCKER.md, section PostgreSQL store backup."
 else
-  echo "      • Back up before every upgrade:  ${DC} exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/backup.tar.gz"
+  echo "      • Back up before every upgrade:  ${DC} exec soc-ai python -m soc_ai backup --out /var/lib/soc-ai/data/backups/soc-ai-backup-\$(date -u +%Y%m%dT%H%M%SZ).tar.gz"
+  echo "          Then copy the archive off this host. See docs/DOCKER.md, section Backup and restore."
 fi
 echo "      • Schedule the blocklist refresh (feeds go stale without it):"
 echo "          cp scripts/cron.d/soc-ai-blocklists.example /etc/cron.d/soc-ai-blocklists   # edit the path first"

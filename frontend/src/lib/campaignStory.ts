@@ -55,3 +55,32 @@ export function campaignStory(c: Pick<CampaignDetail, 'ladder' | 'members' | 'pa
     return { stage: s.stage, at: s.firstAt, text: `${when}: ${late ? 'first proof of ' : ''}${stageLabel(s.stage)}${ends}.`, runId: s.proofRunId, headline };
   });
 }
+
+/** True for a campaign that holds one alert and nothing more (panel of 1.6.2,
+ *  O8). The timeline and the stage ladder then state again what the brief and
+ *  the attack graph state, so the page draws the graph alone. Each condition
+ *  that fails keeps the three graphics:
+ *  - One investigation, of an alert, with the verdict of the campaign. An
+ *    investigation with another verdict counts too.
+ *  - One alert event, in a read of the grid. A count from the stored
+ *    investigations can be lower than the count of the grid, and the timeline
+ *    states that soc-ai could not read the grid.
+ *  - No activity beyond the authorization and none since an earlier decision.
+ *  - One stage at most that has proof or that a later stage holds.
+ *  - An arrow on the graph. A record of an earlier release holds none. */
+export function isOneAlert(
+  c: Pick<CampaignDetail, 'members' | 'events' | 'beyond' | 'sinceDecision' | 'ladder' | 'graph'>,
+): boolean {
+  const [only, ...others] = c.members;
+  return (
+    only?.kind === 'alert' &&
+    !only.verdictDiffers &&
+    others.length === 0 &&
+    c.events?.source === 'grid' &&
+    c.events.alerts === 1 &&
+    !c.beyond?.length &&
+    !c.sinceDecision &&
+    c.ladder.filter((s) => s.reached || s.heldBy).length <= 1 &&
+    (c.graph?.edges ?? []).length > 0
+  );
+}

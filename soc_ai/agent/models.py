@@ -20,7 +20,7 @@ from pydantic_ai.profiles.openai import OpenAIModelProfile
 from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.settings import ModelSettings
 
-from soc_ai.agent._gateway_retry import RetryingAsyncTransport
+from soc_ai.agent._gateway_retry import RetryingAsyncTransport, drop_host_headers
 from soc_ai.config import Settings
 from soc_ai.demo.guard import assert_egress_allowed, interactive
 
@@ -46,6 +46,7 @@ def _build_provider(settings: Settings) -> OpenAIProvider:
     http_client = httpx.AsyncClient(
         verify=settings.litellm_verify_ssl,
         timeout=settings.litellm_request_timeout_s,
+        event_hooks={"request": [drop_host_headers]},
         transport=RetryingAsyncTransport(
             max_retries=settings.litellm_max_retries,
             verify=settings.litellm_verify_ssl,

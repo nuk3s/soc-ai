@@ -107,11 +107,21 @@ describe('AccountMenu — expanded sidebar', () => {
     renderSidebar();
     const menu = await openMenu(user);
 
-    await user.click(within(menu).getByRole('button', { name: /set status/i }));
-    const input = within(menu).getByRole('textbox', { name: /status/i });
+    await user.click(within(menu).getByRole('button', { name: /set your status/i }));
+    const input = within(menu).getByRole('textbox', { name: 'Your status' });
     await user.clear(input);
     await user.type(input, 'triaging{Enter}');
     await waitFor(() => expect(setMyStatus).toHaveBeenCalledWith('triaging'));
+  });
+
+  // Dogfood 2026-12-25, SS-38: "Status" named the state of the person here and
+  // the page of the system state in the menu.
+  it('names the state of the person "Your status"', async () => {
+    const user = userEvent.setup();
+    renderSidebar();
+    const menu = await openMenu(user);
+    expect(within(menu).getByText('Your status')).toBeInTheDocument();
+    expect(within(menu).queryByText('Status')).toBeNull();
   });
 
   it('signs out through the shared signOut helper', async () => {

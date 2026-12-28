@@ -183,6 +183,7 @@ from soc_ai.api.webui.routes_config import (
     get_config,
     set_setting,
 )
+from soc_ai.api.webui.routes_delete_scope import delete_scope  # noqa: F401 - registers the route
 from soc_ai.api.webui.routes_detection import (
     draft_hunt_finding_detection,
     draft_investigation_detection,

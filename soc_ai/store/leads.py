@@ -1341,7 +1341,7 @@ async def _later_finding(db: AsyncSession, hunt: Hunt) -> _Hold | None:
     if not kinds:
         return None
     what = (
-        "A true-positive alert"
+        "A true positive alert"
         if Kind.ALERT.value in kinds
         else "A hit of an analytic with no benign baseline"
     )
@@ -1522,40 +1522,48 @@ async def _subject_runs(
 
     ``links`` holds the entries of the subject findings (:func:`_subject_links`).
     An entry states the ordinal, the investigation, its verdict and its
-    confidence. ``verdict`` is None for a finding with no verdict: only a
-    complete run that is not a pipeline fallback carries one.
+    confidence. ``verdict`` is None for a finding with no verdict. The rule is
+    the rule of the hunt outcome (``hunts.linked_runs`` and
+    ``hunts.holds_verdict``): a failed investigation can hold a verdict, and
+    one with no verdict gives its place to the one that stands.
+
+    ``settles`` tells whether the lead can close on the verdict: the
+    investigation is complete, or a person set the verdict. The verdict that
+    a model left on a failed investigation closes no lead.
     """
+    from soc_ai.store import hunts as hunt_svc  # noqa: PLC0415 - import cycle
+    from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - import cycle
     from soc_ai.store.models import Investigation  # noqa: PLC0415 - local, like the hunt reads
 
-    ids = [link.investigation_id for link in links.values() if link.investigation_id]
-    runs: dict[str, Any] = {}
-    if ids:
+    runs = await hunt_svc.linked_runs(
+        db, [link.investigation_id for link in links.values() if link.investigation_id]
+    )
+    confidences: dict[str, Any] = {}
+    if runs:
         rows = await db.execute(
-            select(
-                Investigation.id,
-                Investigation.status,
-                Investigation.verdict,
-                Investigation.confidence,
-                Investigation.is_fallback,
-            ).where(Investigation.id.in_(ids))
+            select(Investigation.id, Investigation.confidence).where(
+                Investigation.id.in_({run.id for run in runs.values()})
+            )
         )
-        runs = {str(r[0]): r for r in rows.all()}
+        confidences = {str(r[0]): r[1] for r in rows.all()}
+    persons = await inv_svc.verdict_persons(
+        db, [run.id for run in runs.values() if run.status != "complete"]
+    )
     out: list[dict[str, Any]] = []
     for ordinal in sorted(links):
-        run_id = links[ordinal].investigation_id
-        run = runs.get(run_id or "")
+        run = runs.get(links[ordinal].investigation_id or "")
         verdict: str | None = None
-        confidence: Any = None
-        if run is not None:
-            _id, status, stored, confidence, fallback = run
-            if status == "complete" and fallback is not True and stored:
-                verdict = str(stored)
+        if run is not None and hunt_svc.holds_verdict(run.status, run.verdict, run.is_fallback):
+            verdict = str(run.verdict)
         out.append(
             {
                 "ordinal": ordinal,
-                "investigation_id": str(run_id) if run is not None else None,
+                "investigation_id": run.id if run is not None else None,
                 "verdict": verdict,
-                "confidence": confidence if verdict is not None else None,
+                "confidence": confidences.get(run.id) if run is not None and verdict else None,
+                "settles": run is not None
+                and verdict is not None
+                and (run.status == "complete" or run.id in persons),
             }
         )
     return out
@@ -1564,9 +1572,9 @@ async def _subject_runs(
 async def _subject_verdicts(
     db: AsyncSession, hunt: Hunt, links: dict[int, Any]
 ) -> list[dict[str, Any]] | None:
-    """The verdict of every subject finding of the hunt, or None when one has none."""
+    """The verdict of every subject finding of the hunt, or None when one does not settle."""
     runs = await _subject_runs(db, hunt, links)
-    if not runs or any(run["verdict"] is None for run in runs):
+    if not runs or not all(run["settles"] for run in runs):
         return None
     return runs
 
@@ -1581,10 +1589,22 @@ def _no_verdict_note(runs: Sequence[dict[str, Any]]) -> str | None:
     if not runs:
         return None
     missing = sum(1 for run in runs if run["verdict"] is None)
+    failed = sum(1 for run in runs if run["verdict"] is not None and not run["settles"])
     threats = sum(1 for run in runs if run["verdict"] == "true_positive")
-    note = (
-        f"{missing} of {len(runs)} threat findings {'has' if missing == 1 else 'have'} no verdict."
-    )
+    parts = []
+    if missing:
+        parts.append(
+            f"{missing} of {len(runs)} threat findings {'has' if missing == 1 else 'have'} "
+            "no verdict."
+        )
+    if failed:
+        # The outcome of the hunt counts this verdict, so the lead does not say
+        # that the finding has none.
+        parts.append(
+            f"{failed} of {len(runs)} threat findings {'has' if failed == 1 else 'have'} "
+            "the verdict of a failed investigation. An analyst must confirm it."
+        )
+    note = " ".join(parts)
     if threats == 1:
         note += " 1 finding is a true positive."
     elif threats:
@@ -1638,7 +1658,7 @@ async def settle_after_hunt(db: AsyncSession, hunt: Hunt, *, now: datetime | Non
         if analyst_dismissed(lead):
             return "waits"
         decided = await _subject_runs(db, hunt, links)
-        if any(run["verdict"] is None for run in decided):
+        if not all(run["settles"] for run in decided):
             # Recorded once per hunt, like the hold of a clean hunt. Prod lead
             # 47 (2026-10-24) waited on one failed run with no reason on its
             # page, while its sibling lead with every verdict closed. A
@@ -1671,7 +1691,7 @@ async def settle_after_hunt(db: AsyncSession, hunt: Hunt, *, now: datetime | Non
             by=SYSTEM_HUNT_ACTOR,
             now=at,
             reason=PROMOTED_FINDING_REASON,
-            verdicts=decided,
+            verdicts=[{k: v for k, v in run.items() if k != "settles"} for run in decided],
             hunt_id=hunt.id,
         )
         _LOGGER.info(
@@ -1864,7 +1884,12 @@ def objective_for(
 
     for o in observations[:12]:
         summary = (
-            reword_legacy_summary(o.summary, observed_at=getattr(o, "observed_at", None)) or o.kind
+            reword_legacy_summary(
+                o.summary,
+                observed_at=getattr(o, "observed_at", None),
+                source=getattr(o, "source", None),
+            )
+            or o.kind
         ).strip()
         lines.append(f"- {summary}")
     if related:
@@ -1947,7 +1972,12 @@ def evidence_block_for(
     for o in observations[:12]:
         ids = _evidence_ids(o)
         summary = (
-            reword_legacy_summary(o.summary, observed_at=getattr(o, "observed_at", None)) or o.kind
+            reword_legacy_summary(
+                o.summary,
+                observed_at=getattr(o, "observed_at", None),
+                source=getattr(o, "source", None),
+            )
+            or o.kind
         ).strip()
         if ids:
             any_ids = True

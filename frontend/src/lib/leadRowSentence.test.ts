@@ -80,7 +80,7 @@ describe('the sentence of a lead row', () => {
     // The verdicts come first, and the model sentence follows, named
     // (review 2026-12-06, hunt-x1).
     expect(leadRowSentence(row, { key: 'threat', words: 'confirmed a threat' })).toBe(
-      'An investigation of a hunt finding confirmed a threat. Hunt answer: no malicious indication.',
+      'A hunt finding has a true positive verdict. Hunt answer: no malicious indication.',
     );
   });
 

@@ -29,7 +29,7 @@ const ack: RecommendedAction = {
 };
 const esc: RecommendedAction = { id: 'a1', title: 'Escalate to case', tag: 'escalate', rationale: 'Bad.' };
 
-function mount(action: RecommendedAction, ruleDecision: InvestigationRuleDecision | null = RULE) {
+function mount(action: RecommendedAction, ruleDecision: InvestigationRuleDecision | null = RULE, ruleInHead = false) {
   return render(
     <MemoryRouter>
       <ActionCard
@@ -40,6 +40,7 @@ function mount(action: RecommendedAction, ruleDecision: InvestigationRuleDecisio
         onDismiss={vi.fn()}
         onUndoDismiss={vi.fn()}
         ruleDecision={ruleDecision}
+        ruleInHead={ruleInHead}
       />
     </MemoryRouter>,
   );
@@ -55,6 +56,12 @@ beforeEach(() => {
 });
 
 describe('ActionCard: the rule decision', () => {
+  it('leaves the line out when the head of the actions states the rule decision', async () => {
+    mount(ack, RULE, true);
+    await screen.findByText('Vendor update traffic.');
+    expect(screen.queryByTestId('action-rule-decision')).toBeNull();
+  });
+
   it('states the open false positives of the rule beside the open Acknowledge, with the link', async () => {
     mount(ack);
     const line = await screen.findByTestId('action-rule-decision');

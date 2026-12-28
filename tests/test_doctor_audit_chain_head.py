@@ -23,7 +23,7 @@ from elastic_transport import ConnectionError as TransportConnectionError
 from elasticsearch import AuthorizationException, NotFoundError
 from soc_ai import doctor
 from soc_ai.audit.logger import AuditLogger, AuditWriteError, audit_index_name
-from soc_ai.audit.write_health import AUDIT_LOSES, AUDIT_STOPS
+from soc_ai.audit.write_health import AUDIT_STOPS
 from soc_ai.config import Settings
 from soc_ai.so_client.elastic import ElasticClient
 
@@ -122,7 +122,8 @@ async def test_a_403_without_fail_closed_states_the_lost_records(
     settings = settings_kratos.model_copy(update={"audit_fail_closed": False})
     row, _probe = await _row(monkeypatch, settings, _Inner(error=_denied()))
     assert row.status == "FAIL"
-    assert AUDIT_LOSES in row.detail
+    # The doctor has its own words: the queue of waiting records has a limit.
+    assert doctor._AUDIT_WAITS in row.detail
     assert AUDIT_STOPS not in row.detail
 
 

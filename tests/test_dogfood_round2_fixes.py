@@ -95,7 +95,7 @@ def _rate_dep(dimension: str, member: str, *, value: float, median: float) -> Si
 
 def test_novelty_names_the_noun_and_counts_in_words() -> None:
     text = _phrase(Kind.NOVEL_DESTINATION, _dep("peers_out", "10.0.0.5", 3))
-    assert text == "new outbound peer for this host: 10.0.0.5. 3 documents in the last 24 h"
+    assert text == "new outbound peer for this host: 10.0.0.5. 3 events in the last 24 h"
     assert "x3" not in text and "peers_out" not in text
 
 
@@ -166,14 +166,14 @@ def test_a_summary_reads_as_a_sentence_and_keeps_entity_names() -> None:
     from soc_ai.hunting.wording import reword_legacy_summary
 
     assert reword_legacy_summary("Beacon: host-a.example.test (1 documents)") == (
-        "Beacon: host-a.example.test (1 document)"
+        "Beacon: host-a.example.test (1 event)"
     )
     # An entity name at the start stays as the grid holds it.
     assert reword_legacy_summary("host-a.example.test (3 documents)") == (
-        "host-a.example.test (3 documents)"
+        "host-a.example.test (3 events)"
     )
     assert reword_legacy_summary("new.example.test (2 documents)") == (
-        "new.example.test (2 documents)"
+        "new.example.test (2 events)"
     )
 
 

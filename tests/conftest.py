@@ -366,6 +366,15 @@ POSTGRES_MODULES = frozenset(
         "test_migration_0081.py",
         # Migration 0082: the case of a press that got no answer.
         "test_migration_0082.py",
+        # Migration 0083: the audit records that wait for the grid.
+        "test_migration_0083.py",
+        "test_audit_outbox.py",
+        # Migration 0084: one mark of an alert for each action. The upsert
+        # that keeps the newest act, and the window function of the read.
+        "test_migration_0084.py",
+        "test_rule_marks_store.py",
+        # Migration 0085: who set the triage state of an alert group.
+        "test_migration_0085.py",
     }
 )
 

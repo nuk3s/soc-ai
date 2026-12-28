@@ -102,7 +102,7 @@ describe('AttackGraph', () => {
     expect(related).toHaveLength(1);
     expect(related[0].querySelector('path')).toHaveAttribute('stroke-dasharray', '4 5');
     expect(within(related[0]).getByRole('button')).toHaveAccessibleName(
-      'actor-a to web-1, port 22: 14 documents. Related, not proven.',
+      'actor-a to web-1, port 22: 14 events. Related, not proven.',
     );
     // NEGATIVE CONTROL: the arrow of the attack is solid.
     const run = screen.getAllByTestId('graph-link').find((l) => l.getAttribute('data-related') === 'false');

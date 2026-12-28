@@ -152,6 +152,7 @@ def test_a_pending_row_carries_its_waiting_action(client: TestClient) -> None:  
             "executable": True,
             "reason": None,
             "retry": False,
+            "commentText": None,
         }
     ]
 
@@ -434,3 +435,103 @@ def test_a_comment_needs_the_case_this_run_opened(client: TestClient) -> None:  
     assert [(a["type"], a["target"], a["targetType"], a["executable"]) for a in with_case] == [
         ("comment", "case-7", "case", True)
     ]
+
+
+# ── An alert that is on a case already (panel 1.6.2, M8) ────────────────────
+
+
+def _claim(client: TestClient, alert_id: str, case_id: str | None) -> None:  # noqa: F811
+    """A row of the escalation ledger: an escalate from any page of soc-ai."""
+    from soc_ai.store.models import AlertEscalation
+
+    async def go() -> None:
+        async with client.app.state.db_sessionmaker() as db:
+            db.add(AlertEscalation(alert_id=alert_id, case_id=case_id, escalated_by="ana"))
+            await db.commit()
+
+    asyncio.run(go())
+
+
+def _handled(client: TestClient, run_ids: list[str]) -> set[str]:  # noqa: F811
+    from soc_ai.api.webui.routes_meta import action_reads
+    from soc_ai.store.models import Investigation
+    from sqlalchemy import select
+
+    async def go() -> set[str]:
+        async with client.app.state.db_sessionmaker() as db:
+            runs = (
+                await db.scalars(select(Investigation).where(Investigation.id.in_(run_ids)))
+            ).all()
+            return set((await action_reads(db, runs)).handled)
+
+    return asyncio.run(go())
+
+
+def _card_waits(client: TestClient, run_id: str) -> list[bool]:  # noqa: F811
+    detail = client.get(f"/api/v1/investigations/{run_id}").json()
+    return [a["waits"] for a in detail["actions"]]
+
+
+def test_an_escalate_of_an_alert_on_a_case_waits_on_no_one(client: TestClient) -> None:  # noqa: F811
+    """The case came from Alerts, and the row still offered "Escalate to case"."""
+    _seed(client, "INV-CASED", alert_id="es-cased", actions=[_ESCALATE])
+    _claim(client, "es-cased", "case-7")
+    assert _pending_rows(client) == []
+    assert _handled(client, ["INV-CASED"]) == {"INV-CASED"}
+    assert _card_waits(client, "INV-CASED") == [False]
+
+
+def test_a_claim_with_no_case_still_waits(client: TestClient) -> None:  # noqa: F811
+    """NEGATIVE CONTROL. An escalate with no known result proves no case."""
+    _seed(client, "INV-CLAIM", alert_id="es-claim", actions=[_ESCALATE])
+    _claim(client, "es-claim", None)
+    assert [r["id"] for r in _pending_rows(client)] == ["INV-CLAIM"]
+    assert _handled(client, ["INV-CLAIM"]) == set()
+    assert _card_waits(client, "INV-CLAIM") == [True]
+
+
+def test_an_acknowledge_beside_the_closed_escalate_still_waits(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """NEGATIVE CONTROL. The case closes the escalate and no other write."""
+    _seed(client, "INV-BOTH", alert_id="es-both", actions=[_ESCALATE, _ACK])
+    _claim(client, "es-both", "case-7")
+    rows = _pending_rows(client)
+    assert [[a["type"] for a in r["waitingActions"]] for r in rows] == [["ack"]]
+    assert _handled(client, ["INV-BOTH"]) == set()
+    assert _card_waits(client, "INV-BOTH") == [False, True]
+
+
+def test_the_case_of_an_anchor_does_not_close_the_escalate_of_a_finding(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """NEGATIVE CONTROL. The escalate of a finding opens the case of the finding.
+
+    Its anchor alert can be on another case. The hunt subject is on the row
+    with a plain kind and with the kind of a promotion.
+    """
+    from tests.test_action_rule import _hunt_subject
+
+    _seed(client, "INV-FIND", alert_id="es-anchor", actions=[_ESCALATE], kind="hunt")
+    _hunt_subject(client, "INV-FIND")
+    _seed(client, "INV-FIND-2", alert_id="es-anchor-2", actions=[_ESCALATE], kind="hunt")
+    _claim(client, "es-anchor", "case-7")
+    _claim(client, "es-anchor-2", "case-7")
+    assert {r["id"] for r in _pending_rows(client)} == {"INV-FIND", "INV-FIND-2"}
+    assert _handled(client, ["INV-FIND", "INV-FIND-2"]) == set()
+    assert _card_waits(client, "INV-FIND") == [True]
+    assert _card_waits(client, "INV-FIND-2") == [True]
+
+
+def test_a_comment_of_an_alert_on_a_case_names_the_case(client: TestClient) -> None:  # noqa: F811
+    """The reason asked for an escalate that the page does not offer."""
+    _seed(client, "INV-CMT", alert_id="es-cmt", actions=[_ESCALATE, _COMMENT])
+    _claim(client, "es-cmt", "case-7")
+    reason = (
+        "The alert is on Security Onion case case-7. "
+        "This investigation holds no record of the case."
+    )
+    assert _card_reasons(client, "INV-CMT") == [None, reason]
+    assert _pending_rows(client) == []
+    refused = client.post("/api/v1/investigations/INV-CMT/actions/1/execute")
+    assert refused.json()["detail"]["hint"] == reason

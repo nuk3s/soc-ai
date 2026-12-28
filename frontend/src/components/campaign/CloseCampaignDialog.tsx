@@ -32,6 +32,7 @@ import { Spinner } from '../States';
 import { Button } from '../ui/Button';
 import { useModalSurface } from '../../lib/useModalSurface';
 import { PressError } from '../PressError';
+import { ReasonMark } from './ReasonMark';
 
 const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 /** The scope of a failed read: an unknown count, never a zero. */
@@ -52,9 +53,10 @@ const UNREAD: CampaignCloseScope = { alerts: null, rules: null, capped: false };
 
 /** A radio mark of the tokens: a round control border, the accent when
  *  chosen, and a round focus ring. The native grey marks read as disabled
- *  and drew a square focus ring (walk 3, objects-x12). */
+ *  and drew a square focus ring (walk 3, objects-x12). The border is the one
+ *  of a control: the weaker one stood at 1.5 to 1 on the card (CI-45). */
 const RADIO =
-  'h-4 w-4 flex-none cursor-pointer appearance-none rounded-full border border-border-strong bg-surface-3 transition-colors duration-120 ease-out checked:border-accent checked:bg-accent checked:shadow-[inset_0_0_0_3px_rgb(var(--surface-3))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-card';
+  'h-4 w-4 flex-none cursor-pointer appearance-none rounded-full border border-border-input bg-surface-3 transition-colors duration-120 ease-out checked:border-accent checked:bg-accent checked:shadow-[inset_0_0_0_3px_rgb(var(--surface-3))] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 focus-visible:ring-offset-surface-card';
 export function CloseCampaignDialog({
   campaign,
   open,
@@ -72,6 +74,7 @@ export function CloseCampaignDialog({
   const demo = useDemo();
   const titleId = useId();
   const noteId = useId();
+  const markId = useId();
   const [scope, setScope] = useState<CampaignCloseScope | null>(null);
   const [reason, setReason] = useState<CampaignCloseReason | null>(null);
   const [note, setNote] = useState('');
@@ -106,7 +109,10 @@ export function CloseCampaignDialog({
   // stop, focus moves in and comes back, Tab stays inside, Escape closes it
   // (review 2026-12-06, shell-r2).
   const dialogRef = useRef<HTMLDivElement>(null);
-  useModalSurface({ open, onClose, containerRef: dialogRef });
+  // The first focus is on the first reason. It chooses none. It was on the X,
+  // so Enter closed the dialog (CI-45).
+  const firstReasonRef = useRef<HTMLInputElement>(null);
+  useModalSurface({ open, onClose, containerRef: dialogRef, initialFocusRef: firstReasonRef });
 
   if (!open) return null;
 
@@ -176,12 +182,17 @@ export function CloseCampaignDialog({
         </div>
         <p className="mb-4 break-words pr-6 text-body leading-[1.5] text-dim">{campaign.title}</p>
 
-        <fieldset className="mb-4">
-          <legend className={LABEL}>Reason</legend>
-          <div className="flex flex-col gap-1.5">
-            {CLOSE_REASONS.map((r) => (
+        <fieldset aria-describedby={markId} className="mb-4">
+          {/* A legend takes a line of its own. The float puts the mark beside it. */}
+          <legend className="float-left text-meta font-semibold text-dim">Reason</legend>
+          <div className="text-meta">
+            <ReasonMark id={markId} />
+          </div>
+          <div className="clear-both flex flex-col gap-1.5 pt-1.5">
+            {CLOSE_REASONS.map((r, i) => (
               <label key={r} className="flex cursor-pointer items-center gap-2 text-body text-text">
                 <input
+                  ref={i === 0 ? firstReasonRef : undefined}
                   type="radio"
                   name={`close-reason-${campaign.id}`}
                   value={r}

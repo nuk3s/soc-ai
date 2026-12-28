@@ -593,6 +593,14 @@ def test_a_campaign_that_waited_2_days_waits_2_days_after_dismiss_and_undo(
 ) -> None:
     seeded = seed_store(client)
     cid = seeded["campaign"]
+
+    # The wait starts at the formation (M10): the campaign formed 2 days ago.
+    async def formed(db: Any) -> None:
+        at = utcnow() - timedelta(days=2, minutes=1)
+        await db.execute(update(Campaign).where(Campaign.id == int(cid)).values(created_at=at))
+        await db.commit()
+
+    _run(client, formed)
     page = client.get(f"/api/v1/campaigns/{cid}").json()
     item = next(i for i in needs_you_items(client) if i["id"] == str(cid))
     waits = datetime.fromisoformat(page["waitsSince"])

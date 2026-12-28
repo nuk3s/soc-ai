@@ -91,6 +91,7 @@ CAMPAIGN_KEYS = {
     "waitsSince",
     "state",
     "changes",
+    "memberActions",
     "authorization",
     "beyond",
     "excluded",
@@ -149,6 +150,8 @@ MEMBER_KEYS = {
     "targetKey",
     "authorized",
     "included",
+    "includedBy",
+    "includedAt",
     "nameNote",
 }
 EVIDENCE_KEYS = {
@@ -335,7 +338,9 @@ def test_the_list_row_and_the_campaign_have_the_whole_shape(client: TestClient) 
     assert campaign["earlierCampaign"] is None
     # The period reads "on <day>" or "from <day> to <day>": the runs can cross midnight.
     assert campaign["bottomLine"].startswith("actor-a acted against web-1 ")
-    assert campaign["bottomLine"].endswith("Stage reached: Attempt. No activity beyond the target.")
+    assert campaign["bottomLine"].endswith(
+        "Stage reached: Attempt. soc-ai has no proof of activity beyond the target."
+    )
     assert [set(step) for step in campaign["ladder"]] == [STEP_KEYS] * 5
     assert [s["stage"] for s in campaign["ladder"] if s["reached"]] == ["attempt"]
     attempt = next(s for s in campaign["ladder"] if s["reached"])

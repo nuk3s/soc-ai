@@ -12,6 +12,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getChatThread: vi.fn().mockResolvedValue({ messages: [], pending: false }),
   getMe: vi.fn().mockResolvedValue({ username: 'analyst' }),
+  // The read of the count of the settled bar.
+  getAckGroupScope: vi.fn().mockResolvedValue({ scope: 'group', count: 2, sentence: 'S.' }),
 }));
 
 import { Investigation } from './Investigation';

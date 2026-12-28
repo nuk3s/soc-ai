@@ -331,7 +331,9 @@ def test_a_limit_below_the_file_is_refused_and_nothing_moves(client: TestClient)
     )
     assert res.status_code == 422
     assert res.json()["detail"]["reason"] == "daily_limit_below_file"
-    assert "The daily limit of the file is 3." in res.json()["detail"]["hint"]
+    assert res.json()["detail"]["hint"] == (
+        "The definition of the analytic sets a daily hit limit of 3. Type 3 or more."
+    )
     detail = client.get(f"/api/v1/analytics/{_ID}").json()
     assert detail["status"] == "shadow"
     assert detail["versions"][-1]["to_status"] == "shadow"
@@ -345,6 +347,9 @@ def test_a_limit_with_a_retirement_is_refused(client: TestClient) -> None:
     )
     assert res.status_code == 422
     assert res.json()["detail"]["reason"] == "daily_limit_needs_approval"
+    assert res.json()["detail"]["hint"] == (
+        "A daily hit limit is set with an approval to live. Select Approve to set it."
+    )
     assert client.get(f"/api/v1/analytics/{_ID}").json()["status"] == "shadow"
 
 
@@ -360,6 +365,10 @@ def test_a_limit_on_an_analytic_with_no_limit_in_its_file_is_refused(
     )
     assert res.status_code == 422
     assert res.json()["detail"]["reason"] == "daily_limit_not_declared"
+    assert res.json()["detail"]["hint"] == (
+        "The definition of this analytic declares no daily hit limit. "
+        "soc-ai does not move this analytic to shadow for its count."
+    )
     # Control: the same approval with no limit goes through.
     ok = client.post(
         f"/api/v1/analytics/{_ID}/status", json={"to": "live", "why": "the hits are real work"}

@@ -551,7 +551,10 @@ def test_an_escalate_that_finds_the_case_stores_it_for_the_comment(client: TestC
         "soc-ai opened no second case."
     )
     actions = client.get("/api/v1/investigations/INV-ON-CASE").json()["actions"]
+    assert out["count"] == 0, "the press wrote nothing"
     assert actions[0]["applied"] is True
+    # The card then names no person for the write (NY-06).
+    assert actions[0]["appliedNote"] == "Already on a case"
     assert (actions[1]["applied"], actions[1]["blockedReason"]) == (False, None)
     scope = client.get("/api/v1/investigations/INV-ON-CASE/actions/1/scope").json()
     assert scope["scope"] == "case"

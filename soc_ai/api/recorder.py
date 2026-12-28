@@ -33,17 +33,23 @@ def _first_rationale(report: dict[str, Any]) -> str | None:
     """The row headline: the rationale of the first action, else the first
     sentence of the summary.
 
-    A report whose claim a gate refuted carries ``model_summary``, and its
-    summary is the reason of the gate (soc_ai.agent.gates.report_text). Its
-    headline is the first sentence of that summary. The rationale of an
-    action is a sentence of the model, and it contradicts the final verdict.
+    The summary of a report whose verdict a gate changed is a sentence of
+    soc-ai (soc_ai.agent.gates.report_text), and its first sentence is the
+    headline. The rationale of an action is a sentence of the model, and it can
+    contradict the final verdict.
     """
+    from soc_ai.agent.gates import gate_summary  # noqa: PLC0415 - heavy package
+    from soc_ai.agent.narrative_grounding import is_no_reason_left  # noqa: PLC0415
+
     actions = report.get("recommended_actions") or []
-    if actions and actions[0].get("rationale") and not report.get("model_summary"):
-        return str(actions[0]["rationale"])
+    changed = report.get("model_summary") or gate_summary(report.get("verdict_change"))
+    reason = str(actions[0].get("rationale") or "") if actions else ""
+    if reason and not changed and not is_no_reason_left(reason):
+        return reason
     summary = str(report.get("summary") or "")
     if summary:
-        return summary.split(". ", maxsplit=1)[0]
+        first = summary.split(". ", maxsplit=1)[0]
+        return first.rstrip(".") if changed else first
     return None
 
 
@@ -130,6 +136,11 @@ class InvestigationRecorder:
         # What the run costs: read off the same events this recorder persists,
         # so the counters on the row and the trail cannot disagree.
         self._meter = RunMeter()
+
+    @property
+    def has_report(self) -> bool:
+        """True from the moment the recorder holds the final report of the pipeline."""
+        return self._report is not None
 
     def attach_search_meter(self, meter: SearchMeter) -> None:
         """Count the grid reads of the run this recorder tees (see run_meter)."""
@@ -285,6 +296,10 @@ class InvestigationRecorder:
         final_status = status
         if status == "complete" and not report:
             final_status = "error"
+        # After the check above: the mark on an empty report made an
+        # investigation with no report read as complete.
+        if report and (grid_reads := self._meter.grid_reads()) is not None:
+            report = {**report, "grid_reads": grid_reads}
         try:
             async with self._maker() as db:
                 await inv_svc.finalize(

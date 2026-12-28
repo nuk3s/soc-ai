@@ -303,8 +303,8 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
         // A threat line opens with its red chip (review 2026-12-06, objects-f5).
         // Each line that opens an item ends in an arrow link that names it
         // (walk 2026-12-06, objects-w12).
-        'Threat foundLead 11 waits on a decision. Its hunt found a threat. all open leads Open the lead',
-        'True positive5 true-positive alerts, 5 days ago. last 7 days',
+        'Threat foundLead 11 waits on a decision. Its hunt found a threat. at any age Open the lead',
+        'True positive5 true positive alerts, 5 days ago. last 7 days',
         '1 alert needs more information, 2 days ago. last 7 days',
       ]),
     );
@@ -389,7 +389,7 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     const card = await screen.findByTestId('kpi-alerts');
     expect(card.textContent).toMatch(/Alerts raised · Last 7d/);
     expect((await within(card).findByTestId('kpi-alert-verdicts')).textContent).toBe(
-      '6 alert verdicts on this host',
+      '6 alerts with the verdict True positive or Needs more info',
     );
     expect(within(card).getByTestId('kpi-alerts-fixed').textContent).toBe('This card counts the last 7 days.');
     expect(card.getAttribute('title')).toMatch(/in the last 7 days\.$/);
@@ -678,12 +678,12 @@ describe('HostDetail: the investigations of the machine', () => {
     vi.mocked(listInvestigations).mockResolvedValue(runs(7, 6));
     mount('/hosts/agent%3Aea2d');
     expect((await screen.findByTestId('host-investigations-count')).textContent).toBe(
-      '7 investigations name this host. 6 reached a true-positive verdict.',
+      '7 investigations name this host. 6 reached a true positive verdict.',
     );
     expect(listInvestigations).toHaveBeenCalledWith({ entity: 'agent:ea2d', limit: 3, tpParts: true });
     const hero = await screen.findByTestId('host-hero');
     await waitFor(() =>
-      expect(hero.textContent).toContain('6 investigations of this host reached a true-positive verdict.'),
+      expect(hero.textContent).toContain('6 investigations of this host reached a true positive verdict.'),
     );
     // The block reads the page window, and its link opens the same window.
     expect(screen.getByTestId('host-investigations-all').getAttribute('href')).toBe(
@@ -694,7 +694,7 @@ describe('HostDetail: the investigations of the machine', () => {
   it('adds no hero line when no investigation reached a true positive', async () => {
     // NEGATIVE CONTROL: the block keeps the count, and the hero has no line
     // of a true positive. The Work row states the count of the investigations
-    // and that none reached a true-positive verdict (review R5).
+    // and that none reached a true positive verdict (review R5).
     vi.mocked(listInvestigations).mockResolvedValue(runs(2, 0));
     mount('/hosts/agent%3Aea2d');
     await screen.findByTestId('host-investigations-count');
@@ -702,7 +702,7 @@ describe('HostDetail: the investigations of the machine', () => {
     expect(screen.getByTestId('host-hero').textContent).not.toMatch(/\d+ investigations? of this host reached/);
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
-        '2 investigations of all time name this machine. None reached a true-positive verdict.',
+        '2 investigations at any age name this machine. None reached a true positive verdict.',
       ),
     );
   });
@@ -988,6 +988,92 @@ describe('HostDetail: the behavior row', () => {
     answer(activity({ volume: [{ ts: ago(2 * HOUR), events: 12 }], alerts: 0, newest_event: ago(2 * HOUR) }));
     await waitFor(() => expect(behavior).toHaveAttribute('data-state', 'usual'));
     expect(behavior).toHaveTextContent('The machine behaves as usual.');
+  });
+
+  // WK-07, decision D-25: "The machine behaves as usual." stood above a true
+  // positive of today, an open lead and a campaign that waits.
+  describe('with work on the machine', () => {
+    const events = () =>
+      vi.mocked(getHostActivity).mockResolvedValue(
+        activity({ volume: [{ ts: ago(2 * HOUR), events: 12 }], alerts: 0, newest_event: ago(2 * HOUR) }),
+      );
+    const MEASURED_ONLY = 'soc-ai measured no departure from the baseline in the last 24 hours.';
+
+    async function measuredOnly() {
+      mount('/hosts/agent%3Aea2d');
+      const behavior = await screen.findByTestId('host-behavior');
+      await waitFor(() => expect(behavior).toHaveAttribute('data-state', 'usual'));
+      await screen.findByTestId('host-situation');
+      await waitFor(() => expect(behavior.textContent).toBe(MEASURED_ONLY));
+    }
+
+    it('states only the measured sentence beside an open lead', async () => {
+      measured();
+      events();
+      vi.mocked(getLeads).mockResolvedValue([huntedLead(11) as never]);
+      await measuredOnly();
+    });
+
+    it('states only the measured sentence beside a true positive', async () => {
+      measured();
+      events();
+      vi.mocked(getObservations).mockResolvedValue({
+        entity: PRIMARY,
+        days: 1,
+        observations: [alertObservation(1, 'true_positive', HOUR)] as never,
+      });
+      await measuredOnly();
+    });
+  });
+
+  // HHC-43: the mark and the time in the header stood at the time of the sweep.
+  it('puts the time of a departure at the start of its events', async () => {
+    measured();
+    const start = ago(8 * HOUR);
+    vi.mocked(getObservations).mockResolvedValue({
+      entity: PRIMARY,
+      days: 1,
+      observations: [
+        { ...departure(1, 60_000, 'The rate departed.'), event_start: start, event_end: ago(5 * HOUR) },
+      ] as never,
+    });
+    vi.mocked(getHostActivity).mockResolvedValue(
+      activity({
+        peers: [{ ip: '192.0.2.77', hostname: 'db01', direction: 'out', ports: [443], events: 3, alerted: false }],
+        volume: Array.from({ length: 25 }, (_, i) => ({ ts: ago((24 - i) * HOUR), events: 10 })),
+      }),
+    );
+    mount('/hosts/agent%3Aea2d');
+    const row = await screen.findByTestId('host-departure');
+    expect(row.querySelector('time')?.getAttribute('datetime')).toBe(start);
+    const mark = await screen.findByTestId('volume-departure');
+    expect(Number(mark.getAttribute('x1'))).toBeLessThan(200);
+    // The center of the peer graph has the name of the machine.
+    expect(screen.getByLabelText('Peers of files01')).toBeInTheDocument();
+  });
+
+  // Review 2 of HHC-43: the sweep found the departure in the window, and its
+  // events ended before the window. The header counted two and the chart one.
+  it('gives the header and the key of the chart one count of the departures', async () => {
+    measured();
+    vi.mocked(getObservations).mockResolvedValue({
+      entity: PRIMARY,
+      days: 1,
+      observations: [
+        { ...departure(1, 20 * HOUR, 'The rate departed.'), event_start: ago(30 * HOUR), event_end: ago(27 * HOUR) },
+        departure(2, 2 * HOUR, 'files01 used a new port.'),
+      ] as never,
+    });
+    vi.mocked(getHostActivity).mockResolvedValue(
+      activity({ volume: Array.from({ length: 25 }, (_, i) => ({ ts: ago((24 - i) * HOUR), events: 10 })) }),
+    );
+    mount('/hosts/agent%3Aea2d');
+    const behavior = await screen.findByTestId('host-behavior');
+    await waitFor(() => expect(behavior).toHaveTextContent('2 departures from the baseline in the last 24 hours.'));
+    expect((await screen.findByTestId('volume-departure-key')).textContent).toBe(
+      '1 departure from the baseline. 1 more ended before the start of this chart.',
+    );
+    expect(screen.getAllByTestId('volume-departure')).toHaveLength(1);
   });
 });
 

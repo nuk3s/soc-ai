@@ -39,6 +39,7 @@ from typing import Annotated, Any, Literal, Protocol, runtime_checkable
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from soc_ai.audit.origin import BULK_PRESS
+from soc_ai.audit.write_health import AUDIT_FAILING
 from soc_ai.webui.bulk_writes import INNER_CALL_CAP
 from soc_ai.webui.inproc import Caller
 
@@ -753,10 +754,7 @@ _HINT_COUNT_CHANGED = (
     "The press expected {expected:,} records, and the plan holds {applies:,}. "
     "Read the button again and press again."
 )
-_HINT_AUDIT = (
-    "The audit trail did not take the intent record, so soc-ai changed nothing. "
-    "Press again when the audit trail answers."
-)
+_HINT_AUDIT = f"{AUDIT_FAILING} The press changed nothing. Press again when the audit trail works."
 _HINT_NO_PRESS = "soc-ai has no press with this id."
 _HINT_RUNNING = "The press still works. Wait for the end, or press Stop."
 _HINT_NO_UNDO_ACK = "Security Onion holds the acknowledge. soc-ai cannot undo it."
@@ -1153,6 +1151,27 @@ def _alert_parts(
     return parts
 
 
+def _rule_alerts(results: dict[str, Any], items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The acknowledged alerts of each rule of a press with two or more rules.
+
+    A rule can hold many alerts that inherit its verdict, so one sum for the
+    press said nothing about a rule: 8 rules with 9 investigations wrote 62
+    alerts (panel 1.6.2, L17). A rule that the press left out has no entry. A
+    press that the release before round 2 stored states none, as it states no
+    parts (:func:`_alert_parts`).
+    """
+    if not results.get(PARTS_KEY):
+        return []
+    rules = [i for i in items if i.get("type") == "rule"]
+    if len(rules) < 2:
+        return []
+    return [
+        {"id": str(i.get("id")), "alerts": int(i.get("alerts") or 0)}
+        for i in rules
+        if i.get("status") == "done" or i.get("alerts")
+    ]
+
+
 def _final_state(items: list[dict[str, Any]], cause: str | None) -> str:
     counts = _counts(items)
     if cause == "stopped":
@@ -1174,6 +1193,18 @@ def is_personal(row: Any) -> bool:
     return any(
         isinstance(i, dict) and i.get("type") in PERSONAL_TYPES for i in results.get("items") or []
     )
+
+
+def _lead_reason(row: Any) -> str | None:
+    """The reason of the leads of a Dismiss that holds leads and other items, or None.
+
+    ``reason`` of such a press is the reason of the other items, and the
+    finished card gave no reason for the leads (HHC-25).
+    """
+    options = getattr(row, "options", None)
+    # ``LEAD_REASON_OPTION`` of ``bulk_handlers.lead``, which imports this module.
+    found = options.get("lead_reason") if isinstance(options, dict) else None
+    return found if isinstance(found, str) and found else None
 
 
 def press_out(row: Any, *, viewer: str | None = None) -> dict[str, Any]:
@@ -1224,6 +1255,7 @@ def press_out(row: Any, *, viewer: str | None = None) -> dict[str, Any]:
         "at": row.at.replace(tzinfo=UTC),
         "reason": row.reason or "",
         "note": row.note or "",
+        "lead_reason": _lead_reason(row),
         "done": counts["done"],
         "skipped": left("skipped"),
         "failed": left("failed"),
@@ -1236,6 +1268,7 @@ def press_out(row: Any, *, viewer: str | None = None) -> dict[str, Any]:
         "total": total,
         **_alert_parts(results, items, counts, running=row.state == "running"),
         "alerts_planned": results.get("alerts_planned"),
+        "rule_alerts": _rule_alerts(results, items) if row.verb == "acknowledge" else [],
         "held_feed": held_feed,
         "held_feed_note": feed_hold_words(held_feed, rules=True),
         "not_counted": not_counted,
@@ -1289,13 +1322,29 @@ async def _save_progress(state: Any, press_id: int, results: dict[str, Any]) -> 
         _LOGGER.warning("bulk press %s: the progress was not saved: %r", press_id, exc)
 
 
+def press_number(state: Any) -> int:
+    """The count of the presses that ended in this process.
+
+    A cached read notes it before the read. A different number after the read
+    says that a press ended in between, so the answer can be from before the
+    press and the cache does not keep it (dogfood of 1.6.3, obs-10).
+    """
+    return int(getattr(state, "_bulk_press_number", 0))
+
+
 def _after_press(state: Any) -> None:
-    """Drop the caches that a press makes stale: the rule summary and the alerts of Needs you."""
+    """Drop the caches that a press makes stale: the rule summary and the alerts of Needs you.
+
+    The number of :func:`press_number` goes up first, so a read of the alerts
+    that works now does not store its old count.
+    """
     from soc_ai.webui import rule_decisions  # noqa: PLC0415 - lazy
 
+    state._bulk_press_number = press_number(state) + 1
     rule_decisions.invalidate(state)
-    if hasattr(state, "_needs_you_alert_cache"):
-        state._needs_you_alert_cache = None
+    state._needs_you_alert_cache = None
+    # The counts of the page windows of Needs you.
+    state._needs_you_alert_window_cache = None
 
 
 def _archive_models() -> tuple[tuple[Any, ItemType], ...]:
@@ -1607,6 +1656,10 @@ async def _end_press(
     # console reads the press at that moment, and the order the other way
     # round showed no Undo now and then (integrated review 2026-12-15).
     await _end_of_undo(ctx.state, results)
+    # All writes to the grid are done. The console reads Needs you when it sees
+    # the end state, so the old counts go before that state is stored. The call
+    # at the end is for a cache that reads the stored end state.
+    _after_press(ctx.state)
     await _save(ctx.state, ctx.press_id, results=results, final=final)
     if proposal_id is not None:
         async with ctx.state.db_sessionmaker() as db:
@@ -1704,15 +1757,15 @@ async def _new_press(app_state: Any, stop: asyncio.Event, /, **fields: Any) -> i
 
     The press goes into the registry of :func:`_running` before the commit,
     so no reader sees the row as ``running`` with no work in this process.
-    :func:`read_press` would end such a row as a restart.
+    :func:`read_press` would end such a row as a restart. The id is never the
+    id of an earlier press, also after a restore (:mod:`soc_ai.store.ids`).
     """
+    from soc_ai.store.ids import add_with_next_id  # noqa: PLC0415 - lazy
     from soc_ai.store.models import BulkPress  # noqa: PLC0415 - lazy
 
     registry = _running(app_state)
     async with app_state.db_sessionmaker() as db:
-        row = BulkPress(**fields)
-        db.add(row)
-        await db.flush()
+        row = await add_with_next_id(db, BulkPress, **fields)
         press_id = int(row.id)
         registry[press_id] = (None, stop)
         try:

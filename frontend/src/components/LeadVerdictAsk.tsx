@@ -1,5 +1,5 @@
 import { type ReactNode, useState } from 'react';
-import { ApiError, closeLeadAsPromoted, keepLeadOpen } from '../lib/api';
+import { ApiError, closeLeadAsPromoted, keepLeadOpen, type LeadDetail } from '../lib/api';
 import { verdictAskSentence } from '../lib/leadWords';
 import { LEAD_VERDICT_EFFECT } from '../lib/tooltips';
 import { Button } from './ui/Button';
@@ -51,8 +51,9 @@ export function LeadVerdictAsk({
   leadId: number;
   ask: LeadVerdictAskFacts;
   /** After a write: the caller reads the lead again. The argument names
-   *  the write, so a list row can hold its receipt (Needs you, round 3). */
-  onChanged: (write: 'close' | 'keep') => void;
+   *  the write, so a list row can hold its receipt (Needs you, round 3). The
+   *  answer is the record of the lead: a colleague can have closed it first. */
+  onChanged: (write: 'close' | 'keep', answer: LeadDetail) => void;
   disabled?: boolean;
   layout?: 'block' | 'row';
   emphasis?: boolean;
@@ -66,12 +67,11 @@ export function LeadVerdictAsk({
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const write = async (fn: () => Promise<unknown>, kind: 'close' | 'keep') => {
+  const write = async (fn: () => Promise<LeadDetail>, kind: 'close' | 'keep') => {
     setBusy(true);
     setError('');
     try {
-      await fn();
-      onChanged(kind);
+      onChanged(kind, await fn());
     } catch (e) {
       setError(e instanceof ApiError && e.reason ? e.message : e instanceof Error ? e.message : 'The action failed.');
     } finally {
@@ -79,6 +79,8 @@ export function LeadVerdictAsk({
     }
   };
   const off = busy || disabled;
+  // A list holds this block on many rows, so each control names its lead.
+  const named = (words: string) => (layout === 'row' ? `${words}: lead ${leadId}` : undefined);
   const controls = (
     <>
       <Button
@@ -86,6 +88,7 @@ export function LeadVerdictAsk({
         size="sm"
         disabled={off}
         title={LEAD_VERDICT_EFFECT.close}
+        aria-label={named(VERDICT_ASK_ACTION.close)}
         onClick={() => void write(() => closeLeadAsPromoted(leadId, ask.investigation_id), 'close')}
       >
         {VERDICT_ASK_ACTION.close}
@@ -95,6 +98,7 @@ export function LeadVerdictAsk({
         size="sm"
         disabled={off}
         title={LEAD_VERDICT_EFFECT.keep}
+        aria-label={named(VERDICT_ASK_ACTION.keep)}
         onClick={() => void write(() => keepLeadOpen(leadId, ask.investigation_id), 'keep')}
       >
         {VERDICT_ASK_ACTION.keep}
@@ -104,6 +108,7 @@ export function LeadVerdictAsk({
         to={`/investigation/${encodeURIComponent(ask.investigation_id)}`}
         state={from ? { from } : undefined}
         title={`Investigation ${ask.investigation_id}`}
+        aria-label={named(VERDICT_ASK_ACTION.view)}
       >
         {VERDICT_ASK_ACTION.view}
       </NavArrow>

@@ -144,7 +144,7 @@ export function revokeControl(record: AuthorizedActivity): { label: string; note
   const campaign = isCampaignRecord(record);
   const after = campaign
     ? 'The campaign then waits on your decision as one item.'
-    : 'Each one gets normal handling again, and each case request waits for you.';
+    : 'Each one gets normal handling again, and each case request waits on you.';
   if (record.state === 'expired') {
     if (record.runs_total <= 0) return null;
     const marks = `the mark of ${plural(record.runs_total, 'investigation')}`;
@@ -159,7 +159,7 @@ export function revokeControl(record: AuthorizedActivity): { label: string; note
     label: 'Revoke',
     note: campaign
       ? `A revoke ends the record now and clears the mark of each investigation inside. ${after}`
-      : 'A revoke ends the record now. Its investigations get normal handling again: each case request waits for you.',
+      : 'A revoke ends the record now. Its investigations get normal handling again: each case request waits on you.',
   };
 }
 

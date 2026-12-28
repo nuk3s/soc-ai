@@ -19,6 +19,7 @@ import {
 import { STARTED_HUNT, demoRefusal, isDemoSentence, useDemo } from '../lib/demo';
 import { useDemoCopy } from '../lib/demoCopy';
 import {
+  BLIND_NO_DATA,
   BLIND_RUN_TITLE,
   FAILED_TITLE,
   NO_HUNT_LINE,
@@ -27,6 +28,7 @@ import {
   UNMEASURED_TITLE,
   WAITING_TITLE,
   appliesWord,
+  blindWords,
   huntCanRun,
   intervalWords,
   methodWord,
@@ -67,6 +69,7 @@ import {
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { Definition } from './Definition';
+import { FIXED_WINDOW_SENTENCE } from './FixedWindowNote';
 import { Drawer } from './Drawer';
 import { GapHoldNote } from './GridGapReview';
 import { LoadingInline } from './States';
@@ -89,9 +92,9 @@ import { PressError } from './PressError';
  *  "prior run" and "plane", and the tab beside it said "profile run" and
  *  "telemetry", for the same two numbers. */
 export const COVERAGE_TITLE =
-  'The newest profile run, in entity evaluations. measured means soc-ai scored the entity ' +
-  'against its baseline. blind means no baseline, no confident role, or no telemetry on ' +
-  'the grid that can answer.';
+  'The last profile sweep, in entity evaluations. measured means soc-ai scored the entity ' +
+  `against its baseline. blind: ${BLIND_NO_DATA} The host has no baseline, no confident ` +
+  'role, or no telemetry on the grid that can answer.';
 
 /** The ring of an analytic whose newest run saw nothing, or whose earlier
  *  runs of the day failed: a plain state, in the dim neutral. */
@@ -122,9 +125,9 @@ export interface FailedRuns {
   runs: number;
 }
 
-/** "22 of 25 runs failed in 24 h." */
+/** "22 of 25 sweeps failed in 24 h." */
 function failedRunsSentence(f: FailedRuns): string {
-  return `${f.failed} of ${plural(f.runs, 'run')} failed in 24 h.`;
+  return `${f.failed} of ${plural(f.runs, 'sweep')} failed in 24 h.`;
 }
 
 /** The failed runs of the day from the catalog, or null when none failed. */
@@ -164,8 +167,8 @@ export function StatusDot({
   const title = failed
     ? FAILED_TITLE
     : dayFailed && failedRuns
-      ? `The newest run of this analytic completed. ${failedRunsSentence(failedRuns)} ` +
-        'A failed run reads no document. A zero here does not show a clean grid.'
+      ? `The last sweep of this analytic completed. ${failedRunsSentence(failedRuns)} ` +
+        'A failed sweep reads no document. A zero here does not show a clean grid.'
     : running === 'blind' && live
       ? BLIND_RUN_TITLE
       : running === 'unmeasured' && live
@@ -197,7 +200,7 @@ export function StatusDot({
         }
       />
       {dayFailed && failedRuns
-        ? `${statusWord(status)}, ${failedRuns.failed} of ${plural(failedRuns.runs, 'run')} failed`
+        ? `${statusWord(status)}, ${failedRuns.failed} of ${plural(failedRuns.runs, 'sweep')} failed`
         : statusLabel(status, running, every)}
     </span>
   );
@@ -281,7 +284,7 @@ export function shadowRecordLine(record: ShadowRecord, now = Date.now()): string
 }
 
 /** The label of the limit field at Approve. */
-const APPROVE_LIMIT_LABEL = 'New daily limit';
+const APPROVE_LIMIT_LABEL = 'New daily hit limit';
 
 /** The words beside the shadow badge of an analytic that soc-ai moved. The
  *  hits view reads them. */
@@ -357,7 +360,7 @@ export function ApprovalLimit({
  *  that disappeared. */
 /** What the analyst does about a hold, in the names of the two controls below it. */
 const HELD_NEXT_STEP =
-  'Read the evidence under Versions. Then select Approve or Reject. Approve puts the analytic ' +
+  'Read the evidence under Status changes. Then select Approve or Reject. Approve puts the analytic ' +
   'back to live. Reject retires it. soc-ai does neither.';
 
 /** What Hunt with this starts, in the hover. */
@@ -377,6 +380,7 @@ export function AnalyticActions({
   onChanged,
   compact,
   onRefused,
+  rowName,
 }: {
   analytic: AnalyticRow;
   onChanged?: () => void;
@@ -384,7 +388,10 @@ export function AnalyticActions({
   /** Takes the sentence of a demo refusal, or null. The row of a table shows
    *  it over its whole width, because the Actions column is narrow. */
   onRefused?: (text: string | null) => void;
+  /** The name of the row in a table, for the names of the buttons. */
+  rowName?: string;
 }) {
+  const named = (words: string) => rowName && `${words}: ${rowName}`;
   const demo = useDemo();
   const { mode } = useDemoCopy();
   const noHunt = demo && mode === 'open';
@@ -477,7 +484,7 @@ export function AnalyticActions({
       <div className="flex flex-wrap items-center gap-1.5">
         {analytic.status === 'candidate' && (
           <>
-            <Button variant="secondary" disabled={busy} className={btn} onClick={() => move('shadow')}>
+            <Button variant="secondary" disabled={busy} className={btn} onClick={() => move('shadow')} aria-label={named('Run in shadow')}>
               Run in shadow
             </Button>
             {/* A draft the analyst will not ship had no way out but shadow
@@ -487,6 +494,7 @@ export function AnalyticActions({
               disabled={busy}
               className={btn}
               onClick={() => setAsking('discard')}
+              aria-label={named('Discard')}
             >
               Discard
             </Button>
@@ -494,13 +502,14 @@ export function AnalyticActions({
         )}
         {analytic.status === 'shadow' && (
           <>
-            <Button variant="secondary" disabled={busy} className={btn} onClick={askApprove}>
+            <Button variant="secondary" disabled={busy} className={btn} onClick={askApprove} aria-label={named('Approve')}>
               Approve
             </Button>
             <Button variant="quiet"
               disabled={busy}
               className={btn}
               onClick={() => setAsking('retired')}
+              aria-label={named('Reject')}
             >
               Reject
             </Button>
@@ -523,6 +532,7 @@ export function AnalyticActions({
                   else setConfirmHunt(true);
                 }}
                 title={effect}
+                aria-label={named('Hunt with this')}
               >
                 Hunt with this
               </Button>
@@ -531,13 +541,14 @@ export function AnalyticActions({
               disabled={busy}
               className={btn}
               onClick={() => setAsking('retired')}
+              aria-label={named('Retire')}
             >
               Retire
             </Button>
           </>
         )}
         {analytic.status === 'retired' && (
-          <Button variant="secondary" disabled={busy} className={btn} onClick={() => setAsking('shadow')}>
+          <Button variant="secondary" disabled={busy} className={btn} onClick={() => setAsking('shadow')} aria-label={named('Reinstate')}>
             Reinstate
           </Button>
         )}
@@ -575,11 +586,12 @@ export function AnalyticActions({
                 setConfirmHunt(false);
                 void hunt();
               }}
+              aria-label={named(demo ? 'Open a sample' : 'Start the hunt')}
             >
               {demo ? 'Open a sample' : 'Start the hunt'}
             </Button>
             {/* The keyboard lands on Cancel, so Enter starts nothing. */}
-            <Button variant="quiet" size="sm" autoFocus onClick={() => setConfirmHunt(false)}>
+            <Button variant="quiet" size="sm" autoFocus onClick={() => setConfirmHunt(false)} aria-label={named('Cancel')}>
               Cancel
             </Button>
           </span>
@@ -622,6 +634,7 @@ export function AnalyticActions({
                 }
                 void move(ASK_TARGET[asking] ?? asking, why, limitSent ?? undefined);
               }}
+              aria-label={named(asking === 'live' && early && second ? 'Approve anyway' : 'Confirm')}
             >
               {asking === 'live' && early && second ? 'Approve anyway' : 'Confirm'}
             </Button>
@@ -633,6 +646,7 @@ export function AnalyticActions({
                 setSecond(false);
                 setLimitValue('');
               }}
+              aria-label={named('Cancel')}
             >
               Cancel
             </Button>
@@ -757,15 +771,16 @@ function fedAHuntedLead(detail: AnalyticDetail): string {
   return 'no data';
 }
 
-function dismissedLine(dismissed: Record<string, number>): string {
+/** The reasons of the dismissals. Nothing for a count of zero. */
+function dismissedLine(dismissed: Record<string, number>): string | undefined {
   const parts = Object.entries(dismissed).map(([reason, n]) => `${reason.replace(/_/g, ' ')} ×${n}`);
-  return parts.length ? parts.join(' · ') : 'none';
+  return parts.length ? parts.join(' · ') : undefined;
 }
 
-function coverageLine(coverage: Record<string, number>): string {
+function coverageLine(coverage: Record<string, number>, scope: string): string {
   // A query analytic reads no baseline. The cell said a dash (K2).
   if (!Object.keys(coverage).length) return 'not measured';
-  return `${coverage.measured ?? 0} measured · ${coverage.blind ?? 0} blind`;
+  return `${coverage.measured ?? 0} measured · ${blindWords(coverage.blind ?? 0, scope)}`;
 }
 
 /** The newest run of the drawer's analytic, from GET /hunt-catalog: the
@@ -802,11 +817,11 @@ export function nothingObserved(detail: AnalyticDetail, sweep: SweepFacts | null
   const tail = 'The analytic observed nothing in the last 30 days.';
   if (sweep && state === 'failed') {
     const why = sweep.spec.last_error_text ?? 'The application log holds the reason.';
-    return `The last run of this analytic failed ${ago(sweep.at)}. ${why} ${tail}`;
+    return `The last sweep of this analytic failed ${ago(sweep.at)}. ${why} ${tail}`;
   }
   if (sweep && state === 'blind') {
     return (
-      `The last run ${ago(sweep.at)} matched nothing that this analytic reads. ` +
+      `The last sweep ${ago(sweep.at)} matched nothing that this analytic reads. ` +
       `The grid holds no event of that type. ${tail}`
     );
   }
@@ -821,7 +836,7 @@ export function nothingObserved(detail: AnalyticDetail, sweep: SweepFacts | null
   // run reads no document, so the quiet sentence alone was a false
   // all-clear (dogfood 2026-10-19, V1-H6).
   const day = failedRunsOf(sweep);
-  const failedTail = day ? ` ${failedRunsSentence(day)} A failed run reads no document.` : '';
+  const failedTail = day ? ` ${failedRunsSentence(day)} A failed sweep reads no document.` : '';
   return `This analytic ran ${ago(detail.last_run_at)} and observed nothing in the last 30 days.${off}${failedTail}`;
 }
 
@@ -829,7 +844,7 @@ export function nothingObserved(detail: AnalyticDetail, sweep: SweepFacts | null
  *  records no document count and no runtime, so the cell counts its runs. It
  *  read "0 documents · 0 ms · 0 sweeps" on an analytic that ran minutes ago.
  *  A model analytic runs in the same sweep and records the same trail. It
- *  reads no stored baseline, so its runs are detector runs and the tooltip
+ *  reads no stored baseline, so its sweeps are detector sweeps and the tooltip
  *  says what a detector reads. */
 function costCell(detail: AnalyticDetail): { value: string; sub: string; title: string } {
   const ledger = detail.ledger;
@@ -837,18 +852,18 @@ function costCell(detail: AnalyticDetail): { value: string; sub: string; title: 
     const runs = ledger.profile_runs ?? 0;
     return {
       value: String(runs),
-      sub: runs === 1 ? 'detector run' : 'detector runs',
+      sub: runs === 1 ? 'detector sweep' : 'detector sweeps',
       title:
-        'Runs of this learned detector in the profile sweep over the window. The detector reads the grid and builds its own baseline. The sweep records no document count and no runtime for it.',
+        'The profile sweeps that ran this learned detector over the window. The detector reads the grid and builds its own baseline. The sweep records no document count and no runtime for it.',
     };
   }
   if (runsInProfileSweep(detail.evaluator)) {
     const runs = ledger.profile_runs ?? 0;
     return {
       value: String(runs),
-      sub: runs === 1 ? 'profile run' : 'profile runs',
+      sub: runs === 1 ? 'profile sweep' : 'profile sweeps',
       title:
-        'Profile sweep runs over the window. A profile run reads stored baselines. It records no document count and no runtime.',
+        'The profile sweeps over the window. A profile sweep reads stored baselines. It records no document count and no runtime.',
     };
   }
   return {
@@ -968,7 +983,12 @@ function Body({
       </div>
 
       <div>
-        <div className="mb-2 text-body font-semibold">Outcome ledger · last 30 days</div>
+        {/* The ledger keeps its own window on a page with a time filter, and
+            each page that opens the drawer has one (dogfood of 1.6.2, HHC-41). */}
+        <div className="mb-2 text-body">
+          <span className="font-semibold">Outcome ledger · last 30 days</span>
+          <span className="text-meta text-dim">. {FIXED_WINDOW_SENTENCE}</span>
+        </div>
         <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
           {/* The three numbers of every surface (WI2). The heading states
               the window of the ledger. */}
@@ -985,7 +1005,14 @@ function Body({
             sub={plural(ledger.entities, 'entity', 'entities')}
             title={LEDGER_OBSERVATIONS}
           />
-          <Cell label="Leads" value={String(ledger.leads)} sub="this analytic fed" title={LEDGER_LEADS} />
+          {/* Each caption follows its number: "0 leads from this analytic"
+              (dogfood of 1.6.2, HHC-40). */}
+          <Cell
+            label="Leads"
+            value={String(ledger.leads)}
+            sub={`${ledger.leads === 1 ? 'lead' : 'leads'} from this analytic`}
+            title={LEDGER_LEADS}
+          />
           <Cell
             label="Hunted · promoted"
             value={`${ledger.hunted} · ${ledger.promoted}`}
@@ -1001,14 +1028,14 @@ function Body({
           <Cell label="Cost" value={cost.value} sub={cost.sub} title={cost.title} />
           <Cell
             label="Coverage"
-            value={coverageLine(ledger.coverage)}
-            sub="entities the newest run could score"
+            value={coverageLine(ledger.coverage, detail.scope_kind)}
+            sub="entities the last sweep could score"
             title={COVERAGE_TITLE}
           />
           <Cell
-            label="Version"
+            label="Status changes"
             value={String(detail.versions.length)}
-            sub="status changes on record"
+            sub="on record"
             title={LEDGER_VERSION}
           />
           <Cell
@@ -1065,7 +1092,7 @@ function Body({
       </div>
 
       <div>
-        <div className="mb-1.5 text-body font-semibold">Versions</div>
+        <div className="mb-1.5 text-body font-semibold">Status changes</div>
         {detail.versions.length === 0 ? (
           <div className="text-meta text-dim">
             This analytic has no status change on record. It has always been {detail.status}.
@@ -1227,7 +1254,7 @@ export function AnalyticDrawer({
               hunt-14). It renders with the analytic, so the first focus of
               the drawer never lands on its link. */}
           <div className="border-t border-border-2 px-4 py-2.5">
-            <Definition of="analytic" className="max-w-[80ch]" />
+            <Definition of="analytic" className="max-w-[80ch]" terms={false} />
           </div>
         </>
       )}

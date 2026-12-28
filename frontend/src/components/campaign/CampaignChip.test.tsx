@@ -30,7 +30,7 @@ describe('CampaignChip', () => {
     const chip = screen.getByRole('link');
     expect(chip.getAttribute('title')).toBe(
       'Campaign 7 · Open: actor-a against web-1. Stage reached: Action on the target, 4 of 5. ' +
-        'Same session as this campaign. The verdict differs.',
+        'Listed in this campaign. The verdict differs.',
     );
     expect(chip).toHaveAccessibleName(chip.getAttribute('title')!);
     expect(chip).toHaveAttribute('data-differs', 'true');

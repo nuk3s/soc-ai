@@ -42,7 +42,7 @@ def test_the_health_panel_and_the_bell_panel_open_inside_the_window(
     page.goto(f"{base}/app/hunts", wait_until="networkidle")
     bar = page.get_by_test_id("topbar")
     bar.locator("button[aria-haspopup='dialog'][data-state]").click()
-    _inside(page, page.get_by_role("dialog", name="Upstream health"))
+    _inside(page, page.get_by_role("dialog", name="Dependencies"))
     bar.locator("[data-tour='bell']").click()
     bell = page.get_by_role("dialog", name="Notifications")
     _inside(page, bell)
@@ -59,7 +59,7 @@ def test_the_two_panels_keep_their_width_on_a_wide_window(
     page.goto(f"{base}/app/hunts", wait_until="networkidle")
     bar = page.get_by_test_id("topbar")
     for button, name, wide in (
-        ("button[aria-haspopup='dialog'][data-state]", "Upstream health", 360),
+        ("button[aria-haspopup='dialog'][data-state]", "Dependencies", 360),
         ("[data-tour='bell']", "Notifications", 332),
     ):
         bar.locator(button).click()
@@ -212,8 +212,9 @@ def test_the_analytics_table_scrolls_inside_its_panel(
         # NEGATIVE CONTROL: a table that fits states no scroll.
         expect(cue).to_have_count(0)
     _scroll_to_the_right_end(box)
-    for name in ("Approve", "Reject"):
-        _inside_box(box.get_by_role("button", name=name, exact=True).first, box)
+    # The name of each control states its row (M16): "Approve: <title>".
+    for name in ("Approve: ", "Reject: "):
+        _inside_box(box.get_by_role("button", name=name).first, box)
 
 
 @pytest.mark.parametrize("width", _WIDTHS)

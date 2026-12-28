@@ -239,6 +239,15 @@ export function alertGroupFloor(data: NeedsYouCount | null): boolean {
   return data?.alert_floor === true && typeof data.untriaged_groups === 'number';
 }
 
+/** True when the count of the alert groups can be too low: the grid stopped at
+ *  its group limit, or it left a part out of the read. The Alerts badge and
+ *  the alert line of the bell then print a "+". The Needs you page names the
+ *  group limit from `alert_floor` alone, so alertGroupFloor stays apart
+ *  (dogfood 2026-12-25, AL-34). */
+export function alertCountLow(data: NeedsYouCount | null): boolean {
+  return alertGroupFloor(data) || (data?.alert_incomplete === true && typeof data.untriaged_groups === 'number');
+}
+
 /** The Campaigns badge: the active campaigns with no decision. Null when the
  *  server could not read them. An older server sends no part, and the badge
  *  then shows nothing, never an unknown mark. */
@@ -275,7 +284,7 @@ export function decisionSumWords(lines: number): string {
 
 /** The caption over the review line in the tile and in the bell panel. The
  *  review line is set apart under it. */
-export const REVIEW_APART = 'The review of shadow hits is apart. It is not in the sum.';
+export const REVIEW_APART = 'Shadow hits are not in the sum.';
 
 /** "236 shadow hits to review": the words of the review count. */
 export function reviewText(n: number): string {
@@ -307,8 +316,8 @@ export function needsYouTypeLink(type: NeedsYouFilter): string {
   return `${NEEDS_YOU_PAGE}?type=${type}`;
 }
 
-/** The page of each part that lists it with its own filter. A badge and a
- *  line of a decision part open the Needs you page (needsYouPartLink). The
+/** The page of each part that lists it with its own filter. A line of
+ *  a decision part opens the Needs you page (needsYouPartLink). The
  *  review of shadow hits opens `shadowHits`. */
 export function needsYouLinks(data: NeedsYouCount | null) {
   const alertWindow = data?.alert_window ?? '7d';
@@ -342,18 +351,18 @@ const PART_FILTER: Partial<Record<PartKey, NeedsYouFilter>> = {
   pending_actions: 'investigation',
 };
 
-/** The list that the count of one part opens (QU3). Each decision badge and
- *  each decision line opens the Needs you page with the type filter of the
- *  part, so one count opens one list. A sidebar badge opened the list of its
- *  page, and the same number on the Dashboard opened Needs you (usability
- *  study 2026-11-22, A3). The unread shadow hits are review work and no
+/** The list that the count of one part opens (QU3). Each decision
+ *  line of the bell opens the Needs you page
+ *  with the type filter of the part, so one count opens one list (usability
+ *  study 2026-11-22, A3). A count in the sidebar is text of its entry and no
+ *  link (panel 1.6.2, O13). The unread shadow hits are review work and no
  *  decision: their count keeps the Hunts page. */
 export function needsYouPartLink(key: PartKey, data: NeedsYouCount | null): string {
   const filter = PART_FILTER[key];
   return filter ? needsYouTypeLink(filter) : needsYouLinks(data).shadowHits;
 }
 
-/** One part of the count as the bell panel and the Notifications screen say it. */
+/** One part of the count as the bell panel says it. */
 export interface NeedsYouLine {
   key: PartKey;
   /** The part, or null when the server could not read it. */
@@ -389,10 +398,10 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many);
  * Every decision part of the needs-you count that is not zero, with its scope
  * in words: the campaigns, the investigations, the leads and the alert groups.
  *
- * The bell badge states the decision count, and the bell panel listed 12
- * shadow hits under a badge of 309 (production 2026-10-14). These lines add up
- * to the badge, so the panel accounts for every unit of it. A part the server
- * could not read keeps its line with `count` null, as the badge's "+" does.
+ * The bell panel listed 12 shadow hits under a count of 309 (production
+ * 2026-10-14). These lines add up to the decision count, so the panel accounts
+ * for every unit of it. A part the server could not read keeps its line with
+ * `count` null, as the "+" of the count does.
  * The backlog parts keep their whole scope, and the scope is said: the leads
  * have no window, the other parts have the window the count uses. The unread
  * shadow hits are not a decision. needsYouReviewLine states them apart.
@@ -457,7 +466,7 @@ function allNeedsYouLines(data: NeedsYouCount | null): NeedsYouLine[] {
       key: 'leads_needing_decision',
       count: data.leads_needing_decision,
       text: '',
-      scope: 'all open',
+      scope: ANY_AGE,
       unknown: 'Could not count the leads.',
       to: links.leads,
     },
@@ -501,12 +510,12 @@ function allNeedsYouLines(data: NeedsYouCount | null): NeedsYouLine[] {
       return {
         ...line,
         to: needsYouPartLink(line.key, data),
-        text: line.count === null ? '' : lineText(line.key, line.count, data.alert_floor),
+        text: line.count === null ? '' : lineText(line.key, line.count, alertCountLow(data)),
       };
     });
 }
 
-function lineText(key: PartKey, n: number, alertFloor: boolean): string {
+function lineText(key: PartKey, n: number, alertsLow: boolean): string {
   switch (key) {
     case 'campaigns':
       return `${n} ${plural(n, 'campaign waits', 'campaigns wait')} on your decision`;
@@ -517,11 +526,11 @@ function lineText(key: PartKey, n: number, alertFloor: boolean): string {
     case 'unread_shadow_hits':
       return reviewText(n);
     case 'untriaged_groups':
-      return `${n}${alertFloor ? '+' : ''} ${plural(n, 'alert group has', 'alert groups have')} no verdict`;
+      return `${n}${alertsLow ? '+' : ''} ${plural(n, 'alert group has', 'alert groups have')} no verdict`;
     case 'needs_more_info':
       return `${n} ${plural(n, 'verdict needs', 'verdicts need')} more info`;
     case 'pending_actions':
-      return `${n} recommended ${plural(n, 'action waits', 'actions wait')} for you`;
+      return `${n} recommended ${plural(n, 'action waits', 'actions wait')} on you`;
     case 'rules_waiting':
       return `${n} ${plural(n, 'rule waits', 'rules wait')} on your decision`;
   }

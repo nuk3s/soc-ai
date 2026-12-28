@@ -46,7 +46,7 @@ describe('the filters of Notifications in the address', () => {
     mount();
     await screen.findAllByTestId('notification-title');
     expect(titles()).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: /^Hunting/ }));
+    fireEvent.click(screen.getByRole('button', { name: /^Hunts/ }));
     expect(screen.getByTestId('where')).toHaveTextContent('?type=hunting');
     expect(titles()).toHaveLength(1);
   });

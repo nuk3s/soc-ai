@@ -96,12 +96,15 @@ export function acknowledgementOf(
  *  minute loses the rest. Three cases: the close asked for the
  *  acknowledgement and no acknowledgement followed it, the acknowledgement
  *  that followed it failed for some alerts, or the close scope still counts
- *  alerts. `scopeAlerts` is null when the grid did not answer. */
+ *  alerts. `scopeAlerts` is null when the grid did not answer. At a count of
+ *  0 nothing remains for any of the three: a press then writes nothing and
+ *  records no change, so the button would stay for ever (F8). */
 export function remainsToAcknowledge(
   changes: readonly CampaignChange[] | undefined,
   decision: Pick<CampaignDecision, 'at'>,
   scopeAlerts: number | null | undefined,
 ): boolean {
+  if (scopeAlerts === 0) return false;
   const ack = acknowledgementOf(changes, decision);
   // The newest close is the one that stands.
   let decided: CampaignChange | null = null;

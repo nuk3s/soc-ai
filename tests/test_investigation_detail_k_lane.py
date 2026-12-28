@@ -8,11 +8,12 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 from soc_ai.agent.evidence import _path_exists_in_alert, context_path_value
-from soc_ai.api.webui import _timeline
+from soc_ai.api.webui import _timeline, failed_facts
 
 
 def _ev(seq: int, kind: str, payload: dict[str, Any]) -> SimpleNamespace:
@@ -185,6 +186,35 @@ def test_the_backstop_is_the_time_limit() -> None:
         {"phase": "whole_run_backstop", "type": "TimeoutError", "message": "run took too long"}
     )
     assert out.kind == "time_limit"
+
+
+def test_a_stop_with_no_known_cause_is_no_time_limit() -> None:
+    """The payload of soc_ai/api/runner.py for a restart of soc-ai (panel 1.6.2, M24).
+
+    The type and the words "an outer time limit" both read as a time limit to
+    the classifier of the nightly snapshot.
+    """
+    out = _failure(
+        {
+            "message": (
+                "The investigation stopped before it reached a verdict. A "
+                "client disconnect, a shutdown or an outer time limit stopped it."
+            ),
+            "type": "CancelledError",
+            "phase": "run_cancelled",
+        }
+    )
+    assert out.kind == "stopped"
+
+
+def test_the_failed_view_and_the_page_hint_name_a_stop_alike() -> None:
+    cause = failed_facts.FAILURE_CAUSES["stopped"]
+    assert cause == "The investigation stopped before it reached a verdict."
+    hint = _timeline._FAILURE_HINTS["run_cancelled"]
+    source = Path(__file__).resolve().parents[1] / "frontend/src/lib/runFailure.ts"
+    causes = "A sweep time limit, a restart or a closed connection"
+    assert causes in hint
+    assert f"{cause} {causes} stopped it." in source.read_text()
 
 
 def test_a_prefetch_error_is_the_grid() -> None:

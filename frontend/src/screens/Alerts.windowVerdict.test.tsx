@@ -127,9 +127,9 @@ describe('the list reads the window verdict of each group', () => {
   });
 
   it('counts the untriaged groups by the verdict each group counts under', async () => {
-    mountAt('/alerts?range=24h&hide_acked=false', [NEW, INH_FP, WIN_TP]);
+    mountAt('/alerts?range=24h&hide_acked=false&verdict=untriaged', [NEW, INH_FP, WIN_TP]);
     await screen.findByText(NEW.name);
-    expect(screen.getByText(/untriaged ·/).textContent).toBe('1 untriaged · 3 detections · 9 events in window · acknowledged alerts included');
+    expect(screen.getByTestId('alerts-scope').textContent).toBe('1 alert group matches the filters · acknowledged alerts included');
   });
 
   it('puts a group under Needs decision by its window verdict', async () => {
@@ -147,7 +147,7 @@ describe('the row pill shows the window verdict', () => {
     mountAt('/alerts?range=24h&hide_acked=false', [INH_FP]);
     const r = await row(INH_FP);
     expect(r.textContent).toContain('· inherited 3d ago');
-    expect(within(r).getByTitle(/No investigation of this detection ran in this window/)).toBeTruthy();
+    expect(within(r).getByTitle(/No investigation of this alert group ran in this window/)).toBeTruthy();
     // Review round 3, T4: the hover of the age holds the UTC time, as every
     // relative age does.
     const age = within(r).getByTestId(`inherited-age-${INH_FP.id}`);
@@ -190,7 +190,7 @@ describe('the row pill shows the window verdict', () => {
     expect(within(r).getByText('True positive')).toBeTruthy();
     expect(within(r).getByText('0.62')).toBeTruthy();
     const mix = within(r).getByTestId('verdict-mix');
-    expect(mix.textContent).toBe('1 true positive, 2 false positives');
+    expect(mix.textContent).toBe('Investigated alerts: 1 true positive, 2 false positives');
     expect(within(mix).queryByRole('button')).toBeNull();
   });
 

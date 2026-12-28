@@ -8,21 +8,28 @@ import {
   getConfig,
   getDiscoveryScan,
   getDossierSweepHealth,
+  getHuntSchedules,
+  getHunts,
   getMaintenance,
+  getNeedsYou,
   getQualityEvalStatus,
   getQualityTrend,
   type AuditVerifySchedule,
   type AutoTriageStatus,
   type DiscoveryScanStatus,
   type DossierSweepHealth,
+  type HuntScheduleList,
   type Maintenance,
+  type NeedsYou,
   type QualityEvalStatus,
   type QualityTrend,
 } from '../lib/api';
 import { ackPauseWords, openAckPause } from '../lib/ackPause';
+import { huntOutcome } from '../lib/labels';
 import { agoWords, timeLabel, utcStamp } from '../lib/timeRange';
-import type { Config } from '../lib/types';
+import type { Config, HuntRow } from '../lib/types';
 import { adminRead } from '../lib/adminRead';
+import { useDemo } from '../lib/demo';
 import { useAsync } from '../lib/useAsync';
 import { AUDIT_FAILING } from '../lib/writeWords';
 import { Panel, PanelHeader } from './Panel';
@@ -34,14 +41,19 @@ import { TimeText } from './TimeText';
 //
 // One row per job that runs with no operator: continuous Auto-Investigate, the
 // dossier sweep, the discovery scan, the audit-chain check, the nightly eval
-// and the backup. The analytic sweep and the profile sweep are NOT here: the
+// and the backup. Two rows state a switch: automatic acknowledge, which acts at
+// the end of an investigation, and the hunts that start by themselves (panel
+// of 1.6.2, M11). The analytic sweep and the profile sweep are NOT here: the
 // Analytics panel below owns both, row by row.
 //
 // Every row reads a route that already exists, except the audit-chain check,
 // whose loop kept its state in memory with no route until GET
-// /audit/verify-schedule. The on/off switches come from GET /config, which is
-// admin-only, as are the discovery, eval and backup reads. An analyst sees
-// those rows as "unknown", with the reason. Never as "on".
+// /audit/verify-schedule. The switch and the interval of continuous
+// Auto-Investigate and of the dossier sweep stand in their status answers, so an
+// analyst reads On or Off (decision D-35 of the dogfood of 1.6.2). They come
+// from GET /config only for an older server. That route is admin-only, as are
+// the discovery, eval and backup reads. An analyst sees those three rows as
+// "unknown", with the reason. Never as "on".
 //
 // The loader never rejects. Each read settles to a value, so a failed read
 // turns its row "unknown" on the next poll. A rejecting loader would let
@@ -51,16 +63,22 @@ import { TimeText } from './TimeText';
 // Polls on the page's 5-minute cadence.
 // ---------------------------------------------------------------------------
 
-export type JobState = 'on' | 'off' | 'running' | 'failed' | 'unknown';
+/** `recent` and `old` state the age of the newest backup archive. They are not
+ *  the state of a job: soc-ai cannot see what starts the backup. */
+export type JobState = 'on' | 'off' | 'running' | 'failed' | 'unknown' | 'recent' | 'old';
 
 export interface JobRow {
-  id: 'auto-investigate' | 'dossier' | 'discovery' | 'audit' | 'eval' | 'backup';
+  id: 'auto-investigate' | 'auto-ack' | 'auto-hunts' | 'dossier' | 'discovery' | 'audit' | 'eval' | 'backup';
   name: string;
-  /** The cadence, shown only when the job is on. */
+  /** The cadence, shown only when the job is on. The backup row names who
+   *  starts it in this place. */
   schedule: string | null;
   state: JobState;
   /** ISO time of the last run. Null: no run on record. Undefined: unknown. */
   lastRun: string | null | undefined;
+  /** The row states a switch, so its last run cell is empty: "never" and
+   *  "unknown" would both be false. */
+  noLastRun?: boolean;
   /** The last result in one short sentence. */
   result: string;
   /** The raw reason behind a failed result, for the title. */
@@ -79,7 +97,14 @@ export interface JobsRead {
   quality: Settled<QualityTrend>;
   qualityRun: Settled<QualityEvalStatus>;
   maintenance: Settled<Maintenance>;
+  needsYou: Settled<NeedsYou>;
+  schedules: Settled<HuntScheduleList>;
+  hunts: Settled<HuntRow[]>;
 }
+
+/** The window of the hunt read. The route sends the newest 100 hunts, and a
+ *  hunt in progress is some minutes old. */
+const HUNTS_WINDOW_MS = 24 * 3_600_000;
 
 async function settle<T>(p: Promise<T>): Promise<Settled<T>> {
   try {
@@ -91,7 +116,8 @@ async function settle<T>(p: Promise<T>): Promise<Settled<T>> {
 
 /** Every read at once. Never rejects: each failure is a value. */
 export async function readJobs(): Promise<JobsRead> {
-  const [config, autoTriage, dossier, discovery, audit, quality, qualityRun, maintenance] =
+  const since = new Date(Date.now() - HUNTS_WINDOW_MS).toISOString();
+  const [config, autoTriage, dossier, discovery, audit, quality, qualityRun, maintenance, needsYou, schedules, hunts] =
     await Promise.all([
       settle(adminRead(getConfig)),
       settle(getAutoTriageStatus()),
@@ -101,11 +127,28 @@ export async function readJobs(): Promise<JobsRead> {
       settle(adminRead(getQualityTrend)),
       settle(adminRead(getQualityEvalStatus)),
       settle(adminRead(getMaintenance)),
+      settle(getNeedsYou()),
+      settle(getHuntSchedules()),
+      settle(getHunts({ since })),
     ]);
-  return { config, autoTriage, dossier, discovery, audit, quality, qualityRun, maintenance };
+  return {
+    config,
+    autoTriage,
+    dossier,
+    discovery,
+    audit,
+    quality,
+    qualityRun,
+    maintenance,
+    needsYou,
+    schedules,
+    hunts,
+  };
 }
 
 // ---- helpers ---------------------------------------------------------------
+
+const READ_FAILED = 'soc-ai could not read this job.';
 
 function readFailure(error: unknown): string {
   // The public demo refuses every admin read, and no visitor can sign in there.
@@ -114,7 +157,7 @@ function readFailure(error: unknown): string {
   }
   return error instanceof ApiError && error.status === 403
     ? 'Only an admin can read this job.'
-    : 'soc-ai could not read this job.';
+    : READ_FAILED;
 }
 
 function setting(read: Settled<Config>, key: string): boolean | number | string | undefined {
@@ -139,6 +182,15 @@ function switches(read: Settled<Config>, keys: string[]): boolean | null {
 function numberSetting(read: Settled<Config>, key: string): number | null {
   const v = setting(read, key);
   return typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : null;
+}
+
+/** The switch and the interval that a status answer states. A value that an
+ *  older server leaves out is null. */
+function stated(enabled: boolean | null | undefined, interval: number | null | undefined) {
+  return {
+    enabled: typeof enabled === 'boolean' ? enabled : null,
+    interval: typeof interval === 'number' && interval > 0 ? interval : null,
+  };
 }
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -220,27 +272,28 @@ function finish(
   };
 }
 
-// ---- the words of one batch of Auto-Investigate ---------------------------
+// ---- the words of one sweep of Auto-Investigate ---------------------------
 //
-// A batch is one cycle of Auto-Investigate. Status said "The last run found no
-// alert to investigate." and the Dashboard said "0 investigated, 139 skipped."
-// for one batch (usability study 2026-11-22, E3). Both pages now read these
-// words. `total` counts the alerts that the batch set out to investigate, and
-// `skipped` the alerts that it checked and left, so the two add up to the
-// alerts that it checked.
+// A sweep is one pass of Auto-Investigate over the alerts, as in the glossary.
+// The console had five names for it (dogfood of 1.6.2, WK-09). Status said
+// "The last run found no alert to investigate." and the Dashboard said
+// "0 investigated, 139 skipped." for one sweep (usability study 2026-11-22,
+// E3). Both panels now read these words. `total` counts the alerts that the
+// sweep set out to investigate, and `skipped` the alerts that it checked and
+// left, so the two add up to the alerts that it checked.
 
-/** "The last batch checked 139 alerts. It investigated 0." */
-export function lastBatchWords(s: Pick<AutoTriageStatus, 'total' | 'skipped' | 'hunted'>): string {
-  return `The last batch checked ${plural(s.total + s.skipped, 'alert')}. It investigated ${s.hunted}.`;
+/** "The last sweep checked 139 alerts. It investigated 0." */
+export function lastSweepWords(s: Pick<AutoTriageStatus, 'total' | 'skipped' | 'hunted'>): string {
+  return `The last sweep checked ${plural(s.total + s.skipped, 'alert')}. It investigated ${s.hunted}.`;
 }
 
-/** The words of a batch in progress. While the batch reads the grid, the
- *  counts are still those of the last batch, and `finished_at` still holds
+/** The words of a sweep in progress. While the sweep reads the grid, the
+ *  counts are still those of the last sweep, and `finished_at` still holds
  *  its finish. "0 of 0 alerts" read as a stuck job. */
-export function batchInProgressWords(
+export function sweepInProgressWords(
   s: Pick<AutoTriageStatus, 'total' | 'skipped' | 'hunted' | 'finished_at'>,
 ): string {
-  const head = 'A batch is in progress.';
+  const head = 'A sweep is in progress.';
   if (s.finished_at) return `${head} It reads the alerts.`;
   if (s.total > 0) return `${head} It investigated ${s.hunted} of ${plural(s.total, 'alert')}.`;
   const checked = s.total + s.skipped;
@@ -251,25 +304,26 @@ export function batchInProgressWords(
 
 function autoInvestigate(read: JobsRead, now: number): JobRow {
   const base = { id: 'auto-investigate', name: 'Continuous Auto-Investigate', to: '/config#triage-automation' } as const;
-  const enabled = switches(read.config, ['auto_triage_schedule_enabled']);
-  const intervalMinutes = numberSetting(read.config, 'auto_triage_schedule_interval_minutes');
   const r = read.autoTriage;
+  const own = r.ok ? stated(r.data.schedule_enabled, r.data.schedule_interval_minutes) : null;
+  const enabled = own?.enabled ?? switches(read.config, ['auto_triage_schedule_enabled']);
+  const intervalMinutes = own?.interval ?? numberSetting(read.config, 'auto_triage_schedule_interval_minutes');
   if (!r.ok) {
     return finish(base, { enabled, intervalMinutes, running: false, lastRun: undefined, outcome: 'unknown', result: readFailure(r.error) }, now);
   }
   const s = r.data;
   // A pause that ran out holds until a verdict. The next scheduled run comes
   // up to one interval after its end, so a missed run counts from there.
-  // During a batch the row keeps the finish of the last batch: finished_at is
+  // During a sweep the row keeps the finish of the last sweep: finished_at is
   // empty then, and the row read "running · never" (E3). An older server
   // sends no last_finished_at.
   const lastRun = s.last_finished_at !== undefined ? s.last_finished_at : s.finished_at;
   const facts = { enabled, intervalMinutes, running: s.active, lastRun, dueFrom: s.pause_ends };
   if (s.active) {
-    return finish(base, { ...facts, outcome: 'ok', result: batchInProgressWords(s) }, now);
+    return finish(base, { ...facts, outcome: 'ok', result: sweepInProgressWords(s) }, now);
   }
   // Five failed investigations in a row pause the scheduled runs
-  // (autotriage_health.py). On this row "batch" is one scheduled run, so the
+  // (autotriage_health.py). On this row "sweep" is one scheduled pass, so the
   // count of failed alerts says "investigation".
   if (s.paused_until) {
     return finish(
@@ -285,7 +339,7 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
     );
   }
   if (!s.finished_at) {
-    return finish(base, { ...facts, outcome: 'never', result: 'No batch since soc-ai started.' }, now);
+    return finish(base, { ...facts, outcome: 'never', result: 'No sweep since soc-ai started.' }, now);
   }
   if (s.degraded) {
     return finish(
@@ -293,20 +347,11 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
       {
         ...facts,
         outcome: 'failed',
-        result: 'The last batch could not read the grid.',
+        result: 'The last sweep could not read the grid.',
         resultTitle: (s.grid_errors ?? []).join('. ') || null,
       },
       now,
     );
-  }
-  // An acknowledge that the audit trail refused, or that Security Onion did
-  // not accept, pauses every automatic acknowledge (autotriage_health.WritePause).
-  // The investigations go on, so the row names the pause and the alerts that wait.
-  // A pause whose wait is over, with no alert that waits, pauses nothing. The
-  // Auto-Investigate panel and the Alerts page state the same words (lib/ackPause).
-  const pause = openAckPause(s, now);
-  if (pause) {
-    return finish(base, { ...facts, outcome: 'failed', result: ackPauseWords(pause) }, now);
   }
   // Five failed investigations with one error in two hours open an alarm.
   if (s.alarm_error) {
@@ -331,24 +376,125 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
       {
         ...facts,
         outcome: 'failed',
-        result: `${lastBatchWords(s)} ${plural(s.failed, 'investigation')} failed.${limitNote}`,
+        result: `${lastSweepWords(s)} ${plural(s.failed, 'investigation')} failed.${limitNote}`,
       },
       now,
     );
   }
-  // A failed alert inside its retry limit waits, so the batch found work it
+  // A failed alert inside its retry limit waits, so the sweep found work it
   // held back. The note says so. "found no alert" would be a false all-clear.
   const waiting = s.skipped_reasons?.retry_wait ?? 0;
   const waitNote = waiting > 0 ? ` ${plural(waiting, 'failed alert')} ${waiting === 1 ? 'waits' : 'wait'} to retry.` : '';
-  return finish(base, { ...facts, outcome: limitOutcome, result: `${lastBatchWords(s)}${waitNote}${limitNote}` }, now);
+  return finish(base, { ...facts, outcome: limitOutcome, result: `${lastSweepWords(s)}${waitNote}${limitNote}` }, now);
+}
+
+/** A row that states a switch: it has no cadence and no last run. */
+function switchRow(base: Pick<JobRow, 'id' | 'name' | 'to'>, state: JobState, result: string): JobRow {
+  return { ...base, schedule: null, state, lastRun: null, noLastRun: true, result, resultTitle: null };
+}
+
+/** Automatic acknowledge: a switch at the end of an investigation. It works
+ *  with the scheduled sweeps off, so it has a row of its own. */
+function autoAcknowledge(read: JobsRead, now: number): JobRow {
+  const base = { id: 'auto-ack', name: 'Automatic acknowledge', to: '/config#triage-automation' } as const;
+  const r = read.autoTriage;
+  if (!r.ok) return switchRow(base, 'unknown', readFailure(r.error));
+  const s = r.data;
+  // An older server does not state the switch.
+  if (typeof s.auto_ack_enabled !== 'boolean') return switchRow(base, 'unknown', READ_FAILED);
+  if (!s.auto_ack_enabled) return switchRow(base, 'off', 'An analyst acknowledges each alert.');
+  // An acknowledge that the audit trail refused, or that Security Onion did
+  // not accept, pauses every automatic acknowledge (autotriage_health.WritePause).
+  // The investigations go on, so this row names the pause and the alerts that
+  // wait. A pause whose wait is over, with no alert that waits, pauses nothing.
+  // The Auto-Investigate panel and the Alerts page state the same words
+  // (lib/ackPause).
+  const pause = openAckPause(s, now);
+  if (pause) return switchRow(base, 'failed', ackPauseWords(pause));
+  const at = typeof s.auto_ack_threshold === 'number' ? ` at confidence ${s.auto_ack_threshold} or higher` : '';
+  return switchRow(base, 'on', `soc-ai acknowledges a false positive${at}. Some alerts wait for an analyst.`);
+}
+
+/** The alerts that automatic acknowledge leaves, for the fold of the panel. An
+ *  analyst cannot read Settings, so Status states the hold that no confidence
+ *  lifts (orchestrator._is_high_stakes_alert). A standing rule decision lifts it
+ *  for its rule (orchestrator._standing_rule_decision). The list took three
+ *  lines of the result cell (dogfood of 1.6.2, SS-22). */
+const ACK_HOLDS =
+  'Critical, malware and exploit alerts, and most High alerts, wait for an analyst. A standing rule decision removes this hold for its rule. Other checks can also hold an alert.';
+
+/** The accounts of the hunts that start by themselves: AUTO_HUNT_ACTOR,
+ *  CAMPAIGN_HUNT_ACTOR and the schedule loop of the server. A lead hunt that an
+ *  analyst starts keeps the name of the analyst. */
+const LEAD_HUNT_ACTORS = ['auto-hunt', 'campaign-hunt'];
+const SCHEDULE_ACTOR = 'scheduler';
+
+function scheduledHuntWords(master: boolean, schedulesOn: number): string {
+  if (!master) return 'Scheduled hunts are off.';
+  return schedulesOn > 0
+    ? `Scheduled hunts are on, with ${plural(schedulesOn, 'schedule')}.`
+    : 'Scheduled hunts are on, but no schedule is on.';
+}
+
+/** The newest ended hunt of the given accounts, when it failed. The stop of an
+ *  analyst and a restart of soc-ai end a hunt too, and neither is a failure. */
+function lastHuntFailed(hunts: HuntRow[], actors: string[]): HuntRow | null {
+  const ended = hunts.filter(
+    (h) => h.status !== 'running' && h.status !== 'investigating' && actors.includes(h.startedBy),
+  );
+  if (ended.length === 0) return null;
+  const last = ended.reduce((a, b) => (Date.parse(b.ts) > Date.parse(a.ts) ? b : a));
+  const failed = last.status === 'error' || (last.status === 'complete' && huntOutcome(last) === 'could_not_run');
+  return failed ? last : null;
+}
+
+/** The hunts that start by themselves: from a lead, from a campaign and on a
+ *  schedule. Three reads that an analyst can make give the two switches,
+ *  the hunts in progress and a failure of the last one in the window. */
+function autoHunts(read: JobsRead, demo: boolean): JobRow {
+  const base = { id: 'auto-hunts', name: 'Automatic hunts', to: '/config#hunting' } as const;
+  const { needsYou, schedules, hunts } = read;
+  if (!needsYou.ok) return switchRow(base, 'unknown', readFailure(needsYou.error));
+  if (!schedules.ok) return switchRow(base, 'unknown', readFailure(schedules.error));
+  if (!hunts.ok) return switchRow(base, 'unknown', readFailure(hunts.error));
+  const leadSwitch = needsYou.data.lead_auto_hunt;
+  // An older server does not state the switch.
+  if (typeof leadSwitch !== 'boolean') return switchRow(base, 'unknown', READ_FAILED);
+  // The lead loop and the campaign loop return at once in the demo
+  // (soc_ai/main.py), and the switch still reads on there. The store of the
+  // demo holds a seeded lead hunt that stays in progress.
+  const leads = leadSwitch && !demo;
+  const actors = demo ? [SCHEDULE_ACTOR] : [...LEAD_HUNT_ACTORS, SCHEDULE_ACTOR];
+  const running = hunts.data.filter(
+    (h) => (h.status === 'running' || h.status === 'investigating') && actors.includes(h.startedBy),
+  ).length;
+  const master = schedules.data.masterSwitchEnabled;
+  const schedulesOn = schedules.data.schedules.filter((x) => x.enabled).length;
+  const words = [
+    demo ? 'The demo starts no hunt from a lead or a campaign.' : `Lead and campaign hunts are ${leads ? 'on' : 'off'}.`,
+    scheduledHuntWords(master, schedulesOn),
+  ];
+  if (running > 0) {
+    words.unshift(`${plural(running, 'automatic hunt')} ${running === 1 ? 'is' : 'are'} in progress.`);
+    return switchRow(base, 'running', words.join(' '));
+  }
+  const scheduled = master && schedulesOn > 0;
+  // Only a source that is on now can make the row failed.
+  const failed = lastHuntFailed(hunts.data, [...(leads ? LEAD_HUNT_ACTORS : []), ...(scheduled ? [SCHEDULE_ACTOR] : [])]);
+  if (failed) {
+    words.unshift(`The last automatic hunt failed. It started at ${utcStamp(failed.ts)}.`);
+    return switchRow(base, 'failed', words.join(' '));
+  }
+  return switchRow(base, leads || scheduled ? 'on' : 'off', words.join(' '));
 }
 
 function dossier(read: JobsRead, now: number): JobRow {
   const base = { id: 'dossier', name: 'Dossier sweep', to: '/config#host-dossier' } as const;
-  const enabled = switches(read.config, ['dossier_enabled', 'dossier_schedule_enabled']);
-  const hours = numberSetting(read.config, 'dossier_schedule_interval_hours');
-  const intervalMinutes = hours !== null ? hours * 60 : null;
   const r = read.dossier;
+  const own = r.ok ? stated(r.data.schedule_enabled, r.data.schedule_interval_hours) : null;
+  const enabled = own?.enabled ?? switches(read.config, ['dossier_enabled', 'dossier_schedule_enabled']);
+  const hours = own?.interval ?? numberSetting(read.config, 'dossier_schedule_interval_hours');
+  const intervalMinutes = hours !== null ? hours * 60 : null;
   if (!r.ok) {
     return finish(base, { enabled, intervalMinutes, running: false, lastRun: undefined, outcome: 'unknown', result: readFailure(r.error) }, now);
   }
@@ -496,15 +642,17 @@ function fmtSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-// A nightly host cron job writes the archive. 36 hours is one missed night and
-// a margin for a slow run.
-const BACKUP_STALE_MS = 36 * 3_600_000;
+// The limit of the doctor row (soc_ai/doctor.py, _BACKUP_STALE_AFTER), so
+// Setup health and this row agree on the same archive.
+const BACKUP_OLD_MS = 48 * 3_600_000;
 
+/** The row states what the files prove. A host job or a person starts the
+ *  backup, and soc-ai cannot see the schedule of the host. */
 function backup(read: JobsRead, now: number): JobRow {
   const row = (state: JobState, lastRun: string | null | undefined, result: string): JobRow => ({
     id: 'backup',
-    name: 'Nightly backup',
-    schedule: 'host cron job',
+    name: 'Backup',
+    schedule: 'started outside soc-ai',
     state,
     lastRun,
     result,
@@ -513,21 +661,23 @@ function backup(read: JobsRead, now: number): JobRow {
   });
   const r = read.maintenance;
   if (!r.ok) return row('unknown', undefined, readFailure(r.error));
-  // The backup runs outside soc-ai and has no switch here. No archive is no
-  // evidence either way: the cron job can write to another directory.
+  // No archive is no evidence either way: a job can write to another
+  // directory. So the last run is unknown too, and not "never".
   const newest = r.data.backups[0];
-  if (!newest) return row('unknown', null, `soc-ai finds no archive in ${r.data.backups_dir}.`);
+  if (!newest) return row('unknown', undefined, 'soc-ai finds no backup archive.');
   const age = now - Date.parse(newest.modified);
-  if (Number.isFinite(age) && age > BACKUP_STALE_MS) {
-    return row('failed', newest.modified, `The newest archive is ${agoWords(newest.modified).replace(/ ago$/, '')} old.`);
+  if (Number.isFinite(age) && age > BACKUP_OLD_MS) {
+    return row('old', newest.modified, `The newest archive is ${agoWords(newest.modified).replace(/ ago$/, '')} old.`);
   }
-  return row('on', newest.modified, `The last backup wrote ${fmtSize(newest.size_bytes)}.`);
+  return row('recent', newest.modified, `The newest archive is ${fmtSize(newest.size_bytes)}.`);
 }
 
 /** The rows, in a fixed order. */
-export function jobRows(read: JobsRead, now = Date.now()): JobRow[] {
+export function jobRows(read: JobsRead, demo: boolean, now = Date.now()): JobRow[] {
   return [
     autoInvestigate(read, now),
+    autoAcknowledge(read, now),
+    autoHunts(read, demo),
     dossier(read, now),
     discovery(read, now),
     audit(read, now),
@@ -546,6 +696,8 @@ export const JOB_TONE: Record<JobState, StateTone> = {
   off: 'neutral',
   failed: 'threat',
   unknown: 'neutral',
+  recent: 'ok',
+  old: 'waits',
 };
 
 function StateChip({ state }: { state: JobState }) {
@@ -577,9 +729,14 @@ function LastRun({ iso }: { iso: string | null | undefined }) {
 
 const GRID = 'md:grid md:grid-cols-[minmax(170px,220px)_88px_84px_1fr_auto] md:items-baseline md:gap-3';
 
-export function StatusJobsPanel() {
+/** `settingsLinks` is false for a known role that cannot open Settings: each
+ *  link opened a refusal there (dogfood of 1.6.2, SS-01). */
+export function StatusJobsPanel({ settingsLinks = true }: { settingsLinks?: boolean } = {}) {
+  const demo = useDemo();
   const read = useAsync(readJobs, [], { refetchInterval: 300_000 });
-  const rows = read.data ? jobRows(read.data) : null;
+  const rows = read.data ? jobRows(read.data, demo) : null;
+  const triage = read.data?.autoTriage;
+  const ackOn = triage?.ok === true && triage.data.auto_ack_enabled === true;
   return (
     <Panel className="md:col-span-2">
       <PanelHeader
@@ -614,7 +771,8 @@ export function StatusJobsPanel() {
                   {r.schedule && <div className="text-meta text-faint">{r.schedule}</div>}
                 </div>
                 <StateChip state={r.state} />
-                <LastRun iso={r.lastRun} />
+                {/* The empty cell keeps the columns in line. */}
+                {r.noLastRun ? <span aria-hidden className="hidden md:block" /> : <LastRun iso={r.lastRun} />}
                 <div
                   data-testid="job-result"
                   className="min-w-0 break-words text-text-2"
@@ -622,9 +780,11 @@ export function StatusJobsPanel() {
                 >
                   <TimeText text={r.result} />
                 </div>
-                <NavArrow to={r.to} aria-label={`Open the ${r.name} setting`} className="w-fit">
-                  Setting
-                </NavArrow>
+                {settingsLinks && (
+                  <NavArrow to={r.to} aria-label={`Open the ${r.name} setting`} className="w-fit">
+                    Setting
+                  </NavArrow>
+                )}
               </li>
             ))}
           </ul>
@@ -635,10 +795,15 @@ export function StatusJobsPanel() {
               About these jobs
             </summary>
             <p className="mt-2 max-w-[80ch] text-meta text-faint">
-              soc-ai runs these jobs with no operator. The Analytics panel shows the analytic sweep
-              and the profile sweep. soc-ai keeps most of these times in memory. A restart clears
+              soc-ai runs these jobs with no operator, except the backup. A host job or a person
+              starts the backup. The Analytics panel shows the analytic sweep and the profile sweep. soc-ai keeps most of these times in memory. A restart clears
               them.
             </p>
+            {ackOn && (
+              <p data-testid="jobs-ack-holds" className="mt-2 max-w-[80ch] text-meta text-faint">
+                {ACK_HOLDS}
+              </p>
+            )}
           </details>
         </>
       )}

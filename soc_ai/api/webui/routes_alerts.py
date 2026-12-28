@@ -13,13 +13,14 @@ from typing import Annotated, Any, Literal
 from elastic_transport import TransportError
 from elasticsearch import ApiError
 from fastapi import Depends, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import and_, case, func, select
 
 from soc_ai.api.bounds import StoreInt, time_in_range, zone_of
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.webui._campaign_link import CampaignLinkOut, link_for
 from soc_ai.api.webui._errors import api_error, oql_refusal
+from soc_ai.api.webui._host_name import HostNameOut
 from soc_ai.api.webui._shared import (
     _ago,
     _inv_ago,
@@ -29,6 +30,7 @@ from soc_ai.api.webui._shared import (
     _verdict,
     router,
 )
+from soc_ai.api.webui.needs_you_facts import SEVERE, UntriagedGroups
 from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import DEFAULT_ALERT_LABELS, DEFAULT_ALERTS_QUERY, Settings
 from soc_ai.errors import OqlValidationError
@@ -44,15 +46,17 @@ from soc_ai.store import assignments as assign_svc
 from soc_ai.store import authorized_activity as authorized_svc
 from soc_ai.store import detection_overrides as override_svc
 from soc_ai.store import escalations as esc_svc
-from soc_ai.store import first_line
+from soc_ai.store import first_line, rule_marks
 from soc_ai.store import grid_gaps as gaps_svc
 from soc_ai.store import investigations as inv_svc
-from soc_ai.store.models import Investigation
+from soc_ai.store.models import AlertEscalation, Investigation
 from soc_ai.triage_models import is_pipeline_fallback
 from soc_ai.webui import alert_siblings as sib
 from soc_ai.webui import alerts_query as aq
+from soc_ai.webui import related as related_svc
 from soc_ai.webui import rule_decisions as rd
 from soc_ai.webui.case_links import case_ids_for_alerts, case_url
+from soc_ai.webui.no_answer import claim_note
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -290,6 +294,9 @@ class AlertEventOut(BaseModel):
     # is in flight and on an event no investigation covers.
     verdict: str | None = None
     conf: float | None = None
+    # The person who set that verdict. The confidence of such a verdict is no
+    # number of a model (AL-01). None when soc-ai set the verdict.
+    verdictBy: str | None = None
     # What the document says Security Onion did to this alert, read from
     # ``_source`` (see AlertEvent). The group row counted "4 acknowledged"
     # from the aggregation while each event offered Acknowledge as open
@@ -298,26 +305,36 @@ class AlertEventOut(BaseModel):
     # the button for it.
     acknowledged: bool = False
     escalated: bool = False
+    # What an earlier escalate of this alert left open: Security Onion did not
+    # answer it, and a case can exist (soc_ai.webui.no_answer.claim_note). None
+    # on an alert with no such claim (panel 1.6.2, F10).
+    escalationNote: str | None = None
     # Why soc-ai leaves this alert open under the false positive that it
     # inherits: a blocklist lists an indicator of the alert, or soc-ai holds
     # no result for one. The sentence ends with the step of the analyst. None
     # on every other event, and on an event that Security Onion acknowledged.
     holdReason: str | None = None
     holdNote: str | None = None
+    # The machine of each end of the flow, or null when no machine with a name
+    # or a role holds the address. The row prints it with the first paint.
+    srcMachine: HostNameOut | None = None
+    dstMachine: HostNameOut | None = None
 
 
 class LastAttemptOut(BaseModel):
-    """A FAILED retry stacked on top of a standing verdict (E2.1).
+    """The newest investigation of a rule, when it failed (E2.1).
 
     Present only when the NEWEST run for a rule is terminal-non-complete
-    (error/cancelled/interrupted) OR a pipeline fallback, AND an older, genuine
-    (non-fallback) complete verdict is still standing. It answers the "stayed at
-    Needs Info" mystery: the row keeps its real verdict, but this note surfaces
-    that the last re-run crashed. ``status`` ∈ {error, cancelled, interrupted,
-    fallback}; ``ago`` is a short relative label ("5m")."""
+    (error/cancelled/interrupted) OR a pipeline fallback. Over an older, genuine
+    verdict it answers the "stayed at Needs Info" mystery: the row keeps its real
+    verdict, and this note surfaces that the last re-run crashed. With no verdict
+    it is the one trace of the failure on the row (panel 1.6.2, M24). ``status`` ∈
+    {error, cancelled, interrupted, fallback}; ``ago`` is a short relative label
+    ("5m"); ``id`` is the failed investigation."""
 
     status: str
     ago: str
+    id: str
 
 
 class AlertSiblingOut(BaseModel):
@@ -347,6 +364,26 @@ class CaseLinkOut(BaseModel):
     id: str
     # None when the settings name no Security Onion host.
     url: str | None = None
+    # The person who opened the case through soc-ai, from the escalation
+    # ledger. None when the ledger does not hold the case, and when soc-ai
+    # found the case in Security Onion: another person can have opened it
+    # there (panel 1.6.2, F6). An older row of a found case still has the
+    # person who pressed Escalate in soc-ai.
+    escalatedBy: str | None = None
+
+
+class CitationCountOut(BaseModel):
+    """How many of the checked citations of a report are in its evidence."""
+
+    resolved: int
+    total: int
+
+
+class RowLeadOut(BaseModel):
+    """The lead that a row names, and how many more open leads hold the alert."""
+
+    id: int
+    more: int = 0
 
 
 class AlertGroupOut(BaseModel):
@@ -365,6 +402,9 @@ class AlertGroupOut(BaseModel):
     # None when the rule is unassigned (no assignment row) — the "unassigned"
     # state is the absence of an owner, so state is only meaningful with an owner.
     state: str | None = None
+    # The person who set the state. It can be another person than the owner
+    # (AL-16). None after an assign, and for a state from before migration 0085.
+    stateBy: str | None = None
     # Representative flow (source → destination) from the group's latest event, so
     # the collapsed row shows BOTH hosts at a glance instead of hiding them.
     src: str | None = None
@@ -392,6 +432,18 @@ class AlertGroupOut(BaseModel):
     # instead of drawing a green check that is never right.
     ackedCount: int | None = 0
     escalatedCount: int | None = 0
+    # How many alerts of the group hold an escalate that Security Onion did not
+    # answer. Such an alert has no escalated flag, so the row read as untouched
+    # (panel 1.6.2, F10). Sent when the request asks for links.
+    unconfirmedEscalations: int = 0
+    # The person of the newest acknowledge that soc-ai has on record for an
+    # alert of the group in the window. Another person can have acknowledged
+    # the other alerts. ``deletedBy`` is the person who deleted the
+    # investigation of an alert of the group, while no investigation of that
+    # alert exists. Sent when the request asks for links
+    # (soc_ai.store.rule_marks; panel 1.6.2, F6).
+    ackedBy: str | None = None
+    deletedBy: str | None = None
     # True when an operator has muted this rule (detection tuning). Muted groups
     # are EXCLUDED from the default feed; they appear (flagged) only with
     # ?include_muted=true.
@@ -406,6 +458,10 @@ class AlertGroupOut(BaseModel):
     # older genuine verdict still stands. None when the newest run IS the standing
     # verdict (no failed retry) — surfaces the "stayed at Needs Info" mystery.
     lastAttempt: LastAttemptOut | None = None
+    # The group has no verdict because its newest investigation failed, and no
+    # person dismissed the failure. Needs you counts it
+    # (:func:`untriaged_group_count`), and the answer does not send it.
+    attemptFailed: bool = Field(default=False, exclude=True)
     # The ISO time of the run behind the standing verdict. The console states
     # the age of an inherited verdict from it. None when the rule has no
     # complete verdict.
@@ -423,6 +479,12 @@ class AlertGroupOut(BaseModel):
     windowVerdict: str | None = None
     windowConf: float | None = None
     windowInvId: str | None = None
+    # The person who set the verdict of ``invId`` and of ``windowInvId``. The
+    # row gave such a verdict to soc-ai (dogfood of the 1.6.2 panel, AL-01). None when
+    # soc-ai set the verdict. ``analystBy`` names a person on any
+    # investigation of the alert, also when a newer verdict replaced it.
+    verdictBy: str | None = None
+    windowBy: str | None = None
     # The window verdict again, only when it is worse than the standing
     # verdict. Kept for an older console. Since 2026-10-14 it reads the runs
     # of the page window only, the same as the window verdict.
@@ -468,6 +530,16 @@ class AlertGroupOut(BaseModel):
     # as its reason line. None when the group has no such run.
     headline: str | None = None
     windowHeadline: str | None = None
+    # The answer of the citation check on the same two runs. The drawer
+    # stated that a verdict rests on citations that are not in the evidence,
+    # and the row did not (panel 1.6.2, M7). None when the check judged no
+    # citation, on a pipeline error and after a manual override.
+    citations: CitationCountOut | None = None
+    windowCitations: CitationCountOut | None = None
+    # The newest open lead that holds an observation of the alert of the same
+    # two runs, or null.
+    lead: RowLeadOut | None = None
+    windowLead: RowLeadOut | None = None
     # The active campaign of the run behind the standing verdict (``invId``),
     # or null.
     campaign: CampaignLinkOut | None = None
@@ -508,17 +580,22 @@ _FAILED_STATUSES = frozenset({"error", "cancelled", "interrupted"})
 
 
 def _last_attempt(
-    newest: Investigation | None, standing: Investigation | None
+    newest: Investigation | None,
+    standing: Investigation | None,
+    since: datetime | None = None,
+    until: datetime | None = None,
 ) -> LastAttemptOut | None:
-    """The failed-retry note for a rule, or None (E2.1).
+    """The note of a failed newest investigation of a rule, or None (E2.1).
 
     ``newest`` is the rule's most-recent run of ANY status (``latest_for_rules``);
     ``standing`` is its latest COMPLETE verdict (``latest_complete_for_rules``).
-    A failed retry is surfaced only when a GENUINE verdict is standing AND a LATER
-    attempt failed — so the standing verdict chip stays primary and this is a
-    secondary hint. Concretely:
+    Over a GENUINE standing verdict it is a secondary hint, and the verdict chip
+    stays primary. Concretely:
 
-    * ``standing`` must exist and NOT itself be a pipeline fallback — if the
+    * With no ``standing`` verdict, the failure is the one investigation of the
+      rule. It shows when its event is in the page window (``since`` to
+      ``until``) and no person dismissed it (panel 1.6.2, M24).
+    * ``standing`` must NOT itself be a pipeline fallback — if the
       standing verdict is the fallback, E1.2's pipeline-error chip already owns the
       failure signal (and there is no genuine verdict to stack a failed retry on).
     * ``newest`` must be a DIFFERENT, LATER run than ``standing`` (a failed retry
@@ -530,20 +607,45 @@ def _last_attempt(
 
     No extra query: both inputs are already fetched by :func:`list_alerts`.
     """
-    if newest is None or standing is None:
-        return None
-    # A fallback standing verdict is E1.2's job, not E2.1's.
-    if is_pipeline_fallback(getattr(standing, "report", None)):
-        return None
-    # The newest run IS the standing verdict → no failed retry on top of it.
-    if newest.id == standing.id:
+    if newest is None:
         return None
     fell_back = is_pipeline_fallback(getattr(newest, "report", None))
     if newest.status not in _FAILED_STATUSES and not fell_back:
         return None
+    if standing is None:
+        at = newest.event_at or newest.created_at
+        if (
+            newest.error_dismissed_at is not None
+            or (since is not None and at < since)
+            or (until is not None and at > until)
+        ):
+            return None
+    # A fallback standing verdict is E1.2's job, not E2.1's.
+    elif is_pipeline_fallback(getattr(standing, "report", None)) or newest.id == standing.id:
+        return None
     status = "fallback" if fell_back else newest.status
     ago = _inv_ago(newest) or "?"
-    return LastAttemptOut(status=status, ago=ago)
+    return LastAttemptOut(status=status, ago=ago, id=newest.id)
+
+
+def _attempt_failed(
+    newest: Investigation | None,
+    standing: Investigation | None,
+    attempt: LastAttemptOut | None,
+) -> bool:
+    """True when the rule has no verdict because its newest investigation failed.
+
+    A pipeline fallback is a failure with a placeholder verdict, so a standing
+    one counts. A cancel by a person is no failure. A dismissed failure and an
+    investigation in progress do not count.
+    """
+    if newest is None or newest.status == "running":
+        return False
+    if standing is None:
+        return attempt is not None and attempt.status != "cancelled"
+    return newest.error_dismissed_at is None and is_pipeline_fallback(
+        getattr(standing, "report", None)
+    )
 
 
 def _inherited_reason(inv: Investigation) -> str:
@@ -589,6 +691,11 @@ class AlertQueueOut(BaseModel):
     # the merge re-cut drops rows that WERE returned, whose documents are
     # already counted in the queue's totals.
     other_docs: int = 0
+    # What the read of the grid left out, for example "1 of 2 clusters did not
+    # answer in full (sensor-b skipped)". The rows and the counts are then
+    # minimums, and an absent rule can still fire. None on a whole read. It is
+    # apart from ``truncated``, whose words name the group limit (panel 1.6.2, F4).
+    incomplete: str | None = None
     # The rules of the window whose groups the feed hides because an operator
     # muted them. 0 with ``include_muted``. The page states the count and
     # shows them on request (range walk 2026-11-22, w9).
@@ -598,6 +705,11 @@ class AlertQueueOut(BaseModel):
     # counts the hidden rules that the view shows after the press. Empty with
     # ``include_muted``, where the rows are in ``groups``.
     mutedGroups: list[AlertGroupOut] = []
+    # The machine of each address that a row can show, null for an address that
+    # no machine with a name or a role holds. The names came in a later read and
+    # added a line to each row, so the rows moved under the pointer and a press
+    # landed on another row. None without ``links``: only the Alerts page asks.
+    hosts: dict[str, HostNameOut | None] | None = None
 
 
 # The order of the verdicts, worst first. A group row names the worst verdict
@@ -777,6 +889,12 @@ async def _verdict_mix(
     return counts, worst
 
 
+def _verdict_by(inv: Investigation | None) -> str | None:
+    """The person who set the verdict of the investigation, or None for soc-ai."""
+    resolution = inv_svc.analyst_resolution(inv)
+    return str(resolution.get("resolved_by") or "") or None if resolution else None
+
+
 def _run_ends(run: Investigation | None) -> tuple[str | None, str | None]:
     """The source and the target of one run of a row, or two Nones."""
     return first_line.run_ends(run) if run is not None else (None, None)
@@ -889,23 +1007,83 @@ def _outside(created: datetime | None, since: datetime, until: datetime | None) 
 def _headline(
     inv: Investigation | None, marks: Mapping[int, authorized_svc.Mark] | None = None
 ) -> str | None:
-    """The headline of a run, as its page shows it, or None.
+    """The headline of a run on its list row, or None (:func:`_timeline.list_headline`).
 
     A run whose authorization holds drops each sentence that denies an
     authorization, as its page does (:func:`authorized_svc.run_text_for_mark`).
     """
     if inv is None:
         return None
-    from soc_ai.agent.gates import run_text  # noqa: PLC0415 - heavy package
-    from soc_ai.secret_scrub import scrub_secrets  # noqa: PLC0415 - lazy
+    from soc_ai.api.webui._timeline import list_headline  # noqa: PLC0415 - lazy
 
-    text = run_text(
+    text = list_headline(
         getattr(inv, "report", None),
         rationale=getattr(inv, "rationale", None),
         summary=getattr(inv, "summary", None),
-    ).headline
-    mark = (marks or {}).get(getattr(inv, "authorization_id", None) or 0)
-    return scrub_secrets(authorized_svc.run_text_for_mark(text, mark)).strip() or None
+        mark=(marks or {}).get(getattr(inv, "authorization_id", None) or 0),
+    )
+    return text.strip() or None
+
+
+def _citation_count(
+    inv: Investigation, events: list[inv_svc.StoredEvent]
+) -> CitationCountOut | None:
+    """How many of the checked citations of a run are in its evidence, or None.
+
+    The reader of the page counts (:func:`_timeline._citations_out`), so the
+    row and the page state the same numbers. The page hides its note after a
+    manual override and on a pipeline error, and the row does the same.
+    """
+    from soc_ai.api.webui._timeline import _citations_out  # noqa: PLC0415 - lazy
+
+    report = inv.report if isinstance(inv.report, dict) else {}
+    resolution = report.get("resolution")
+    if is_pipeline_fallback(report) or (
+        isinstance(resolution, dict) and resolution.get("resolved_via") == "manual"
+    ):
+        return None
+    checked = [c.resolved for c in _citations_out(report, events) if c.resolved is not None]
+    if not checked:
+        return None
+    return CitationCountOut(resolved=sum(checked), total=len(checked))
+
+
+async def _row_marks(
+    request: Request, runs: Iterable[Investigation]
+) -> tuple[dict[str, CitationCountOut], dict[str, RowLeadOut]]:
+    """The citation counts and the lead of each run behind a pill, by run id.
+
+    Two batch reads of the store, each on a session of its own. A read that
+    fails costs its mark, never the list.
+    """
+    by_id = {run.id: run for run in runs}
+    counts: dict[str, CitationCountOut] = {}
+    leads: dict[str, RowLeadOut] = {}
+    if not by_id:
+        return counts, leads
+    sessions = request.app.state.db_sessionmaker
+    try:
+        async with sessions() as db:
+            events = await inv_svc.citation_events(db, list(by_id))
+        for run_id, run in by_id.items():
+            if (count := _citation_count(run, events.get(run_id, []))) is not None:
+                counts[run_id] = count
+    except Exception:
+        _LOGGER.warning("alerts: the citation counts were not read (continuing)", exc_info=True)
+    alerts = {
+        run_id: alert_id
+        for run_id, run in by_id.items()
+        if (alert_id := inv_svc.alert_group_id(run)) and not inv_svc.is_promoted(run)
+    }
+    try:
+        async with sessions() as db:
+            held = await related_svc.leads_of_alerts(db, alerts.values())
+        for run_id, alert_id in alerts.items():
+            if ids := held.get(alert_id):
+                leads[run_id] = RowLeadOut(id=ids[0], more=len(ids) - 1)
+    except Exception:
+        _LOGGER.warning("alerts: the leads of the rows were not read (continuing)", exc_info=True)
+    return counts, leads
 
 
 async def _standing_verdicts(db: Any, rule_names: list[str]) -> dict[str, Investigation]:
@@ -1076,6 +1254,59 @@ async def _closed_alerts(
         return {}
 
 
+async def _lost_escalates(request: Request) -> list[str]:
+    """The alerts whose escalate got no answer of Security Onion. Best-effort.
+
+    At most :data:`soc_ai.store.escalations.STRANDED_LIMIT` of them. The mark is
+    an addition to the row, so a store fault leaves it out and keeps the list.
+    """
+    now = datetime.now(UTC).replace(tzinfo=None)
+    try:
+        async with request.app.state.db_sessionmaker() as db:
+            rows, _ = await esc_svc.stranded(db, now=now)
+    except Exception:
+        _LOGGER.warning("alerts: the open escalations could not be read", exc_info=True)
+        return []
+    return [r.alert_id for r in rows if esc_svc.open_claim_of(r, now=now).no_answer]
+
+
+async def _case_openers(request: Request, case_ids: set[str]) -> dict[str, str]:
+    """The person of the first escalate to each case on the ledger. Best-effort.
+
+    A case whose first row names nobody has no entry: a later person added alerts
+    to it and did not open it.
+    """
+    if not case_ids:
+        return {}
+    try:
+        async with request.app.state.db_sessionmaker() as db:
+            rows = await db.execute(
+                select(AlertEscalation.case_id, AlertEscalation.escalated_by)
+                .where(AlertEscalation.case_id.in_(sorted(case_ids)))
+                .order_by(AlertEscalation.created_at.desc(), AlertEscalation.id.desc())
+            )
+            # The newest first, so the oldest row of a case stays.
+            first = {str(c): by for c, by in rows.all()}
+            return {c: str(by) for c, by in first.items() if by and by != esc_svc.UNKNOWN_ACTOR}
+    except Exception:
+        _LOGGER.warning("alerts: the openers of the cases could not be read", exc_info=True)
+        return {}
+
+
+async def _names_of_rules(
+    request: Request, rule_names: list[str], since: datetime, until: datetime | None
+) -> dict[str, rule_marks.RuleNames]:
+    """Who acted on the alerts of each rule in the window. Best-effort."""
+    if not rule_names:
+        return {}
+    try:
+        async with request.app.state.db_sessionmaker() as db:
+            return await rule_marks.names_for_rules(db, rule_names, since, until)
+    except Exception:
+        _LOGGER.warning("alerts: the names of the last acts could not be read", exc_info=True)
+        return {}
+
+
 async def _case_links(
     request: Request,
     elastic: ElasticClient,
@@ -1106,6 +1337,7 @@ async def _case_links(
                 known.update(await case_ids_for_alerts(elastic, settings, missing))
         except Exception as exc:
             _LOGGER.info("alerts: the case links were not read (%s)", type(exc).__name__)
+    openers = await _case_openers(request, set(known.values()))
     out: dict[str, tuple[list[CaseLinkOut], bool]] = {}
     for g in groups:
         cases = dict.fromkeys(known[i] for i in g.escalated_ids if i in known)
@@ -1117,10 +1349,24 @@ async def _case_links(
             and all(i in known for i in g.escalated_ids)
         )
         out[g.rule_name] = (
-            [CaseLinkOut(id=c, url=case_url(settings, c)) for c in cases],
+            [
+                CaseLinkOut(id=c, url=case_url(settings, c), escalatedBy=openers.get(c))
+                for c in cases
+            ],
             complete,
         )
     return out
+
+
+async def _machines_of(
+    request: Request, settings: Settings, ends: Iterable[str | None]
+) -> dict[str, HostNameOut | None]:
+    """Each address of ``ends`` with its machine, or null when it has none to show."""
+    from soc_ai.api.webui.routes_hosts import names_of_addresses  # noqa: PLC0415 - cycle
+
+    wanted = {end for end in ends if end}
+    named = await names_of_addresses(request, settings, wanted)
+    return {end: named.get(end) for end in wanted}
 
 
 @router.get("/alerts", response_model=AlertQueueOut)
@@ -1156,6 +1402,7 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
         else None
     )
     try:
+        claimed_ids = await _lost_escalates(request) if links else []
         async with asyncio.timeout(settings.webui_grid_timeout_s):
             page = await aq.fetch_groups(
                 elastic,
@@ -1169,6 +1416,7 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 time_zone=settings.so_timezone,
                 hide_acked=hide_acked,
                 escalated_ids=links,
+                claimed_ids=claimed_ids,
             )
     except BaseException as exc:
         if sibling_job is not None:
@@ -1192,6 +1440,12 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
     # page. Their verdicts come from the same store reads as the rows.
     page_kinds = {sib.group_ref(g.kind, g.rule_name): _kind(g.kind) for g in groups}
     sibling_names: set[str] = set()
+    mix_since, mix_until = _mix_window(range_, from_, to, settings.so_timezone)
+    names = (
+        await _names_of_rules(request, [g.rule_name for g in groups], mix_since, mix_until)
+        if links
+        else {}
+    )
     if sibling_index is not None:
         for ref in page_kinds:
             sibling_names.update(r.name for r in sibling_index.links(ref))
@@ -1206,7 +1460,7 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
     badges: dict[str, tuple[str, float | None, bool, str, str]] = {}
     mix: dict[str, dict[str, int]] = {}
     worst_runs: dict[str, Investigation] = {}
-    assignments: dict[str, dict[str, str]] = {}
+    assignments: dict[str, assign_svc.AssignmentRecord] = {}
     verdicts: dict[str, Investigation] = {}
     marks: dict[int, authorized_svc.Mark] = {}
     # Newest run of ANY status per rule — drives the "Triaging…" flag AND the E2.1
@@ -1233,7 +1487,6 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
             latest_any = await inv_svc.latest_for_rules(db, rule_names)
             assignments = await assign_svc.assignments_for_rules(db, rule_names)
             muted_rules = await override_svc.muted_rule_names(db)
-            mix_since, mix_until = _mix_window(range_, from_, to, settings.so_timezone)
             mix, worst_runs = await _verdict_mix(db, rule_names, mix_since, mix_until)
             waiting_by_rule = await _waiting_by_rule(
                 db, request.app.state, verdicts, mix_since, mix_until
@@ -1261,6 +1514,11 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
             pair = f"{inv.src_ip or '?'} → {inv.dest_ip or '?'}"
             badges[rule] = (_verdict(inv.verdict), inv.confidence, inherited, inv.id, pair)
 
+    shown_rules = {g.rule_name for g in groups}
+    citation_counts, row_leads = await _row_marks(
+        request,
+        [run for kept in (verdicts, worst_runs) for r, run in kept.items() if r in shown_rules],
+    )
     closed: dict[str, str] = {}
     if links and hide_acked and verdicts:
         # The newest alert of a group is in the list, so its run needs no read.
@@ -1297,6 +1555,7 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
             g.rule_name, ("untriaged", None, False, "", "")
         )
         is_running = g.rule_name in running_rules
+        assigned = assignments.get(g.rule_name)
         # A verdict is reached by investigating ONE representative alert and then
         # applied to the whole group — so the other events inherit it. Surface
         # that coverage (the analyst should know it's a sampled verdict), and
@@ -1311,12 +1570,14 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
         # any status (`latest_any`) is the "last attempt"; it's a failure only when
         # it's newer than the genuine standing verdict AND terminal-non-complete or
         # a fallback. Reuses data already in hand — no per-rule query.
-        last_attempt = _last_attempt(latest_any.get(g.rule_name), _inv)
+        newest_run = latest_any.get(g.rule_name)
+        last_attempt = _last_attempt(newest_run, _inv, mix_since, mix_until)
         if inv_id and inherited and _inv is not None:
             reason = _inherited_reason(_inv)
         elif inv_id and g.count > 1:
             reason = f"Verdict from 1 of {g.count} events investigated"
         window_run = worst_runs.get(g.rule_name)
+        acts = names.get(g.rule_name, rule_marks.RuleNames())
         worst_verdict, worst_conf, worst_inv = _worse_than(window_run, verdict)
         verdict_ends, window_ends = _run_ends(_inv), _run_ends(window_run)
         analyst = (
@@ -1349,8 +1610,9 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 latest=_ago(g.latest_ts),
                 latestTs=g.latest_ts or "",
                 inherited=inherited,
-                owner=(assignments.get(g.rule_name) or {}).get("owner"),
-                state=(assignments.get(g.rule_name) or {}).get("state"),
+                owner=assigned["owner"] if assigned else None,
+                state=assigned["state"] if assigned else None,
+                stateBy=assigned["state_by"] if assigned else None,
                 src=g.src_ip,
                 dst=g.dst_ip,
                 host=g.host,
@@ -1369,14 +1631,20 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 triaging=is_running,
                 ackedCount=g.acked_count,
                 escalatedCount=g.escalated_count,
+                unconfirmedEscalations=g.unconfirmed_count,
+                ackedBy=acts.acked_by,
+                deletedBy=acts.deleted_by,
                 muted=is_muted,
                 fallback=is_fallback,
                 lastAttempt=last_attempt,
+                attemptFailed=_attempt_failed(newest_run, _inv, last_attempt),
                 verdictAt=_iso_utc(getattr(_inv, "created_at", None)) or None,
                 verdictCounts=mix.get(g.rule_name, {}),
                 windowVerdict=_verdict(window_run.verdict) if window_run is not None else None,
                 windowConf=window_run.confidence if window_run is not None else None,
                 windowInvId=window_run.id if window_run is not None else None,
+                verdictBy=_verdict_by(_inv),
+                windowBy=_verdict_by(window_run),
                 worstVerdict=worst_verdict,
                 worstConf=worst_conf,
                 worstInvId=worst_inv,
@@ -1391,6 +1659,12 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 waitingActions=waiting_by_rule.get(g.rule_name, 0),
                 headline=_headline(_inv, marks),
                 windowHeadline=_headline(window_run, marks),
+                citations=citation_counts.get(_inv.id) if _inv is not None else None,
+                windowCitations=(
+                    citation_counts.get(window_run.id) if window_run is not None else None
+                ),
+                lead=row_leads.get(_inv.id) if _inv is not None else None,
+                windowLead=row_leads.get(window_run.id) if window_run is not None else None,
                 campaign=link_for(campaigns, inv_id, beyond_waits),
                 verdictSrc=verdict_ends[0],
                 verdictDst=verdict_ends[1],
@@ -1403,12 +1677,22 @@ async def list_alerts(  # noqa: PLR0915 - one linear join of the grid rows and t
                 windowClosed=_closed_of(window_run, closed),
             )
         )
+    hosts: dict[str, HostNameOut | None] | None = None
+    if links:
+        ends = (
+            end
+            for g in [*out, *muted_out]
+            for end in (g.src, g.dst, g.verdictSrc, g.verdictDst, g.windowSrc, g.windowDst)
+        )
+        hosts = await _machines_of(request, settings, ends)
     return AlertQueueOut(
         groups=out,
         truncated=page.truncated,
         other_docs=page.other_docs,
+        incomplete=page.incomplete,
         mutedHidden=len(muted_hidden),
         mutedGroups=muted_out,
+        hosts=hosts,
     )
 
 
@@ -1635,9 +1919,9 @@ async def alerts_empty_reason(
             reason="bad_filter",
             hint=(
                 f"WEBUI_ALERTS_QUERY is not valid OQL. The parser says: {exc}. The alerts "
-                f"feed is empty whatever the grid holds. Set it to {DEFAULT_ALERTS_QUERY} "
-                "in Config → Queries. Run `soc-ai doctor` for the count under every "
-                "label on your grid."
+                f"feed is empty whatever the grid holds. Set it to {DEFAULT_ALERTS_QUERY}. "
+                "In Settings it is Queries, then Alerts query of the console. Run "
+                "`soc-ai doctor` for the count under every label on your grid."
             ),
         )
 
@@ -1700,8 +1984,9 @@ async def alerts_empty_reason(
             f"The alerts feed matched nothing in this window. {better} matches "
             f"{better_count} that the feed cannot see. The queue is empty because of "
             "the filter. The grid is not quiet. Set WEBUI_ALERTS_QUERY="
-            f"{aq.widen_alert_filter(configured, better)} in Config → Queries. Run "
-            "`soc-ai doctor` for the count under every label."
+            f"{aq.widen_alert_filter(configured, better)}. In Settings it is Queries, "
+            "then Alerts query of the console. Run `soc-ai doctor` for the count under "
+            "every label."
         ),
     )
 
@@ -1758,40 +2043,35 @@ async def list_group_events(
     except ApiError as exc:
         raise _es_api_error_http(exc) from exc
 
-    # Three batched DB lookups — no per-event queries (no N+1).
+    # Two batched DB lookups — no per-event queries (no N+1).
     # 1. Direct: events whose exact es_id was investigated.
     # 2. Pair: events matching a (rule, src_ip, dst_ip) from a complete investigation.
-    # 3. Rule: any complete investigation for this rule (rule-level fallback).
+    # The verdict of the rule on other machines is not the verdict of an alert.
+    # A third tier lent it, so an alert that nobody investigated showed the
+    # verdict of another flow and offered no Investigate (panel 1.6.2, F9). The
+    # row of the group shows the verdict of the rule and names its flow.
     async with request.app.state.db_sessionmaker() as db:
         direct = await inv_svc.latest_for_alerts(db, [e.es_id for e in events])
         # A missing endpoint DEGRADES to "" rather than dropping the event from the
         # pair tier — the same key the sweep planner's clustering builds, through
         # the same constructor. Filtering to both-endpoints-present meant a
-        # host/process detection could never match its own cluster's verdict and
-        # fell through to the rule-level standing verdict, which on a rule that
-        # ALSO fires on flows credited the host detection to an unrelated flow.
+        # host/process detection could never match its own cluster's verdict.
         keys = [inv_svc.pair_key(rule_name, e.src_ip, e.dst_ip, e.subject_host) for e in events]
         pair_map = await inv_svc.latest_for_pairs(
             db, keys, window_days=settings.webui_inherit_window_days
         )
-        # Rule-level fallback uses the rule's STANDING verdict (latest complete,
-        # verdict-bearing) — same source as the group badge — so every event in a
-        # triaged group inherits consistently. (Using the most-recent run of ANY
-        # status would skip the fallback whenever a later run errored/was
-        # cancelled, leaving some events mislabelled "untriaged".)
-        # Per-alert inheritance fallback: bound by the SAME window as the pair
-        # tier so a rule's stale standing verdict isn't inherited onto fresh
-        # alerts (the "inherited a verdict from 18d ago, past my window" bug).
-        # The rule-GROUP standing badge deliberately stays unbounded.
-        rule_map = await inv_svc.latest_complete_for_rules(
-            db, [rule_name], window_days=settings.webui_inherit_window_days
-        )
+        # The rows of the pair tier hold no report, so the store names their persons.
+        pair_persons = await inv_svc.verdict_persons(db, [inv.id for inv in pair_map.values()])
         held = {
             a.alert_es_id: a
             for a in await rd.held_alerts(db, settings, rule_names=[rule_name], with_action=True)
         }
-    rule_inv = rule_map.get(rule_name)
+        claims = await esc_svc.open_claims(
+            db, [e.es_id for e in events], now=datetime.now(UTC).replace(tzinfo=None)
+        )
 
+    ends = [end for e in events for end in (e.src, e.dst)]
+    machines = await _machines_of(request, settings, ends)
     out: list[AlertEventOut] = []
     for e in events:
         base = AlertEventOut(
@@ -1806,13 +2086,16 @@ async def list_group_events(
             ago=_ago(e.timestamp),
             acknowledged=e.acknowledged,
             escalated=e.escalated,
+            escalationNote=claim_note(claims[e.es_id]) if e.es_id in claims else None,
+            srcMachine=machines.get(e.src),
+            dstMachine=machines.get(e.dst),
         )
         direct_inv = direct.get(e.es_id)
         pair_inv = pair_map.get(inv_svc.pair_key(rule_name, e.src_ip, e.dst_ip, e.subject_host))
         # A DIRECT run of this exact alert only "owns" it (investigated, NOT
         # inherited) when it is complete (a landed verdict) or still running (an
         # in-flight re-run). An error/cancelled direct run produced no verdict, so
-        # it must NOT claim the alert — fall through to the inherited pair/rule
+        # it must NOT claim the alert — fall through to the inherited pair
         # verdict (same re-huntable treatment as blocks_rehunt). This is the fix
         # for "re-ran ON this alert but the pill still says inherited": the fresh
         # re-run's alert_es_id == this event's es_id, so it lands here and clears
@@ -1829,19 +2112,14 @@ async def list_group_events(
             base.investigatedAt = _inv_ago(direct_inv)
             if direct_inv.status == "complete" and direct_inv.is_fallback is not True:
                 source = direct_inv
+                base.verdictBy = _verdict_by(direct_inv)
         elif pair_inv is not None:
             base.investigated = False
             base.invId = pair_inv.id
             base.inheritedReason = _inherited_reason(pair_inv)
             base.investigatedAt = _inv_ago(pair_inv)
             source = pair_inv
-        elif rule_inv is not None:  # already complete + verdict-bearing
-            base.investigated = False
-            base.invId = rule_inv.id
-            base.inheritedReason = _inherited_reason(rule_inv)
-            base.investigatedAt = _inv_ago(rule_inv)
-            if rule_inv.is_fallback is not True:
-                source = rule_inv
+            base.verdictBy = pair_persons.get(pair_inv.id)
         if source is not None and source.verdict:
             base.verdict = _verdict(source.verdict)
             base.conf = source.confidence
@@ -2036,8 +2314,8 @@ async def untriaged_group_count(
     range_: str = NEEDS_YOU_ALERT_RANGE,
     since: datetime | None = None,
     until: datetime | None = None,
-) -> tuple[int, bool]:
-    """Alert groups with no verdict in the window, and whether that is a floor.
+) -> UntriagedGroups:
+    """The alert groups with no verdict in the window.
 
     The count reads the Alerts list itself: the same grid query, the same mute
     rule and the same verdict join. A second query written for the count would
@@ -2049,6 +2327,10 @@ async def untriaged_group_count(
     ``range_``: the page window of Needs you. The window keeps at most its
     last 30 days (:func:`needs_you_alert_window`).
 
+    ``count`` holds each waiting group of every read. After a cut read it holds
+    the severe groups that the cut dropped, so the title of the item names no
+    group that the count leaves out.
+
     A grid failure raises, like the list does. The caller decides how to say
     that one part of the count is unknown.
     """
@@ -2058,18 +2340,65 @@ async def untriaged_group_count(
     if since is not None or until is not None:
         start, end, _ = needs_you_alert_window(since, until, datetime.now(UTC).replace(tzinfo=None))
         range_, from_, to = "custom", _grid_bound(start), _grid_bound(end)
-    queue = await list_alerts(
-        request,
-        range_=range_,
-        severity=None,
-        q=None,
-        sort="count",
-        from_=from_,
-        to=to,
-        hide_acked=True,
-        include_muted=False,
-        settings=settings,
-        elastic=get_elastic(request),
+
+    async def read(severity: str | None) -> AlertQueueOut:
+        return await list_alerts(
+            request,
+            range_=range_,
+            severity=severity,
+            q=None,
+            sort="count",
+            from_=from_,
+            to=to,
+            hide_acked=True,
+            include_muted=False,
+            settings=settings,
+            elastic=get_elastic(request),
+        )
+
+    queue = await read(None)
+    rows = [g for g in queue.groups if _waits_for_verdict(g)]
+    incomplete = queue.incomplete
+    severe_floor = False
+    failure: BaseException | None = None
+    if queue.truncated:
+        # The cut keeps the groups with the most events, so a malware alert
+        # with one event is the first group that it drops. Two more reads name
+        # the severe groups. A failed one leaves a count standing.
+        for more in await asyncio.gather(*(read(s) for s in SEVERE), return_exceptions=True):
+            if isinstance(more, BaseException):
+                _LOGGER.warning("needs-you: a severity read failed (%s)", type(more).__name__)
+                severe_floor = True
+                failure = more
+                continue
+            severe_floor = severe_floor or more.truncated or more.incomplete is not None
+            incomplete = incomplete or more.incomplete
+            rows += [g for g in more.groups if _waits_for_verdict(g)]
+        if failure is not None and not rows:
+            # No group was found, and one severity was not read. The count is
+            # unknown: a zero here hides a severe alert.
+            raise failure
+    # A group with alerts of two severities is in two reads. It takes the
+    # worst one.
+    severe: dict[tuple[str, str], str] = {}
+    for g in sorted(rows, key=lambda g: g.sev != "critical"):
+        if g.sev in SEVERE:
+            severe.setdefault((g.kind, g.name), g.sev)
+    return UntriagedGroups(
+        count=len({(g.kind, g.name) for g in rows}),
+        floor=queue.truncated,
+        severe=tuple((sev, name) for (_, name), sev in severe.items()),
+        severe_floor=severe_floor,
+        incomplete=incomplete,
+        failed=len({(g.kind, g.name) for g in rows if g.attemptFailed}),
     )
-    count = sum(1 for g in queue.groups if g.verdict == "untriaged" and not g.fallback)
-    return count, queue.truncated
+
+
+def _waits_for_verdict(g: AlertGroupOut) -> bool:
+    """True when Needs you counts the group: the Untriaged filter of the list.
+
+    A pipeline fallback holds a placeholder verdict. The group has no verdict,
+    unless an investigation in the page window gave one. No other item of Needs
+    you held such a group (panel 1.6.2, M24).
+    """
+    return g.verdict == "untriaged" or (g.fallback and g.windowVerdict is None)

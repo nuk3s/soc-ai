@@ -9,8 +9,7 @@ vi.mock('../lib/api', async () => {
     ...actual,
     getNeedsYouItems: vi.fn(),
     getNeedsYouCount: vi.fn(),
-    // The situation strip and the grid gap strip of the home page.
-    getAlerts: vi.fn().mockResolvedValue({ groups: [], truncated: false, other_docs: 0 }),
+    // The line of a system fault and the grid gap strip of the home page.
     getHealth: vi.fn().mockResolvedValue({
       es: { ok: true, detail: 'ok' },
       llm: { ok: true, detail: 'ok' },
@@ -184,7 +183,7 @@ describe('NeedsYou', () => {
     );
   });
 
-  it('NEGATIVE CONTROL: a list of one part states the total', async () => {
+  it('NEGATIVE CONTROL: a list of threat decisions only states the total', async () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({
       ...ITEMS,
       items: ITEMS.items.filter((i) => i.type !== 'alerts'),
@@ -315,9 +314,9 @@ describe('NeedsYou', () => {
     expect(step).toHaveTextContent('Escalate to case');
     expect(step).toHaveAttribute('href', PREPARED.href);
     expect(step).toHaveAttribute('title', 'Opens a case in Security Onion.');
-    // NEGATIVE CONTROL: the step of an older server stays a text link. A
-    // campaign row and a rule row take the primary control (decide-w9).
-    expect(step).not.toHaveAttribute('data-variant');
+    // The step of an investigation has the frame (NY-27). NEGATIVE CONTROL: it
+    // is not the primary, which a campaign row and a rule row take (decide-w9).
+    expect(step).toHaveAttribute('data-variant', 'secondary');
     expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent('1 recommended action waits for a person.');
     expect(within(row).getByTestId('needs-you-item-age')).toHaveTextContent('Waits for 2 hours');
     // An older server lists no action that the row can execute. The row then
@@ -519,14 +518,18 @@ describe('NeedsYou', () => {
     const fresh = { ...PREPARED, ageGroup: 'week' as const, part: 'threat' as const };
     const alerts = { ...ITEMS.items.find((i) => i.type === 'alerts')!, ageGroup: 'week' as const, part: 'housekeeping' as const };
     // The order of the server: this week first, the old item last.
-    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [fresh, alerts, old], total: 11 });
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [fresh, alerts, old],
+      total: 11,
+      counts_by_type: { campaign: 0, investigation: 2, lead: 0, rule: 0, alert_group: 9 },
+    });
     vi.mocked(getNeedsYouCount).mockResolvedValue({ ...COUNT, threat_decisions: 2, housekeeping_decisions: 9 });
     mount();
     await screen.findAllByTestId('needs-you-item');
-    // The header states the two parts of the count, each a link to its part.
-    expect(screen.getByTestId('needs-you-count-threat')).toHaveTextContent(/^2Threat decisions/);
-    expect(screen.getByTestId('needs-you-count-housekeeping')).toHaveTextContent(/^9Housekeeping/);
-    expect(screen.getByTestId('needs-you-count-threat')).toHaveAttribute('href', '#queue-part-threat');
+    // The sentence states the two parts of the count.
+    expect(screen.getByTestId('needs-you-total')).toHaveTextContent(
+      '2 threat decisions and 9 housekeeping decisions wait on you.',
+    );
     // The part heading names the part. The header states its count
     // (finding system-4).
     expect(screen.getAllByTestId('needs-you-part-heading').map((h) => h.textContent)).toEqual([
@@ -558,8 +561,8 @@ describe('NeedsYou', () => {
     await screen.findAllByTestId('needs-you-item');
     const week = screen.getByRole('region', { name: 'This week' });
     expect(within(week).getAllByTestId('needs-you-item-title').map((t) => t.textContent)).toEqual([PREPARED.title]);
-    // An older server sends no part count: the page states none.
-    expect(screen.queryByTestId('needs-you-parts')).toBeNull();
+    // An older server sends no count by type: the sentence states the total.
+    expect(screen.getByTestId('needs-you-total').textContent).toBe('2 decisions wait on you.');
   });
 
   it('shows the time of the event that the order reads', async () => {
@@ -736,7 +739,7 @@ describe('a lead row reads as on the lead list of Hunts', () => {
     expect(within(rows[1]).getByTestId('lead-status')).toHaveTextContent('Threat found');
     // The headline: the first entity in mono, then "Lead N".
     const head = within(rows[0]).getByTestId('needs-you-item-title');
-    expect(head).toHaveTextContent('192.0.2.40Lead 11');
+    expect(head).toHaveTextContent('192.0.2.40 Lead 11');
     expect(head.querySelector('.font-mono')?.textContent).toBe('192.0.2.40');
     // Round 3, Q5: each lead row states the sentence of its row on the
     // Leads tab, so one lead reads the same on both pages. The server
@@ -844,7 +847,9 @@ describe('the open evidence of a row', () => {
     fireEvent.click(within(row).getByTestId('needs-you-item-expand'));
     const block = within(row).getByTestId('needs-you-item-detail-block');
     expect(block.className).not.toMatch(/\bborder-t\b/);
-    expect(block.className).toContain('md:pl-40');
+    // The column of the check box counts too: the detail stood 40 px left of
+    // the headline (dogfood 2026-12-25, NY-20).
+    expect(block).toHaveClass('md:ml-10', 'md:pl-40');
     // NEGATIVE CONTROL: the rows keep the divider between them.
     expect(row.className).toMatch(/\bborder-t\b/);
   });

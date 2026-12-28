@@ -128,11 +128,26 @@ describe('the investigation scope', () => {
     expect(postChat).not.toHaveBeenCalled();
   });
 
+  it('"Resolve in chat" keeps its question in the box when the panel closes during the read', async () => {
+    let land!: (t: Awaited<ReturnType<typeof getChatThread>>) => void;
+    vi.mocked(getChatThread).mockReturnValueOnce(new Promise((resolve) => { land = resolve; }));
+    mount(inv());
+    fireEvent.click(screen.getByRole('button', { name: /Resolve in chat/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close Ask soc-ai' }));
+    await act(async () => land({ messages: [], pending: false }));
+    openPanel();
+    await screen.findByRole('button', { name: 'What should I check next?' });
+    expect(screen.getByPlaceholderText(/Ask a follow-up/)).toHaveValue(RESOLVE_PROMPT);
+    expect(postChat).not.toHaveBeenCalled();
+  });
+
   it('a starter chip asks on click', async () => {
     mount(inv(), 'drawer');
     openPanel();
+    // The questions show after the read of the thread.
+    const starter = await screen.findByRole('button', { name: 'What should I check next?' });
     await act(async () => {
-      fireEvent.click(await screen.findByRole('button', { name: 'What should I check next?' }));
+      fireEvent.click(starter);
     });
     await waitFor(() => expect(postChat).toHaveBeenCalledWith('INV-1', 'What should I check next?'));
   });

@@ -2,7 +2,7 @@
 // With no recorded question it showed boilerplate that contradicted itself.
 // It now shows the gap the rationale names. The negative control: a recorded
 // question still wins, and no copy says "recorded no open questions".
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -46,12 +46,30 @@ const mount = (i: Inv) =>
   );
 
 describe('the open questions block', () => {
-  it('shows the gap the rationale names when the run recorded none', () => {
-    const { container } = mount(inv({ openQuestions: [] }));
+  // The server picks the sentence, so the row of Needs you and the page state
+  // one gap (pilot item 5).
+  it('shows the gap of the server when the run recorded none', () => {
+    const { container } = mount(
+      inv({ openQuestions: [], openQuestionGap: 'The 4769 log of the DC would show the encryption type.' }),
+    );
     expect(screen.getByTestId('open-question-gap').textContent).toContain(
-      'The 4769 log of the DC would show the encryption type.',
+      'The reasoning says: The 4769 log of the DC would show the encryption type.',
     );
     expect(container.textContent).not.toContain('recorded no open questions');
+  });
+
+  it('shows the gap of a finding with no offer that its page does not have', () => {
+    mount(inv({ kind: 'hunt', openQuestions: [], openQuestionGap: 'The 4769 log is missing.' }));
+    expect(screen.getByTestId('open-question-gap')).toHaveTextContent('The reasoning says: The 4769 log is missing.');
+    expect(screen.getByTestId('open-question-gap')).not.toHaveTextContent('Start a new investigation');
+  });
+
+  it('control: the page picks no sentence of its own', () => {
+    mount(inv({ openQuestions: [], openQuestionGap: null }));
+    expect(screen.getByTestId('open-question-gap')).toHaveTextContent(
+      'The model needs more evidence to settle this verdict.',
+    );
+    expect(screen.queryByText(/The reasoning says/)).toBeNull();
   });
 
   it('control: a recorded question wins over the rationale', () => {
@@ -121,7 +139,9 @@ describe('the open questions block of an analyst verdict (walk Q13)', () => {
       'The model needs more evidence to settle this verdict.',
     );
     expect(screen.queryByTestId('open-question-analyst')).toBeNull();
-    expect(screen.getByRole('button', { name: /Investigate again with these questions/ })).toBeTruthy();
+    // CI-05: the button names questions only when the page lists them.
+    const block = within(screen.getByTestId('open-questions'));
+    expect(block.getByRole('button', { name: 'Investigate again' })).toBeTruthy();
   });
 });
 

@@ -1,7 +1,7 @@
 // The head of the recommended actions after an Undo on a card (second walk
 // on the range 2026-11-23, K1). The page loaded with the action dismissed,
 // and the server sent `waits: false` for it. The Undo changed the card, and
-// the head kept "0 actions wait for you" over a live card until a reload.
+// the head kept "0 actions wait on you" over a live card until a reload.
 // The page now reads the investigation again after a restore, and the server
 // decides whether the action waits.
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -82,7 +82,7 @@ describe('the head of the recommended actions after an Undo on a card', () => {
     expect(screen.getByText('Nothing waits on you.')).toBeInTheDocument();
     fireEvent.click(within(screen.getByTestId('action-card-0')).getByRole('button', { name: /Undo/ }));
     await waitFor(() => expect(restoreAction).toHaveBeenCalledWith('INV-1', 0));
-    await waitFor(() => expect(screen.getByText('1 action waits for you')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText('1 action waits on you')).toBeInTheDocument());
     expect(screen.queryByText('Nothing waits on you.')).toBeNull();
     // One read for one restore.
     expect(reread).toHaveBeenCalledTimes(1);
@@ -108,7 +108,7 @@ describe('the head of the recommended actions after an Undo on a card', () => {
     await screen.findByText('Benign, read again.');
     // The restored acknowledge stays open and waits on no one (triage-f2).
     expect(screen.getByText('One optional step: acknowledge the alert in Security Onion.')).toBeInTheDocument();
-    expect(screen.queryByText('1 action waits for you')).toBeNull();
+    expect(screen.queryByText('1 action waits on you')).toBeNull();
   });
 
   it('NEGATIVE CONTROL: a Dismiss takes the action out of the head at once, with no read', async () => {
@@ -117,7 +117,7 @@ describe('the head of the recommended actions after an Undo on a card', () => {
         <Page loaded={inv([{ ...ESCALATE, waits: true }])} />
       </MemoryRouter>,
     );
-    expect(screen.getByText('1 action waits for you')).toBeInTheDocument();
+    expect(screen.getByText('1 action waits on you')).toBeInTheDocument();
     const card = screen.getByTestId('action-card-0');
     fireEvent.click(within(card).getByRole('button', { name: /Dismiss/ }));
     await waitFor(() => expect(within(card).getByRole('button', { name: /Confirm dismiss/ })).toBeEnabled());

@@ -68,10 +68,44 @@ const FIELD_NOTES: Record<string, string> = {
   severity_label: 'Security Onion records this level on the alert. It can differ from the rule metadata severity.',
 };
 
+/** The fields whose value the sender of the traffic writes as free text. A
+ *  value that a sensor computes or observes, such as a hash, a JA3, a state
+ *  or a byte count, is not one, and neither is the metadata of the rule. */
+const SENDER_TEXT: ReadonlySet<string> = new Set([
+  'payload',
+  'payload_printable',
+  'dns_query',
+  'zeek_dns_query',
+  'zeek_ssl_server_name',
+  'zeek_http_host',
+  'zeek_http_uri',
+  'zeek_http_user_agent',
+  'zeek_smb_name',
+  'zeek_kerberos_service',
+  'zeek_dce_rpc_endpoint',
+  'zeek_dce_rpc_operation',
+  'zeek_ssh_client',
+]);
+
+/** The same fields in the Suricata event that Security Onion keeps under
+ *  `message`. Their leaves, such as "url", are too common to stand alone. */
+const SENDER_MESSAGE_TEXT =
+  /(?:^|\.)message\.(?:http\.(?:http_user_agent|url|hostname|http_refer)|tls\.sni|dns\.(?:\w+\.)*rrname)$/;
+
+/** The hover of a field that holds such text. */
+const SENDER_NOTE = 'The sender of the traffic sets this text. It does not prove who the sender is.';
+
 /** The leaf of a path that names something. An index names nothing. */
 function leafOf(path: string): string {
   const parts = path.split('.').filter((p) => p !== '' && !/^\d+$/.test(p));
   return parts[parts.length - 1] ?? path;
+}
+
+/** True when a field holds text that the sender of the traffic sets. A
+ *  resolved citation says that the field holds the value. It does not say
+ *  that the value is true (panel 1.6.2, L11). */
+export function isSenderText(path: string): boolean {
+  return SENDER_TEXT.has(leafOf(path)) || SENDER_MESSAGE_TEXT.test(path);
 }
 
 /** The words for a field path: "community_id_events.0.zeek_http_status"
@@ -109,15 +143,27 @@ export function fieldDocumentWords(path: string): string {
   return 'the context of the investigation';
 }
 
+/** The hover of a citation that the citation check did not find. "Did not
+ *  resolve" read as "does not exist" beside a record that opened (pilot
+ *  item 7). The check knows the evidence of the investigation alone. */
+export const UNRESOLVED_CITATION =
+  'This citation is not in the evidence of this investigation. The citation check gives it no credit.';
+
+/** The hover of a cited document that the check did not find. Its chip opens
+ *  any document of the grid. */
+export const UNRESOLVED_DOCUMENT =
+  'This investigation has no record that it read this document. The citation check gives it no credit. The grid can still hold the document.';
+
 /** The tooltip of a field chip. It keeps the raw path. */
 export function fieldChipTitle(
   path: string,
   opts: { documentId?: string | null; value?: string | null; resolved?: boolean | null },
 ): string {
-  const note = FIELD_NOTES[leafOf(path)];
+  const sender = opts.resolved !== false && isSenderText(path);
+  const note = sender ? SENDER_NOTE : FIELD_NOTES[leafOf(path)];
   const raw = note ? `Field ${path}. ${note}` : `Field ${path}.`;
   if (opts.resolved === false) {
-    return `${raw} The validator did not resolve this citation. The investigation retrieved nothing that it names.`;
+    return `${raw} ${UNRESOLVED_CITATION}`;
   }
   if (opts.documentId) return `${raw} Open ${fieldDocumentWords(path)} at this field.`;
   if (opts.value != null && opts.value !== '') {
@@ -158,8 +204,8 @@ export function findingCitation(raw: string): FindingCitation {
   if (/^\d+:[A-Za-z0-9+/]+=*$/.test(text)) {
     return {
       kind: 'text',
-      label: `Flow ${text}`,
-      title: 'A community id. It names a flow, and no single document.',
+      label: `Connection ${text}`,
+      title: 'A community id. It names a connection, and no single event.',
     };
   }
   if (/\s/.test(text)) {

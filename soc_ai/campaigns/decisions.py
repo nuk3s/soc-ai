@@ -325,15 +325,17 @@ def in_force(decision: str | None) -> bool:
 
 
 def waits_since(
-    decision: str | None, first_event: datetime, reopened_at: datetime | None
+    decision: str | None, formed_at: datetime, reopened_at: datetime | None
 ) -> datetime | None:
     """Since when a campaign waits on a decision, or None when it holds one.
 
-    The time of the last ``reopened`` change, else the first event.
+    The time of the last ``reopened`` change, else the time that the campaign
+    formed. The first event can be hours older than the campaign, and the
+    page then stated a wait that no analyst could shorten (panel 1.6.2, M10).
     """
     if in_force(decision):
         return None
-    return reopened_at or first_event
+    return reopened_at or formed_at
 
 
 async def write_close(

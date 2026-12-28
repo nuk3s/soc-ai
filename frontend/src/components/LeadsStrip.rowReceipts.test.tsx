@@ -22,6 +22,7 @@ import { closeLeadAsPromoted, dismissLead, getLeadCounts, getLeads, getNeedsYou,
 import { leadCountsOf } from '../test/leadCounts';
 import { ToastProvider } from '../lib/toast';
 import { DISMISS_AGAIN_LABEL, LEAD_ACTION, LeadsStrip, REOPEN_UNDO_LABEL } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 
 const DAY = 86_400_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -99,24 +100,26 @@ describe('the receipt of a Reopen on the Closed tab (hunt-w6)', () => {
     // The list reads the leads again after the reopen, and the lead has left
     // the Closed tab. The row stays with its receipt.
     vi.mocked(getLeads).mockResolvedValue([]);
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.reopen }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(16));
     const receipt = await screen.findByTestId('lead-receipt-16');
     expect(receipt.textContent).toMatch(/You reopened lead 16 at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\./);
     expect(screen.getByTestId('lead-16')).toHaveAttribute('data-decided', 'true');
-    fireEvent.click(within(receipt).getByRole('button', { name: DISMISS_AGAIN_LABEL }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow(DISMISS_AGAIN_LABEL) }));
     await waitFor(() => expect(dismissLead).toHaveBeenCalledWith(16, 'lab_host', 'the lab box'));
     await waitFor(() => expect(screen.queryByTestId('lead-receipt-16')).toBeNull());
   });
 
-  it('NEGATIVE CONTROL: a lead that soc-ai closed has no dismissal to restore, and its receipt has no undo', async () => {
+  // The dismiss route refuses the reasons that soc-ai writes, so an undo with
+  // one of them always failed.
+  it.each(['hunt_clean', 'campaign_closed', 'campaign_authorized'])('NEGATIVE CONTROL: a lead that soc-ai closed (%s) has no dismissal to restore, and its receipt has no undo', async (reason) => {
     vi.mocked(getLeads).mockResolvedValue([
-      lead({ status: 'dismissed', dismissed_reason: 'hunt_clean', hunt_id: 'H16', hunt_status: 'complete' } as Partial<Lead>),
+      lead({ status: 'dismissed', dismissed_reason: reason, hunt_id: 'H16', hunt_status: 'complete' } as Partial<Lead>),
     ]);
     mount('/hunts?leads=closed');
     const row = await screen.findByTestId('lead-16');
     vi.mocked(getLeads).mockResolvedValue([]);
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.reopen }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.reopen) }));
     const receipt = await screen.findByTestId('lead-receipt-16');
     expect(receipt.textContent).toMatch(/You reopened lead 16 at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\./);
     expect(within(receipt).queryByRole('button')).toBeNull();
@@ -129,11 +132,11 @@ describe('the receipt of Close the lead on a row (hunt-r5)', () => {
     mount('/hunts');
     const row = await screen.findByTestId('lead-16');
     vi.mocked(getLeads).mockResolvedValue([]);
-    fireEvent.click(within(row).getByRole('button', { name: 'Close the lead' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close the lead: / }));
     await waitFor(() => expect(closeLeadAsPromoted).toHaveBeenCalledWith(16, 'inv-16'));
     const receipt = await screen.findByTestId('lead-receipt-16');
     expect(receipt.textContent).toMatch(/You closed lead 16 on the verdict of its investigation at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\./);
-    fireEvent.click(within(receipt).getByRole('button', { name: REOPEN_UNDO_LABEL }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow(REOPEN_UNDO_LABEL) }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(16));
     await waitFor(() => expect(screen.queryByTestId('lead-receipt-16')).toBeNull());
   });
@@ -145,9 +148,9 @@ describe('the bulk set beside a receipt (parity-r6)', () => {
     vi.mocked(getLeads).mockResolvedValue([lead(), other]);
     mount('/hunts?leads=all');
     const row = await screen.findByTestId('lead-16');
-    fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
     fireEvent.change(within(row).getByLabelText('Reason'), { target: { value: 'lab_host' } });
-    fireEvent.click(within(row).getByRole('button', { name: 'Confirm dismiss' }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow('Confirm dismiss') }));
     // The All tab keeps the dismissed lead in the list.
     vi.mocked(getLeads).mockResolvedValue([{ ...lead(), status: 'dismissed', dismissed_reason: 'lab_host' } as Lead, other]);
     await screen.findByTestId('lead-receipt-16');

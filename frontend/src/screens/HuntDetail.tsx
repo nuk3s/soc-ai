@@ -6,7 +6,6 @@ import {
   Crosshair,
   FileCode2,
   GitBranch,
-  Loader2,
   MoreHorizontal,
   RotateCw,
   ShieldAlert,
@@ -15,7 +14,7 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import { type ReactNode, Suspense, useEffect, useRef, useState } from 'react';
+import { type ReactNode, type RefObject, Suspense, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { SyntheticEvalBadge } from '../components/Badges';
 import { DemoOriginChip } from '../components/DemoOriginChip';
@@ -57,6 +56,9 @@ import {
   startHuntConsole,
 } from '../lib/api';
 import { DISMISS_REASONS, DismissLeadForm, heldByCampaign, huntQueued, openThreatTitles } from '../components/LeadsStrip';
+import { seesAdminControls } from '../lib/adminRead';
+import { useSession } from '../shell/Session';
+import { useSettingsLinks } from '../shell/settingsLinks';
 import { campaignLeadSentence, huntAgainClose, huntAgainWords, leadPrimary, verdictToDecide } from '../lib/leadWords';
 import { LeadVerdictAsk } from '../components/LeadVerdictAsk';
 import type { LeadDecisionFields } from '../lib/leadDecisions';
@@ -68,14 +70,13 @@ import { DEMO_SAMPLE_HUNT_NOTE, DemoRefusal, STARTED_HUNT, isStartedHunt, useDem
 import { useDemoCopy } from '../lib/demoCopy';
 import { DEMO_QUESTION_HUNT_NOTE } from '../lib/demoWords';
 import { entityPath } from '../lib/entityPath';
-import { huntHosts } from '../lib/huntGraph';
+import { extraTitleAddresses, huntHosts } from '../lib/huntGraph';
 import { HUNT_STATUS } from '../lib/statusMeta';
 import {
   type HuntOutcomeKey,
   confidenceText,
   confidenceWord,
   huntOutcome,
-  outcomeLabel,
   outcomeMeta,
   verdictLabel,
   verdictMeta,
@@ -92,6 +93,8 @@ import {
   narrativeHasMore,
   pageOutcome,
   stopSentence,
+  verdictSettles,
+  windowParagraph,
   TOPBAR_NAME_CHARS,
 } from '../lib/huntBrief';
 import { objectiveHeadline } from '../lib/text';
@@ -135,6 +138,7 @@ import type {
 } from '../lib/types';
 import { TimeText } from '../components/TimeText';
 import { PressError } from '../components/PressError';
+import { hasFocus, useFormInPlace } from '../lib/useInlineConfirmFocus';
 
 // Derived from the single app-wide severity ramp (lib/tokens) — no second palette.
 const SEV_COLOR: Record<string, string> = Object.fromEntries(
@@ -338,7 +342,7 @@ function HuntDiffStrip({ diff }: { diff: HuntDiff }) {
       >
         <GitBranch size={14} className="flex-none text-dim" />
         <span className="text-meta font-medium text-text-2" title={DIFF_STRIP}>
-          Compared with the last run
+          Compared with the last hunt
         </span>
         <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <DiffCount n={diff.new.length} label="new" color="rgb(var(--text))" title={DIFF_NEW} />
@@ -352,7 +356,7 @@ function HuntDiffStrip({ diff }: { diff: HuntDiff }) {
           <span className="text-ghost">·</span>
           <DiffCount
             n={diff.notReported.length}
-            label="not reported this run"
+            label="not reported by this hunt"
             color={DIFF_NEUTRAL}
             title={DIFF_NOT_REPORTED}
           />
@@ -372,8 +376,8 @@ function HuntDiffStrip({ diff }: { diff: HuntDiff }) {
       </button>
       {open && expandable && (
         <div className="grid grid-cols-1 gap-4 border-t border-border-faint px-4 py-3 sm:grid-cols-2">
-          <DiffList title="New this run" entries={diff.new} color="rgb(var(--text))" />
-          <DiffList title="Not reported this run" entries={diff.notReported} color={DIFF_NEUTRAL} />
+          <DiffList title="New in this hunt" entries={diff.new} color="rgb(var(--text))" />
+          <DiffList title="Not reported by this hunt" entries={diff.notReported} color={DIFF_NEUTRAL} />
         </div>
       )}
     </div>
@@ -450,14 +454,12 @@ export function pendingActionsText(n: number): string {
   return n === 1 ? '1 action waits' : `${n} actions wait`;
 }
 
-/** The line above the findings while the hunt investigates them. */
-export function findingsProgressLine(
-  data: Pick<HuntDetailData, 'findingsInvestigated' | 'findingsTotal'>,
-): string {
-  return outcomeLabel('investigating', {
-    investigated: data.findingsInvestigated,
-    total: data.findingsTotal,
-  });
+/** What waits on the card of a finding with a verdict. A threat finding whose
+ *  verdict settles nothing waits on the analyst, as "What waits on you" says
+ *  above the cards. */
+export function findingWaitsText(f: Pick<HuntFinding, 'category'>, verdict: string, pending: number): string {
+  const open = (f.category ?? 'threat') === 'threat' && !verdictSettles(verdict);
+  return pending <= 0 && open ? 'The verdict waits on you' : pendingActionsText(pending);
 }
 
 /** "F2", "F2 and F3", "F2, F3 and F5": finding numbers from 0-based ordinals. */
@@ -528,13 +530,22 @@ function RestatesNote({ f }: { f: HuntFinding }) {
   );
 }
 
+/** The sentence of an investigation that did not complete and holds a verdict.
+ *  Its own page shows the verdict, so the card states it too (CI-36). Null for
+ *  any other status. */
+function stoppedVerdictLine(status: FindingInvestigationStatus, verdict: string | null): string | null {
+  if (!verdict || (status !== 'failed' && status !== 'cancelled')) return null;
+  const stop = status === 'failed' ? 'The investigation failed.' : 'The investigation was cancelled.';
+  return `${stop} Its verdict is ${verdictLabel(verdict).toLowerCase()}.`;
+}
+
 // The sentence for a finding with no verdict. The manual control on the card
 // opens an investigation by hand.
 const NO_VERDICT_LINE: Partial<Record<FindingInvestigationStatus, string>> = {
-  running: 'The investigation runs.',
+  running: 'Investigation in progress.',
   queued: 'The investigation waits for a free slot.',
-  failed: 'Investigation failed, re-run.',
-  cancelled: 'Investigation cancelled, re-run.',
+  failed: 'The investigation failed. Open an investigation to investigate again.',
+  cancelled: 'The investigation was cancelled. Open an investigation to investigate again.',
   over_cap: 'Over the cap, open by hand.',
 };
 
@@ -623,7 +634,7 @@ function FindingInvestigationLine({
   // verdict: the campaign is the unit of work, and the finding is one part.
   const campaign = <CampaignChip campaign={f.investigation?.campaign} testId="finding-campaign" />;
   if (status === 'complete' && verdict) {
-    const pending = f.pendingActions ?? 0;
+    const waits = findingWaitsText(f, verdict, f.pendingActions ?? 0);
     return (
       <div
         data-testid="finding-investigation"
@@ -646,17 +657,33 @@ function FindingInvestigationLine({
         )}
         <span
           data-testid="finding-pending-actions"
-          className={pending > 0 ? 'font-semibold text-warn' : undefined}
+          className={waits === pendingActionsText(0) ? undefined : 'font-semibold text-warn'}
         >
-          {pendingActionsText(pending)}
+          {waits}
         </span>
         <RestatesNote f={f} />
         <SharedInvestigationNote f={f} ordinal={ordinal} />
         {link}
+        {f.failedInvestigationId && (
+          // A Re-run that failed replaces no verdict (HHC-20). The card says
+          // that it ended, or the press reads as lost.
+          <>
+            <span data-testid="finding-newer-failed" className="font-semibold text-warn">
+              A newer investigation ended with no verdict. The earlier verdict stands.
+            </span>
+            <NavArrow
+              to={`/investigation/${f.failedInvestigationId}`}
+              state={{ from: `/hunts/${huntId}` }}
+            >
+              Open the newer investigation
+            </NavArrow>
+          </>
+        )}
       </div>
     );
   }
-  const line = NO_VERDICT_LINE[status] ?? 'The investigation reached no verdict.';
+  const stoppedVerdict = stoppedVerdictLine(status, verdict);
+  const line = stoppedVerdict ?? NO_VERDICT_LINE[status] ?? 'The investigation reached no verdict.';
   const failed = status === 'failed' || status === 'cancelled';
   return (
     <div
@@ -668,7 +695,7 @@ function FindingInvestigationLine({
       <span className={failed ? 'font-semibold text-warn' : undefined}>{line}</span>
       {status === 'running' && <RestatesNote f={f} />}
       {status === 'running' && <SharedInvestigationNote f={f} ordinal={ordinal} />}
-      {status === 'running' && link}
+      {(status === 'running' || stoppedVerdict) && link}
     </div>
   );
 }
@@ -692,6 +719,12 @@ export function sharedNotes(findings: readonly { validatorNote?: string | null }
   const same = findings.flatMap((f, k) => (f.validatorNote === note ? [k] : []));
   if (same[0] !== i) return null;
   return same.slice(1);
+}
+
+/** A visibility gap that cites no event. The hunt could not see the data, so
+ *  an investigation has nothing to read. */
+function isUncitedGap(f: HuntFinding): boolean {
+  return f.category === 'visibility_gap' && f.citations.length === 0;
 }
 
 function FindingCard({
@@ -737,6 +770,7 @@ function FindingCard({
   // "medium" chip and the Investigate button on one read as a finding.
   const runFailure = isRunFailure(f);
   const color = runFailure ? '#8b949e' : (SEV_COLOR[f.severity] ?? SEV_COLOR.info);
+  const settingsLinks = useSettingsLinks();
   // Only a catalog finding's detail is a composed string with a known seam.
   const spec = catalog ? splitCatalogDetail(f) : null;
   const navigate = useNavigate();
@@ -779,7 +813,8 @@ function FindingCard({
   // lands on the same investigation (idempotent server-side, but dishonest —
   // the analyst got no signal that a verdict may already exist). An
   // errored/cancelled/interrupted promotion frees the slot server-side
-  // (mirrors inv_svc.blocks_rehunt), so only running/complete change the button.
+  // (mirrors inv_svc.blocks_rehunt), so it keeps the button. A queued finding
+  // has its start already, so its card shows no button (HHC-07).
   // The hunt investigates its findings (owner, 2026-10-07), and the server
   // names the investigation on the finding. An older server sends the
   // `investigation` block, and the helper reads either.
@@ -790,7 +825,10 @@ function FindingCard({
   // whose promoted investigation completed AND confirmed true_positive. An
   // unpromoted, running, or non-TP finding gets no draft affordance — the
   // Investigate/Open flow is how the analyst confirms first.
-  const confirmedTP = invComplete && inv?.verdict === 'true_positive';
+  // The draft route reads the newest investigation and asks for a complete one.
+  // A failed one can hold a verdict (HHC-20), and the route refuses it.
+  const newestComplete = (f.investigation?.status ?? 'complete') === 'complete' && !f.failedInvestigationId;
+  const confirmedTP = invComplete && newestComplete && inv?.verdict === 'true_positive';
   const heldBy = findingHeldByCampaign(f);
   // The verdict line holds the one link to the investigation when it shows
   // one. The header link then stays out: the card read "View investigation"
@@ -799,6 +837,9 @@ function FindingCard({
   const lineLink =
     Boolean(f.investigationId ?? f.investigation?.id) &&
     ((lineStatus === 'complete' && Boolean(f.verdict ?? f.investigation?.verdict)) || lineStatus === 'running');
+  // The hunt starts the investigation of a queued finding itself. A visibility
+  // gap with no evidence has nothing to investigate (HHC-34).
+  const noStart = lineStatus === 'queued' || isUncitedGap(f);
 
   return (
     <div
@@ -835,7 +876,7 @@ function FindingCard({
             className={
               /could not run\.?$/i.test(f.title.trim()) ? 'sr-only' : 'flex-none whitespace-nowrap text-meta text-dim'
             }
-            title="A query of this run failed. The result is unknown. Hunt again when the grid is healthy."
+            title="A query of this hunt failed. The result is unknown. Hunt again when the grid is healthy."
           >
             Could not run
           </span>
@@ -857,7 +898,7 @@ function FindingCard({
             Observation
           </span>
         )}
-        {runFailure ? null : lineLink ? null : (invRunning || invComplete) && inv ? (
+        {runFailure || lineLink ? null : (invRunning || invComplete) && inv ? (
           // Already promoted. The investigation is a page, so this is a link:
           // it never re-promotes, and the address can be read before the click.
           <Link
@@ -865,14 +906,14 @@ function FindingCard({
             state={{ from: `/hunts/${huntId}` }}
             title={
               invRunning
-                ? 'An investigation of this finding runs now. View it to follow the progress.'
+                ? 'The investigation of this finding is in progress. View it to follow the progress.'
                 : 'This finding has an investigation. View it to read the verdict.'
             }
             className="ml-auto inline-flex items-center gap-1.5 text-meta font-medium text-accent hover:underline"
           >
-            {invRunning ? 'Investigation running' : 'View investigation'}
+            {invRunning ? 'Investigation in progress' : 'View investigation'}
           </Link>
-        ) : (
+        ) : noStart ? null : (
           // Open an investigation: the manual control on a finding with no
           // investigation (owner, 2026-10-07). The hunt investigates what it
           // finds, so this is for a finding it left. It starts a full
@@ -1081,7 +1122,7 @@ function FindingCard({
               run's. The noun is the taxonomy's: "spec" is the older word. */}
           <div className="mt-2 border-l-2 border-border-2 pl-3">
             <div className="text-meta font-medium text-dim">
-              Why this analytic exists. The author wrote this text before this run.
+              Why this analytic exists. The author wrote this text before this hunt.
             </div>
             <div
               className="mt-1 text-meta leading-[1.55] text-dim"
@@ -1167,13 +1208,17 @@ function FindingCard({
         // 2026-12-06, hunt-x10).
         <div data-testid="finding-sigma-off" className="mt-2 text-meta text-faint">
           Sigma export is off.{' '}
-          <Link
-            to="/config#triage-automation"
-            state={{ highlightKey: 'sigma_authoring_enabled' }}
-            className={INLINE_LINK}
-          >
-            Turn it on in Settings
-          </Link>
+          {settingsLinks ? (
+            <Link
+              to="/config#triage-automation"
+              state={{ highlightKey: 'sigma_authoring_enabled' }}
+              className={INLINE_LINK}
+            >
+              Turn it on in Settings
+            </Link>
+          ) : (
+            'An admin can turn it on in Settings.'
+          )}
         </div>
       )}
     </div>
@@ -1214,6 +1259,7 @@ export function LeadDecisionBar({
   read = null,
   huntId,
   newest = null,
+  gaps,
 }: {
   lead: Pick<LeadDetail, 'id' | 'status' | 'dismiss_reasons' | 'campaign'> &
     Partial<Pick<LeadDetail, 'promoted_findings' | 'verdict_to_decide'>> &
@@ -1235,8 +1281,13 @@ export function LeadDecisionBar({
    *  names it and links it, and gives no advice from an answer that is not
    *  the answer of the page (review 2026-12-07, hunt-y1). */
   newest?: { id: string; text: string } | null;
+  /** The 0-based ordinals of the findings of this hunt that name a
+   *  visibility gap, when the outcome is the outcome of this hunt. */
+  gaps?: readonly number[];
 }) {
   const [dismissing, setDismissing] = useState(false);
+  // Cancel and Escape give the focus back to the button of the form.
+  const dismissForm = useFormInPlace(dismissing, () => setDismissing(false));
   if (lead.status !== 'open' && lead.status !== 'hunting') return null;
   // A campaign holds the lead: the analyst decides on the campaign, so the bar
   // is calm and names the campaign. It does not say that the lead waits.
@@ -1260,7 +1311,7 @@ export function LeadDecisionBar({
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-body font-semibold text-text">Lead {lead.id}</span>
           <CampaignChip campaign={campaign} testId="hunt-lead-campaign" />
-          <span className="min-w-0 break-words text-meta text-text-2">{campaignLeadSentence(campaign.title)}</span>
+          <span className="min-w-0 break-words text-meta text-text-2">{campaignLeadSentence(campaign)}</span>
         </div>
       ) : (
         <>
@@ -1272,7 +1323,7 @@ export function LeadDecisionBar({
           ) : (
             !ask && (
               <span data-testid="hunt-lead-sentence" className="text-meta leading-[1.5] text-dim">
-                {leadBarSentence(outcome)}
+                {leadBarSentence(outcome, gaps)}
               </span>
             )
           )}
@@ -1288,6 +1339,7 @@ export function LeadDecisionBar({
           effectsTestId="hunt-lead-verdict-effects"
         >
           <Button
+            ref={dismissForm.openerRef}
             data-testid="hunt-lead-dismiss"
             variant="quiet"
             size="sm"
@@ -1312,6 +1364,7 @@ export function LeadDecisionBar({
                 here and quiet beside the verdict question (review
                 2026-12-06, hunt-w14). */}
             <Button
+              ref={dismissForm.openerRef}
               data-testid="hunt-lead-dismiss"
               variant="quiet"
               onClick={() => setDismissing((v) => !v)}
@@ -1328,7 +1381,7 @@ export function LeadDecisionBar({
           reasons={lead.dismiss_reasons?.length ? lead.dismiss_reasons : DISMISS_REASONS}
           // The page is the hunt, so the form links no hunt.
           threat={threatTitles.length ? { huntId: null, titles: threatTitles } : null}
-          onCancel={() => setDismissing(false)}
+          onCancel={dismissForm.cancel}
           onDone={() => {
             setDismissing(false);
             onChanged();
@@ -1337,6 +1390,37 @@ export function LeadDecisionBar({
       )}
     </div>
   );
+}
+
+// The hunt that Hunt again started, until its page takes the focus. The shell
+// mounts the page again for each address, so no state of the page holds it.
+let startedAgain: string | null = null;
+
+/** The focus of Hunt again (obs-10). The press removes its own button, so the
+ *  focus fell to the body. It goes to the heading of the new hunt, and only
+ *  when it is on no other control. */
+function useHuntAgainFocus(shownId: string | undefined): void {
+  useEffect(() => {
+    if (!shownId || shownId !== startedAgain) return;
+    startedAgain = null;
+    const heading = document.querySelector<HTMLElement>('[data-testid="hunt-title"]');
+    if (!heading || !hasFocus(null)) return;
+    heading.setAttribute('tabindex', '-1');
+    heading.focus({ preventScroll: true });
+  }, [shownId]);
+}
+
+/** The button of a start that did not open another page, for example a start
+ *  that failed. The browser drops the focus of a button that turns off, so
+ *  the button takes it back when it turns on again (obs-10). */
+function useFocusAfterStart(busy: boolean): RefObject<HTMLButtonElement> {
+  const button = useRef<HTMLButtonElement>(null);
+  const was = useRef(false);
+  useEffect(() => {
+    if (was.current && !busy && hasFocus(null)) button.current?.focus({ preventScroll: true });
+    was.current = busy;
+  }, [busy]);
+  return button;
 }
 
 /** Hunt again for the lead of the page. The hunt page started a console hunt
@@ -1383,6 +1467,7 @@ export function LeadHuntAgain({
     document.addEventListener('mousedown', onPointer, true);
     return () => document.removeEventListener('mousedown', onPointer, true);
   }, [floating, confirm]);
+  const startRef = useFocusAfterStart(busy);
   const onRecord = lead.hunts?.find((h) => h.id === lead.hunt_id) ?? lead.hunts?.[0] ?? null;
   const words = huntAgainWords(onRecord);
   const start = () => {
@@ -1391,7 +1476,10 @@ export function LeadHuntAgain({
     setBusy(true);
     setError(null);
     huntLead(leadId)
-      .then((r) => navigate(`/hunts/${r.hunt_id}`))
+      .then((r) => {
+        startedAgain = r.hunt_id;
+        navigate(`/hunts/${r.hunt_id}`);
+      })
       .catch((e: unknown) => {
         setError(e instanceof ApiError && e.reason ? e.message : 'The new hunt did not start. Try again.');
         setBusy(false);
@@ -1433,7 +1521,7 @@ export function LeadHuntAgain({
         {words.run ? ` ${words.run}` : ''} {huntAgainClose(lead)}
       </p>
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" size="sm" loading={busy} onClick={start}>
+        <Button ref={startRef} variant="primary" size="sm" loading={busy} onClick={start}>
           Start another hunt
         </Button>
         {/* The keyboard lands on Cancel, so Enter starts nothing. */}
@@ -1494,10 +1582,9 @@ function OperatorSteps({ steps }: { steps: { title: string; rationale: string }[
 
 // The actions an analyst seldom takes, behind one control. Delete sat beside
 // Re-hunt at the same weight on every hunt page (dogfood 2026-10-06 W4).
-function OverflowMenu({ onDelete }: { onDelete: () => void }) {
+function OverflowMenu({ onDelete, triggerRef }: { onDelete: () => void; triggerRef: RefObject<HTMLButtonElement> }) {
   const [open, setOpen] = useState(false);
   const boxRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
   // Escape and a press outside close the menu, as every other popover of the
   // console. The menu stayed open until a second press of its button (review
   // 2026-12-06, hunt-x8). Escape stops there, so a drawer under the page
@@ -1566,7 +1653,7 @@ function TimelineRow({ step, last, showGroup = true }: { step: TimelineStep; las
       onClick={() => step.detail && setOpen((o) => !o)}
       aria-expanded={step.detail ? open : undefined}
       title={step.detail ? STEP_DETAIL : undefined}
-      className="flex w-full gap-3 border-b border-border-faint px-4 py-3 text-left transition-colors last:border-0 hover:bg-surface-hover"
+      className="flex w-full gap-3 border-b border-border-faint px-4 py-3 text-left transition-colors last:border-0 hover:bg-surface-hover focus-visible:-outline-offset-2"
     >
       <div className="flex flex-none flex-col items-center">
         <span
@@ -1660,10 +1747,22 @@ export function HuntDetail() {
   const { mode: demoMode } = useDemoCopy();
   const [reloadKey, setReloadKey] = useState(0);
   const [cancelling, setCancelling] = useState(false);
+  const { me } = useSession();
+  const canDelete = !me || seesAdminControls(me.role);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  // The confirm takes the place of the menu, so Cancel gives the focus back to it.
+  const deleteForm = useFormInPlace(
+    confirmDelete,
+    () => {
+      setConfirmDelete(false);
+      setDeleteError(null);
+    },
+    deleting,
+  );
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [rehunting, setRehunting] = useState(false);
+  const rehuntRef = useFocusAfterStart(rehunting);
   const [rehuntError, setRehuntError] = useState<string | null>(null);
   // The raw error of a failed hunt opens on a click.
   const [errorDetailOpen, setErrorDetailOpen] = useState(false);
@@ -1704,6 +1803,7 @@ export function HuntDetail() {
     },
   });
   statusRef.current = data?.status;
+  useHuntAgainFocus(data?.id);
   notFoundRef.current = !data && isNotFound(error);
 
   const doCancel = () => {
@@ -1737,6 +1837,7 @@ export function HuntDetail() {
     setRehuntError(null);
     startHuntConsole(data.objective)
       .then((r) => {
+        if (r.hunt_id !== id) startedAgain = r.hunt_id;
         navigate(`/hunts/${r.hunt_id}`, STARTED_HUNT);
         // The demo can answer with the hunt of this page. The page then stays,
         // and the button kept its spinner with no end.
@@ -1799,8 +1900,17 @@ export function HuntDetail() {
   // The findings the charts may count. A failed query is no finding of the
   // hunt: the breakdown counted one as "medium 1" on a run that never ran.
   const charted = data ? data.findings.filter((f) => !isRunFailure(f)) : [];
-  // The pictures show only once the hunt has concluded with findings.
-  const visualsShown = complete && charted.length > 0;
+  // The one host list of the page: the host panel and the map read it.
+  const hostList = data ? huntHosts(charted, data.affectedHosts) : [];
+  // The pictures show once the report is complete with findings, and only with
+  // something to draw: a host or an address for the map, or a chart (panel,
+  // O9). The report is complete while its findings are investigated (HHC-31).
+  const visualsShown =
+    (complete || status === 'investigating') &&
+    charted.length > 0 &&
+    (hostList.length > 0 ||
+      charted.some((f) => extraTitleAddresses(f).length > 0) ||
+      (data?.charts ?? []).some((c) => c.series?.length > 0));
   // Every finding is a failed query of a hunt that could not run. The brief
   // states the stop and its reason.
   const onlyRunFailures =
@@ -1811,17 +1921,23 @@ export function HuntDetail() {
   // states it, and the sentence of the server under the chip states the
   // cause. So the brief drops the opening when the cause sentence shows. The
   // flow step keeps its note: the next step of the brief reads it. The
-  // server text does not change.
+  // window line of the gate stays, because the cause does not state it
+  // (HHC-02). The server text does not change.
   const noRunPage = !!data && huntOutcome(data) === 'could_not_run';
-  const briefData = data && noRunPage && outcomeHeadline ? { ...data, narrative: '' } : data;
+  const briefData =
+    data && noRunPage && outcomeHeadline ? { ...data, narrative: windowParagraph(data.narrative) } : data;
+  // The note on the gap of such a hunt states the cause that the brief
+  // states, so the card leaves it out (HHC-34). A note on another finding
+  // stays, for example "Corroborate it before you act."
+  const notedFindings = (data?.findings ?? []).map((f) =>
+    noRunPage && isUncitedGap(f) ? { ...f, validatorNote: null } : f,
+  );
   // The card number of each charted finding, so the map reads the F number
   // of the card. The map numbered the charted list, and a failed query
   // before a finding shifted every number after it.
   const chartedOrdinals = data
     ? data.findings.flatMap((f, i) => (isRunFailure(f) ? [] : [i]))
     : [];
-  // The one host list of the page: the host panel and the map read it.
-  const hostList = data ? huntHosts(charted, data.affectedHosts) : [];
   // A host is affected only beside a threat: a threat finding names it, or
   // the report of a hunt that found a threat marks it (C5).
   const threatHunt =
@@ -1916,6 +2032,7 @@ export function HuntDetail() {
     });
   const huntAgainButton = (variant: 'primary' | 'secondary') => (
     <Button
+      ref={rehuntRef}
       data-tour="hunt-rehunt"
       variant={variant}
       onClick={doRehunt}
@@ -2012,6 +2129,14 @@ export function HuntDetail() {
       {readTarget === 'narrative' ? 'Read the narrative' : 'Read the findings'}
     </Button>
   ) : null;
+  // The findings that name a visibility gap, for the sentence of the bar. The
+  // sentence can state the outcome of another hunt of the lead, and that hunt
+  // has its own findings. A lead that opened again holds no hunt, and the
+  // sentence then states the outcome of this page (panel, M9).
+  const gapOrdinals =
+    data && lead.data && (leadNewest === null || lead.data.hunt_id === data.id)
+      ? chartedOrdinals.filter((i) => data.findings[i].category === 'visibility_gap')
+      : [];
   // The lead decision of the brief, when the lead waits on one here.
   const leadDecision =
     leadAsks && data && lead.data ? (
@@ -2026,11 +2151,17 @@ export function HuntDetail() {
         read={readControl}
         huntId={data.id}
         newest={newestInBar}
+        gaps={gapOrdinals}
       />
     ) : null;
   const toolbar = (
     <>
-      {terminal && !huntAgainInAside && !huntAgainInBar && leadHuntAgainButton(failed ? 'primary' : 'secondary', true)}
+      {/* A newer hunt of the lead is the next step of a stopped hunt, so Hunt
+          again is not the primary beside it (HHC-06). */}
+      {terminal &&
+        !huntAgainInAside &&
+        !huntAgainInBar &&
+        leadHuntAgainButton(failed && !newestInBar ? 'primary' : 'secondary', true)}
       {rehuntError && <PressError as="span" text={rehuntError} className="text-meta text-danger" />}
       {/* Demo: the server refuses the cancel POST (403), so the page offers
           no button whose only outcome is a refusal. */}
@@ -2039,26 +2170,26 @@ export function HuntDetail() {
           {cancelling ? 'Cancelling' : 'Cancel hunt'}
         </Button>
       )}
+      {/* The menu holds Delete alone, and only an admin can delete. */}
       {terminal &&
+        canDelete &&
         (confirmDelete ? (
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div ref={deleteForm.formRef} onKeyDown={deleteForm.onKeyDown} className="flex flex-wrap items-center gap-2.5">
             {deleteError && <PressError as="span" text={deleteError} className="text-meta text-danger" />}
             <span className="text-meta text-dim">Delete this hunt?</span>
             <Button variant="danger" onClick={doDelete} loading={deleting} icon={<Trash2 size={13} />}>
               {deleting ? 'Deleting' : 'Confirm delete'}
             </Button>
             <Button
-              onClick={() => {
-                setConfirmDelete(false);
-                setDeleteError(null);
-              }}
+              onClick={deleteForm.cancel}
+              data-form-cancel
               disabled={deleting}
             >
               Cancel
             </Button>
           </div>
         ) : (
-          <OverflowMenu onDelete={() => setConfirmDelete(true)} />
+          <OverflowMenu triggerRef={deleteForm.openerRef} onDelete={() => setConfirmDelete(true)} />
         ))}
     </>
   );
@@ -2207,8 +2338,8 @@ export function HuntDetail() {
             >
               <div className="min-w-0 text-body leading-[1.55] text-dim" style={{ textWrap: 'pretty' }}>
                 {data.findings.length > 0
-                  ? 'The findings and the trace below are partial.'
-                  : 'The trace below shows how far the hunt got.'}
+                  ? 'The findings and the timeline below are partial.'
+                  : 'The timeline below shows how far the hunt got.'}
                 {/* The plain cause sits under the status pill. The raw error
                     of the server is for the operator, so it opens on a click.
                     The page of a lost hunt read "UsageLimitExceeded ...
@@ -2259,7 +2390,8 @@ export function HuntDetail() {
             <div data-testid="hunt-visuals-band" className="order-1 flex min-w-0 flex-col gap-6">
               {/* The pictures lead: the map and the charts come before the
                   narrative and the findings (dogfood 2026-11-17, AB3). They
-                  show only once the hunt has concluded WITH findings: a
+                  show only once the report is complete WITH findings. A hunt
+                  whose findings are investigated has its report (HHC-31). A
                   running or empty hunt has nothing to plot, and a chart must
                   never render from nothing. */}
               {visualsShown && (
@@ -2311,17 +2443,6 @@ export function HuntDetail() {
                   </Panel>
                 ) : (
                   <div className="flex flex-col gap-2.5">
-                    {/* The hunt investigates its findings as part of the hunt.
-                        While the investigations run, one line counts them. */}
-                    {data.status === 'investigating' && (
-                      <div
-                        data-testid="findings-progress"
-                        className="flex items-center gap-2 rounded-panel border border-border bg-surface-1 px-3.5 py-2.5 text-body text-dim"
-                      >
-                        <Loader2 size={14} className="flex-none animate-spin text-accent" />
-                        {findingsProgressLine(data)}
-                      </div>
-                    )}
                     {/* Journey wayfinding: what these cards are FOR. One quiet
                         line, only once the hunt has concluded with findings. */}
                     {/* The detection sentence names a button that shows only
@@ -2346,7 +2467,7 @@ export function HuntDetail() {
                         huntId={data.id}
                         huntAt={data.ts}
                         ordinal={i}
-                        noteAlso={sharedNotes(data.findings, i)}
+                        noteAlso={noRunPage && isUncitedGap(f) ? null : sharedNotes(notedFindings, i)}
                         catalog={catalog}
                         sigmaOn={sigmaOn}
                         sigmaOff={sigmaOff}

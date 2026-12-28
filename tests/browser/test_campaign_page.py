@@ -356,10 +356,12 @@ def test_the_campaign_of_the_demo_waits_on_a_decision_with_its_changes(
     base = demo_mode_stack["base_url"]
     row, detail = _campaign(base)
     assert (row["decision"], detail["decision"]) == (None, None)
-    assert row["waitsSince"] == detail["waitsSince"] == detail["firstEvent"]
     # The startup build formed the campaign. The newest change is first.
     assert detail["changes"], detail["changes"]
     assert detail["changes"][-1]["type"] == "formed"
+    # The wait starts when the campaign forms, and not at its first event (M10).
+    assert row["waitsSince"] == detail["waitsSince"] == detail["changes"][-1]["at"]
+    assert detail["waitsSince"] > detail["firstEvent"]
     # A change states ``undone`` (round 2): true on both changes of the
     # close of a bulk press and the reopen of its Undo. The demo holds no
     # press, so no change of it is undone.
@@ -394,6 +396,7 @@ def test_the_campaign_of_the_demo_lists_its_leads_and_its_hunts(demo_mode_stack:
             "findings",
             "threatFindings",
             "answer",
+            "outcome",
             "steps",
         }, hunt
         assert hunt["starter"] in {"analyst", "schedule", "lead", "campaign", "catalog"}, hunt
@@ -557,7 +560,8 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
         r"|[\d,]+ threat decisions? and [\d,]+ housekeeping decisions? wait on you)\.$"
     )
     expect(heading).to_have_text(words, timeout=_WAIT_MS)
-    badge = page.get_by_test_id("notif-badge")
+    # The bell shows no number (dogfood 2026-12-25, D-30). The menu states it.
+    badge = page.get_by_test_id("sidebar-needs-you-total")
     expect(badge).to_have_text(re.compile(r"^\d+$"), timeout=_WAIT_MS)
     parts = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", heading.inner_text())]
     assert sum(parts) == count["decisions"], (parts, count)
@@ -573,13 +577,14 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     expect(first.get_by_test_id("stage-meter")).to_have_count(0)
     _no_failure(page)
 
-    # The two counts of the header add up to the number. The sidebar badge
-    # states the threat decisions (bulk plan, decision 41). The Dashboard
-    # tile held this place until the design refresh of 2026-11-22.
-    threat = page.get_by_test_id("needs-you-count-threat")
-    housekeeping = page.get_by_test_id("needs-you-count-housekeeping")
-    expect(threat).to_be_visible(timeout=_WAIT_MS)
-    assert _number(threat.inner_text()) + _number(housekeeping.inner_text()) == count["decisions"]
+    # The sidebar badge states the threat decisions (bulk plan, decision 41).
+    # The type chips state the same parts as the sentence (panel of 1.6.2,
+    # M13).
+    chips = [
+        _number(page.get_by_test_id(f"needs-you-filter-{name}").inner_text())
+        for name in ("campaign", "investigation", "lead", "rule", "alerts")
+    ]
+    assert sum(chips) == count["decisions"], (chips, count)
     expect(page.get_by_test_id("sidebar-needs-you-total")).to_have_text(
         str(count["threat_decisions"])
     )

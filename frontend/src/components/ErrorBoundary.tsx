@@ -1,8 +1,10 @@
 import { AlertTriangle } from 'lucide-react';
-import { Component } from 'react';
+import { Component, useState } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
 import { notePageError } from '../lib/lastError';
 import { Button } from './ui/Button';
+import { pageFrame } from './ui/PageFrame';
+import { PageHeader } from './ui/PageHeader';
 
 interface Props {
   children: ReactNode;
@@ -22,13 +24,47 @@ export const CRASH_RELOAD_NOTE = 'A reload helps after an upgrade of soc-ai.';
 export const CRASH_HOME_LINK = 'Go to Needs you';
 
 /** The words of a part of the console that did not load (lib/lazyWithReload). */
-export const PART_SENTENCE = 'The console could not load this part. The server is busy or has a new version.';
+export const PART_SENTENCE = 'The console could not load this part. soc-ai does not answer, is busy or has a new version.';
+/** The words of a whole page that did not load. soc-ai can also be busy or
+ *  have a new version, so the heading claims no outage (term T-42). */
+export const PAGE_HEADING = 'This page did not load';
+export const PAGE_SENTENCE = 'soc-ai does not answer, is busy or has a new version.';
 export const PART_LOAD = 'Load the page again';
+/** After a press that found no server: the console stays on the screen. */
+export const PART_NO_ANSWER = 'soc-ai did not answer. Try again in a minute.';
 
-/** The state of a part that did not load, in the place of that part: a screen,
- *  a graph, a text or the banner of the demo. One line that wraps, because the
- *  banner is 36 px high. `children` is the text that the part had to show. */
-export function PartNotLoaded({ onLoad, children }: { onLoad: () => void; children?: ReactNode }) {
+/** The press of "Load the page again". `noAnswer` is true after a press that
+ *  found no server. `onLoad` gives false when soc-ai did not answer and the
+ *  page stays. */
+function useLoadPress(onLoad: () => Promise<boolean>): { noAnswer: boolean; press: () => void } {
+  const [noAnswer, setNoAnswer] = useState(false);
+  const press = () => {
+    setNoAnswer(false);
+    void onLoad().then((went) => setNoAnswer(!went));
+  };
+  return { noAnswer, press };
+}
+
+/** The state of a whole page that did not load, in the frame of "No page at
+ *  this address". The line of PartNotLoaded on an empty page had no heading,
+ *  and its button stood between two sentences (dogfood 2026-12-25, SS-18). */
+export function PageNotLoaded({ onLoad }: { onLoad: () => Promise<boolean> }) {
+  const { noAnswer, press } = useLoadPress(onLoad);
+  return (
+    <div role="alert" data-testid="page-not-loaded" className={pageFrame('list')}>
+      <PageHeader title={PAGE_HEADING} sentence={PAGE_SENTENCE} />
+      <Button onClick={press}>{PART_LOAD}</Button>
+      {noAnswer && <p className="mt-3 text-body text-text-2">{PART_NO_ANSWER}</p>}
+    </div>
+  );
+}
+
+/** The state of a part that did not load, in the place of that part: a graph,
+ *  a text or the banner of the demo. One line that wraps, because the
+ *  banner is 36 px high. `children` is the text that the part had to show.
+ *  A screen has PageNotLoaded. */
+export function PartNotLoaded({ onLoad, children }: { onLoad: () => Promise<boolean>; children?: ReactNode }) {
+  const { noAnswer, press } = useLoadPress(onLoad);
   return (
     <>
       {children && <span className="whitespace-pre-wrap">{children}</span>}
@@ -38,7 +74,8 @@ export function PartNotLoaded({ onLoad, children }: { onLoad: () => void; childr
         className="flex flex-wrap items-center justify-center gap-2 p-1 text-center text-body text-text-2"
       >
         {PART_SENTENCE}
-        <Button onClick={onLoad}>{PART_LOAD}</Button>
+        <Button onClick={press}>{PART_LOAD}</Button>
+        {noAnswer && <span>{PART_NO_ANSWER}</span>}
       </span>
     </>
   );

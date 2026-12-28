@@ -331,7 +331,8 @@ def test_the_refusals_of_the_mark_and_the_put_back(client: TestClient) -> None:
     _refused(client, run, 409, "already_handled")
     hint = _mark(client, run).json()["detail"]["hint"]
     assert hint == (
-        "This investigation is marked as handled already. Put it back in Needs you first."
+        "This investigation is marked as handled already. "
+        "Open the investigation to see who marked it."
     )
 
 

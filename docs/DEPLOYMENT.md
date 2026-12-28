@@ -305,14 +305,15 @@ sudo firewall-cmd --reload
 Run this step one time. The default SO `analyst` role lacks `auto_configure` and
 `create_index` on `soc-ai-audit-*`. As a result, every audit write from soc-ai
 fails with a 403. `journalctl -u soc-ai` shows that failure. A read-only
-investigation still completes, with no forensic trail. soc-ai aborts a write.
+investigation still completes, and its audit records wait in the store of soc-ai. soc-ai
+aborts a write to Security Onion.
 
 soc-ai ships with `AUDIT_FAIL_CLOSED=true`. Under that setting, soc-ai aborts every
 acknowledge, escalate-to-case and add-comment until the grant exists. The result of the
 action says that soc-ai could not write the audit record and that nothing changed in
 Security Onion. Nothing reaches Security Onion without an audit record. Run the
-script below before the first write-back. soc-ai drops the audit event and lets the
-action through only if `AUDIT_FAIL_CLOSED=false`.
+script below before the first write-back. With `AUDIT_FAIL_CLOSED=false`, the action goes
+through, and the audit record waits in the store of soc-ai.
 
 To grant access to the audit index:
 
@@ -441,7 +442,7 @@ new password, then change the password. A locked username unlocks after 5 minute
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `An audit write failed, so soc-ai drops the record. … Reason: … indices:admin/auto_create … unauthorized for [analyst]` | The audit-index role grant is missing. `AUDIT_FAIL_CLOSED=true` is the default. Under that setting, soc-ai aborts every ack, escalate and comment until the grant exists. | Run `scripts/setup-audit-index.sh` on the SO manager. |
+| `An audit write failed, so soc-ai keeps the record and writes it later. … Reason: … indices:admin/auto_create … unauthorized for [analyst]` | The audit-index role grant is missing. `AUDIT_FAIL_CLOSED=true` is the default. Under that setting, soc-ai aborts every ack, escalate and comment until the grant exists. | Run `scripts/setup-audit-index.sh` on the SO manager. |
 | `ContextWindowExceededError … input_tokens 65537` | The accumulated tool results exceeded the 64K serving window. | Lower `AGENT_TOOL_CALLS_LIMIT`. The default is 25. Or raise `SYNTHESIS_CONFIDENCE_FLOOR`, so the retask happens later. |
 | "writes fail with `Kratos login flow init failed`" | The Kratos auth prefix is wrong for SO 3.0. | Set `SO_KRATOS_PATH_PREFIX=/auth`. That is the default. A write uses the SO web API and the Kratos session. A write does not use the Connect API. |
 | `TypeError: Failed to fetch` on the first page load of the console | The browser does not trust the self-signed certificate of section 4. | Open `https://<soc-ai-host>:8443/healthz` once in the same browser. Accept the certificate warning. Load the console again. |
@@ -483,7 +484,7 @@ soc-ai authenticates to ES directly with the analyst basic-auth credentials. soc
 needs no separate ES service account.
 
 The write tools are `ack_alert`, `escalate_to_case`, `add_case_comment`,
-`open_finding_case` and `open_campaign_case`. The write tools
+`open_finding_case`, `open_campaign_case`, `open_group_case` and `attach_to_case`. The write tools
 go through the Security Onion web API with the analyst's Kratos session
 cookie. The write tools use the same always-available routes as the SO web
 UI:
@@ -646,7 +647,8 @@ pg_dump --format=custom --file="soc-ai-$(date -u +%Y%m%dT%H%M%SZ).dump" \
   --dbname=postgresql://soc_ai@db.example.test:5432/soc_ai
 ```
 
-Back up the data directory with the dump. Restore the dump into an empty database with
+Back up the data directory with the dump. Keep a copy of `.env` too. See
+[Backup and restore](DOCKER.md#backup-and-restore). Restore the dump into an empty database with
 `pg_restore`, then start soc-ai.
 
 ### Migration back to SQLite

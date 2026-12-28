@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from sqlalchemy import and_, case, func, literal, not_, or_, select
+from sqlalchemy import and_, case, func, literal, not_, or_, select, true
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import update as sa_update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased, load_only
 from sqlalchemy.orm.attributes import set_committed_value
@@ -26,13 +26,20 @@ from ulid import ULID
 from soc_ai.campaigns import refresh as campaign_refresh
 from soc_ai.run_meter import RunCounters, apply_counters
 from soc_ai.secret_scrub import MODEL_TEXT_EVENT_KINDS, scrub_optional, scrub_value
-from soc_ai.so_client.fields import DETECTION_KINDS, detection_kind_of_alert_payload
-from soc_ai.store import authorized_activity, chat_memory, first_line
+from soc_ai.so_client.fields import (
+    DETECTION_KINDS,
+    detection_kind_of_alert_payload,
+    is_notice_name,
+)
+from soc_ai.store import authorized_activity, chat_memory, first_line, notification_states
 from soc_ai.store import event_at as event_at_rule
 from soc_ai.store.archive import ArchivedMode, archived_cond
 from soc_ai.store.auth import utcnow
 from soc_ai.store.models import ChatMessage, Investigation, InvestigationEvent
 from soc_ai.triage_models import IMPACT_ORDER, is_pipeline_fallback
+
+if TYPE_CHECKING:
+    from soc_ai.agent.model_answer import ModelAnswer
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -325,6 +332,46 @@ def waits_unsettled_sql(*, cleared: bool = False, archived: ArchivedMode = "excl
     return and_(*conds)
 
 
+async def could_wait_before(
+    db: AsyncSession, alerts: Collection[str], cut: datetime, *, archived: ArchivedMode = "exclude"
+) -> dict[str, tuple[str, str]]:
+    """The run of each alert that could wait in Needs you before ``cut``, with its verdict.
+
+    By alert id. The run that stood for the alert then decides, by the rule of
+    :func:`superseded_sql`: the newest complete one, else the newest one. A
+    verdict that needs more info waits by :func:`waits_unsettled_sql`, less
+    its rule of the later run: the later run is the one that the caller asks
+    about. A true positive only could wait: the caller reads its campaign and
+    its actions.
+    """
+    archive_cond = archived_cond(Investigation, archived)
+    can_wait = and_(
+        Investigation.is_fallback.isnot(True),
+        or_(
+            and_(Investigation.verdict == "needs_more_info", ~needs_you_cleared_sql()),
+            and_(Investigation.verdict == "true_positive", Investigation.status == "complete"),
+        ),
+        *([archive_cond] if archive_cond is not None else []),
+    )
+    rows = await db.execute(
+        select(Investigation.alert_es_id, Investigation.id, Investigation.verdict, can_wait)
+        .where(
+            Investigation.alert_es_id.in_(alerts),
+            Investigation.finished_at < cut,
+            not_hunt_subject(),
+            not_backtest(),
+        )
+        # The run that stands comes last, so it takes the place of the others.
+        .order_by(
+            (Investigation.status == "complete").asc(),
+            Investigation.created_at.asc(),
+            Investigation.id.asc(),
+        )
+    )
+    standing = {alert: (run_id, verdict, can) for alert, run_id, verdict, can in rows.all()}
+    return {alert: (run_id, verdict) for alert, (run_id, verdict, can) in standing.items() if can}
+
+
 async def waits_unsettled(db: AsyncSession, inv_id: str, *, cleared: bool = False) -> bool:
     """Whether the run waits in Needs you with a verdict that is not settled.
 
@@ -422,6 +469,11 @@ async def create(
     # dies before that event (e.g. a prefetch ES error) would then leave the row
     # permanently nameless. Seeding closes that window.
     seed_name = rule_name[:512] if rule_name else None
+    # The recorder reads the type off the alert too. An investigation that ends
+    # before that keeps the birth type, and the drawer looks for its alerts by
+    # name and type. The name of a Zeek notice states its type.
+    if kind == "suricata" and is_notice_name(seed_name):
+        kind = "notice"
     inv = Investigation(
         id=str(ULID()),
         alert_es_id=alert_es_id,
@@ -717,6 +769,33 @@ def _scrub_event_payload(kind: str, payload: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+# How often :func:`finalize` tries to store the end of an investigation. Each
+# try waits for the write lock of SQLite (busy_timeout) before it fails.
+FINALIZE_ATTEMPTS = 3
+
+
+async def _settled_event_at(
+    db: AsyncSession, inv: Investigation, report: dict[str, Any] | None
+) -> datetime | None:
+    """The event time of ``inv`` with ``report``, or None when the read failed.
+
+    :func:`finalize` reads it before it changes the row. A read flushes a
+    changed row first, so a locked store at that moment lost the verdict. A
+    failed read rolls the session back.
+    """
+    try:
+        alert_at = None
+        if event_at_rule.stored_event_time(report) is None:
+            alert_at = (await alert_event_times(db, [inv.id])).get(inv.id)
+        return event_at_rule.decide(
+            report=report, alert_at=alert_at, created_at=inv.created_at or utcnow()
+        )
+    except Exception:
+        _LOGGER.warning("event time: not settled for this run", exc_info=True)
+        await db.rollback()
+        return None
+
+
 async def finalize(
     db: AsyncSession,
     inv_id: str,
@@ -729,42 +808,62 @@ async def finalize(
     report: dict[str, Any] | None = None,
     counters: RunCounters | None = None,
 ) -> None:
+    """Store the end of an investigation, and commit.
+
+    A store that is locked for a moment loses no verdict: the update is tried
+    :data:`FINALIZE_ATTEMPTS` times, and the last error goes to the caller. A
+    failed try rolls the session back, so the caller holds no other change in
+    ``db``.
+    """
     inv = await db.get(Investigation, inv_id)
     if inv is None:
         return
-    inv.status = status
-    # What the run cost and its budget class (migration 0058). The recorder
-    # reads them off the run's own events, so they match the trail.
-    apply_counters(inv, counters)
-    if verdict is not None:
-        inv.verdict = verdict
-    if confidence is not None:
-        inv.confidence = confidence
     # Credential values the model lifted from telemetry never reach the store
     # (dogfood 2026-10-01 P1): every console user reads these columns.
-    if rationale is not None:
-        inv.rationale = scrub_optional(rationale)
-    if summary is not None:
-        inv.summary = scrub_optional(summary)
     if report is not None:
         report = scrub_value(report)
-        inv.report = report
-        # Denormalize the pipeline-fallback marker so query_page's aggregate reads
-        # a column instead of json_extract'ing every row's report on each poll
-        # (migration 0028). Recomputed from the report just written, so it always
-        # agrees with is_pipeline_fallback(report).
-        inv.is_fallback = is_pipeline_fallback(report)
-        # The authorized activity this run matched, as the report states it.
-        inv.authorization_id = authorized_activity.authorization_id_of(report)
-    inv.finished_at = utcnow()
     # The run ends: its event time settles, from the report or the alert.
     # Never at the cost of the verdict: on a failed read the row keeps the
     # time that it has.
-    try:
-        await settle_event_at(db, [inv])
-    except Exception:
-        _LOGGER.warning("event time: not settled for this run", exc_info=True)
-    await db.commit()
+    event_at = await _settled_event_at(db, inv, inv.report if report is None else report)
+    finished_at = utcnow()
+    for attempt in range(1, FINALIZE_ATTEMPTS + 1):
+        # A rollback expires the row, so each try reads it again.
+        inv = await db.get(Investigation, inv_id)
+        if inv is None:
+            return
+        inv.status = status
+        # What the run cost and its budget class (migration 0058). The recorder
+        # reads them off the run's own events, so they match the trail.
+        apply_counters(inv, counters)
+        if verdict is not None:
+            inv.verdict = verdict
+        if confidence is not None:
+            inv.confidence = confidence
+        if rationale is not None:
+            inv.rationale = scrub_optional(rationale)
+        if summary is not None:
+            inv.summary = scrub_optional(summary)
+        if report is not None:
+            inv.report = report
+            # Denormalize the pipeline-fallback marker so query_page's aggregate reads
+            # a column instead of json_extract'ing every row's report on each poll
+            # (migration 0028). Recomputed from the report just written, so it always
+            # agrees with is_pipeline_fallback(report).
+            inv.is_fallback = is_pipeline_fallback(report)
+            # The authorized activity this run matched, as the report states it.
+            inv.authorization_id = authorized_activity.authorization_id_of(report)
+        inv.finished_at = finished_at
+        if event_at is not None:
+            inv.event_at = event_at
+        try:
+            await db.commit()
+            break
+        except OperationalError:
+            await db.rollback()
+            if attempt == FINALIZE_ATTEMPTS:
+                raise
+            _LOGGER.warning("the store did not take the end of investigation %s, retry", inv_id)
     if verdict is not None and inv.status == "complete":
         await _observe_verdict(db, inv)
         # A verdict can change a campaign. The refresh loop rebuilds them.
@@ -1169,11 +1268,10 @@ async def latest_complete_for_rules(
     rule already earned — the source of the "group says untriaged but its events
     are investigated/inherited" mismatch.
 
-    ``window_days`` bounds the verdict's age. The PER-ALERT inheritance fallback
-    passes ``webui_inherit_window_days`` so a stale standing verdict isn't
-    inherited onto fresh alerts (mirroring the pair tier in
-    :func:`latest_for_pairs`); the rule-GROUP standing badge omits it to reflect
-    the rule's last disposition regardless of age. ``None`` = unbounded.
+    It is the verdict of the rule-GROUP badge. One alert inherits from its own
+    pair only (:func:`latest_for_pairs`). ``window_days`` bounds the verdict's
+    age. The badge omits it, to reflect the rule's last disposition regardless
+    of age. ``None`` = unbounded.
     """
     if not rule_names:
         return {}
@@ -1573,6 +1671,26 @@ def analyst_resolution(inv: Any) -> dict[str, Any] | None:
     if resolution.get("resolved_via") not in ANALYST_RESOLUTIONS:
         return None
     return resolution
+
+
+async def verdict_persons(db: AsyncSession, inv_ids: Sequence[str]) -> dict[str, str]:
+    """The person who set the verdict of each investigation, by its id.
+
+    An investigation whose verdict soc-ai set is not in the answer. The read
+    takes two values of the report. A caller of :func:`latest_for_pairs` holds
+    rows with no report, and asks here for the few rows that it shows.
+    """
+    ids = sorted({i for i in inv_ids if i})
+    if not ids:
+        return {}
+    resolution = Investigation.report["resolution"]
+    rows = await db.execute(
+        select(Investigation.id, resolution["resolved_by"].as_string()).where(
+            Investigation.id.in_(ids),
+            resolution["resolved_via"].as_string().in_(ANALYST_RESOLUTIONS),
+        )
+    )
+    return {inv_id: by for inv_id, by in rows if by}
 
 
 async def analyst_verdicts_for_alerts(
@@ -2351,6 +2469,41 @@ def _notification_conds(
     return conds
 
 
+def _undismissed(q: Any, username: str, *, status: str | None, clock: Any) -> Any:
+    """*q* without the runs whose notification ``username`` dismissed.
+
+    The bell folds the same failure of one rule into one row with the id of
+    the newest one (``routes_meta._fold_same_failures``), so the dismissal of
+    the newest failure of a rule hides the older ones too. A pipeline fallback
+    has another title than a run with no verdict, so the two do not fold.
+    """
+    if status == VERDICTS_RUNNING:
+        return q.where(~notification_states.dismissed_sql(username, "inv:", Investigation.id))
+    failed = true() if status == "error" else Investigation.is_fallback.is_(True)
+    subject = func.coalesce(func.nullif(Investigation.rule_name, ""), Investigation.id)
+    runs = q.add_columns(
+        failed.label("failed"),
+        func.first_value(Investigation.id)
+        .over(
+            partition_by=(failed, subject),
+            order_by=(clock.desc(), Investigation.id.desc()),
+        )
+        .label("newest"),
+    ).subquery()
+    shown = or_(
+        and_(
+            runs.c.failed,
+            ~notification_states.dismissed_sql(username, "inv-failed:", runs.c.id),
+            ~notification_states.dismissed_sql(username, "inv-failed:", runs.c.newest),
+        ),
+        and_(
+            ~runs.c.failed,
+            ~notification_states.dismissed_sql(username, "inv-done:", runs.c.id),
+        ),
+    )
+    return q.where(Investigation.id.in_(select(runs.c.id).where(shown)))
+
+
 async def list_recent_notifications(
     db: AsyncSession,
     *,
@@ -2366,6 +2519,7 @@ async def list_recent_notifications(
     finished_after: datetime | None = None,
     finished_until: datetime | None = None,
     archived: ArchivedMode = "include",
+    undismissed_for: str | None = None,
 ) -> list[NotifRow]:
     """Lightweight investigation rows for the notifications bell — scalar columns only.
 
@@ -2411,6 +2565,9 @@ async def list_recent_notifications(
     finished at or before the end of the window of the page. ``archived``
     reads the archive (migration 0080). Both apply in SQL, before the limit,
     so newer rows or archived rows cannot fill the cap of a window.
+    ``undismissed_for`` leaves out the runs whose notification that operator
+    dismissed (:func:`_undismissed`), in SQL too, so the dismissed ones cost
+    no deeper read.
     """
     conds = _notification_conds(
         status=status,
@@ -2426,11 +2583,10 @@ async def list_recent_notifications(
         archived=archived,
     )
     q = select(*_NOTIF_COLUMNS).where(*conds)
-    if finished_since is not None:
-        q = q.order_by(Investigation.finished_at.desc(), Investigation.id.desc())
-    else:
-        q = q.order_by(Investigation.created_at.desc(), Investigation.id.desc())
-    q = q.limit(limit)
+    clock = Investigation.finished_at if finished_since is not None else Investigation.created_at
+    if undismissed_for is not None:
+        q = _undismissed(q, undismissed_for, status=status, clock=clock)
+    q = q.order_by(clock.desc(), Investigation.id.desc()).limit(limit)
     return [NotifRow(*row) for row in (await db.execute(q)).all()]
 
 
@@ -3412,6 +3568,50 @@ def _digest_rationale(rationale: str | None, *, max_chars: int = _PRIOR_DIGEST_C
     return text[:cut].rstrip() + " [truncated]"
 
 
+# The parts of a report that :func:`lowered_of` reads. A query of digests adds
+# them, so it loads no whole report.
+LOWERED_COLUMNS = (
+    Investigation.report["model_summary"].as_string().label("model_summary"),
+    Investigation.report["verdict_change"].label("verdict_change"),
+    Investigation.report["recommended_actions"][0]["rationale"].as_string().label("action_reason"),
+    Investigation.report["resolution"]["resolved_via"].as_string().label("resolved_via"),
+)
+
+
+def lowered_of(row: Any) -> ModelAnswer | None:
+    """The answer of the model on a row with :data:`LOWERED_COLUMNS` and its summary.
+
+    None when no gate lowered the verdict (:func:`soc_ai.agent.model_answer.lowered_answer`).
+    """
+    from soc_ai.agent.model_answer import lowered_answer  # noqa: PLC0415 - heavy package
+
+    if not isinstance(row.verdict_change, dict):
+        return None
+    return lowered_answer(
+        {
+            "model_summary": row.model_summary,
+            "verdict_change": row.verdict_change,
+            "recommended_actions": [{"rationale": row.action_reason}],
+            "resolution": {"resolved_via": row.resolved_via},
+        },
+        rationale=None,
+        summary=row.summary,
+    )
+
+
+def rationale_digest(rationale: str | None, lowered: ModelAnswer | None) -> str | None:
+    """The digest of one earlier investigation in a prompt.
+
+    A lowered one quotes the model, with its author and the verdict change.
+    Its stored rationale is a sentence of soc-ai with no fact of the alert.
+    The words of an analyst stay as they are.
+    """
+    if lowered is None or lowered.analyst:
+        return _digest_rationale(rationale)
+    said = _digest_rationale(lowered.reason or lowered.summary)
+    return f"The model wrote: {said} {lowered.change}" if said else lowered.change
+
+
 async def prior_outcomes(
     db: AsyncSession,
     *,
@@ -3493,6 +3693,8 @@ async def prior_outcomes(
             Investigation.verdict,
             Investigation.confidence,
             Investigation.rationale,
+            Investigation.summary,
+            *LOWERED_COLUMNS,
             tier.label("tier"),
         )
         .where(
@@ -3518,7 +3720,7 @@ async def prior_outcomes(
             "verdict": row.verdict,
             "confidence": row.confidence,
             "matched_on": _PRIOR_TIER_LABELS[int(row.tier)],
-            "rationale_digest": _digest_rationale(row.rationale),
+            "rationale_digest": rationale_digest(row.rationale, lowered_of(row)),
         }
         for row in rows
     ]
@@ -3533,6 +3735,9 @@ class EarlierVerdict:
     verdict: str
     confidence: float | None
     summary: str | None
+    # The verdict change, when a gate lowered the verdict of the model. The
+    # summary is then the text of the model.
+    change: str | None = None
 
 
 @dataclass(frozen=True)
@@ -3617,6 +3822,7 @@ async def earlier_verdicts(
                 Investigation.verdict,
                 Investigation.confidence,
                 Investigation.summary,
+                *LOWERED_COLUMNS,
             )
             .where(*where)
             .order_by(at.desc(), Investigation.id.desc())
@@ -3631,9 +3837,10 @@ async def earlier_verdicts(
                 at=r.at,
                 verdict=str(r.verdict),
                 confidence=r.confidence,
-                summary=r.summary,
+                summary=r.summary if lowered is None else lowered.summary or lowered.reason,
+                change=lowered.change if lowered is not None else None,
             )
-            for r in rows
+            for r, lowered in ((r, lowered_of(r)) for r in rows)
         ],
     )
 
@@ -3710,6 +3917,8 @@ async def session_verdicts(
             Investigation.verdict,
             Investigation.confidence,
             Investigation.rationale,
+            Investigation.summary,
+            *LOWERED_COLUMNS,
         )
         .where(
             Investigation.community_id == community_id,
@@ -3734,7 +3943,7 @@ async def session_verdicts(
             "created_at": row.created_at,
             "verdict": row.verdict,
             "confidence": row.confidence,
-            "rationale_digest": _digest_rationale(row.rationale),
+            "rationale_digest": rationale_digest(row.rationale, lowered_of(row)),
         }
         for row in rows
     ]
@@ -3891,6 +4100,41 @@ class AckSourceFacts:
     oracle_other_verdict: bool = False
     prefetch_gaps: dict[str, Any] = field(default_factory=dict)
     hashes_checked: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class StoredEvent:
+    """The kind and the payload of one stored event of a run."""
+
+    kind: str
+    payload: Any
+
+
+async def citation_events(db: AsyncSession, inv_ids: Sequence[str]) -> dict[str, list[StoredEvent]]:
+    """The ``citation_validation`` events of each run, oldest first, by run id.
+
+    One statement for the batch. A run with no such event is absent. An alert
+    row counts its citations from this (panel 1.6.2, M7).
+    """
+    ids = list(dict.fromkeys(i for i in inv_ids if i))
+    if not ids:
+        return {}
+    rows = await db.execute(
+        select(
+            InvestigationEvent.investigation_id,
+            InvestigationEvent.kind,
+            InvestigationEvent.payload,
+        )
+        .where(
+            InvestigationEvent.investigation_id.in_(ids),
+            InvestigationEvent.kind == "citation_validation",
+        )
+        .order_by(InvestigationEvent.investigation_id, InvestigationEvent.sequence)
+    )
+    out: dict[str, list[StoredEvent]] = {}
+    for inv_id, kind, payload in rows.all():
+        out.setdefault(str(inv_id), []).append(StoredEvent(str(kind), payload))
+    return out
 
 
 async def ack_source_facts(db: AsyncSession, inv_ids: Sequence[str]) -> dict[str, AckSourceFacts]:
@@ -4238,22 +4482,15 @@ async def _inherits_other_verdict(
 ) -> set[str]:
     """The alerts whose newest inherited verdict is no false positive any more.
 
-    The two tiers of the event rows of the Alerts page: the newest
-    investigation of the rule and the pair, else the standing verdict of the
-    rule. So a page of the holds and the Alerts page state one verdict.
+    The tier of the event rows of the Alerts page: the newest investigation of
+    the rule and the pair. So a page of the holds and the Alerts page state one
+    verdict.
     """
     keys = {a.alert_es_id: pair_key(a.rule_name, a.src_ip, a.dest_ip, a.host_name) for a in alerts}
     pairs = await latest_for_pairs(db, list(set(keys.values())), window_days=window_days)
-    rules = await latest_complete_for_rules(
-        db, sorted({a.rule_name for a in alerts}), window_days=window_days
-    )
     out: set[str] = set()
     for a in alerts:
         run = pairs.get(keys[a.alert_es_id])
-        if run is None:
-            run = rules.get(a.rule_name)
-            if run is not None and run.is_fallback is True:
-                run = None
         if run is not None and run.verdict != "false_positive":
             out.add(a.alert_es_id)
     return out

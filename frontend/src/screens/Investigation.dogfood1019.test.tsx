@@ -56,7 +56,7 @@ const mount = (i: Inv, onReHunt = vi.fn()) =>
     </MemoryRouter>,
   );
 
-const rerunButton = () => screen.getByRole('button', { name: 'Re-run investigation' });
+const rerunButton = () => screen.getByRole('button', { name: 'Investigate again' });
 const overrideButton = () => screen.getByRole('button', { name: /Override verdict/ });
 
 const analystTp = (): Partial<Inv> => ({
@@ -81,10 +81,10 @@ describe('R2-D1 / R2-I5: a re-run asks before it replaces an analyst verdict', (
   it('names the verdict, and Keep the analyst verdict starts nothing', () => {
     mount(inv(analystTp()));
     fireEvent.click(rerunButton());
-    const dialog = screen.getByRole('dialog', { name: 'Re-run investigation' });
+    const dialog = screen.getByRole('dialog', { name: 'Investigate again' });
     expect(dialog.textContent).toContain('alice set the verdict of this alert to true positive.');
     fireEvent.click(screen.getByRole('button', { name: 'Keep the analyst verdict' }));
-    expect(screen.queryByRole('dialog', { name: 'Re-run investigation' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Investigate again' })).toBeNull();
     expect(startHunt).not.toHaveBeenCalled();
   });
 
@@ -101,7 +101,7 @@ describe('R2-D1 / R2-I5: a re-run asks before it replaces an analyst verdict', (
     const onReHunt = vi.fn();
     mount(inv(), onReHunt);
     fireEvent.click(rerunButton());
-    expect(screen.queryByRole('dialog', { name: 'Re-run investigation' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: 'Investigate again' })).toBeNull();
     await waitFor(() => expect(onReHunt).toHaveBeenCalledWith('INV-NEW'));
   });
 });
@@ -119,7 +119,7 @@ describe('R2-D22: the label names whose verdict the card shows', () => {
 });
 
 describe('R2-D4: a record keeps its buttons off, with the reason', () => {
-  it('a superseded record turns Re-run and Override off', () => {
+  it('a superseded record turns Investigate again and Override off', () => {
     mount(
       inv({
         supersededBy: 'INV-NEW',
@@ -138,7 +138,7 @@ describe('R2-D4: a record keeps its buttons off, with the reason', () => {
     expect(overrideButton()).toBeDisabled();
   });
 
-  it('a permanent failure turns Re-run off and says why', () => {
+  it('a permanent failure turns Investigate again off and says why', () => {
     mount(
       inv({
         status: 'error',
@@ -146,7 +146,7 @@ describe('R2-D4: a record keeps its buttons off, with the reason', () => {
         failure: { cause: 'alert_not_found', hint: null, permanent: true },
       }),
     );
-    const buttons = screen.getAllByRole('button', { name: 'Re-run investigation' });
+    const buttons = screen.getAllByRole('button', { name: 'Investigate again' });
     for (const b of buttons) {
       expect(b).toBeDisabled();
       expect(b.getAttribute('title')).toBe('A new investigation cannot change the recorded cause.');
@@ -174,16 +174,17 @@ describe('R2-D5: cited evidence says what resolved', () => {
     // K1: a chip names the field in words. The raw path is in the tooltip.
     const unresolved = screen.getByText('Payload');
     expect(unresolved.getAttribute('data-resolved')).toBe('false');
-    expect(unresolved.getAttribute('title')).toContain('did not resolve');
+    expect(unresolved.getAttribute('title')).toContain('not in the evidence of this investigation');
     expect(unresolved.getAttribute('title')).toContain('community_id_events.2.payload_printable');
     const resolved = screen.getByText('Rule name');
     expect(resolved.getAttribute('data-resolved')).toBe('true');
     expect(screen.getByTestId('cited-tool').textContent).toContain('Zeek logs');
-    expect(screen.getByTestId('cited-evidence').textContent).toContain('2 valid, 1 not resolved.');
+    expect(screen.getByTestId('unresolved-citations').contains(unresolved)).toBe(true);
+    expect(screen.getByTestId('unresolved-citations').contains(resolved)).toBe(false);
   });
 });
 
-describe('R2-D10: lateral movement only on an internal pair', () => {
+describe('R2-D10 and D-08: the direction of the flow, with no technique', () => {
   const tpGraph = (scope: Inv['graphScope']): Partial<Inv> => ({
     verdict: 'true_positive',
     graphScope: scope,
@@ -200,7 +201,7 @@ describe('R2-D10: lateral movement only on an internal pair', () => {
     expect(screen.getAllByText(/inbound from an external source/).length).toBeGreaterThan(0);
   });
 
-  it('control: an internal pair still reads lateral movement', () => {
+  it('an internal pair reads internal to internal, and never lateral movement', () => {
     mount(
       inv({
         ...tpGraph('lateral'),
@@ -210,7 +211,9 @@ describe('R2-D10: lateral movement only on an internal pair', () => {
         ],
       }),
     );
-    expect(screen.getAllByText(/lateral movement/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/internal to internal/).length).toBeGreaterThan(0);
+    expect(document.body.textContent).toContain('Both ends of the connection are internal.');
+    expect(document.body.textContent).not.toMatch(/lateral movement/i);
   });
 });
 
@@ -292,10 +295,10 @@ describe('V1-A3: the analyst verdict on an earlier run stands and is named', () 
     expect(screen.getByTestId('verdict-source').textContent).toBe('soc-ai verdict');
   });
 
-  it('Re-run asks first and names the verdict on the other run', () => {
+  it('Investigate again asks first and names the verdict on the other run', () => {
     mount(inv(onEarlierRun()));
     fireEvent.click(rerunButton());
-    const dialog = screen.getByRole('dialog', { name: 'Re-run investigation' });
+    const dialog = screen.getByRole('dialog', { name: 'Investigate again' });
     expect(dialog.textContent).toContain('alice set the verdict of this alert to true positive.');
     expect(dialog.textContent).toContain('That verdict is on another investigation of the alert.');
     fireEvent.click(screen.getByRole('button', { name: 'Keep the analyst verdict' }));
@@ -378,12 +381,12 @@ describe('V1-A2: a new run from a replay names the live verdict it replaces', ()
     await waitFor(() => expect(onReHunt).toHaveBeenCalledWith('INV-ANSWER'));
   });
 
-  it('Re-run on a replay asks the same question', () => {
+  it('Investigate again on a replay asks the same question', () => {
     mount(replay({ verdict: 'false_positive', conf: 0.8, openQuestions: [] }));
     fireEvent.click(rerunButton());
-    const dialog = screen.getByRole('dialog', { name: 'Re-run investigation' });
+    const dialog = screen.getByRole('dialog', { name: 'Investigate again' });
     expect(dialog.textContent).toContain(
-      'Re-run investigation starts a live investigation. The verdict of the new investigation becomes the live verdict of the alert.',
+      '"Investigate again" starts a live investigation. The verdict of the new investigation becomes the live verdict of the alert.',
     );
     expect(startHunt).not.toHaveBeenCalled();
   });

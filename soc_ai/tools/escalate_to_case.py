@@ -35,6 +35,10 @@ exist with no alert on it. Each alert the finding cites is then attached and
 marked the way ``escalate_to_case`` does it, through the same two request
 builders, so the two tools cannot send different shapes.
 
+``open_group_case`` and ``attach_to_case`` serve the escalate of an alert group.
+One case holds the alerts of one rule on one pair of machines (panel 1.6.2, M8).
+The first opens that case, and the second adds alerts to it while it is open.
+
 Approval-gated.
 """
 
@@ -48,7 +52,7 @@ from typing import Any
 import httpx
 
 from soc_ai.config import Settings
-from soc_ai.errors import SoApiError
+from soc_ai.errors import SoApiError, SoAuthError
 from soc_ai.so_client.auth import GENERIC_400_TEXT, SoAuthClient, is_generic_400, sent_once
 from soc_ai.tools._registry import tool
 from soc_ai.tools._so_api import DATE_RANGE_FORMAT, DEFAULT_TIMEZONE, wide_date_range
@@ -59,6 +63,8 @@ _LOGGER = logging.getLogger(__name__)
 # carried in the JSON body as the ``soc_id`` attach field; reject malformed ids
 # before any HTTP call. Mirror add_case_comment's _CASE_ID_RE guard style.
 _EVENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
+# The id of a case that a write names, as add_case_comment checks it.
+_CASE_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 _CREATE_URL = "/api/case/"
 _ATTACH_URL = "/api/case/events"
@@ -114,7 +120,7 @@ def _case_body(case_title: str, case_description: str) -> dict[str, str]:
 # The generic 400 is left out: it names no cause, and Security Onion can store
 # the case first and then fail (audit 2026-12-22, S-escalate-4).
 _REFUSED_CREATE_RE = re.compile(
-    r"^(?:escalate_to_case|open_(?:finding|campaign)_case) returned "
+    r"^(?:escalate_to_case|open_(?:finding|campaign|group)_case) returned "
     rf"(?!400: {GENERIC_400_TEXT})4\d\d:"
 )
 
@@ -135,6 +141,17 @@ def refused_before_a_case(error: str) -> bool:
             "tool invocation failed: invalid alert_id",
             "tool invocation failed: case_",
         )
+    )
+
+
+def never_sent(exc: BaseException) -> bool:
+    """Whether the failure ``exc`` proves that the write never reached Security Onion.
+
+    A login that fails sends no write after it. A connection that did not
+    open carried no request. A read timeout proves nothing.
+    """
+    return isinstance(
+        exc, SoAuthError | httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout
     )
 
 
@@ -316,7 +333,7 @@ async def escalate_to_case(
         )
         result["attach_unknown"] = True
         result["link_error"] = (
-            f"Security Onion created case {case_id}, and the attach of the alert got no answer"
+            f"Security Onion opened the case {case_id}, and the attach of the alert got no answer"
         )
         return result
     if _attach_unproven(attach):
@@ -325,7 +342,7 @@ async def escalate_to_case(
         result["attach_unknown"] = True
         result["raw_answer"] = _note_refusal("attach", attach, alert_id=alert_id, case_id=case_id)
         result["link_error"] = (
-            f"Security Onion created case {case_id}, and the attach of the alert answered "
+            f"Security Onion opened the case {case_id}, and the attach of the alert answered "
             f"{attach.status_code}. soc-ai cannot confirm that the alert is on the case"
         )
         return result
@@ -334,7 +351,7 @@ async def escalate_to_case(
         # showed its JSON body (audit 2026-12-22, walk-held-flows-13).
         result["raw_answer"] = _note_refusal("attach", attach, alert_id=alert_id, case_id=case_id)
         result["link_error"] = (
-            f"Security Onion created case {case_id} and refused the attach of the alert"
+            f"Security Onion opened the case {case_id} and refused the attach of the alert"
         )
         return result
 
@@ -344,7 +361,7 @@ async def escalate_to_case(
     result["events_attached"] = attached or 0
     if not attached:
         result["link_error"] = (
-            f"case {case_id} was created but Security Onion attached no event for "
+            f"Security Onion opened the case {case_id} but attached no event for "
             f"alert {alert_id}"
             + (
                 ": the alert is not on the grid, and the case is empty"
@@ -439,6 +456,91 @@ async def open_campaign_case(
     )
 
 
+@tool(
+    read_only=False,
+    description="Create a SOC case for alerts of one rule on one pair of machines.",
+)
+async def open_group_case(
+    case_title: str,
+    case_description: str,
+    alert_ids: list[str],
+    *,
+    auth: SoAuthClient,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Create one case for the alerts of one rule and machine pair, and attach each alert.
+
+    The same writes as :func:`open_finding_case`. No report may recommend this
+    tool, and no model supplies its arguments: the group escalate builds them
+    from the alerts that it claimed
+    (:mod:`soc_ai.api.webui.routes_alert_actions`). An alert with a malformed
+    id goes in ``alerts_unattached``. With no other alert the tool raises
+    before any request, so no empty case opens.
+    """
+    good = [a for a in alert_ids if isinstance(a, str) and _EVENT_ID_RE.match(a)]
+    result = await _open_case(
+        "open_group_case",
+        case_title,
+        case_description,
+        good or alert_ids or [""],
+        auth=auth,
+        settings=settings,
+    )
+    bad = [str(a) for a in alert_ids if a not in good]
+    result["alerts_unattached"].update(dict.fromkeys(bad, "the alert id is not valid"))
+    return result
+
+
+@tool(
+    read_only=False,
+    description="Attach alerts of one rule on one pair of machines to their open SOC case.",
+)
+async def attach_to_case(
+    case_id: str,
+    alert_ids: list[str],
+    *,
+    auth: SoAuthClient,
+    settings: Settings | None = None,
+) -> dict[str, Any]:
+    """Attach and mark each alert of ``alert_ids`` on the case ``case_id``. Creates no case.
+
+    No report may recommend this tool, and no model supplies its arguments.
+    ``case_id`` comes from the escalation ledger of soc-ai. The result has the
+    lists of :func:`open_finding_case`.
+
+    It raises only when no alert is on the case and no attach can still land:
+    a login that failed, or a refusal of Security Onion. The caller then frees
+    the claims, and the next press can try again at once.
+    """
+    if not _CASE_ID_RE.match(case_id):
+        raise ValueError(f"invalid case_id {case_id!r}")
+    good = [a for a in alert_ids if isinstance(a, str) and _EVENT_ID_RE.match(a)]
+    result: dict[str, Any] = {
+        "case_id": case_id,
+        "case_created": False,
+        "alerts_attached": [],
+        "alerts_unattached": {
+            str(a): "the alert id is not valid" for a in alert_ids if a not in good
+        },
+        "alerts_unmarked": [],
+        "alerts_attach_unknown": [],
+    }
+    unsent, refusal = await _attach_each(
+        auth, case_id, good, _timezone(settings), result, created=False
+    )
+    if result["alerts_attached"] or result["alerts_attach_unknown"]:
+        return result
+    if unsent is not None:
+        raise unsent
+    if refusal is not None:
+        raise SoApiError(
+            f"attach_to_case returned {refusal.status_code}: {refusal.text[:200]}",
+            status_code=refusal.status_code,
+            url=_ATTACH_URL,
+        )
+    return result
+
+
 async def _open_case(
     tool_name: str,
     case_title: str,
@@ -476,17 +578,13 @@ async def _open_case(
         case = None
 
     case_id = str(case.get("id") or "") if case else ""
-    attached: list[str] = []
-    unattached: dict[str, str] = {}
-    unmarked: list[str] = []
-    unknown: list[str] = []
     result: dict[str, Any] = {
         "case_id": case_id or None,
         "case_created": True,
-        "alerts_attached": attached,
-        "alerts_unattached": unattached,
-        "alerts_unmarked": unmarked,
-        "alerts_attach_unknown": unknown,
+        "alerts_attached": [],
+        "alerts_unattached": {},
+        "alerts_unmarked": [],
+        "alerts_attach_unknown": [],
         "case": case,
     }
     if not case_id:
@@ -497,36 +595,63 @@ async def _open_case(
         )
         return result
 
-    timezone = _timezone(settings)
+    await _attach_each(auth, case_id, ids, _timezone(settings), result)
+    return result
+
+
+async def _attach_each(
+    auth: SoAuthClient,
+    case_id: str,
+    ids: list[str],
+    timezone: str,
+    result: dict[str, Any],
+    *,
+    created: bool = True,
+) -> tuple[Exception | None, httpx.Response | None]:
+    """Attach and mark each alert of ``ids``, and fill the four lists of ``result``.
+
+    Returns the last failure that sent nothing and the last refusal. Raises
+    nothing. ``created`` False is for a case that was open before: an attach
+    that never left then holds no alert. After a create, each fault holds it.
+    """
+    unsent: Exception | None = None
+    refusal: httpx.Response | None = None
     for alert_id in ids:
         try:
             attach = await _post_attach(auth, case_id, alert_id, timezone)
         except Exception as exc:
-            unattached[alert_id] = f"the attach did not complete ({type(exc).__name__})"
+            result["alerts_unattached"][alert_id] = (
+                f"the attach did not complete ({type(exc).__name__})"
+            )
+            if not created and never_sent(exc):
+                unsent = exc
+                continue
             # The attach can land after the fault, so the caller keeps the
             # claim of the alert in flight (cloud review 3, Q16c).
-            unknown.append(alert_id)
+            result["alerts_attach_unknown"].append(alert_id)
             continue
         if attach.status_code >= httpx.codes.BAD_REQUEST:
-            unattached[alert_id] = f"the attach returned {attach.status_code}"
+            result["alerts_unattached"][alert_id] = f"the attach returned {attach.status_code}"
             if _attach_unproven(attach):
-                unknown.append(alert_id)
+                result["alerts_attach_unknown"].append(alert_id)
+            else:
+                refusal = attach
             continue
         count = _attached_count(attach)
         if not count:
-            unattached[alert_id] = (
+            result["alerts_unattached"][alert_id] = (
                 "the alert is not on the grid"
                 if count == 0
                 else "Security Onion reported no attachment count"
             )
             continue
-        attached.append(alert_id)
+        result["alerts_attached"].append(alert_id)
         # The flag claims the alert is on a case, so it follows a proven attach.
         try:
             mark = await _post_mark(auth, alert_id, timezone)
         except Exception:
-            unmarked.append(alert_id)
+            result["alerts_unmarked"].append(alert_id)
             continue
         if mark.status_code >= httpx.codes.BAD_REQUEST:
-            unmarked.append(alert_id)
-    return result
+            result["alerts_unmarked"].append(alert_id)
+    return unsent, refusal

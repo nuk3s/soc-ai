@@ -516,12 +516,12 @@ export function QualityCard({
         {freshness?.scheduled ? (
           <>
             No quality history. The nightly eval is on and has written no point. Select{' '}
-            <span className="font-semibold text-text-2">Run now</span> above to try one.{' '}
+            <span className="font-semibold text-text-2">Run now</span> to try one.{' '}
           </>
         ) : (
           <>
-            No quality history. Select <span className="font-semibold text-text-2">Run now</span>{' '}
-            above, or turn on the nightly eval in Settings &gt; Quality.{' '}
+            No quality history. Select <span className="font-semibold text-text-2">Run now</span>, or
+            turn on the nightly eval in Settings &gt; Quality.{' '}
           </>
         )}
         <span className="text-faint">

@@ -12,11 +12,12 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from soc_ai.store.auth import utcnow
-from soc_ai.store.models import Investigation
+from soc_ai.store.models import HostDossier, HostDossierField, HostMachine, Investigation
 from soc_ai.webui import rule_decisions as rd
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from tests.test_rule_decision_api import (  # noqa: F401 - the shared fixtures
     KEY,
@@ -401,3 +402,226 @@ def test_the_refusal_of_a_rule_with_a_true_positive_states_its_cause_once(
 
     assert why == "This rule holds a true positive verdict that stands."
     assert "standing decision" not in why
+
+
+# ── Pilot item 3: a true positive of another rule on a machine of the rule ──
+
+_WS, _DC, _SHARE = "10.20.10.33", "10.20.0.5", "203.0.113.5"
+
+
+def _machine(client: TestClient, address: str, name: str, role: str) -> None:  # noqa: F811
+    async def work(maker: Any) -> None:
+        async with maker() as db:
+            machine = HostMachine(
+                machine_key=f"ip:{name}",
+                name=name,
+                # The sweep takes the name of a machine from this list.
+                names_json=[{"value": name, "source": "agent"}],
+                primary_ip=address,
+                address_count=1,
+            )
+            db.add(machine)
+            await db.flush()
+            dossier = HostDossier(
+                host_key=address, ip=address, machine_id=machine.id, address_kind="network"
+            )
+            db.add(dossier)
+            await db.flush()
+            db.add(HostDossierField(dossier_id=dossier.id, field="role", operator_value=role))
+            await db.commit()
+
+    run(client, work)
+
+
+def _threats(client: TestClient) -> list[tuple[str, str | None, str, str]]:  # noqa: F811
+    facts = page(client)
+    rows = facts["machineThreats"]
+    assert facts["machineThreatMachines"] == len({r["machine"] for r in rows})
+    return [(r["machine"], r["name"], r["ruleName"], r["investigationId"]) for r in rows]
+
+
+def test_a_true_positive_of_another_rule_on_a_machine_shows(client: TestClient) -> None:  # noqa: F811
+    _machine(client, _WS, "ws-fin-02", "workstation")
+    grid(client).add("ev-1", src=_WS)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS, dest_ip=_SHARE)
+    threat = {"rule": OTHER_RULE, "verdict": "true_positive", "reason": None}
+    # The machine is the target there, and it is the source here.
+    found = seed(client, "ev-tp", src_ip="198.51.100.9", dest_ip=_WS, **threat)
+
+    facts = page(client)
+
+    assert _threats(client) == [(_WS, "ws-fin-02", OTHER_RULE, found)]
+    assert facts["machineThreats"][0]["role"] == "workstation"
+    # The selection of the decision does not change.
+    assert facts["confident"]["count"] == 1
+    assert facts["truePositives"] == []
+
+
+def test_a_host_alert_with_a_name_alone_matches_the_machine(client: TestClient) -> None:  # noqa: F811
+    _machine(client, _WS, "ws-fin-02", "workstation")
+    grid(client).add("ev-1", src=_WS)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS)
+    found = seed(
+        client,
+        "ev-tp",
+        rule=OTHER_RULE,
+        verdict="true_positive",
+        reason=None,
+        src_ip=None,
+        dest_ip=None,
+    )
+    _name_host(client, found, "ws-fin-02")
+    assert _threats(client) == [(_WS, "ws-fin-02", OTHER_RULE, found)]
+
+
+def _name_host(client: TestClient, run_id: str, host_name: str) -> None:  # noqa: F811
+    """``seed`` takes no host name of the alert, so the store row gets it here."""
+
+    async def work(maker: Any) -> None:
+        async with maker() as db:
+            await db.execute(
+                update(Investigation).where(Investigation.id == run_id).values(host_name=host_name)
+            )
+            await db.commit()
+
+    run(client, work)
+
+
+_THREAT: dict[str, Any] = {"rule": OTHER_RULE, "verdict": "true_positive", "reason": None}
+
+
+@pytest.mark.parametrize("name", ["ws-fin-02", "WS-FIN-02", "ws-fin-02.example.test"])
+@pytest.mark.parametrize("dest", [None, "198.51.100.9"])
+def test_a_true_positive_that_names_the_machine_by_its_host_name_matches(
+    client: TestClient,  # noqa: F811
+    name: str,
+    dest: str | None,
+) -> None:
+    """A host alert has no source address, and it can hold an outside destination."""
+    _machine(client, _WS, "ws-fin-02", "workstation")
+    grid(client).add("ev-1", src=_WS)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS)
+    found = seed(client, "ev-tp", src_ip=None, dest_ip=dest, **_THREAT)
+    _name_host(client, found, name)
+    assert _threats(client) == [(_WS, "ws-fin-02", OTHER_RULE, found)]
+
+
+def test_an_open_false_positive_that_names_its_machine_by_host_name_matches(
+    client: TestClient,  # noqa: F811
+) -> None:
+    _machine(client, _WS, "ws-fin-02", "workstation")
+    grid(client).add("ev-1", src=_WS)
+    row = seed(client, "ev-1", reason="high_stakes", src_ip=None, dest_ip=_SHARE)
+    _name_host(client, row, "WS-FIN-02.example.test")
+    found = seed(client, "ev-tp", src_ip=_WS, **_THREAT)
+    ((_machine_shown, _name, rule, run_id),) = _threats(client)
+    assert (rule, run_id) == (OTHER_RULE, found)
+
+
+def test_two_host_names_match_with_no_record_in_the_hosts_data(client: TestClient) -> None:  # noqa: F811
+    grid(client).add("ev-1", src=_WS)
+    row = seed(client, "ev-1", reason="high_stakes", src_ip=None, dest_ip=None)
+    _name_host(client, row, "ws-fin-02")
+    found = seed(client, "ev-tp", src_ip=None, dest_ip=None, **_THREAT)
+    _name_host(client, found, "WS-FIN-02.example.test")
+    # NEGATIVE CONTROL: another machine with a longer name.
+    other = seed(client, "ev-other", src_ip=None, dest_ip=None, **_THREAT)
+    _name_host(client, other, "ws-fin-021")
+    assert [row[3] for row in _threats(client)] == [found]
+
+
+def test_an_address_matches_another_address_of_the_same_machine(client: TestClient) -> None:  # noqa: F811
+    _machine(client, _WS, "ws-fin-02", "workstation")
+    second = "10.20.10.34"
+
+    async def work(maker: Any) -> None:
+        async with maker() as db:
+            machine = await db.scalar(select(HostMachine).where(HostMachine.name == "ws-fin-02"))
+            db.add(
+                HostDossier(
+                    host_key=second, ip=second, machine_id=machine.id, address_kind="network"
+                )
+            )
+            await db.commit()
+
+    run(client, work)
+    grid(client).add("ev-1", src=_WS)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS)
+    found = seed(client, "ev-tp", src_ip=second, **_THREAT)
+    assert _threats(client) == [(_WS, "ws-fin-02", OTHER_RULE, found)]
+
+
+def test_the_sensor_of_a_network_alert_is_no_machine_of_the_rule(client: TestClient) -> None:  # noqa: F811
+    """NEGATIVE CONTROL. On an alert with a whole flow, ``host.name`` names the sensor.
+
+    One sensor writes the alerts of many rules, so a match on its name would
+    put the warning on most rule pages.
+    """
+    _machine(client, "10.20.0.9", "sensor-1", "server")
+    grid(client).add("ev-1", src=_WS)
+    row = seed(client, "ev-1", reason="high_stakes", src_ip=_WS)
+    _name_host(client, row, "sensor-1")
+    threat = seed(client, "ev-tp", src_ip="10.20.10.77", dest_ip="198.51.100.9", **_THREAT)
+    _name_host(client, threat, "sensor-1")
+    assert _threats(client) == []
+
+
+def test_the_bound_of_the_warning_keeps_the_total(client: TestClient) -> None:  # noqa: F811
+    grid(client).add("ev-1", src=_WS)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS)
+    for n in range(12):
+        seed(client, f"tp-{n}", src_ip=_WS, **{**_THREAT, "rule": f"ET INFO example rule {n}"})
+    facts = page(client)
+    assert (len(facts["machineThreats"]), facts["machineThreatTotal"]) == (10, 12)
+
+
+def test_the_machines_that_give_no_warning(client: TestClient) -> None:  # noqa: F811
+    """NEGATIVE CONTROLS: another machine, an outside address, a shared server,
+    an old event, a superseded verdict and a true positive of this rule."""
+    _machine(client, _WS, "ws-fin-02", "workstation")
+    _machine(client, _DC, "dc-01", "domain_controller")
+    grid(client).add("ev-1", src=_WS, dst=_SHARE)
+    grid(client).add("ev-2", src=_WS, dst=_DC)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS, dest_ip=_SHARE)
+    seed(client, "ev-2", reason="high_stakes", src_ip=_WS, dest_ip=_DC)
+    threat = {"rule": OTHER_RULE, "verdict": "true_positive", "reason": None}
+    seed(client, "tp-other", src_ip="10.20.10.77", dest_ip="198.51.100.9", **threat)
+    seed(client, "tp-outside", src_ip="10.20.10.77", dest_ip=_SHARE, **threat)
+    seed(client, "tp-shared", src_ip="10.20.10.77", dest_ip=_DC, **threat)
+    old = seed(client, "tp-old", src_ip=_WS, **threat)
+    seed(client, "tp-superseded", src_ip=_WS, **threat)
+    seed(client, "tp-superseded", src_ip=_WS, rule=OTHER_RULE, reason="high_stakes")
+
+    async def age(maker: Any) -> None:
+        async with maker() as db:
+            await db.execute(
+                update(Investigation)
+                .where(Investigation.id == old)
+                .values(event_at=utcnow() - timedelta(days=rd.CLUSTER_DAYS + 5))
+            )
+            await db.commit()
+
+    run(client, age)
+    assert _threats(client) == []
+
+
+def test_each_rule_states_its_newest_true_positive_on_a_machine(client: TestClient) -> None:  # noqa: F811
+    grid(client).add("ev-1", src=_WS)
+    seed(client, "ev-1", reason="high_stakes", src_ip=_WS)
+    threat = {"verdict": "true_positive", "reason": None, "src_ip": _WS}
+    older = seed(client, "tp-1", rule=OTHER_RULE, **threat)
+    newer = seed(client, "tp-2", rule=OTHER_RULE, **threat)
+    third = seed(client, "tp-3", rule="ET INFO a third rule", **threat)
+
+    async def order(maker: Any) -> None:
+        async with maker() as db:
+            for hours, run_id in ((3, older), (2, newer), (1, third)):
+                await db.execute(
+                    update(Investigation)
+                    .where(Investigation.id == run_id)
+                    .values(event_at=utcnow() - timedelta(hours=hours))
+                )
+            await db.commit()
+
+    run(client, order)
+    assert [row[3] for row in _threats(client)] == [third, newer]

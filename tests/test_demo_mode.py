@@ -823,6 +823,71 @@ async def test_replay_client_disconnect_lands_terminal_state(monkeypatch, tmp_pa
     assert inv.status == "error"
 
 
+@pytest.mark.parametrize(
+    ("stop_after", "status", "verdict"),
+    [
+        ("triage_report", "complete", "true_positive"),
+        ("session_start", "cancelled", None),
+    ],
+)
+async def test_a_cancel_of_a_replay_after_its_report_keeps_the_verdict(
+    tmp_path, stop_after, status, verdict
+):
+    """Panel of 1.6.2, M19: the pause between two events gave a "cancelled" row with a verdict."""
+    import asyncio
+    import contextlib
+    from types import SimpleNamespace
+
+    from soc_ai.api.runner import CancelToken
+    from soc_ai.demo.replay import replay_recorded_run
+    from soc_ai.store import investigations as inv_svc
+    from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
+
+    engine = make_engine(Settings(**_base_settings_kwargs()))
+    await run_migrations(engine)
+    maker = make_sessionmaker(engine)
+    replay = {
+        "alert_es_id": "a1",
+        "investigation": {},
+        "events": [
+            {"kind": "session_start", "sequence": 1, "payload": {}},
+            {
+                "kind": "triage_report",
+                "sequence": 2,
+                "payload": {"verdict": "true_positive", "confidence": 0.9, "summary": "x"},
+            },
+            {"kind": "done", "sequence": 3, "payload": {}},
+        ],
+    }
+    token = CancelToken()
+    reached = asyncio.Event()
+    held: dict[str, str] = {}
+
+    async def consume() -> None:
+        async for name, data in replay_recorded_run(
+            SimpleNamespace(db_sessionmaker=maker),
+            alert_id="a1",
+            started_by="visitor",
+            replay=replay,
+            cancel_token=token,
+        ):
+            held.setdefault("id", data.get("investigation_id", ""))
+            if name == stop_after:
+                reached.set()
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(reached.wait(), 30)
+    token.requested = True
+    task.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await task
+    async with maker() as db:
+        got = await inv_svc.get_with_events(db, held["id"])
+    await engine.dispose()
+    assert got is not None
+    assert (got[0].status, got[0].verdict) == (status, verdict)
+
+
 # ---------------------------------------------------------------------------
 # Canned chat replies (zero egress): the investigation chat POST resolves to the
 # fixture's scripted assistant answer WITHOUT ever building the LLM gateway. A
@@ -1412,6 +1477,7 @@ async def test_the_zeek_notice_of_the_demo_is_one_row_of_the_alerts_page():
             hits=answer["hits"]["hits"],
             total=answer["hits"]["total"]["value"],
             aggregations=answer.get("aggregations"),
+            incomplete=None,
         )
 
     elastic = SimpleNamespace(search=search)

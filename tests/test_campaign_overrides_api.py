@@ -77,7 +77,10 @@ def test_an_excluded_investigation_loses_its_campaign_mark_and_waits_again(
     assert "authorized_activity" not in (run.report or {})
     assert target not in _members(client, campaign_id)
     assert target in _waiting(client), "its escalate waits on the analyst again"
-    assert _changes(client, campaign_id)[-1] == ("excluded", {"runId": target, "by": "anonymous"})
+    assert _changes(client, campaign_id)[-1] == (
+        "excluded",
+        {"runId": target, "by": "anonymous", "reason": "This upload is another test."},
+    )
     kinds = [(k, m) for k, _p, m in client.app.state.audit.records]
     assert ("campaign_excluded", True) in kinds
     excluded = res.json().get("excluded")
@@ -211,7 +214,16 @@ def test_an_included_investigation_joins_the_campaign_of_the_seed(client: TestCl
     assert res.status_code == 200, res.text
     member = next(m for m in res.json()["members"] if m["runId"] == run_id)
     assert member["link"] == "included"
-    assert _changes(client, campaign_id)[-1] == ("included", {"runId": run_id, "by": "anonymous"})
+    assert _changes(client, campaign_id)[-1] == (
+        "included",
+        {"runId": run_id, "by": "anonymous", "reason": "The same upload."},
+    )
+    # The include settles nothing: the verdict and the stage stay, and the
+    # investigation stays an item of its own in Needs you (pilot item 9).
+    assert member["verdictDiffers"] is True
+    assert res.json()["stage"] == page["stage"]
+    items = client.get("/api/v1/needs-you/items").json()["items"]
+    assert run_id in {i["id"] for i in items if i["type"] == "investigation"}
     # A negative control: a member is not under "Related, not proven".
     again = client.post(f"{url}/include", json={"runId": run_id, "reason": "Again."})
     assert again.status_code == 409
@@ -294,9 +306,8 @@ def test_a_withdrawn_campaign_keeps_its_exclusion_and_refuses_the_include(
     # The page of the withdrawn campaign keeps the exclusion and the change.
     page = client.get(url).json()
     assert [e["runId"] for e in page["excluded"]] == [run_id]
-    assert ("excluded", {"runId": run_id, "by": "anonymous"}) in [
-        (c["type"], c["detail"]) for c in page["changes"]
-    ]
+    held = {"runId": run_id, "by": "anonymous", "reason": "A test of the owner."}
+    assert ("excluded", held) in [(c["type"], c["detail"]) for c in page["changes"]]
     assert client.get("/api/v1/campaigns").json()["rows"] == []
 
     refused = client.post(f"{url}/overrides/{run_id}/undo")

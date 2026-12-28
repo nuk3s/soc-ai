@@ -9,13 +9,16 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from soc_ai.config import Settings
 from soc_ai.store import escalations as esc
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from soc_ai.store.models import AlertEscalation
-from sqlalchemy import inspect, text, update
+from sqlalchemy import event, inspect, select, text, update
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,7 +42,7 @@ async def test_migration_creates_the_ledger(settings_kratos: Settings) -> None:
         # A SECOND head canary, despite the note in tests/test_hunts_store.py
         # claiming the repo keeps exactly one. Bump both when a migration lands.
         row = await conn.execute(text("SELECT version_num FROM alembic_version"))
-        assert row.scalar_one() == "0082"
+        assert row.scalar_one() == "0085"
     await engine.dispose()
 
 
@@ -70,6 +73,54 @@ async def test_a_collision_does_not_roll_back_the_claims_beside_it(
             "new-2",
             "held",
         }
+
+
+async def test_a_claim_answers_in_the_order_of_its_caller(settings_kratos: Settings) -> None:
+    """The store takes the alerts in the order of their ids. The answer does not show that."""
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["c", "a"], actor="first")
+        assert await esc.claim(db, ["d", "c", "b", "a"], actor="second") == (["d", "b"], ["c", "a"])
+
+
+async def test_a_claim_and_a_takeover_write_in_the_order_of_the_alert_ids(
+    settings_kratos: Settings,
+) -> None:
+    """Two presses that write the same alerts in two orders wait for each other on PostgreSQL."""
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["c", "a", "b"], actor="first")
+        by_row = await db.scalars(select(AlertEscalation.alert_id).order_by(AlertEscalation.id))
+        assert by_row.all() == ["a", "b", "c"]
+        await esc.end_press(db, ["a", "b", "c"])
+        read = await esc.open_claims(db, ["a", "b", "c"], now=_now())
+
+    names = {claim.row_id: alert_id for alert_id, claim in read.items()}
+    updated: list[str] = []
+
+    def note(_conn: Any, _cur: Any, statement: str, params: Any, *_more: Any) -> None:
+        if statement.startswith("UPDATE alert_escalations"):
+            updated.extend(names[p] for p in params if isinstance(p, int))
+
+    event.listen(engine.sync_engine, "before_cursor_execute", note)
+    async with maker() as db:
+        stale = {alert_id: read[alert_id] for alert_id in ("c", "a", "b")}
+        taken, lost = await esc.retake_settled(db, stale, actor="second", now=_now())
+    assert (taken, lost) == (["c", "a", "b"], [])
+    assert updated == ["a", "b", "c"]
+
+
+async def test_one_read_gives_the_cases_and_the_open_claims(settings_kratos: Settings) -> None:
+    _engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1", "a-2"], actor="first")
+        await esc.record_case(db, "a-1", "case-1")
+        now = _now()
+        cases, claims = await esc.read_claims(db, ["a-1", "a-2", "never"], now=now)
+        assert cases == {"a-1": "case-1", "a-2": None}
+        assert claims == await esc.open_claims(db, ["a-1", "a-2", "never"], now=now)
+        assert set(claims) == {"a-2"}
+        assert await esc.read_claims(db, [], now=now) == ({}, {})
 
 
 async def test_two_concurrent_claims_split_the_alerts_between_them(
@@ -161,6 +212,10 @@ async def test_releasing_a_claim_frees_the_alert_to_be_escalated(
 # while it went on refusing every escalate of its alert.
 
 
+def _utc_now() -> datetime:
+    return datetime.now(UTC).replace(tzinfo=None)
+
+
 async def _age(maker, alert_id: str, *, minutes: int) -> None:  # type: ignore[no-untyped-def]
     """Backdate a claim, since ``claim`` always stamps it now."""
     # Through the ORM, so the stamp has the store's naive UTC shape on both dialects.
@@ -206,6 +261,31 @@ async def test_a_settled_or_fresh_claim_is_not_stranded(settings_kratos: Setting
     async with maker() as db:
         rows, total = await esc.stranded(db, now=datetime.now(UTC).replace(tzinfo=None))
     assert (rows, total) == ([], 0)
+
+
+async def test_a_young_claim_whose_press_got_no_answer_is_stranded_at_once(
+    settings_kratos: Settings,
+) -> None:
+    """Panel of 1.6.2, F10. The store knows at once that a lost create has no
+    answer, and Status said "Nothing is waiting." for 15 minutes.
+
+    The controls: a claim whose press still works on its create has a title
+    and no end, and a claim whose press ended with a known result has an end
+    and no title. Neither one is stranded before the settling window.
+    """
+    _engine, maker = await _db(settings_kratos)
+    ids = ["a-lost", "a-working", "a-known"]
+    async with maker() as db:
+        await esc.claim(db, ids, actor="analyst")
+        await esc.start_create(db, ["a-working"], title="T", taken_at=_utc_now())
+        await esc.hold_no_answer(db, "a-lost", title="T")
+        await esc.end_press(db, ["a-known"])
+    for alert_id in ids:
+        await _age(maker, alert_id, minutes=2)
+
+    async with maker() as db:
+        rows, total = await esc.stranded(db, now=_utc_now())
+    assert ([r.alert_id for r in rows], total) == (["a-lost"], 1)
 
 
 async def test_the_oldest_stranded_claims_come_first(settings_kratos: Settings) -> None:
@@ -427,3 +507,57 @@ async def test_the_claim_time_counts_from_the_create(settings_kratos: Settings) 
         claimed_at = (await esc.open_claims(db, ["a-1"], now=_now()))["a-1"].claimed_at
         assert claimed_at is not None
         assert _now() - claimed_at < timedelta(minutes=1)
+
+
+# ── a store that is busy with the writes of other presses (L-11) ────────────
+
+
+def _lock(monkeypatch: pytest.MonkeyPatch, *, commits: int) -> list[int]:
+    """The next ``commits`` commits fail as SQLite does when another write holds the lock."""
+    real, tried = AsyncSession.commit, [0]
+
+    async def commit(self: AsyncSession) -> None:
+        tried[0] += 1
+        if tried[0] <= commits:
+            raise OperationalError("COMMIT", {}, Exception("database is locked"))
+        await real(self)
+
+    monkeypatch.setattr(AsyncSession, "commit", commit)
+    monkeypatch.setattr(esc, "CLAIM_RETRY_WAIT_S", 0.0, raising=False)
+    return tried
+
+
+async def test_a_locked_store_gets_a_new_try_of_the_whole_claim(
+    settings_kratos: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, maker = await _db(settings_kratos)
+    async with maker() as db:
+        await esc.claim(db, ["a-1"], actor="other")
+    tried = _lock(monkeypatch, commits=1)
+    async with maker() as db:
+        claimed, already = await esc.claim(db, ["a-1", "a-2", "a-3"], actor="analyst")
+    assert (claimed, already, tried[0]) == (["a-2", "a-3"], ["a-1"], 2)
+    async with maker() as db:
+        rows = (await db.scalars(select(AlertEscalation))).all()
+    assert sorted((r.alert_id, r.escalated_by) for r in rows) == [
+        ("a-1", "other"),
+        ("a-2", "analyst"),
+        ("a-3", "analyst"),
+    ]
+    await engine.dispose()
+
+
+async def test_a_store_that_stays_locked_claims_nothing(
+    settings_kratos: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine, maker = await _db(settings_kratos)
+    with monkeypatch.context() as patched:
+        tried = _lock(patched, commits=99)
+        async with maker() as db:
+            with pytest.raises(OperationalError):
+                await esc.claim(db, ["a-1"], actor="analyst")
+        assert tried[0] == esc.CLAIM_ATTEMPTS
+    async with maker() as db:
+        assert await esc.cases_for_alerts(db, ["a-1"]) == {}
+        assert await esc.claim(db, ["a-1"], actor="analyst") == (["a-1"], [])
+    await engine.dispose()

@@ -205,7 +205,7 @@ describe('the hold lines', () => {
     expect(gapHoldOffer(NOT_OFFERED)).toBe('The other 4 hits alone break the limit of 3 hits a day.');
     // The other hits fit the limit, and a second breach holds the analytic.
     expect(gapHoldOffer({ ...NOT_OFFERED, hits: 6 })).toBe(
-      'The hold names another breach too. Read it under Versions.',
+      'The hold names another breach too. Read it under Status changes.',
     );
   });
 

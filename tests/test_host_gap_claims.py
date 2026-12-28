@@ -224,7 +224,8 @@ async def test_the_triage_report_is_grounded_before_it_is_emitted(
         ctx, report=report, candidate=_strong_benign_candidate(), enriched_factory=_enriched
     )
     final = next(e for e in events if e.kind == "triage_report")
-    summary = final.payload["summary"]
+    # The citation check lowered the verdict, so the text of the model has its own key (D-38).
+    summary = final.payload["model_summary"]
     assert "no host-level events" not in summary
     assert "app-01 ships host logs (system.auth 11,309)." in summary
     assert "Routine package download from app-01." in summary

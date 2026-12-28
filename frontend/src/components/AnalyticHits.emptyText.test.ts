@@ -55,7 +55,7 @@ const BOTH_RAN: HuntCatalog = {
 describe('emptyHitsText', () => {
   it('keeps the quiet sentence when both loops ran and read the grid', () => {
     expect(emptyHitsText(BOTH_RAN)).toBe(
-      `${HEAD} No analytic matched a document the sweeps read.`,
+      `${HEAD} No analytic matched an event that the sweeps read.`,
     );
   });
 

@@ -1,4 +1,5 @@
 import { useRef, type ReactNode } from 'react';
+import { cn } from '../../lib/cn';
 import { useOverflowsX } from '../../lib/useOverflowsX';
 
 /** The line above a table that is wider than its panel. */
@@ -17,11 +18,15 @@ export const TABLE_SCROLL_CUE = 'The table is wider than this panel. Scroll it s
 export function SidewaysScroll({
   label,
   testId,
+  sizeContainer = true,
   children,
 }: {
   /** The name of the table, for the scroll region: "Addresses". */
   label: string;
   testId?: string;
+  /** False for a table with a child that is fixed to the window: a browser can
+   *  place and clip that child in a size container. */
+  sizeContainer?: boolean;
   children: ReactNode;
 }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -40,7 +45,7 @@ export function SidewaysScroll({
         tabIndex={over ? 0 : undefined}
         role={over ? 'region' : undefined}
         aria-label={over ? `${label}. Scroll the table sideways.` : undefined}
-        className="relative overflow-x-auto [container-type:inline-size]"
+        className={cn('relative overflow-x-auto', sizeContainer && '[container-type:inline-size]')}
       >
         {children}
       </div>

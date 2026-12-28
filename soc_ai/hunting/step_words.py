@@ -6,8 +6,8 @@ a tool error read "time_range_minutes must be <= 43200, got 100000" (dogfood
 2026-10-06 W10). This module names each search by what it looked for, states
 a tool error as two plain sentences, and says what the hunt does now.
 
-The investigation timeline keeps its own formatter. Only the hunt page reads
-this module.
+The hunt page and the investigation page read the live step and the tool labels.
+The investigation timeline keeps its own formatter for the searches.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ __all__ = [
     "current_activity",
     "search_title",
     "span_words",
+    "tool_label",
     "translate_tool_error",
 ]
 
@@ -73,19 +74,70 @@ _QUERY_REJECTED_WORDS = "The grid rejected the query. The result is unknown."
 
 _UNIT_MINUTES = {"time_range_minutes": 1, "lookback_hours": 60, "lookback_days": 1440}
 
-# What the agent does while a tool runs, by tool. Any other tool reads as
-# "the agent runs <noun>".
+# The label of each tool, by its name without the ``t_``. The console holds the
+# same map in frontend/src/lib/toolLabels.ts, and
+# tests/test_p162_timeline_fields_words.py holds the two together (T-20).
+_TOOL_LABELS: dict[str, str] = {
+    "origin_chain": "Origin chain",
+    "decode_payload": "Decoded payload",
+    "host_dossier": "Host record",
+    "host_summary": "Host summary",
+    "query_events_oql": "Event search",
+    "search_events": "Event search",
+    "query_zeek_logs": "Zeek logs",
+    "get_event_raw": "Document",
+    "get_alert_context": "Alert context",
+    "get_rule_content": "Rule text",
+    "prevalence": "Prevalence check",
+    "rule_prevalence": "Rule history",
+    "first_seen": "First sighting",
+    "beacon_profile": "Beacon profile",
+    "dns_entropy_scan": "DNS entropy scan",
+    "run_analytic": "Analytic run",
+    "describe_dataset": "Dataset description",
+    "enrich_ip": "Address look-up",
+    "enrich_domain": "Domain look-up",
+    "enrich_hash": "File-hash look-up",
+    "suggest_rule_tuning": "Rule tuning check",
+    "query_cases": "Case search",
+    "get_playbooks": "Playbooks",
+    "lookup_runbook": "Runbook",
+    "web_search": "Web search",
+    "crawl_page": "Web page read",
+    "cve_lookup": "CVE look-up",
+    "dcerpc_histogram": "DCE-RPC histogram",
+    "field_values": "Field values",
+    "get_pcap": "Packet capture",
+    "greynoise": "GreyNoise look-up",
+    "query_detections": "Detection search",
+    "shodan_host": "Shodan look-up",
+    "shodan_internetdb": "Shodan look-up",
+    # The loader of a deferred tool (soc_ai.agent.budget).
+    "search_tools": "Tool search",
+}
+
+# What soc-ai does while a tool runs, by tool. Any other tool reads as
+# "soc-ai uses a tool: <label>". soc-ai calls the tool, and the model writes
+# the text and the verdict (T-19).
 _ACTIVITY: dict[str, str] = {
-    "t_query_events_oql": "the agent searches the events",
-    "t_query_zeek_logs": "the agent reads the Zeek logs",
-    "t_get_event_raw": "the agent reads a document",
-    "t_host_summary": "the agent reads a host summary",
-    "t_host_dossier": "the agent reads the host dossier",
-    "t_origin_chain": "the agent reads the origin chain of a host",
-    "t_decode_payload": "the agent decodes a payload",
-    "t_run_analytic": "the agent runs an analytic",
+    "t_query_events_oql": "soc-ai searches the events",
+    "t_query_zeek_logs": "soc-ai reads the Zeek logs",
+    "t_get_event_raw": "soc-ai reads a document",
+    "t_host_summary": "soc-ai reads a host summary",
+    "t_host_dossier": "soc-ai reads the host record",
+    "t_origin_chain": "soc-ai reads the origin chain of a host",
+    "t_decode_payload": "soc-ai decodes a payload",
+    "t_run_analytic": "soc-ai runs an analytic",
+    "t_suggest_rule_tuning": "soc-ai reads the tuning options of the rule",
+    "search_tools": "soc-ai selects a tool",
     "final_result": "the model writes the report",
 }
+
+
+def tool_label(tool_name: str) -> str:
+    """The label of a tool: from the map, else its name in words."""
+    bare = tool_name.removeprefix("t_")
+    return _TOOL_LABELS.get(bare) or (bare.replace("_", " ").strip() or "tool").capitalize()
 
 
 def span_words(minutes: int) -> str:
@@ -104,7 +156,7 @@ def translate_tool_error(message: str | None, *, retried: bool = False) -> str |
 
     "time_range_minutes must be <= 43200, got 100000" reads "The query asked
     for 69 days. The grid answers 30 days." A later call of the same tool adds
-    "The agent tried again."
+    "soc-ai tried again."
     """
     text = message or ""
     sentence: str | None = None
@@ -133,7 +185,7 @@ def translate_tool_error(message: str | None, *, retried: bool = False) -> str |
             sentence = worded if worded != text.strip() else None
     if sentence is None:
         return None
-    return f"{sentence} The agent tried again." if retried else sentence
+    return f"{sentence} soc-ai tried again." if retried else sentence
 
 
 def _terms(query: str) -> list[tuple[str, str]]:
@@ -237,8 +289,8 @@ def prevalence_title(tool_name: str, result: Any) -> str | None:
     """The title of an indicator prevalence step, or None for another step.
 
     The step read "Indicator prevalence: 10.1.99.5: common - 99976 event(s)
-    across 13 distinct day(s)". It now reads "Indicator prevalence: 10.1.99.5
-    is common. 99,976 events on 13 days." (R3 STE 28). The tool's own summary
+    across 13 distinct day(s)". It now reads "Prevalence check: 10.1.99.5
+    is common. 99,976 events on 13 days." (R3 STE 28, T-20). The tool's own summary
     is the model's text and stays as it is.
     """
     if tool_name != "t_prevalence" or not isinstance(result, Mapping):
@@ -258,7 +310,7 @@ def prevalence_title(tool_name: str, result: Any) -> str | None:
         state = f"is {str(result.get('rarity') or 'seen').strip()}"
     events = f"{total:,} event" + ("" if total == 1 else "s")
     on = "1 day" if days == 1 else f"{days} days"
-    return f"Indicator prevalence: {subject} {state}. {events} on {on}."
+    return f"{tool_label(tool_name)}: {subject} {state}. {events} on {on}."
 
 
 def current_activity(events: Sequence[Any]) -> str | None:
@@ -278,9 +330,7 @@ def current_activity(events: Sequence[Any]) -> str | None:
             if payload.get("tool_call_id") in answered:
                 return "the model reads the results"
             name = str(payload.get("tool_name") or "")
-            return _ACTIVITY.get(
-                name, f"the agent runs {name.removeprefix('t_').replace('_', ' ')}"
-            )
+            return _ACTIVITY.get(name, f"soc-ai uses a tool: {tool_label(name)}")
         if kind in ("tool_result", "model_response"):
             return "the model reads the results"
         if kind == "hunt_started":

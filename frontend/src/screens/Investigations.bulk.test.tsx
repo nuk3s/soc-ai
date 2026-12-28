@@ -157,20 +157,28 @@ async function selectRows(n: number) {
   for (let i = 1; i <= n; i += 1) fireEvent.click(boxes[i]);
 }
 
+/** The Dismiss button of the bar, after the operator picked a reason. */
+async function dismissReady() {
+  fireEvent.change(await screen.findByTestId('bulk-dismiss-reason'), { target: { value: 'expected' } });
+  const button = (await screen.findByTestId('bulk-dismiss')) as HTMLButtonElement;
+  await waitFor(() => expect(button.disabled).toBe(false));
+  return button;
+}
+
 describe('the row boxes of the Investigations list', () => {
   // Review F4: each box had the name "Select" from its title, so 25 boxes
   // shared one name. Alerts, Hosts, Leads and Campaigns name the row.
   it('name each box with the name of its row', async () => {
     mount('/investigations');
     await screen.findByTestId('inv-name-INV-A');
-    expect(screen.getByRole('checkbox', { name: 'Select ET POLICY Rule A' })).toBeTruthy();
-    expect(screen.getByRole('checkbox', { name: 'Select ET POLICY Rule B' })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: /^Select ET POLICY Rule A, / })).toBeTruthy();
+    expect(screen.getByRole('checkbox', { name: /^Select ET POLICY Rule B, / })).toBeTruthy();
     expect(screen.queryByRole('checkbox', { name: 'Select' })).toBeNull();
   });
 });
 
 describe('the bulk bar of the Investigations list', () => {
-  it('states the counts of the server plan on each verb, then Re-investigate and Delete', async () => {
+  it('states the counts of the server plan on each verb, then Investigate again and Delete', async () => {
     mount('/investigations?range=30d');
     await selectRows(2);
     await waitFor(() => expect(bulk.previewBulk).toHaveBeenCalled());
@@ -185,7 +193,7 @@ describe('the bulk bar of the Investigations list', () => {
     await waitFor(() => expect(within(bar).getByTestId('bulk-dismiss').textContent).toBe('Dismiss 2 investigations'));
     expect(within(bar).getByTestId('bulk-archive').textContent).toBe('Archive 2 investigations');
     expect((within(bar).getByTestId('bulk-acknowledge') as HTMLButtonElement).disabled).toBe(true);
-    expect(within(bar).getByRole('button', { name: /Re-investigate \(2\)/ })).toBeTruthy();
+    expect(within(bar).getByRole('button', { name: /Investigate again \(2\)/ })).toBeTruthy();
     expect(within(bar).getByRole('button', { name: 'Delete' })).toBeTruthy();
     // The old client loop is gone.
     expect(screen.queryByRole('button', { name: /Dismiss actions/ })).toBeNull();
@@ -209,15 +217,22 @@ describe('the bulk bar of the Investigations list', () => {
     expect(screen.getAllByTestId('list-toolbar-selection')).toHaveLength(1);
   });
 
-  it('presses Dismiss with one press and no dialog, and reads the list again', async () => {
+  // Panel 1.6.2, M1: a bulk Dismiss of investigations asks for a reason.
+  it('presses Dismiss after a picked reason with no dialog, and reads the list again', async () => {
     mount('/investigations?range=30d');
     await selectRows(2);
-    const button = await screen.findByTestId('bulk-dismiss');
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    await screen.findByTestId('bulk-dismiss-reason');
+    expect((screen.getByTestId('bulk-dismiss') as HTMLButtonElement).disabled).toBe(true);
+    const button = await dismissReady();
     const reads = listInvestigations.mock.calls.length;
     fireEvent.click(button);
     await waitFor(() => expect(bulk.executeBulk).toHaveBeenCalledTimes(1));
-    expect(bulk.executeBulk.mock.calls[0][0]).toMatchObject({ token: 'tok-1', verb: 'dismiss', expected: 2 });
+    expect(bulk.executeBulk.mock.calls[0][0]).toMatchObject({
+      token: 'tok-1',
+      verb: 'dismiss',
+      expected: 2,
+      reason: 'expected',
+    });
     expect(screen.queryByRole('dialog')).toBeNull();
     await waitFor(() => expect(listInvestigations.mock.calls.length).toBeGreaterThan(reads));
     expect(await screen.findByText(/Dismissed 2 items\./)).toBeTruthy();
@@ -229,8 +244,7 @@ describe('the bulk bar of the Investigations list', () => {
     try {
       mount('/investigations?range=30d');
       await selectRows(2);
-      const button = await screen.findByTestId('bulk-dismiss');
-      await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+      const button = await dismissReady();
       fireEvent.click(button);
       await waitFor(() => expect(bulk.executeBulk).toHaveBeenCalledTimes(1));
       await waitFor(() => expect(heard).toHaveBeenCalled());
@@ -260,7 +274,7 @@ describe('the bulk bar of the Investigations list', () => {
       reasons: [],
     });
     // Re-investigate and Delete act on ids, so they leave the bar.
-    expect(screen.queryByRole('button', { name: /Re-investigate/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Investigate again/ })).toBeNull();
   });
 
   it('NEGATIVE CONTROL: a filter the server cannot state offers no "Select all"', async () => {
@@ -294,7 +308,7 @@ describe('the bulk bar of the Investigations list', () => {
     await selectRows(1);
     await screen.findByTestId('bulk-bar');
     expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
-    expect(screen.getByRole('button', { name: /Re-investigate \(1\)/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Investigate again \(1\)/ })).toBeTruthy();
   });
 });
 
@@ -312,8 +326,7 @@ describe('the selection after a press of the bottom bar', () => {
     );
     mount('/investigations?range=30d');
     await selectRows(2);
-    const button = await screen.findByTestId('bulk-dismiss');
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    const button = await dismissReady();
     fireEvent.click(button);
     await waitFor(() => expect(bulk.executeBulk).toHaveBeenCalledTimes(1));
     await screen.findByText(/Dismissed 0 items\./);
@@ -326,8 +339,7 @@ describe('the selection after a press of the bottom bar', () => {
     bulk.undoBulkPress.mockResolvedValue(press({ press_id: 8, undo_of: 7, done: 1, count: 1, can_undo: false }));
     mount('/investigations?range=30d');
     await selectRows(1);
-    const button = await screen.findByTestId('bulk-dismiss');
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    const button = await dismissReady();
     fireEvent.click(button);
     const undo = await screen.findByRole('button', { name: 'Undo' });
     // The press clears its own selection. The operator ticks the next row.
@@ -343,8 +355,7 @@ describe('the selection after a press of the bottom bar', () => {
   it('control: a press that wrote clears its selection', async () => {
     mount('/investigations?range=30d');
     await selectRows(2);
-    const button = await screen.findByTestId('bulk-dismiss');
-    await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+    const button = await dismissReady();
     fireEvent.click(button);
     await screen.findByText(/Dismissed 2 items\./);
     await waitFor(() => expect(checked()).toBe(0));

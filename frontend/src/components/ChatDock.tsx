@@ -1,6 +1,6 @@
 import { Send, Wrench } from 'lucide-react';
 import { Button } from './ui/Button';
-import { type ReactNode, useEffect, useRef } from 'react';
+import { type ReactNode, type RefObject, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { DocumentChip } from './DocumentDrawer';
 import { Markdown } from './Markdown';
@@ -25,6 +25,10 @@ export interface ChatDockMessage {
   actions?: { id: number; token?: string }[] | null;
   /** The console list of the last list that the answer read. */
   consoleHref?: string | null;
+  /** The tool of each read of the answer that the grid did not answer. */
+  failedTools?: string[] | null;
+  /** The tool of each query of the answer that the grid rejected. */
+  rejectedTools?: string[] | null;
 }
 
 interface ChatThreadViewProps<M extends ChatDockMessage> {
@@ -63,7 +67,15 @@ interface ChatThreadViewProps<M extends ChatDockMessage> {
   blockedReason?: string | null;
   /** A state the answer depends on, said above the input. */
   stateNote?: string | null;
+  /** The input, for a caller that moves the focus into it. */
+  inputRef?: RefObject<HTMLTextAreaElement>;
+  /** The card that arrived: the element with this `data-chat-card` comes into
+   *  view. A new object asks again. */
+  showCard?: { id: number } | null;
 }
+
+/** The space around the messages in the list, in px: the class `p-4`. */
+const LIST_PAD = 16;
 
 // Tool name -> what the analyst would call it, as a step in progress. Unknown
 // tools fall back to "Running <name>" so a new tool still reads as a step.
@@ -108,8 +120,8 @@ const TOOL_LABELS: Record<string, string> = {
   t_soc_list: 'Reading the soc-ai lists',
   t_soc_get: 'Reading a soc-ai record',
   t_action_catalog: 'Finding the action',
-  propose_bulk: 'Drafting a card',
-  propose_action: 'Drafting a card',
+  propose_bulk: 'Preparing a proposed change',
+  propose_action: 'Preparing a proposed change',
   // The server's step when the time ran out and the model writes an answer
   // from the results so far (chat_turn.PARTIAL_ANSWER_STEP).
   partial_answer: 'Writing an answer from the results so far',
@@ -156,8 +168,8 @@ const TOOL_NOUNS: Record<string, [string, string]> = {
   t_soc_list: ['list read', 'list reads'],
   t_soc_get: ['record read', 'record reads'],
   t_action_catalog: ['action lookup', 'action lookups'],
-  propose_bulk: ['card draft', 'card drafts'],
-  propose_action: ['card draft', 'card drafts'],
+  propose_bulk: ['proposed change', 'proposed changes'],
+  propose_action: ['proposed change', 'proposed changes'],
 };
 
 /** "Tools used: 14 event queries, 2 IP lookups" from the stored tool list. */
@@ -168,14 +180,29 @@ export function toolsSummary(tools: string | null | undefined): string | null {
     .filter(Boolean);
   if (names.length === 0) return null;
   const counts = new Map<string, number>();
-  for (const n of names) counts.set(n, (counts.get(n) ?? 0) + 1);
-  const parts = [...counts.entries()].map(([name, n]) => {
-    const nouns = TOOL_NOUNS[name];
+  // By noun: the two tools that propose a change are one thing to the analyst.
+  const manyOf = new Map<string, string>();
+  for (const name of names) {
     const bare = name.replace(/^t_/, '').replace(/_/g, ' ');
-    const [one, many] = nouns ?? [`${bare} call`, `${bare} calls`];
-    return `${n} ${n === 1 ? one : many}`;
-  });
+    const [one, many] = TOOL_NOUNS[name] ?? [`${bare} call`, `${bare} calls`];
+    counts.set(one, (counts.get(one) ?? 0) + 1);
+    manyOf.set(one, many);
+  }
+  const parts = [...counts.entries()].map(([one, n]) => `${n} ${n === 1 ? one : manyOf.get(one)}`);
   return `Tools used: ${parts.join(', ')}`;
+}
+
+/** The line under an answer that lacks data, because the grid did not answer a
+ *  read or rejected a query that no later query repaired. The model can write "no record" after such a read, and the footer then
+ *  named the read as a whole one (visual dogfood, HHC-27). */
+export function lostReadsLine(
+  tools: string[] | null | undefined,
+  head: 'The grid did not answer' | 'The grid rejected',
+): string | null {
+  const n = tools?.length ?? 0;
+  if (!tools || n === 0) return null;
+  if (n > 1) return `${head} ${n} queries. The answer does not hold their data.`;
+  return `${head} 1 ${TOOL_NOUNS[tools[0]]?.[0] ?? 'query'}. The answer does not hold its data.`;
 }
 
 export function toolLabel(name: string): string {
@@ -200,9 +227,15 @@ export function AssistantBubble({
   linkIds,
   linkEntities = false,
   consoleHref,
+  failedTools,
+  rejectedTools,
 }: {
   text?: string | null;
   tools?: string | null;
+  /** The tool of each read that the grid did not answer. */
+  failedTools?: string[] | null;
+  /** The tool of each query that the grid rejected. */
+  rejectedTools?: string[] | null;
   linkIds?: string[];
   /** Render addresses, leads and investigation ids as links to their pages. */
   linkEntities?: boolean;
@@ -211,6 +244,8 @@ export function AssistantBubble({
   consoleHref?: string | null;
 }) {
   const summary = toolsSummary(tools);
+  const failed = lostReadsLine(failedTools, 'The grid did not answer');
+  const rejected = lostReadsLine(rejectedTools, 'The grid rejected');
   const listPath = safeConsolePath(consoleHref);
   // Ids only when the caller asked for them: the Dashboard chat has no scope
   // to cite, and its answers name datasets that can share the id shape.
@@ -223,6 +258,16 @@ export function AssistantBubble({
           style={{ textWrap: 'pretty' }}
         >
           {linkEntities ? <Markdown appLinks>{linkifyChatAnswer(text)}</Markdown> : <Markdown>{text}</Markdown>}
+        </div>
+      ) : null}
+      {failed ? (
+        <div data-testid="chat-failed-reads" className="break-words text-meta text-warn">
+          {failed}
+        </div>
+      ) : null}
+      {rejected ? (
+        <div data-testid="chat-rejected-reads" className="break-words text-meta text-warn">
+          {rejected}
         </div>
       ) : null}
       {ids.length > 0 ? (
@@ -273,14 +318,38 @@ export function ChatThreadView<M extends ChatDockMessage>({
   linkEntities = false,
   blockedReason = null,
   stateNote = null,
+  inputRef: givenInputRef,
+  showCard = null,
 }: ChatThreadViewProps<M>) {
   const blocked = !!blockedReason;
   const listRef = useRef<HTMLDivElement>(null);
-  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const ownInputRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = givenInputRef ?? ownInputRef;
   const didMountRef = useRef(false);
   // Tracks the highest message index seen at mount-time so subsequent new
   // messages (added while the panel is open) can receive a fade-in.
   const seedLengthRef = useRef(-1);
+
+  // Whether the reader scrolled up, away from the end of the thread. A card that
+  // arrives then moves nothing. A scroll of the panel itself goes to `goal`.
+  const away = useRef(false);
+  const lastTop = useRef(0);
+  const goal = useRef<number | null>(null);
+  const scrollList = (el: HTMLElement, top: number) => {
+    goal.current = Math.min(top, el.scrollHeight - el.clientHeight);
+    el.scrollTo({ top, behavior: 'smooth' });
+  };
+  const onListScroll = () => {
+    const el = listRef.current;
+    if (!el) return;
+    const top = el.scrollTop;
+    const was = lastTop.current;
+    lastTop.current = top;
+    const ours = goal.current != null && Math.abs(goal.current - top) < Math.abs(goal.current - was);
+    if (!ours || goal.current === top) goal.current = null;
+    if (el.scrollHeight - el.clientHeight - top <= 4) away.current = false;
+    else if (top < was && !ours) away.current = true;
+  };
 
   // autoscroll on new messages / typing indicator (skip the initial mount)
   useEffect(() => {
@@ -290,12 +359,28 @@ export function ChatThreadView<M extends ChatDockMessage>({
       return;
     }
     const el = listRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    if (!el) return;
+    away.current = false;
+    scrollList(el, el.scrollHeight);
   }, [messages.length, pending]);
+
+  // A card loads after its answer and grows, so the scroll above ended at its
+  // title bar and the buttons were out of view (visual dogfood, HHC-23). The
+  // whole card comes into view. A card that does not fit shows its top, which
+  // holds the buttons.
+  useEffect(() => {
+    const el = listRef.current;
+    const card = showCard && el?.querySelector(`[data-chat-card="${showCard.id}"]`);
+    if (!el || !card || away.current) return;
+    const box = card.getBoundingClientRect();
+    const top = box.top - el.getBoundingClientRect().top + el.scrollTop;
+    const fits = box.height + 2 * LIST_PAD <= el.clientHeight;
+    scrollList(el, Math.max(0, fits ? top + box.height + LIST_PAD - el.clientHeight : top - LIST_PAD));
+  }, [showCard]);
 
   useEffect(() => {
     if (autoFocus) inputRef.current?.focus();
-  }, [autoFocus]);
+  }, [autoFocus, inputRef]);
 
   // Grow the draft box with its content (up to a cap) so a long question stays
   // fully visible instead of scrolling off a single line.
@@ -304,7 +389,7 @@ export function ChatThreadView<M extends ChatDockMessage>({
     if (!el) return;
     el.style.height = 'auto';
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
-  }, [draft]);
+  }, [draft, inputRef]);
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -312,6 +397,7 @@ export function ChatThreadView<M extends ChatDockMessage>({
           announces each new answer without moving focus (fleet P13). */}
       <div
         ref={listRef}
+        onScroll={onListScroll}
         role="log"
         aria-live="polite"
         aria-label={label}
@@ -344,6 +430,8 @@ export function ChatThreadView<M extends ChatDockMessage>({
                 linkIds={linkIds}
                 linkEntities={linkEntities}
                 consoleHref={m.consoleHref}
+                failedTools={m.failedTools}
+                rejectedTools={m.rejectedTools}
               />
             </div>
           );

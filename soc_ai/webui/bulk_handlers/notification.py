@@ -94,14 +94,17 @@ def _moment(row: Any) -> datetime | None:
     return found if found.tzinfo is not None else found.replace(tzinfo=UTC)
 
 
-def _stand_in_request(state: Any) -> Request:
+def _stand_in_request(state: Any, operator: str | None) -> Request:
     """A request with no credential that holds the app state, for the builder of the list.
 
     The rows of ``GET /notifications`` come from the store and the health
-    state of the app. The builder reads ``request.app.state`` only. The
-    operator of the press is no part of this read: the work skips the ids
-    that the operator dismissed before.
+    state of the app. ``operator`` names the person of the preview: the list
+    leaves out the rows that this person dismissed before it counts to its
+    limit. The list counted them, so a preview of a window with 260 rows named
+    200 rows, the same ones after each press (visual dogfood, SS-04).
     """
+    from soc_ai.api.webui.routes_meta import NOTIF_OPERATOR_SCOPE  # noqa: PLC0415 - cycle
+
     scope: dict[str, Any] = {
         "type": "http",
         "method": "GET",
@@ -110,12 +113,15 @@ def _stand_in_request(state: Any) -> Request:
         "query_string": b"",
         "headers": [],
         "app": SimpleNamespace(state=state),
+        NOTIF_OPERATOR_SCOPE: operator,
     }
     return Request(scope)
 
 
 async def window_rows(state: Any, since: datetime | None, until: datetime | None) -> list[Any]:
     """The rows of ``GET /notifications`` with the largest limit, in the window.
+
+    The rows are the ones that the operator of the preview did not dismiss.
 
     The read is the read of the bell and the page: ``events_only``, so the
     lead rows and the shadow hit rows stay out. The console states them as
@@ -139,7 +145,7 @@ async def window_rows(state: Any, since: datetime | None, until: datetime | None
     if "until" in offered:
         kwargs["until"] = _bound(until)
     try:
-        rows = await build(_stand_in_request(state), **kwargs)
+        rows = await build(_stand_in_request(state, _preview_operator()), **kwargs)
     except Exception as exc:  # the press needs the list, and a wrong list is worse
         _LOGGER.warning("bulk notifications: the list could not be read: %r", exc)
         raise BulkRefusal(503, "notifications_unavailable", _HINT_UNAVAILABLE) from exc

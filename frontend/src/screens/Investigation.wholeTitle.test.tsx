@@ -64,8 +64,10 @@ describe('Investigation names its source hunt whole', () => {
 
   it('shows the head line of a multi-line objective and holds the rest on the hover', () => {
     const head =
-      '[lead 7] Investigate 192.0.2.10. The lead formed from a new destination and off hours and a collapsed rate on the weekend.';
-    const objective = `${head}\nObservations:\n- first connection to 198.51.100.4\n- active at 03:00`;
+      'Investigate 192.0.2.10. The lead formed from a new destination and off hours and a collapsed rate on the weekend.';
+    // The stored objective of a lead hunt starts with a mark. The link leaves
+    // the mark out, as the page of the hunt does (HHC-14).
+    const objective = `[lead 7] ${head}\nObservations:\n- first connection to 198.51.100.4\n- active at 03:00`;
     mount(promoted(objective));
     const [link] = screen.getAllByTestId('source-hunt-link');
     expect(link.textContent).toBe(head);

@@ -117,6 +117,35 @@ def test_freshness_reads_local_file_mtime(tmp_path: Path) -> None:
     assert bl.last_refreshed is not None  # ISO mtime of the freshest feed file
 
 
+def test_the_blocklists_note_gives_a_step_with_no_internet(tmp_path: Path) -> None:
+    """Each step of the note needed the internet (panel 1.6.2, Medium 8)."""
+    note = _source(collect_data_sources(_settings(tmp_path)), "blocklists").note
+    assert "copy the feed files into BLOCKLIST_DATA_DIR" in note
+    # The refresh stays the first step.
+    assert note.index("blocklists refresh") < note.index("copy the feed files")
+
+
+def test_the_cloud_prefixes_note_gives_a_step_with_no_internet(tmp_path: Path) -> None:
+    note = _source(collect_data_sources(_settings(tmp_path)), "cloud_prefixes").note
+    assert "On a host with no internet access" in note
+    assert "CLOUD_PREFIX_DATA_DIR" in note
+    assert note.index("blocklists refresh") < note.index("no internet access")
+
+
+def test_a_seed_list_with_no_usable_entry_makes_the_row_partial(tmp_path: Path) -> None:
+    _write_all_feeds(tmp_path)
+    (tmp_path / "internal_seed.yaml").write_text("ips:\n  - 198.51.100.1\n", encoding="utf-8")
+    load = FeedLoad(
+        loaded_at=datetime.now(UTC),
+        counts={"urlhaus": 1, "threatfox": 1, "feodo": 1, "tor": 1},
+        skipped={"internal_seed": 1},
+        not_loaded={"internal_seed": "empty"},
+    )
+    row = _source(collect_data_sources(_settings(tmp_path), feed_load=load), "blocklists")
+    assert row.state == "partial"
+    assert "soc-ai did not load the feed internal_seed" in row.note
+
+
 def test_online_enabled_when_flag_and_key_present(tmp_path: Path) -> None:
     srcs = {
         s.id: s

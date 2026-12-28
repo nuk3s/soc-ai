@@ -1289,3 +1289,79 @@ class TestLearnedValueRecursDefanged:
         assert "dc01" not in text, text
         assert "HOST_01" in out["loop_evidence"]
         assert unsafe_residue(text, wire_escaped=True, known_values=["dc01.acme-example.com"]) == []
+
+
+# ---------------------------------------------------------------------------
+# 23. Names next to a dot, and home and profile paths (panel finding F7)
+# ---------------------------------------------------------------------------
+
+
+class TestNameEndsAndPaths:
+    """Detector and replacer agree on each shape, raw and in the wire form."""
+
+    _REDACTED = (
+        "peer fd12:3456::7. Next",
+        "cat /home/jane.doe/notes",
+        "cat /home/jane.doe. Next",
+        "cat /home/jane..doe/x",
+        "cat /home/jane-/x",
+        "cat /mnt/home/jane.doe",
+        "mail /home/jane.doe@corp.lan",
+        "mail /home/jane.doe@example.com/x",
+        "open /Users/jane.doe/Library",
+        "open\n/Users/jane.doe",
+        "open C:/Users/jane.doe/Desktop",
+        "open /System/Volumes/Data/Users/jane.doe/x",
+        "open /Volumes/Macintosh HD/Users/jane.doe/x",
+        "open /Volumes/disk.v2/Users/jane.doe/x",
+        "open /mnt/c/Users/jane.doe/x",
+        "open /cygdrive/c/Users/jane.doe/x",
+        "line\n/c/Users/jane.doe/x",
+        "open smb://fs/Users/jane.doe/x",
+        "open file:///Users/jane.doe/x",
+        "open C:\\Users\\jane.doe\\Desktop",
+        "open C:\\\\Users\\\\jane.doe\\\\Desktop",
+        "line\nC:\\\\Users\\\\jane.doe\\\\Desktop",
+        "copy \\\\filesrv\\share\\x",
+    )
+
+    @pytest.mark.parametrize("raw", _REDACTED)
+    def test_redacted_and_clean_and_reversible(self, raw: str) -> None:
+        assert unsafe_residue(json.dumps(raw), wire_escaped=True) != []
+        m = _clean_mapping()
+        out = sanitize(raw, m)
+        assert "jane" not in out and "filesrv" not in out and "fd12" not in out, out
+        assert unsafe_residue(out) == [], out
+        assert unsafe_residue(json.dumps(out), wire_escaped=True) == [], out
+        assert desanitize(out, m) == raw
+        # A second pass changes nothing.
+        assert sanitize(out, m) == out
+
+    _KEPT = (
+        "GET evil.com/Users/list",
+        "GET https://evil.com/Users/list and evil.com/c/Users/list",
+        "GET evil.com/mnt/c/Users/list and evil.com/Volumes/x/Users/list",
+        "disk /Volumes/a\nthen evil.com/Users/jane",
+        "disk /Volumes/a then evil.com/Users/jane",
+        "open /mnt/c/Users/Public/x and /Volumes/a/Users/Shared/x",
+        "open /Users/Shared/tool and /Users/admin/x",
+        "path C:\\Windows\\System32\\drivers",
+        "path C:\\\\Windows\\\\System32\\\\drivers",
+        "line\nC:\\\\Users\\\\Public\\\\x",
+        "resolver 2606:4700::1. Next",
+    )
+
+    @pytest.mark.parametrize("raw", _KEPT)
+    def test_evidence_stays_and_the_detector_agrees(self, raw: str) -> None:
+        assert sanitize(raw, _clean_mapping()) == raw
+        assert unsafe_residue(raw) == []
+        assert unsafe_residue(json.dumps(raw), wire_escaped=True) == []
+
+    def test_an_email_in_a_home_path_is_one_email(self) -> None:
+        out = sanitize("mail /home/jane.doe@corp.lan", _clean_mapping())
+        assert out == "mail /home/EMAIL_01"
+
+    def test_an_allowed_part_of_a_dotted_user_passes_both(self) -> None:
+        raw = "cat /home/jane.doe/notes"
+        assert sanitize(raw, _clean_mapping(), allowlist=["jane"]) == raw
+        assert unsafe_residue(raw, allowlist=["jane"]) == []

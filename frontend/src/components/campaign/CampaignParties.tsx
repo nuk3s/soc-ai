@@ -15,6 +15,7 @@ import {
 import { UNKNOWN, UNKNOWN_TONE } from '../Kpi';
 import { Panel, PanelHeader } from '../Panel';
 import { PartyLink } from './shared';
+import { SidewaysScroll } from '../ui/SidewaysScroll';
 import { UtcTime } from '../UtcTime';
 
 const TH = 'px-2.5 py-2 text-left font-semibold';
@@ -44,7 +45,8 @@ export function CampaignParties({
   // (walk 3, objects-x13), so the column goes.
   const addresses = !ordered.every((p) => p.addresses.length === 1 && partyName(p) === p.addresses[0]);
   const body = (
-    <div className="overflow-x-auto">
+    <>
+      <SidewaysScroll label="Machines">
       <table data-testid="campaign-parties" className="w-full text-body">
         <thead className="label-caps border-b border-border bg-surface-2">
           <tr>
@@ -82,6 +84,7 @@ export function CampaignParties({
           ))}
         </tbody>
       </table>
+      </SidewaysScroll>
       {ordered.some((p) => !p.hasAgent) && (
         <p data-testid="campaign-parties-no-agent" className="border-t border-border-faint px-4 py-2 text-meta text-dim">
           {NO_AGENT_NOTE}
@@ -99,7 +102,7 @@ export function CampaignParties({
           </Link>
         </div>
       )}
-    </div>
+    </>
   );
   if (embedded) return body;
   return (

@@ -100,6 +100,24 @@ describe('palette bulk investigate', () => {
     expect(vi.mocked(getAlerts)).toHaveBeenCalledWith({ range: '24h' });
   });
 
+  it('counts a pipeline error as a group with no verdict, and starts', async () => {
+    vi.mocked(getAlerts).mockResolvedValue({
+      groups: [
+        group('a', 'high', 'needs_more_info', { fallback: true, windowVerdict: null }),
+        // A verdict in the window, or an investigation in progress: not counted.
+        group('b', 'high', 'needs_more_info', { fallback: true, windowVerdict: 'false_positive' }),
+        group('c', 'high', 'needs_more_info', { fallback: true, windowVerdict: null, triaging: true }),
+      ],
+      truncated: false,
+      other_docs: 0,
+    } as never);
+    await openAndPick();
+    expect(screen.getByTestId('palette-bulk-confirm').textContent).toContain(
+      '1 alert group of these severities has no verdict.',
+    );
+    expect(screen.getByRole('button', { name: 'Investigate' })).toBeEnabled();
+  });
+
   it('starts the sweep on Alerts only after the confirm', async () => {
     await openAndPick();
     fireEvent.click(screen.getByRole('button', { name: 'Investigate' }));
@@ -152,6 +170,36 @@ describe('palette bulk investigate', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
     fireEvent.click(investigate);
     expect(navigateMock).not.toHaveBeenCalled();
+  });
+
+  // The Alerts page states a floor after a read that a cluster left out.
+  it('states a floor after an incomplete read, and starts', async () => {
+    const alerts = await vi.mocked(getAlerts)({ range: '24h' });
+    vi.mocked(getAlerts).mockResolvedValue({ ...alerts, incomplete: '1 of 2 clusters did not answer in full' });
+    await openAndPick();
+    expect(screen.getByTestId('palette-bulk-count').textContent).toBe(
+      'At least 3 alert groups of these severities have no verdict.',
+    );
+    expect(screen.getByRole('button', { name: 'Investigate' })).toBeEnabled();
+  });
+
+  it('states no zero after an incomplete read, and keeps Investigate on', async () => {
+    vi.mocked(getAlerts).mockResolvedValue({
+      groups: [group('e', 'high', 'false_positive')],
+      truncated: false,
+      other_docs: 0,
+      incomplete: '1 of 2 clusters did not answer in full',
+    } as never);
+    await openAndPick();
+    expect(screen.getByTestId('palette-bulk-count').textContent).toBe(
+      'A part of the grid did not answer. soc-ai cannot count the alert groups.',
+    );
+    const investigate = screen.getByRole('button', { name: 'Investigate' });
+    expect(investigate).toBeEnabled();
+    expect(investigate).not.toHaveAttribute('title');
+    expect(investigate).toHaveFocus();
+    fireEvent.click(investigate);
+    expect(navigateMock).toHaveBeenCalledWith('/alerts', { state: { autoTriage: true } });
   });
 
   it('refuses with the reason while the grid is down', async () => {

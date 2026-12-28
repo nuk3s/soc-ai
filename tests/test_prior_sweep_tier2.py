@@ -906,9 +906,9 @@ async def test_the_blind_count_names_the_kind_the_blind_entities_share() -> None
         _r("i", "ip", "192.0.2.9"),
     ]
     assert blind_reasons(results) == {
-        "u": "2 of 2 blind users: no logon",
+        "u": "2 of 2 blind accounts: no logon",
         "m": "2 of 2 blind entities: no logon",
-        "i": "1 of 1 blind IP address: no logon",
+        "i": "1 of 1 blind address: no logon",
     }
 
 

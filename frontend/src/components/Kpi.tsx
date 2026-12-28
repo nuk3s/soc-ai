@@ -69,4 +69,4 @@ export function Kpi({
 /** The dash, and the muted tone that goes with it. Kept together so a degraded
  *  number can never accidentally render in a confident colour. */
 export const UNKNOWN = '—';
-export const UNKNOWN_TONE = 'text-ghost';
+export const UNKNOWN_TONE = 'text-faint';

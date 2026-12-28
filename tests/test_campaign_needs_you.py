@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
+from soc_ai.campaigns import service as campaign_svc
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.store.models import Campaign, Investigation
@@ -156,6 +159,43 @@ def test_a_campaign_that_waits_is_one_part_and_its_investigations_are_no_items(
     assert {row["id"] for row in pending["rows"]} == {runs["alone"]}
 
 
+def test_the_wait_of_a_campaign_starts_when_it_forms_and_a_rebuild_keeps_it(
+    client: TestClient,
+) -> None:
+    """M10: a campaign formed 2 minutes ago read "Waits for 7 hours" from its first event."""
+
+    async def seed(db: Any) -> None:
+        await seed_hosts(db)
+        await seed_run(db, "alert-w1", community_id="1:sess", event_hours_ago=7)
+        await seed_run(db, "alert-w2", event_hours_ago=6)
+
+    def campaign() -> dict[str, Any]:
+        (item,) = [i for i in _items(client)["items"] if i["type"] == "campaign"]
+        return item
+
+    _do(client, seed)
+    (row,) = client.get("/api/v1/campaigns").json()["rows"]
+    formed = campaign()
+    age = datetime.now(UTC) - datetime.fromisoformat(formed["since"])
+    assert timedelta(0) <= age < timedelta(minutes=1)
+    # The age of the event stays on the row.
+    assert datetime.now(UTC) - datetime.fromisoformat(formed["eventAt"]) > timedelta(hours=5)
+
+    # Control: a rebuild with a new investigation keeps the start of the wait.
+    async def join(db: Any) -> None:
+        await seed_run(db, "alert-w3", event_hours_ago=1)
+
+    async def rebuild(db: Any) -> int:
+        await campaign_svc.rebuild(db)
+        await db.commit()
+        held = await db.get(Campaign, row["id"])
+        return int(held.member_count)
+
+    _do(client, join)
+    assert _do(client, rebuild) == 3
+    assert campaign()["since"] == formed["since"]
+
+
 def test_a_closed_campaign_leaves_needs_you_and_its_investigations_stay_out(
     client: TestClient,
 ) -> None:
@@ -196,6 +236,8 @@ def test_the_items_list_each_decision_once_the_most_important_first(client: Test
         "counts_by_type",
         "rule_facts",
         "older",
+        "sweep_added",
+        "sweep_added_floor",
     }
     assert body["unknown"] == []
     # No window: the whole of the header is the total.
@@ -234,7 +276,7 @@ def test_the_items_list_each_decision_once_the_most_important_first(client: Test
 def test_the_alert_groups_are_one_item_with_their_count(client: TestClient) -> None:
     with patch(
         "soc_ai.api.webui.routes_alerts.untriaged_group_count",
-        AsyncMock(return_value=(14, False)),
+        AsyncMock(return_value=UntriagedGroups(14)),
     ):
         body = client.get("/api/v1/needs-you/items").json()
     (item,) = body["items"]
@@ -289,7 +331,7 @@ def test_the_number_counts_each_decision_once_and_the_list_states_it(
     client: TestClient,
 ) -> None:
     runs = _seed_each_part(client)
-    with patch(_THREE_GROUPS, AsyncMock(return_value=(3, False))):
+    with patch(_THREE_GROUPS, AsyncMock(return_value=UntriagedGroups(3))):
         count = client.get("/api/v1/needs-you").json()
         items = client.get("/api/v1/needs-you/items").json()
     # The parts of the number: one campaign, two investigations that wait,
@@ -321,7 +363,7 @@ def test_a_part_that_soc_ai_cannot_read_leaves_the_number_a_floor(
     """NEGATIVE CONTROL. A failed read of the investigations is no zero."""
     _seed_each_part(client)
     with (
-        patch(_THREE_GROUPS, AsyncMock(return_value=(3, False))),
+        patch(_THREE_GROUPS, AsyncMock(return_value=UntriagedGroups(3))),
         patch(
             "soc_ai.api.webui.routes_investigations.list_investigations",
             AsyncMock(side_effect=RuntimeError("the store is locked")),

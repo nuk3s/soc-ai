@@ -27,7 +27,7 @@ WHAT IS REDACTED
 - Bare single-label hostnames in the caller-supplied explicit list
   (no defaults — set per deployment via `ORACLE_EXTRA_HOSTS`)
 - Email addresses whose domain matches an internal suffix
-- `/home/<user>/` paths — username only, the rest of the path is
+- `/home/<user>/` and `/Users/<user>/` paths — username only, the rest of the path is
   preserved as useful context
 - Caller-supplied bare usernames (typically from /etc/passwd scan)
 
@@ -88,7 +88,8 @@ _IPV6_RE = re.compile(
     r"|(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?::"
     r"(?:[A-Fa-f0-9]{1,4}(?::[A-Fa-f0-9]{1,4}){0,6})?"
     r")"
-    r"(?![:\w.])"
+    # A full stop that ends a sentence ends the address too.
+    r"(?![:\w]|\.\w)"
 )
 
 _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
@@ -103,9 +104,32 @@ _MAC_RE = re.compile(r"\b(?:[0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}\b")
 # ``soc_ai.oracle.sanitize._EMAIL_RE``.
 _EMAIL_RE = re.compile(r"\b[\w.+-]{1,64}@([\w.-]{1,255}\.[A-Za-z]{2,63})\b")
 
-# Filesystem path containing a /home/<user>/ component. We redact the
-# username only — the rest of the path is potentially useful context.
-_HOMEPATH_RE = re.compile(r"(/home/)([A-Za-z_][A-Za-z0-9_-]{0,31})(/|\b)")
+# Filesystem path containing a /home/<user>/ or a macOS /Users/<user>/
+# component. We redact the username only — the rest of the path is potentially
+# useful context. The user is the whole path segment, dots included, without the
+# full stop of a sentence. The lookbehind keeps a URL path such as
+# ``evil.com/Users/list``. A known mount can stand before ``/Users/``. Mirrors
+# ``soc_ai.oracle.sanitize._HOMEPATH_RE``.
+_USERS_MOUNT = (
+    r"(?:/System/Volumes/Data"
+    r"|/Volumes/(?:[^/\\\s\"]{1,64}|[^/\\\r\n\".:]{1,64})"
+    r"|(?:/mnt|/cygdrive)?/[A-Za-z]"
+    r"|\b(?:smb|afp|nfs|cifs|file)://[^/\\\s\"]{1,255})"
+)
+_HOMEPATH_RE = re.compile(
+    r"(/home/|(?<![\w.])" + _USERS_MOUNT + r"?/Users/)([^\W\d][\w-]*(?:\.+[\w-]+)*)"
+)
+
+# A path segment that needs no label: an opaque label, and the folders and
+# accounts under ``/Users/`` that identify nobody.
+_LABEL_RE = re.compile(r"(?:USER|HOST|IP|MAC|EMAIL)_\d+")
+_USERS_STOPSET = frozenset({"public", "shared", "default", "administrator", "admin", "guest"})
+
+
+def _names_no_user(head: str, user: str) -> bool:
+    in_users = head.endswith("/Users/")
+    return bool(_LABEL_RE.fullmatch(user)) or (in_users and user.lower() in _USERS_STOPSET)
+
 
 # Domains we treat as internal regardless of suffix list (helps the
 # default config catch obvious cases). Caller can extend.
@@ -314,10 +338,12 @@ def sanitize(
 
     text = _EMAIL_RE.sub(_email, text)
 
-    # 6. /home/<user>/ paths
+    # 6. /home/<user>/ and /Users/<user>/ paths
     def _home(match: re.Match[str]) -> str:
-        head, user, tail = match.group(1), match.group(2), match.group(3)
-        return f"{head}{m.label_for(user, 'USER')}{tail}"
+        head, user = match.group(1), match.group(2)
+        if _names_no_user(head, user):
+            return match.group(0)
+        return f"{head}{m.label_for(user, 'USER')}"
 
     text = _HOMEPATH_RE.sub(_home, text)
 
@@ -399,10 +425,9 @@ def unsafe_residue(
 
     for m in _HOMEPATH_RE.finditer(text):
         # The sanitiser replaces real usernames with labels like USER_01;
-        # those labels are NOT real residue, just placeholder names. Skip
-        # any /home/<label>/ where the name is a known opaque-label prefix.
-        name = m.group(2)
-        if re.match(r"^(USER|HOST|IP|MAC)_\d+$", name):
+        # those labels are NOT real residue, just placeholder names. Only a
+        # full label passes: ``USER_01.doe`` is a half-replaced name.
+        if _names_no_user(m.group(1), m.group(2)):
             continue
         issues.append(f"residual /home/<user>: {m.group(0)}")
 

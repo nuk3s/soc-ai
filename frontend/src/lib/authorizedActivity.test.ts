@@ -182,7 +182,7 @@ describe('the words of authorized activity', () => {
   it('states what a revoke ends for each state of a record', () => {
     expect(revokeControl(record())).toEqual({
       label: 'Revoke',
-      note: 'A revoke ends the record now. Its investigations get normal handling again: each case request waits for you.',
+      note: 'A revoke ends the record now. Its investigations get normal handling again: each case request waits on you.',
     });
     expect(revokeControl(campaignRecord())).toEqual({
       label: 'Revoke',
@@ -193,7 +193,7 @@ describe('the words of authorized activity', () => {
       label: 'Revoke the mark of 24 investigations',
       note:
         'The record expired on 2026-11-20 10:00 UTC, so it covers no new investigation. ' +
-        'A revoke ends the mark of 24 investigations. Each one gets normal handling again, and each case request waits for you.',
+        'A revoke ends the mark of 24 investigations. Each one gets normal handling again, and each case request waits on you.',
     });
     expect(revokeControl(campaignRecord({ state: 'expired', runs_total: 1 }))?.label).toBe(
       'Revoke the mark of 1 investigation',

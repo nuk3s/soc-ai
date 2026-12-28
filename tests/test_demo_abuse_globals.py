@@ -31,6 +31,7 @@ START = "The start of the process sets it. No request of a visitor does."
 MODEL = "Facts about a model gateway. The demo has no gateway."
 OFF = "The demo does not run this code: an account, a sweep, or a message to a webhook."
 LOGGED = "The keys of a log line that shows one time. No answer reads them."
+PURE = "The answer depends on the argument only, so it holds no fact of another visitor."
 TASKS = "References to tasks of the event loop. No answer reads them."
 
 REASONS: dict[str, str] = {
@@ -43,6 +44,10 @@ REASONS: dict[str, str] = {
     "api.webui.routes_chat_actions._RUNNING": STORE,
     "api.webui.routes_hosts._live_sort_kept": CLIENT,
     "api.webui.routes_rule_decisions._LOCKS": LOCK,
+    "audit.redact._close_re": PURE,
+    "audit.redact._escaped_end_re": PURE,
+    "audit.redact._is_secret_name": PURE,
+    "audit.redact._opened_end_re": PURE,
     "bootstrap_credential._GENERATED_CACHE": START,
     "campaigns.case_comments._LOCKS": LOCK,
     "campaigns.case_comments._STATE": "The demo binds None.",
@@ -96,6 +101,7 @@ REASONS: dict[str, str] = {
     "webui.chat_actions.registry.REGISTRY": STATIC,
     "webui.chat_turn._PROGRESS_TASKS": TASKS,
     "webui.feed_hold._CACHE": CLIENT,
+    "webui.hunt_manager._START_LOCKS": LOCK,
     "webui.inproc._RUNNING": TASKS,
 }
 

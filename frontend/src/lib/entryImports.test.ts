@@ -79,6 +79,21 @@ describe('the static imports of the entry chunk', () => {
     expect(entry).not.toContain('lib/bulkWords.ts');
   });
 
+  // Each page that needs one of these modules loads it with the page. The bell
+  // and the shell read only small parts of them, and those parts are in modules
+  // of their own (lib/campaignStage.ts, lib/machineKey.ts, lib/verdictTokens.ts,
+  // components/PlainBadges.tsx, components/ShellFlowDrawer.tsx).
+  it.each([
+    'lib/campaignWords.ts',
+    'lib/hostsList.ts',
+    'lib/hostDossier.ts',
+    'lib/tooltips.ts',
+    'components/HowThisFlows.tsx',
+  ])('leave out %s, which only some pages read', (file) => {
+    expect(FILES.has(file)).toBe(true);
+    expect(entry).not.toContain(file);
+  });
+
   it('NEGATIVE CONTROL: a static import counts, and a type import and a dynamic import do not', () => {
     const at = 'components/Probe.tsx';
     expect(staticImports(at, "import { bulkResultLine } from '../lib/bulkWords';")).toEqual(['lib/bulkWords.ts']);

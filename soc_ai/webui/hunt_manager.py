@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from weakref import WeakValueDictionary
 
 from soc_ai.agent.context import HuntSubject, InvestigationContext
 from soc_ai.agent.prompts import FocusOrigin
@@ -25,6 +26,27 @@ from soc_ai.store import investigations as inv_svc
 _LOGGER = logging.getLogger(__name__)
 
 _STATE_ATTR = "_hunt_manager"
+
+# One lock for each alert, shared by the requests that start an investigation
+# of it. An entry goes away when no request holds or waits for its lock.
+_START_LOCKS: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+
+
+def start_lock(alert_id: str) -> asyncio.Lock:
+    """The lock of the starts of one alert.
+
+    A caller holds it from its read of the newest investigation until
+    :meth:`HuntManager.start` returns. The row then exists, so the next caller
+    reads it as running. Two calls at the same moment both passed that read
+    and started two investigations (panel of 1.6.2, L13). soc-ai is one
+    process, so a lock in memory is enough. The get and the create have no
+    await between them, so two callers always get one lock.
+    """
+    lock = _START_LOCKS.get(alert_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _START_LOCKS[alert_id] = lock
+    return lock
 
 
 class HuntManager:
@@ -188,7 +210,8 @@ class HuntManager:
 
         Marks the cancel token requested FIRST so ``recorded_run`` records the
         run as ``cancelled`` (an unmarked cancellation — shutdown / client
-        disconnect — lands as ``error`` instead). Returns True if a live task was
+        disconnect — lands as ``error`` instead). A cancel after the final report
+        leaves the investigation ``complete``. Returns True if a live task was
         found and cancelled; False if no live task is tracked (already finished,
         or never started here).
         """
@@ -212,8 +235,8 @@ class HuntManager:
         A cancel of the caller does not cancel the investigation, because
         ``asyncio.wait`` does not cancel what it waits on. The caller decides
         that through :meth:`cancel`, so the run lands ``cancelled`` and not
-        ``error``. A cancel of the investigation itself ends the wait and does
-        not raise in the caller.
+        ``error``, or ``complete`` when it has its report. A cancel of the
+        investigation itself ends the wait and does not raise in the caller.
         """
         task = self._tasks.get(inv_id)
         if task is None or task.done():

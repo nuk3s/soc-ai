@@ -18,7 +18,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.api.webui import _timeline
 from soc_ai.api.webui import needs_you_facts as ny_facts
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.webui.alerts_query import GroupPage
@@ -77,6 +79,8 @@ FIELDS = {
     "onTruePositive",
     # The held alerts of a rule item. Null on every other item.
     "heldAlerts",
+    # The oldest event of a rule (M10).
+    "oldestEventAt",
     # The related objects of an investigation item (lab round 2026-11-22,
     # AC2). Null on every other item.
     "relatedCount",
@@ -134,7 +138,7 @@ def _context(alert_id: str, src: str, dst: str, severity: str | None) -> dict[st
     return {"alert": doc}
 
 
-def _items(client: TestClient, groups: tuple[int, bool] = (0, False)) -> dict[str, Any]:
+def _items(client: TestClient, groups: UntriagedGroups = UntriagedGroups(0)) -> dict[str, Any]:
     with (
         patch(_NO_GROUPS, AsyncMock(return_value=GroupPage([], 0))),
         patch(_GROUPS, AsyncMock(return_value=groups)),
@@ -205,13 +209,14 @@ def test_a_verdict_that_needs_more_info_holds_no_impact_and_no_severity(
     # The stored document states no severity.
     assert item["severity"] is None
     assert item["machines"] == [{"name": None, "address": OUTSIDE}]
-    # The run stores no open question, and the row says so (round 3 part 2, P2).
-    assert item["why"] == (
-        "The verdict needs more info. The investigation states no open question."
-    )
+    # The run stores no open question and its text names no gap. The row claims
+    # no more than that: "states no open question" was false beside a page
+    # that listed one (pilot item 5).
+    assert item["why"] == "The verdict needs more info."
     assert item["action"] == ny_facts.VERDICT_ACTION.model_dump()
-    # The queue and the page button use one name for the step (RU3e).
-    assert item["action"]["label"] == "Override verdict"
+    # The step opens the investigation. "Override verdict" is the button of that
+    # page, and the link of the row opened no dialog (panel of 1.6.2, L5).
+    assert item["action"]["label"] == "Decide on the verdict"
 
 
 def test_a_verdict_that_needs_more_info_states_what_soc_ai_needs(client: TestClient) -> None:
@@ -259,10 +264,94 @@ def test_a_verdict_that_needs_more_info_states_what_soc_ai_needs(client: TestCli
 
 def test_the_why_reads_the_list_that_the_investigation_page_shows() -> None:
     """The row and the page read one function, so the two state one list."""
-    assert ny_facts.verdict_why([]).endswith("The investigation states no open question.")
+    assert ny_facts.verdict_why([]) == "The verdict needs more info."
+    assert ny_facts.verdict_why([], "The auth log would confirm a login.") == (
+        "The verdict needs more info. The reasoning says: The auth log would confirm a login."
+    )
+    # A recorded question wins over the sentence of the reasoning.
+    assert ny_facts.verdict_why(["Which host?"], "The log is missing.") == (
+        "The verdict needs more info. Open question: Which host?"
+    )
     assert ny_facts.verdict_why(["  ", "Which host?"]) == (
         "The verdict needs more info. Open question: Which host?"
     )
+
+
+_GAP = "The auth log of web-1 would confirm a login after the scan."
+
+
+def test_the_row_and_the_page_state_one_gap(client: TestClient) -> None:
+    """Pilot item 5: the row said "states no open question", and the page listed one."""
+    text = f"A host scanned web-1. {_GAP}"
+    analyst = {
+        "resolved_via": "manual",
+        "resolved_by": "analyst-1",
+        "resolved_at": "2026-12-01T00:00:00+00:00",
+    }
+
+    async def work(db: Any) -> dict[str, str]:
+        async def nmi(alert: str, summary: str, **over: Any) -> str:
+            report = {"verdict": "needs_more_info", "confidence": 0.5, "summary": summary, **over}
+            return await seed_run(
+                db, alert, src=OUTSIDE, dst=OUTSIDE, verdict="needs_more_info", report=report
+            )
+
+        return {
+            "gap": await nmi("alert-g1", text),
+            # The headline of this row is the gap itself.
+            "headline": await nmi("alert-g2", _GAP),
+            "question": await nmi("alert-g3", text, open_questions=["Which host?"]),
+            "analyst": await nmi("alert-g4", text, resolution=analyst),
+            "none": await nmi("alert-g5", "A port scan from a known scanner."),
+        }
+
+    ids = _do(client, work)
+    items = _by_id(_items(client))
+    page = {
+        name: client.get(f"/api/v1/investigations/{run}").json()["openQuestionGap"]
+        for name, run in ids.items()
+    }
+    assert page == {
+        "gap": _GAP,
+        "headline": _GAP,
+        "question": None,
+        "analyst": None,
+        "none": None,
+    }
+    plain = "The verdict needs more info."
+    assert items[ids["gap"]]["why"] == f"{plain} The reasoning says: {_GAP}"
+    # The bottom line of the row states the sentence, so why does not repeat it.
+    assert items[ids["headline"]]["headline"].startswith(_GAP)
+    assert items[ids["headline"]]["why"] == plain
+    assert items[ids["analyst"]]["why"] == plain
+    assert items[ids["none"]]["why"] == plain
+
+
+@pytest.mark.parametrize(
+    ("texts", "gap"),
+    [
+        (
+            [
+                "The scan came from 10.0.0.5. "
+                "The auth log of the target would confirm a login after the scan."
+            ],
+            "The auth log of the target would confirm a login after the scan.",
+        ),
+        (
+            ["A port scan.", "No evidence shows a login. Nothing else."],
+            "No evidence shows a login.",
+        ),
+        (["A port scan from a known scanner.", "It is routine."], None),
+        ([None, ""], None),
+        # An address stays whole, and a text with no stop gets one.
+        (["The log of 10.0.0.1 is missing"], "The log of 10.0.0.1 is missing."),
+    ],
+)
+def test_the_gap_is_the_first_sentence_that_names_one(
+    texts: list[str | None], gap: str | None
+) -> None:
+    """The cases of the console rule that this function replaced."""
+    assert _timeline.gap_sentence(*texts) == gap
 
 
 def test_a_severity_outside_the_ladder_is_unknown(client: TestClient) -> None:
@@ -388,7 +477,7 @@ def test_a_lead_row_names_only_the_controls_of_its_state(client: TestClient) -> 
 
 
 def test_the_alert_groups_name_no_machine(client: TestClient) -> None:
-    item = _by_id(_items(client, groups=(4, True)))["alerts"]
+    item = _by_id(_items(client, groups=UntriagedGroups(4, True)))["alerts"]
     assert item["verdict"] == "untriaged"
     assert item["machines"] is None
     assert item["machinesMore"] == 0
@@ -492,7 +581,7 @@ def test_the_list_states_the_true_positive_before_the_older_verdicts(client: Tes
     from tests.test_needs_you_count import _seed_lead
 
     lead = str(_seed_lead(client))
-    body = _items(client, groups=(2, False))
+    body = _items(client, groups=UntriagedGroups(2))
     order = [i["id"] for i in body["items"]]
     # This week first (QU2). The lead formed now, and the time of its row is
     # the clock of the window (recheck 2026-12-16, finding 19). The alert
@@ -500,7 +589,7 @@ def test_the_list_states_the_true_positive_before_the_older_verdicts(client: Tes
     assert order == [runs["tp"], lead, runs["new"], "alerts", runs["old"]]
     # The cap keeps the items of this week, and the total counts every item.
     with patch("soc_ai.api.webui.routes_meta.NEEDS_YOU_ITEMS_MAX", 2):
-        capped = _items(client, groups=(2, False))
+        capped = _items(client, groups=UntriagedGroups(2))
     assert [i["id"] for i in capped["items"]] == [runs["tp"], lead]
     # Three investigations, the lead and the two alert groups.
     assert capped["total"] == 6
@@ -522,3 +611,156 @@ def test_a_lead_of_a_campaign_and_a_decided_campaign_are_no_items(client: TestCl
     # Open again: the campaign waits again, first in the list.
     client.post(f"/api/v1/campaigns/{seeded['campaign']}/reopen", json={})
     assert _items(client)["items"][0]["id"] == str(seeded["campaign"])
+
+
+# The investigations that a sweep added (panel of 1.6.2, O5). The header count
+# rose while a sweep worked, and the page named no cause.
+
+
+def _windowed(client: TestClient, since: str) -> dict[str, Any]:
+    with (
+        patch(_NO_GROUPS, AsyncMock(return_value=GroupPage([], 0))),
+        patch(_GROUPS, AsyncMock(return_value=UntriagedGroups(0))),
+    ):
+        res = client.get("/api/v1/needs-you/items", params={"since": since})
+    assert res.status_code == 200, res.text
+    body: dict[str, Any] = res.json()
+    return body
+
+
+async def _seed_done(
+    db: Any, alert_id: str, started_by: str, *, done_hours_ago: float, **facts: Any
+) -> str:
+    """An investigation that finished ``done_hours_ago`` hours ago and waits."""
+    from datetime import timedelta
+
+    from soc_ai.store.auth import utcnow
+    from soc_ai.store.models import Investigation
+
+    facts.setdefault("verdict", "needs_more_info")
+    run = await seed_run(db, alert_id, started_by=started_by, **facts)
+    row = await db.get(Investigation, run)
+    row.finished_at = utcnow() - timedelta(hours=done_hours_ago)
+    await db.commit()
+    return run
+
+
+def test_the_list_counts_the_investigations_that_the_sweeps_added(client: TestClient) -> None:
+    async def work(db: Any) -> None:
+        await _seed_done(db, "sw-1", "auto-triage:scheduler", done_hours_ago=1)
+        await _seed_done(db, "sw-2", "auto-triage:analyst2", done_hours_ago=23)
+        # NEGATIVE CONTROLS. An investigation that an analyst started, a sweep
+        # result of 25 hours, and the repeat that asks the Oracle again.
+        await _seed_done(db, "an-1", "analyst2", done_hours_ago=1)
+        await _seed_done(db, "old-1", "auto-triage:scheduler", done_hours_ago=25)
+        await _seed_done(db, "or-1", "auto-triage:oracle-retry", done_hours_ago=1)
+
+    _do(client, work)
+    body = _items(client)
+    assert body["counts_by_type"]["investigation"] == 5
+    assert body["sweep_added"] == 2
+    assert body["sweep_added_floor"] is False
+
+
+def test_a_sweep_adds_no_item_for_an_alert_that_waited_before(client: TestClient) -> None:
+    """The second verdict replaces the first: the count of the page did not rise."""
+
+    async def work(db: Any) -> None:
+        await _seed_done(db, "again", "analyst2", done_hours_ago=48, created_minutes_ago=2900)
+        await _seed_done(db, "again", "auto-triage:scheduler", done_hours_ago=1)
+        # NEGATIVE CONTROL. A false positive waited on nobody, so the later
+        # verdict of the sweep is a new item.
+        await _seed_done(
+            db,
+            "fresh",
+            "analyst2",
+            done_hours_ago=48,
+            created_minutes_ago=2900,
+            verdict="false_positive",
+        )
+        await _seed_done(db, "fresh", "auto-triage:scheduler", done_hours_ago=1)
+
+    _do(client, work)
+    body = _items(client)
+    assert body["counts_by_type"]["investigation"] == 2
+    assert body["sweep_added"] == 1
+
+
+def test_the_sweep_count_obeys_the_window_of_the_page(client: TestClient) -> None:
+    from datetime import timedelta
+
+    from soc_ai.store.auth import utcnow
+
+    async def work(db: Any) -> None:
+        await _seed_done(db, "in-1", "auto-triage:scheduler", done_hours_ago=1)
+        # The sweep finished an hour ago, and its event is 10 days old.
+        await _seed_done(
+            db, "out-1", "auto-triage:scheduler", done_hours_ago=1, event_hours_ago=240
+        )
+
+    _do(client, work)
+    since = (utcnow() - timedelta(days=2)).isoformat() + "Z"
+    assert _items(client)["sweep_added"] == 2
+    assert _windowed(client, since)["sweep_added"] == 1
+
+
+def test_the_sweep_count_is_a_floor_past_the_cap_of_the_list(client: TestClient) -> None:
+    async def work(db: Any) -> None:
+        for n in range(3):
+            await _seed_done(db, f"cap-{n}", "auto-triage:scheduler", done_hours_ago=1)
+
+    _do(client, work)
+    with patch("soc_ai.api.webui.routes_meta.NEEDS_YOU_ITEMS_MAX", 2):
+        body = _items(client)
+    assert (body["sweep_added"], body["sweep_added_floor"]) == (2, True)
+
+
+def _sweep_counts(client: TestClient) -> tuple[int, int]:
+    body = _items(client)
+    return body["counts_by_type"]["investigation"], body["sweep_added"]
+
+
+def test_an_older_verdict_that_no_longer_waited_hides_no_new_item(client: TestClient) -> None:
+    """The newest verdict before the 24 hours decides, and no older one."""
+
+    async def work(db: Any) -> None:
+        for alert, second in (("settled", "false_positive"), ("open", "needs_more_info")):
+            await _seed_done(db, alert, "analyst2", done_hours_ago=72, created_minutes_ago=4400)
+            await _seed_done(
+                db, alert, "analyst2", done_hours_ago=48, created_minutes_ago=2900, verdict=second
+            )
+            await _seed_done(db, alert, "auto-triage:scheduler", done_hours_ago=1)
+
+    _do(client, work)
+    # NEGATIVE CONTROL. The alert "open" waited, so its item is not new.
+    assert _sweep_counts(client) == (2, 1)
+
+
+def test_a_true_positive_that_a_person_decided_did_not_wait(client: TestClient) -> None:
+    async def work(db: Any) -> list[str]:
+        runs = []
+        for alert in ("decided", "waits"):
+            runs.append(
+                await _seed_done(
+                    db,
+                    alert,
+                    "analyst2",
+                    done_hours_ago=48,
+                    created_minutes_ago=2900,
+                    verdict="true_positive",
+                    report={"recommended_actions": _escalate(alert)},
+                )
+            )
+        return runs
+
+    decided, _waits = _do(client, work)
+    res = client.post(f"/api/v1/investigations/{decided}/actions/0/dismiss")
+    assert res.status_code == 200, res.text
+
+    async def sweep(db: Any) -> None:
+        for alert in ("decided", "waits"):
+            await _seed_done(db, alert, "auto-triage:scheduler", done_hours_ago=1)
+
+    _do(client, sweep)
+    # NEGATIVE CONTROL. The alert "waits" had an open action, so its item is not new.
+    assert _sweep_counts(client) == (2, 1)

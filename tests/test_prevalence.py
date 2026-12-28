@@ -521,3 +521,15 @@ async def test_an_unmeasurable_import_volume_is_not_reported_as_zero(
     assert out["evidence"]["imported_matches"] is None
     assert "could not be measured" in out["summary"]
     assert "error" not in out
+
+
+async def test_a_stalled_grid_leaves_its_class_on_the_result(settings_kratos: Settings) -> None:
+    """The count of the failed reads of an investigation reads the class (panel 1.6.2, F4)."""
+    from elastic_transport import ConnectionTimeout
+    from soc_ai.run_meter import grid_read_failures
+
+    elastic = AsyncMock()
+    elastic.search.side_effect = ConnectionTimeout("Connection timeout")
+    out = await prevalence("192.0.2.20", elastic=elastic, settings=settings_kratos)
+    assert out["type"] == "ConnectionTimeout"
+    assert grid_read_failures([("tool_result", {"tool_name": "t_prevalence", "result": out})]) == 1

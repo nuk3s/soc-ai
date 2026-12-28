@@ -8,10 +8,22 @@
 /** The undo of a write to Security Onion: soc-ai has none. */
 export const NO_UNDO = 'soc-ai has no undo for this write. Change it in Security Onion.';
 
-/** The button that starts a new investigation of the same alert with the open
- *  questions as its focus. The old label, "Request more info", named no new
- *  investigation, and the press started one at once. */
-export const INVESTIGATE_AGAIN = 'Investigate again with these questions';
+/** The control that starts a new investigation of the same alert or finding.
+ *  The console had four names for it: "Re-run investigation", "Re-run it",
+ *  "Deep re-run" and "focused re-investigation" (CI-03). A hunt keeps "Hunt
+ *  again". */
+export const INVESTIGATE_AGAIN = 'Investigate again';
+
+/** The same start with the recorded open questions as its focus. A page with
+ *  no recorded question shows INVESTIGATE_AGAIN (CI-05). */
+export const INVESTIGATE_WITH_QUESTIONS = `${INVESTIGATE_AGAIN} with these questions`;
+
+/** The same start with the whole tool loop, for a verdict that the model wrote
+ *  with no tool call. */
+export const INVESTIGATE_WITH_TOOLS = `${INVESTIGATE_AGAIN} with the read tools`;
+
+/** The label of the button while the start is in flight. */
+export const STARTING_INVESTIGATION = 'Starting the investigation';
 
 // The words of a write that fails or waits. The walk of 2026-12-12 found one
 // fact in several forms: the situation strip said "Acknowledge, escalate and
@@ -34,7 +46,7 @@ export const AUDIT_STOPS = 'Each acknowledge, escalation and comment stops until
 
 /** What a failing audit trail does with audit_fail_closed off. No write
  *  stops. The bell of the server states the same sentence. */
-export const AUDIT_LOSES = 'soc-ai loses each audit record until an audit write succeeds.';
+export const AUDIT_LOSES = 'soc-ai keeps up to 20,000 audit records until an audit write succeeds.';
 
 /** The shard-limit fallback. The health leg says the same words and names
  *  the index. */

@@ -23,11 +23,16 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Checkbox } from '../components/Controls';
 import { Definition } from '../components/Definition';
-import { GridGapStrip } from '../components/GridGapStrip';
+import { GridGapStrip, useGridGaps } from '../components/GridGapStrip';
+import { LateNotice } from '../components/LateNotice';
 import { FLOW_PARAM, FlowLink, HowThisFlowsDrawer } from '../components/HowThisFlows';
+import { GlossaryButton } from '../components/Term';
 import { HuntDegradedChip } from '../components/HuntDegradedChip';
 import { ListToolbar } from '../components/ListToolbar';
+import { cn } from '../lib/cn';
+import { rowName } from '../lib/rowName';
 import { scrollIntoViewSettled } from '../lib/scrollSettled';
+import { utcStamp } from '../lib/timeRange';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useListSelection } from '../lib/useListSelection';
 import { useSavedViews } from '../lib/useSavedViews';
@@ -38,6 +43,7 @@ import { TimeRangeFilter, type CustomRange } from '../components/TimeRangeFilter
 import { STARTED_HUNT, demoBlocked, demoRefusal, useDemo } from '../lib/demo';
 import { usePageWindow } from '../lib/usePageWindow';
 import { BulkBar, pressClearsSelection } from '../components/BulkBar';
+import { seesAdminControls } from '../lib/adminRead';
 import { useSession } from '../shell/Session';
 import { RelTime } from '../components/RelTime';
 import { UtcTime } from '../components/UtcTime';
@@ -73,7 +79,8 @@ import {
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
 import { ASSESSMENT_LABEL, briefTitle, outcomeChipLabel, stripHuntVerb } from '../lib/huntBrief';
-import { answerSetsTone, opposesVerdicts } from '../lib/leadWords';
+import { opposesVerdicts } from '../lib/leadWords';
+import { actorWords } from '../lib/personWords';
 import { useSectionCollapse } from '../lib/useSectionCollapse';
 import type { HuntKind, HuntRehuntResult, HuntRow, HuntStatus, SavedViewQuery } from '../lib/types';
 import { LEAD_ENTITY_PARAM, LEAD_TABS, LeadsStrip, WINDOWED_LEAD_TABS } from '../components/LeadsStrip';
@@ -85,6 +92,8 @@ import { getAnalytics, getHuntCatalog, type AnalyticsList, type HuntCatalog } fr
 import { liveCoverage, liveCoverageWords } from '../lib/analyticRuns';
 import { useChatActionRefresh } from '../lib/chatActions';
 import { PressError } from '../components/PressError';
+import { leadReason } from '../lib/leadReason';
+import { hasFocus, useDeleteFocus } from '../lib/useInlineConfirmFocus';
 
 // The three tabs of this screen, one for each job (design refresh
 // 2026-11-22). Leads: decide on what the analytics put together. Hunts: start
@@ -289,7 +298,8 @@ function windowWords(range: string): string {
   if (!/^\d+[mhd]$/.test(range)) return 'this window';
   const n = Number(range.slice(0, -1));
   const unit = range.endsWith('m') ? 'minute' : range.endsWith('h') ? 'hour' : 'day';
-  return `the last ${n} ${unit}${n === 1 ? '' : 's'}`;
+  // "the last hour": "the last 1 hour" is not English (HHC-52).
+  return n === 1 ? `the last ${unit}` : `the last ${n} ${unit}s`;
 }
 
 // The type chips: how a hunt came to exist. The list holds agent runs only, so
@@ -298,10 +308,10 @@ function windowWords(range: string): string {
 // label says type.
 //
 // `empty` is the noun the empty state uses when the chip, not the window,
-// left the table bare. It says "runs" for Schedule: the table lists the runs
-// a schedule produced, and the panel titled "Scheduled hunts" further down
-// lists the schedules themselves, so "No scheduled hunts" directly above three
-// of them read as a contradiction.
+// left the table bare. It says "hunts from a schedule" for Schedule: the
+// table lists the hunts a schedule started, and the panel titled "Scheduled
+// hunts" further down lists the schedules themselves, so "No scheduled hunts"
+// directly above three of them read as a contradiction.
 //
 // Catalog lists the runs the analytic sweep recorded. The list with no type
 // holds them too, and the bell links a folded sweep line to this chip. The
@@ -316,40 +326,48 @@ type KindChip = { id: HuntKindFilter; label: string; empty: string; title: strin
 const CATALOG_KIND: KindChip = {
   id: 'triggered',
   label: 'Catalog',
-  empty: 'catalog runs',
+  empty: 'catalog hunts',
   title: TYPE_CATALOG,
 };
 const KIND_CHIPS: KindChip[] = [
   { id: 'all', label: 'All', empty: 'hunts', title: TYPE_ALL },
   { id: 'chat', label: 'Manual', empty: 'manual hunts', title: TYPE_MANUAL },
-  { id: 'scheduled', label: 'Schedule', empty: 'scheduled runs', title: TYPE_SCHEDULE },
+  { id: 'scheduled', label: 'Schedule', empty: 'hunts from a schedule', title: TYPE_SCHEDULE },
   { id: 'lead', label: 'Lead', empty: 'lead hunts', title: TYPE_LEAD },
   { id: 'campaign', label: 'Campaign', empty: 'campaign hunts', title: TYPE_CAMPAIGN },
   CATALOG_KIND,
 ];
 const isKindFilter = (v: unknown): v is HuntKindFilter => KIND_CHIPS.some((c) => c.id === v);
 
-// Who started the hunt. The starter is the CLASS; startedBy is the actor
-// name. A row the sweep wrote before the starter column existed reads
-// "catalog run", because no person started it.
+// Who started the hunt, then the reason. The starter is the CLASS, and
+// startedBy is the actor name. The cell read "catalog", "schedule" and
+// "lead 1" for soc-ai (HHC-17). An analyst can start the hunt of a lead, and
+// the server stores that hunt with the starter "lead" too, so the cell reads
+// the actor and does not assume soc-ai.
 const starterText = (h: HuntRow): ReactNode => {
+  const who = h.startedBy && h.startedBy !== '\u2014' ? actorWords(h.startedBy) : null;
   switch (h.starter) {
     case 'lead':
-      return h.leadId != null ? (
-        <Link to={`/leads/${h.leadId}`} className="text-accent hover:underline">
-          lead {h.leadId}
-        </Link>
-      ) : (
-        'lead'
+      return (
+        <>
+          {who ?? 'soc-ai'}, from{' '}
+          {h.leadId != null ? (
+            <Link to={`/leads/${h.leadId}`} className="whitespace-nowrap text-accent hover:underline">
+              lead {h.leadId}
+            </Link>
+          ) : (
+            'a lead'
+          )}
+        </>
       );
     case 'schedule':
-      return 'schedule';
+      return 'soc-ai, on schedule';
     case 'catalog':
-      return 'catalog';
+      return 'soc-ai, from the catalog';
     case 'campaign':
-      return 'campaign';
+      return 'soc-ai, for a campaign';
     default:
-      return h.startedBy || 'analyst';
+      return who ?? 'an analyst';
   }
 };
 
@@ -363,6 +381,19 @@ const rowTitle = (h: Pick<HuntRow, 'objective' | 'title'>): string =>
   // lines, and the list and the page named one hunt two ways (review
   // 2026-12-06, hunt-12). The cell shows the rest below the name (rowRest).
   briefTitle(stripHuntVerb(h.title || h.objective));
+
+/** The name of a hunt for the controls of its row (lib/rowName.ts). "Hunt
+ *  again" and a catalog hunt repeat the title, so the start time stands in it. */
+const huntRowName = (h: Pick<HuntRow, 'objective' | 'title' | 'ts'>): string =>
+  rowName(rowTitle(h), h.ts && `started ${utcStamp(h.ts, { seconds: true })}`);
+
+/** The name of a schedule for the controls of its row. */
+const scheduleRowName = (s: Pick<HuntSchedule, 'objective' | 'intervalMinutes'>): string =>
+  rowName(s.objective, `every ${intervalLabel(s.intervalMinutes)}`);
+
+/** The state word of a schedule, on its switch. */
+const scheduleStateWord = (enabled: boolean, masterOn: boolean): string =>
+  !enabled ? 'paused' : masterOn ? 'on' : 'on (paused)';
 
 /** The sentences of the objective after the name of the row. The cell shows
  *  them whole in the dim tone: the owner rule keeps the whole objective in
@@ -385,9 +416,12 @@ const starterNamesKind = (h: Pick<HuntRow, 'starter'>): boolean =>
 const REHUNT_SKIP_REASONS: Record<string, string> = {
   not_found: 'not found',
   running: 'still running',
-  queued: 'queued. Hunt a smaller batch again.',
+  queued: 'queued. Select fewer hunts and hunt again.',
   could_not_start: 'could not start',
 };
+/** The hover of "Hunt again" in the bar of the list. */
+export const HUNT_AGAIN_TITLE =
+  'Hunt again with each selected objective. A few hunts start at once, and the others wait.';
 const rehuntSkipReason = (code: string): string => REHUNT_SKIP_REASONS[code] ?? code;
 
 // The header's count line reads "7 hunts · 10 findings · 1 in progress",
@@ -454,23 +488,6 @@ function findingsCellTitle(h: HuntRow): string | undefined {
   return other > 0 ? `${threats} threat finding${threats === 1 ? '' : 's'} · ${other} other finding${other === 1 ? '' : 's'}: visibility gaps and observations` : undefined;
 }
 
-/** The verdicts of a hunt whose answer they oppose, in two or three words for
- *  the status cell: "1 threat confirmed". The server label holds the count. */
-export function splitVerdictsShort(key: string | null, serverLabel?: string): string {
-  if (key === 'threats_confirmed') {
-    const n = Number((serverLabel ?? '').match(/^(\d+) confirmed/)?.[1] ?? 0);
-    return n > 0 ? `${n} ${n === 1 ? 'threat' : 'threats'} confirmed` : 'Threat confirmed';
-  }
-  if (key === 'no_threat_confirmed') return 'Verdicts: no threat';
-  return 'Verdicts differ';
-}
-
-function splitVerdictsTitle(key: string | null): string {
-  return key === 'threats_confirmed'
-    ? 'An investigation of a hunt finding confirmed a threat. The hunt page names the finding.'
-    : 'The investigations of the hunt findings found no threat. The hunt page names each verdict.';
-}
-
 function StatusDot({
   status,
   outcome,
@@ -514,11 +531,8 @@ function StatusDot({
       ? serverLabel || (row ? huntOutcomeText({ ...row, outcome_label: null }) : null) || m.label
       : (huntStopLabel({ status, steps: row?.steps }) ?? m.label);
   // The answer split of the hunt page (lib/huntBrief.ts answerSplit): the
-  // verdicts claim one assessment and the hunt states the opposite. The hunt
-  // page chip states the answer in the neutral tone, and the row says the
-  // same, with the verdicts on a dim second line. A red "1 confirmed" over
-  // a page that reads "No malicious indication" said two things (review
-  // 2026-12-06, N2).
+  // verdicts claim one assessment and the hunt states the opposite. The
+  // verdicts set the chip, and the hover names the answer of the hunt.
   const stated = row?.stated_assessment ?? row?.assessment ?? null;
   // A confirmed threat under an answer of no threat reads as the hunt page
   // chip reads it: "1 threat finding confirmed", in the threat tone. The
@@ -538,18 +552,33 @@ function StatusDot({
       </StateChip>
     );
   }
-  if (status === 'complete' && stated && answerSetsTone(key, stated)) {
+  // Verdicts that found no threat keep the chip, and the hover states the
+  // opposite answer of the hunt. The rule before decision D-39 left the chip
+  // to the answer, and the row read "Malicious" (HHC-01).
+  const hover = [
+    title,
+    status === 'complete' && stated && opposesVerdicts(key, stated) ? `Hunt answer: ${ASSESSMENT_LABEL[stated]}.` : null,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  // The label of the server holds the outcome and its counts: "Did not confirm
+  // a threat · 1 finding needs more info". The whole label in the chip took
+  // three lines beside an empty tags column. The chip holds the outcome, and
+  // the counts are a dim second line, as the split answer above (HHC-28).
+  const cut = key === 'not_confirmed' || key === 'no_threat_confirmed' ? label.indexOf(' · ') : -1;
+  if (cut > 0) {
     return (
       <span
         className="flex flex-col items-start gap-0.5 text-meta"
-        title={`${ASSESSMENT_LABEL[stated]}. ${label}${label.endsWith('.') ? '' : '.'} ${splitVerdictsTitle(key)}`}
+        title={hover ? `${label}. ${hover}` : label}
         data-testid="hunt-status"
-        data-tone="neutral"
-        data-split="true"
+        data-tone={stateTone(m.tone)}
       >
-        <StateChip tone="neutral">{ASSESSMENT_LABEL[stated]}</StateChip>
-        <span data-testid="hunt-status-verdicts" className="text-faint">
-          {splitVerdictsShort(key, serverLabel)}
+        <StateChip tone={stateTone(m.tone)} testId="hunt-status-outcome">
+          {label.slice(0, cut)}
+        </StateChip>
+        <span data-testid="hunt-status-counts" className="text-dim">
+          {label.slice(cut + 3)}
         </span>
       </span>
     );
@@ -558,7 +587,7 @@ function StatusDot({
   // coloured text with no wash, a second style for one fact (review
   // 2026-12-06, hunt-x7).
   return (
-    <StateChip tone={stateTone(m.tone)} title={title} testId="hunt-status" pulse={status === 'running'}>
+    <StateChip tone={stateTone(m.tone)} title={hover || undefined} testId="hunt-status" pulse={status === 'running'}>
       {label}
     </StateChip>
   );
@@ -596,11 +625,22 @@ function ScheduledHunts() {
   const [editing, setEditing] = useState<number | null>(null);
   const [objective, setObjective] = useState('');
   const [interval, setIntervalMin] = useState(MIN_INTERVAL_MINUTES);
+  const objectiveRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   const [formErr, setFormErr] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<number | null>(null);
+  const deleteFocus = useDeleteFocus(pendingDelete, () => setPendingDelete(null));
+  // Only an admin can add, change or delete a schedule. An analyst filled the
+  // form, and the server refused only after Save (HHC-21). The demo shows each
+  // control, and the press shows the demo note.
+  const { me } = useSession();
+  const canChange = !me || seesAdminControls(me.role);
 
   const reload = () => setReloadKey((k) => k + 1);
+  /** Give the focus back to the pencil of the row that was in edit. */
+  const focusPencil = (id: number | null) =>
+    document.querySelector<HTMLElement>(`[data-schedule-edit="${id}"]`)?.focus();
   const resetForm = () => {
     setEditing(null);
     setObjective('');
@@ -613,6 +653,7 @@ function ScheduledHunts() {
     setObjective(s.objective);
     setIntervalMin(s.intervalMinutes);
     setFormErr(null);
+    objectiveRef.current?.focus();
   };
 
   const save = async () => {
@@ -629,17 +670,25 @@ function ScheduledHunts() {
       } else {
         await createHuntSchedule({ objective: obj, interval_minutes: mins, enabled: true });
       }
+      // A browser drops the focus of a button that goes off. After Add the
+      // focus goes to the objective, and after Save to the row of the schedule
+      // (obs-10). It leaves a control outside the form alone.
+      if (hasFocus(formRef.current)) {
+        if (editing !== null) focusPencil(editing);
+        else objectiveRef.current?.focus();
+      }
       resetForm();
       reload();
     } catch (e: unknown) {
+      if (hasFocus(formRef.current)) objectiveRef.current?.focus();
       setFormErr(e instanceof Error ? e.message : 'Could not save the schedule.');
     } finally {
       setBusy(false);
     }
   };
 
-  // A refused toggle or delete must say so. Both routes are admin-only and the
-  // panel offers the controls to everyone, so an analyst's click is answered
+  // A refused toggle or delete must say so. Both routes are admin-only, and the
+  // role can change after the page opened, so a click can still be answered
   // with a 403 — and this list is not polled, so nothing would ever correct a
   // pill that silently stayed put while the schedule kept firing. The message
   // lands in the same slot the add/edit form uses.
@@ -662,15 +711,17 @@ function ScheduledHunts() {
 
   const removeOne = async (id: number) => {
     const blocked = demoBlocked(demo);
-    if (blocked) { setFormErr(blocked); setPendingDelete(null); return; } // demo: no doomed write
+    if (blocked) { setFormErr(blocked); deleteFocus.refused(id); return; } // demo: no doomed write
     setFormErr(null);
     try {
       await deleteHuntSchedule(id);
       if (editing === id) resetForm();
+      deleteFocus.deleted(id);
+      setPendingDelete(null);
     } catch (e: unknown) {
       setFormErr(writeFailure(e, 'Could not delete the schedule.'));
+      deleteFocus.refused(id);
     }
-    setPendingDelete(null);
     reload();
   };
 
@@ -706,14 +757,21 @@ function ScheduledHunts() {
           <AlertTriangle size={14} className="flex-none" />
           <span>
             Scheduled hunts are paused globally.{' '}
-            <button
-              type="button"
-              onClick={() => navigate('/config#triage-automation')}
-              className="font-semibold underline decoration-warn/50 underline-offset-2 hover:decoration-warn"
-            >
-              Turn them on in Settings
-            </button>
-            . Each row below shows its own state. No schedule fires until the global
+            {canChange ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => navigate('/config#triage-automation')}
+                  className="font-semibold underline decoration-warn/50 underline-offset-2 hover:decoration-warn"
+                >
+                  Turn them on in Settings
+                </button>
+                .
+              </>
+            ) : (
+              'An admin can turn them on in Settings.'
+            )}{' '}
+            Each row below shows its own state. No schedule fires until the global
             switch is on.
           </span>
         </div>
@@ -722,7 +780,7 @@ function ScheduledHunts() {
       {fold.collapsed ? (
         <div id={SCHEDULES_BODY_ID} className="pb-2" />
       ) : (
-        <div id={SCHEDULES_BODY_ID}>
+        <div id={SCHEDULES_BODY_ID} tabIndex={-1} className="focus-visible:-outline-offset-2">
       {loading && !data ? (
         <LoadingState label="Loading schedules" />
       ) : error ? (
@@ -730,31 +788,55 @@ function ScheduledHunts() {
       ) : (
         <>
           {!schedules || schedules.length === 0 ? (
-            <EmptyState>No scheduled hunts. Add one below.</EmptyState>
+            <EmptyState>{canChange ? 'No scheduled hunts. Add one below.' : 'No scheduled hunts.'}</EmptyState>
           ) : (
             schedules.map((s) => (
               <div
                 key={s.id}
-                className="flex items-center gap-3 border-b border-border px-4 py-3 last:border-0"
+                data-testid={`schedule-row-${s.id}`}
+                data-delete-row={s.id}
+                tabIndex={-1}
+                data-editing={editing === s.id || undefined}
+                className={cn(
+                  'flex flex-wrap items-center gap-3 border-b border-border px-4 py-3 last:border-0 focus-visible:-outline-offset-2 lg:flex-nowrap',
+                  editing === s.id && 'bg-accent/[0.08]',
+                )}
               >
-                <button
-                  type="button"
-                  onClick={() => { void toggleEnabled(s); }}
-                  title={
-                    !s.enabled
-                      ? 'The schedule is paused. Select to turn it on.'
-                      : masterSwitchOn
-                        ? 'The schedule is on. Select to pause it.'
-                        : 'The schedule is on. The global switch in Settings is off. This schedule does not fire.'
-                  }
-                  className={`flex-none rounded-chip border px-2 py-0.5 text-micro font-semibold uppercase tracking-caps ${
-                    s.enabled && masterSwitchOn
-                      ? 'border-accent/40 bg-accent/10 text-accent'
-                      : 'border-border-strong bg-surface-2 text-faint'
-                  }`}
-                >
-                  {!s.enabled ? 'paused' : masterSwitchOn ? 'on' : 'on (paused)'}
-                </button>
+                {canChange ? (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={s.enabled}
+                    onClick={() => { void toggleEnabled(s); }}
+                    // One name in each state: aria-checked says the state.
+                    aria-label={`Schedule: ${scheduleRowName(s)}`}
+                    title={
+                      !s.enabled
+                        ? 'The schedule is paused. Select to turn it on.'
+                        : masterSwitchOn
+                          ? 'The schedule is on. Select to pause it.'
+                          : 'The schedule is on. The global switch in Settings is off. This schedule does not fire.'
+                    }
+                    className={`inline-flex flex-none items-center gap-1.5 rounded-chip border px-2 py-0.5 text-micro font-semibold uppercase tracking-caps ${
+                      s.enabled && masterSwitchOn
+                        ? 'border-accent/40 bg-accent/10 text-accent'
+                        : 'border-border-strong bg-surface-2 text-faint'
+                    }`}
+                  >
+                    {/* The track of a switch: the word alone read as a label. */}
+                    <span
+                      aria-hidden
+                      className={`flex h-2.5 w-[18px] flex-none items-center rounded-full border border-current px-px ${
+                        s.enabled ? 'justify-end' : 'justify-start'
+                      }`}
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-current" />
+                    </span>
+                    <span>{scheduleStateWord(s.enabled, masterSwitchOn)}</span>
+                  </button>
+                ) : (
+                  <span className="flex-none text-meta text-dim">{scheduleStateWord(s.enabled, masterSwitchOn)}</span>
+                )}
                 <div className="min-w-0 flex-1">
                   <div
                     data-testid={`schedule-objective-${s.id}`}
@@ -764,6 +846,9 @@ function ScheduledHunts() {
                     {s.objective}
                   </div>
                   <div className="mt-0.5 text-meta text-faint">
+                    {/* The form is under all rows, so the row says that it is
+                        the one in the form (HHC-35). */}
+                    {editing === s.id && <span className="mr-2 font-semibold text-accent">In edit</span>}
                     every {intervalLabel(s.intervalMinutes)}
                     {/* F17: "last ran" was plain text. It links the hunt the
                         schedule started when the store still holds it. */}
@@ -787,89 +872,108 @@ function ScheduledHunts() {
                     )}
                   </div>
                 </div>
-                <div className="flex flex-none items-center gap-2">
-                  <Button
-                    variant="quiet"
-                    onClick={() => startEdit(s)}
-                    title="Edit schedule"
-                    aria-label="Edit schedule"
-                    icon={<Pencil size={14} />}
-                    className="px-1.5"
-                  />
-                  {pendingDelete === s.id ? (
-                    <div className="flex items-center gap-1.5">
-                      <Button
-                        variant="danger"
-                        onClick={() => { void removeOne(s.id); }}
-                        title="Confirm delete"
-                        aria-label="Confirm delete"
-                        icon={<Check size={14} />}
-                        className="px-1.5"
-                      />
-                      <Button
-                        variant="quiet"
-                        onClick={() => setPendingDelete(null)}
-                        title="Cancel"
-                        aria-label="Cancel"
-                        icon={<X size={14} />}
-                        className="px-1.5"
-                      />
-                    </div>
-                  ) : (
+                {canChange && (
+                  <div className="flex flex-none items-center gap-2">
                     <Button
                       variant="quiet"
-                      onClick={() => setPendingDelete(s.id)}
-                      title="Delete schedule"
-                      aria-label="Delete schedule"
-                      icon={<Trash2 size={13} />}
+                      data-schedule-edit={s.id}
+                      onClick={() => startEdit(s)}
+                      title="Edit schedule"
+                      aria-label={`Edit schedule: ${scheduleRowName(s)}`}
+                      icon={<Pencil size={14} />}
                       className="px-1.5"
                     />
-                  )}
-                </div>
+                    {pendingDelete !== s.id && (
+                      <Button
+                        variant="quiet"
+                        data-delete-opener={s.id}
+                        onClick={() => setPendingDelete(s.id)}
+                        title="Delete schedule"
+                        aria-label={`Delete schedule: ${scheduleRowName(s)}`}
+                        icon={<Trash2 size={13} />}
+                        className="px-1.5"
+                      />
+                    )}
+                  </div>
+                )}
+                {/* The question and two words. A red check mark and a cross asked
+                    nothing, and a check mark reads as "accept" (HHC-22). In a
+                    narrow window the confirm takes its own line. */}
+                {canChange && pendingDelete === s.id && (
+                  <div
+                    data-testid={`schedule-delete-confirm-${s.id}`}
+                    className="flex basis-full flex-wrap items-center justify-end gap-2 lg:basis-auto"
+                    onKeyDown={deleteFocus.onKeyDown}
+                  >
+                    <span className="text-meta text-text-2">Delete this schedule?</span>
+                    <Button
+                      variant="danger"
+                      onClick={() => { void removeOne(s.id); }}
+                      title="Confirm delete"
+                      aria-label={`Confirm delete: ${scheduleRowName(s)}`}
+                    >
+                      Delete
+                    </Button>
+                    <Button
+                      variant="quiet"
+                      onClick={deleteFocus.cancel}
+                      data-delete-cancel={s.id}
+                      aria-label={`Cancel delete: ${scheduleRowName(s)}`}
+                    >
+                      Cancel
+                    </Button>
+                  </div>
+                )}
               </div>
             ))
           )}
 
           {/* add / edit form */}
-          <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <input
-              value={objective}
-              onChange={(e) => setObjective(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void save();
-              }}
-              placeholder={
-                editing !== null ? 'Edit the hunt objective' : 'New recurring hunt objective'
-              }
-              className="min-w-[240px] flex-1 rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
-            />
-            <label className="flex items-center gap-1.5 text-meta text-dim">
-              every
+          {canChange ? (
+            <div ref={formRef} className="flex flex-wrap items-center gap-2 px-4 py-3">
               <input
-                type="number"
-                min={MIN_INTERVAL_MINUTES}
-                step={30}
-                value={interval}
-                onChange={(e) => setIntervalMin(Number(e.target.value))}
-                className="w-[80px] rounded-control border border-border-input bg-bg px-2 py-2 text-body tabular-nums text-text outline-none focus:border-accent"
+                ref={objectiveRef}
+                aria-label="Hunt objective of the schedule"
+                value={objective}
+                onChange={(e) => setObjective(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') void save();
+                }}
+                placeholder={
+                  editing !== null ? 'Edit the hunt objective' : 'New recurring hunt objective'
+                }
+                className="min-w-[240px] flex-1 rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
               />
-              min
-            </label>
-            <Button
-              variant="primary"
-              size="md"
-              onClick={() => { void save(); }}
-              disabled={!objective.trim() || busy}
-            >
-              {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
-              {editing !== null ? 'Save' : 'Add'}
-            </Button>
-            {editing !== null && (
-              <Button variant="quiet" size="md" onClick={resetForm}>
-                Cancel
+              <label className="flex items-center gap-1.5 text-meta text-dim">
+                every
+                <input
+                  type="number"
+                  min={MIN_INTERVAL_MINUTES}
+                  step={30}
+                  value={interval}
+                  onChange={(e) => setIntervalMin(Number(e.target.value))}
+                  className="w-[80px] rounded-control border border-border-input bg-bg px-2 py-2 text-body tabular-nums text-text outline-none focus:border-accent"
+                />
+                min
+              </label>
+              <Button
+                variant="primary"
+                size="md"
+                onClick={() => { void save(); }}
+                disabled={!objective.trim() || busy}
+              >
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}
+                {editing !== null ? 'Save' : 'Add'}
               </Button>
-            )}
-          </div>
+              {editing !== null && (
+                <Button variant="quiet" size="md" onClick={() => { focusPencil(editing); resetForm(); }}>
+                  Cancel
+                </Button>
+              )}
+            </div>
+          ) : (
+            <p className="px-4 py-3 text-meta text-dim">Only an admin can add or change a schedule.</p>
+          )}
           {formErr && <PressError text={formErr} className="px-4 pb-3 text-meta text-danger" />}
         </>
       )}
@@ -888,6 +992,7 @@ export function Hunts() {
   // Per-row delete: a trash icon arms an inline confirm in the row, then deletes
   // just that hunt. A running hunt returns 409 (cancel it first).
   const [pendingDelete, setPendingDelete] = useState<string | null>(null);
+  const deleteFocus = useDeleteFocus(pendingDelete, () => setPendingDelete(null));
   const [deleteMsg, setDeleteMsg] = useState<string | null>(null);
   // Per-row re-hunt: an in-flight guard keyed by the source hunt id so a
   // double-click doesn't fire two fresh hunts for the same objective.
@@ -896,11 +1001,13 @@ export function Hunts() {
   const [rehunting, setRehunting] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  // Only an admin can delete, so only an admin sees Delete in the bar, as on
+  // Only an admin can delete, so only an admin sees Delete in the bar and on
+  // the rows, as on
   // Investigations. An analyst saw an enabled "Delete selected (1)" whose
   // hover said that it needs the admin role (dogfood round 2, R2-BAR-08).
   const { me } = useSession();
-  const canDelete = !me || me.role === 'admin';
+  // The demo shows it, and the press shows the demo note.
+  const canDelete = !me || seesAdminControls(me.role);
   const [bulkMsg, setBulkMsg] = useState<string | null>(null);
   // Structured bulk-rehunt outcome: the collapsed "Started N · M skipped" header
   // auto-dismisses, but once expanded it PERSISTS until collapsed/dismissed so a
@@ -1106,11 +1213,15 @@ export function Hunts() {
   const activeRef = useRef(false);
   // `kind` is sent only when a chip other than All is active, so the default
   // request keeps its shape (api.hunts.test.ts pins it).
+  const gaps = useGridGaps(range, custom);
   const { data, loading, error, lastUpdated, failCount } = useAsync<HuntRow[]>(
-    () => {
+    async () => {
       const query = { ...page.query(), ...(kind === 'all' ? {} : { kind }) };
       // The live list keeps the shape of its call: one argument.
-      return archivedOnly ? getHunts(query, { archived: 'only' }) : getHunts(query);
+      const rows = await (archivedOnly ? getHunts(query, { archived: 'only' }) : getHunts(query));
+      // The strip of the gaps stands above the rows (lib/noticeWait).
+      await gaps.landed();
+      return rows;
     },
     [reloadKey, page.window.key, kind, archivedOnly],
     {
@@ -1502,6 +1613,9 @@ export function Hunts() {
             <span className="ml-2 whitespace-nowrap">
               <FlowLink />
             </span>
+            <span className="ml-3 whitespace-nowrap">
+              <GlossaryButton />
+            </span>
           </span>
         }
       >
@@ -1757,7 +1871,7 @@ export function Hunts() {
               variant="secondary"
               loading={rehunting}
               onClick={() => { void handleBulkRehunt(); }}
-              title="Re-run the selected objectives as fresh hunts. The batch is throttled. A few hunts start and the rest queue."
+              title={HUNT_AGAIN_TITLE}
               icon={<RefreshCw size={12} />}
             >
               {rehunting ? 'Starting' : `Hunt again (${selCount})`}
@@ -1866,7 +1980,9 @@ export function Hunts() {
           className="mb-3"
         />
       )}
-      <GridGapStrip range={range} custom={custom} className="mb-3" />
+      <LateNotice rowsShown={visible.length > 0 && !loading}>
+        <GridGapStrip range={range} custom={custom} read={gaps.read} className="mb-3" />
+      </LateNotice>
       <Panel>
         <div data-tour="hunts-list">
         <SidewaysScroll label="Hunts" testId="hunts-list-scroll">
@@ -1886,7 +2002,9 @@ export function Hunts() {
           <div>Objective</div>
           <div>Started by</div>
           <div>Findings</div>
-          <div>Hosts</div>
+          {/* The list and the hunt page state one number (decision D-20). An
+              older server sends the affected hosts only. */}
+          <div title="The hosts that the hunt page lists under Hosts named.">Hosts</div>
           <div>Status</div>
           <div>Started</div>
           <TagsHeader />
@@ -1947,7 +2065,7 @@ export function Hunts() {
               <div className="flex h-5 items-center" onClick={() => sel.toggle(h.id)}>
                 {/* The objective of the row is the name of the box. Each box
                     was "Select" (review F4). */}
-                <Checkbox checked={sel.isSelected(h.id)} title="Select" aria-label={`Select ${rowTitle(h)}`} />
+                <Checkbox checked={sel.isSelected(h.id)} title="Select" aria-label={`Select ${huntRowName(h)}`} />
               </div>
               {/* The objective is the link, and it is the only link to the
                   hunt in the row. No row is clickable as a whole: the whole
@@ -1977,9 +2095,20 @@ export function Hunts() {
                       {rowRest(h)}
                     </p>
                   )}
+                  {/* A row with no server title holds the observations in its
+                      objective, so the line would state one twice. */}
+                  {!rowRest(h) && leadReason(h) && (
+                    <p data-testid="hunt-row-reason" className="mt-0.5 whitespace-normal break-words text-meta text-dim">
+                      {leadReason(h)}
+                    </p>
+                  )}
                 </div>
               </div>
-              <div className="min-w-0 break-words text-meta text-dim" title="Who or what started this hunt.">
+              <div
+                data-testid="hunt-starter"
+                className="min-w-0 break-words text-meta text-dim"
+                title="Who or what started this hunt."
+              >
                 {starterText(h)}
               </div>
               <div
@@ -1988,7 +2117,10 @@ export function Hunts() {
               >
                 {findingsCellText(h)}
               </div>
-              <div className="text-body tabular-nums text-text-2">{h.affectedHosts}</div>
+              <div data-testid={`hunt-hosts-${h.id}`} className="text-body tabular-nums text-text-2">
+                {/* No count under "not counted": the 0 read as a clean answer. */}
+                {findingsCellCounts(h) && (h.hostsNamed ?? h.affectedHosts)}
+              </div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <StatusDot status={h.status} outcome={h.outcome} outcomeLabel={h.outcome_label} row={h} />
                 {/* A hunt that completed in a degraded state: its model
@@ -2024,7 +2156,7 @@ export function Hunts() {
                     onClick={() => rehuntOne(h)}
                     loading={rehuntingId === h.id}
                     title="Hunt again: start a new hunt with this objective."
-                    aria-label="Hunt again"
+                    aria-label={`Hunt again: ${huntRowName(h)}`}
                     icon={<RotateCw size={13} />}
                     // Visible on each row from the xl width: an act that shows
                     // only on hover is found by chance (review 2026-12-06,
@@ -2040,33 +2172,37 @@ export function Hunts() {
                   />
                 )}
                 {pendingDelete === h.id ? (
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5" onKeyDown={deleteFocus.onKeyDown}>
                     <Button
                       variant="danger"
                       onClick={() => { void deleteOne(h.id); }}
                       title="Confirm delete"
-                      aria-label="Confirm delete"
+                      aria-label={`Confirm delete: ${huntRowName(h)}`}
                       icon={<Check size={14} />}
                       className="px-1.5"
                     />
                     <Button
                       variant="quiet"
-                      onClick={() => setPendingDelete(null)}
+                      onClick={deleteFocus.cancel}
+                      data-delete-cancel={h.id}
                       title="Cancel"
-                      aria-label="Cancel"
+                      aria-label={`Cancel delete: ${huntRowName(h)}`}
                       icon={<X size={14} />}
                       className="px-1.5"
                     />
                   </div>
                 ) : (
-                  <Button
-                    variant="quiet"
-                    onClick={() => { setPendingDelete(h.id); setDeleteMsg(null); }}
-                    title="Delete hunt"
-                    aria-label="Delete hunt"
-                    icon={<Trash2 size={13} />}
-                    className="px-1.5 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
-                  />
+                  canDelete && (
+                    <Button
+                      variant="quiet"
+                      data-delete-opener={h.id}
+                      onClick={() => { setPendingDelete(h.id); setDeleteMsg(null); }}
+                      title="Delete hunt"
+                      aria-label={`Delete hunt: ${huntRowName(h)}`}
+                      icon={<Trash2 size={13} />}
+                      className="px-1.5 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+                    />
+                  )
                 )}
               </div>
             </div>

@@ -76,6 +76,7 @@ MODEL_TEXT = (
 )
 MODEL_HEADLINE = "Host ws-1 opened a TLS session to a developer domain"
 HOST_GATE = "ungrounded_host_anchored_tp_downgrade"
+LOWERED_HEADLINE = "The evidence does not support the answer of the model"
 
 
 def _report(verdict: str = "true_positive", **over: Any) -> TriageReport:
@@ -217,27 +218,27 @@ def test_a_gate_keeps_the_model_text_and_records_its_change(gate: str) -> None:
     assert change["from_verdict"] != change["to_verdict"]
     assert change["reason"]
     stored = {**out.model_dump(mode="json"), **report_text(out.summary, change)}
-    if out.verdict == "needs_more_info":
-        # The claim stands, unproven: the sentence of the model is the
-        # headline, and Open questions has evidence to ask for.
-        assert _first_rationale(stored) == MODEL_HEADLINE
-        assert "model_summary" not in stored
-        assert change["missing"], gate
-    else:
-        # The claim is refuted: the reason of the gate is the headline, and
-        # the text of the model has its own key.
-        assert stored["summary"] == change["reason"]
-        assert stored["model_summary"] == original
-        assert MODEL_HEADLINE not in (_first_rationale(stored) or "")
-        assert change["missing"] == []
+    # The summary is a sentence of soc-ai with the reason of the gate, and the
+    # text of the model has its own key (D-38).
+    assert stored["summary"].endswith(change["reason"])
+    assert stored["model_summary"] == original
+    assert MODEL_HEADLINE not in (_first_rationale(stored) or "")
+    # Open questions of a lowered verdict has evidence to ask for.
+    assert bool(change["missing"]) == (out.verdict == "needs_more_info"), gate
 
 
 def test_each_gate_of_the_table_has_a_fixture_or_a_stated_reason() -> None:
     """The no-baseline gate needs a catalog spec to fire. Its text is checked
     on a hand-built audit entry below. Each other gate fires above."""
     keys = {key for key, _field in VERDICT_CHANGE_GATES}
-    # The vote is a step of the pipeline, tested on its own entry below.
-    assert keys - set(_FIRE) == {"no_baseline_verdict_refused", "self_consistency_vote"}
+    # The vote is a step of the pipeline, tested on its own entry below. The
+    # machine name check rewrites the summary on purpose (F3), so it cannot
+    # keep the text of the model. tests/test_machine_name_check.py fires it.
+    assert keys - set(_FIRE) == {
+        "no_baseline_verdict_refused",
+        "self_consistency_vote",
+        gates.MACHINE_NAME_GATE,
+    }
     assert keys == set(gates._VERDICT_CHANGE_TEXT)
 
 
@@ -337,7 +338,8 @@ def test_the_host_history_record_lists_concrete_missing_evidence() -> None:
         "from_verdict": "true_positive",
         "to_verdict": "needs_more_info",
         "reason": (
-            "The run found no direct evidence of an attack beyond the alert history of the host."
+            "The investigation found no direct evidence of an attack beyond the alert "
+            "history of the host."
         ),
         "missing": [
             "A blocklist or MISP entry that matches an indicator.",
@@ -352,15 +354,15 @@ def test_the_host_history_record_lists_concrete_missing_evidence() -> None:
                 "from_verdict": "true_positive",
                 "to_verdict": "needs_more_info",
                 "reason": (
-                    "The run found no direct evidence of an attack beyond the alert "
+                    "The investigation found no direct evidence of an attack beyond the alert "
                     "history of the host."
                 ),
             }
         ],
     }
     assert verdict_change_line(change) == (
-        "soc-ai changed the verdict from a true positive to needs more info. The run "
-        "found no direct evidence of an attack beyond the alert history of the host."
+        "soc-ai changed the verdict from a true positive to needs more info. The "
+        "investigation found no direct evidence of an attack beyond the alert history of the host."
     )
 
 
@@ -475,7 +477,10 @@ def test_the_session_gate_after_the_icmp_gate_keeps_the_verdict_of_the_model() -
     ]
     # The final verdict is unsettled, so the claim is lowered and not refuted.
     assert not is_refutation(change)
-    assert report_text(MODEL_TEXT, change) == {"summary": MODEL_TEXT}
+    assert report_text(MODEL_TEXT, change) == {
+        "summary": change["reason"],
+        "model_summary": MODEL_TEXT,
+    }
 
 
 def test_one_gate_has_one_step() -> None:
@@ -639,6 +644,9 @@ async def _run_finding(settings: Settings) -> list[Any]:
     async def _stub_enriched(alert_id: str, **_kw: Any) -> Any:
         enriched = hs._enriched(alert_id)
         enriched.host_alert_profile = {"ET EXPLOIT Example PHP Code Injection in Filename": 12}
+        # The record of the alert holds the machine name of the report. The
+        # machine name check takes out a name that no record holds (F3).
+        enriched.alert.raw["host"] = {"name": "ws-1"}
         return enriched
 
     with (
@@ -671,9 +679,10 @@ async def test_the_stored_report_keeps_the_model_text_and_carries_the_change(
     assert any(e.kind == HOST_GATE for e in events)
     final = next(e.payload for e in events if e.kind == "triage_report")
     assert final["verdict"] == "needs_more_info"
-    assert final["summary"] == MODEL_TEXT
-    assert _first_rationale(final) == MODEL_HEADLINE
     change = final["verdict_change"]
+    assert final["summary"] == f"{LOWERED_HEADLINE}. {change['reason']}"
+    assert final["model_summary"] == MODEL_TEXT
+    assert _first_rationale(final) == LOWERED_HEADLINE
     assert change["gate"] == HOST_GATE
     assert (change["from_verdict"], change["to_verdict"]) == ("true_positive", "needs_more_info")
     assert change["missing"]
@@ -692,14 +701,12 @@ async def test_a_run_with_no_gate_change_has_no_record(settings_kratos: Settings
 
 # ── the headline never contradicts the final verdict ──────────────────────────
 #
-# A gate that LOWERS a claim to needs more info leaves the claim unproven: the
-# sentence of the model stays the headline, and the Verdict change line
-# follows. A gate that REFUTES the claim sets a settled verdict that the
-# sentence of the model contradicts. A false positive row with the headline
-# "BPFDoor ICMP heartbeat confirms a C2 tunnel" tells the analyst two things.
-# So the reason of the gate is the headline of a refuted run, in the stored
-# summary and in the stored headline, which every list and the page read. The
-# text of the model stays in the report under its own key, ``model_summary``.
+# A gate that changes the verdict takes the headline from the model (D-38 of
+# panel 1.6.2). A gate that LOWERS a claim to needs more info leads with a
+# sentence of soc-ai, and a gate that REFUTES the claim leads with its reason. A
+# false positive row with the headline "BPFDoor ICMP heartbeat confirms a C2
+# tunnel" tells the analyst two things. The text of the model stays in the
+# report under its own key, ``model_summary``.
 
 ICMP_HEADLINE = "The traffic is an echo request and its reply between two internal hosts"
 
@@ -731,11 +738,17 @@ def test_a_refuted_report_leads_with_the_reason_and_keeps_the_model_text() -> No
     assert _first_rationale({**fields, "recommended_actions": []}) == ICMP_HEADLINE
 
 
-def test_a_lowered_report_keeps_the_model_text_as_its_summary() -> None:
-    """Negative control: a needs more info run shows the sentence of the model."""
+def test_a_lowered_report_leads_with_soc_ai_and_keeps_the_model_text() -> None:
+    """D-38 reversed the rule "a lowered report keeps the model text as its summary"."""
     out, audit = _fire_host_history()
-    fields = report_text(out.summary, verdict_change_from_audit(audit))
-    assert fields == {"summary": MODEL_TEXT}
+    change = verdict_change_from_audit(audit)
+    assert change is not None
+    fields = report_text(out.summary, change)
+    assert fields == {
+        "summary": f"{LOWERED_HEADLINE}. {change['reason']}",
+        "model_summary": MODEL_TEXT,
+    }
+    # Negative control: no gate changed the verdict.
     assert report_text(MODEL_TEXT, None) == {"summary": MODEL_TEXT}
 
 
@@ -814,17 +827,15 @@ async def test_a_refuted_row_shows_no_sentence_of_the_model_in_any_list(
     )
 
 
-async def test_a_lowered_row_still_shows_the_sentence_of_the_model(
-    settings_kratos: Settings,
-) -> None:
-    """Negative control: needs more info keeps the claim of the model as the
-    headline. The reader adds no label for the text of the model."""
+async def test_a_lowered_row_shows_a_sentence_of_soc_ai(settings_kratos: Settings) -> None:
+    """D-38: the claim of the model is not the headline of a needs more info row."""
     events = await _run_finding(settings_kratos)
     final = next(e.payload for e in events if e.kind == "triage_report")
     assert final["verdict"] == "needs_more_info"
-    assert "model_summary" not in final
     text = run_text(final, rationale=_first_rationale(final), summary=final["summary"])
-    assert text == RunText(headline=MODEL_HEADLINE, summary=MODEL_TEXT, model_text=None)
+    assert text == RunText(
+        headline=LOWERED_HEADLINE, summary=final["summary"], model_text=MODEL_TEXT
+    )
 
 
 def test_the_reader_repairs_the_rows_of_older_releases() -> None:
@@ -886,9 +897,9 @@ async def test_the_session_gate_adds_its_step_to_the_record_of_the_run(
         "icmp_solicited_downgrade",
         "session_verdict_conflict",
     ]
-    # The claim is lowered, so the text of the model is the summary again.
-    assert final["summary"] == _bpfdoor_tp_report().summary
-    assert "model_summary" not in final
+    # The session gate set the verdict that stands, so its reason leads.
+    assert final["summary"] == change["reason"]
+    assert final["model_summary"] == _bpfdoor_tp_report().summary
 
 
 async def test_a_vote_that_changes_the_verdict_is_in_the_record(settings_kratos: Settings) -> None:
@@ -973,7 +984,7 @@ def test_the_api_serves_the_change_and_the_missing_evidence(client: TestClient) 
         ],
     )
     body = client.get(f"/api/v1/investigations/{inv_id}").json()
-    assert body["rationale"] == MODEL_HEADLINE
+    assert body["rationale"] == LOWERED_HEADLINE
     assert body["verdictChange"] == {
         "gate": HOST_GATE,
         "fromVerdict": "true_positive",
@@ -1053,6 +1064,30 @@ def test_the_open_questions_of_a_run_with_no_change_are_unchanged() -> None:
     assert _timeline._verdict_change_out(report, []) is None
 
 
+@pytest.mark.parametrize("asked", [[], ["Did a session complete?"]])
+def test_the_condition_of_the_floor_gate_is_no_open_question(asked: list[str]) -> None:
+    """L5 d of the 1.6.2 panel. "A citation that resolves to a document" is a
+    rule of a check. No analyst can answer it. The change record keeps it."""
+    out, audit = _fire_floor()
+    change = verdict_change_from_audit(audit)
+    assert change is not None
+    assert change["gate"] == "verdict_floor_rewrite"
+    report = {"verdict": out.verdict, "open_questions": asked, "verdict_change": change}
+    assert _timeline._open_questions_out(report, []) == asked
+    served = _timeline._verdict_change_out(report, [])
+    assert served is not None
+    assert served.missing == change["missing"] != []
+
+
+def test_the_missing_evidence_of_another_gate_stays_an_open_question() -> None:
+    """Negative control: only the floor gate names a condition of a check."""
+    out, audit = _fire_host_history()
+    change = verdict_change_from_audit(audit)
+    assert change is not None
+    report = {"verdict": out.verdict, "verdict_change": change}
+    assert _timeline._open_questions_out(report, []) == change["missing"] != []
+
+
 def test_the_api_serves_a_refuted_run_with_the_reason_as_its_headline(client: TestClient) -> None:
     out, audit = _fire_icmp()
     change = verdict_change_from_audit(audit)
@@ -1074,9 +1109,8 @@ def test_the_api_serves_a_refuted_run_with_the_reason_as_its_headline(client: Te
     assert MODEL_HEADLINE not in body["rationale"]
 
 
-def test_the_api_serves_no_model_text_for_a_lowered_run(client: TestClient) -> None:
-    """Negative control: the summary of a needs more info run is the text of
-    the model, so the page needs no second copy."""
+def test_the_api_serves_the_model_text_of_an_older_lowered_run(client: TestClient) -> None:
+    """The row of an older release holds the text of the model as its summary."""
     _out, audit = _fire_host_history()
     change = verdict_change_from_audit(audit)
     inv_id = _seed(
@@ -1086,5 +1120,5 @@ def test_the_api_serves_no_model_text_for_a_lowered_run(client: TestClient) -> N
         events=[],
     )
     body = client.get(f"/api/v1/investigations/{inv_id}").json()
-    assert body["rationale"] == MODEL_HEADLINE
-    assert body["modelText"] is None
+    assert body["rationale"] == LOWERED_HEADLINE
+    assert body["modelText"] == MODEL_TEXT

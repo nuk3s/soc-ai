@@ -547,8 +547,12 @@ def named_beyond(
 
 
 def report_texts(report: Mapping[str, Any]) -> list[str]:
-    """The text of a report: its summary, its rationale and each action rationale."""
-    texts = [report.get("summary"), report.get("rationale")]
+    """The text of a report: its summary, its rationale and each action rationale.
+
+    The text of the model counts too, when a gate changed its verdict and the
+    summary is a sentence of soc-ai. It can name a machine outside the scope.
+    """
+    texts = [report.get("summary"), report.get("model_summary"), report.get("rationale")]
     actions = report.get("recommended_actions")
     for action in actions if isinstance(actions, list) else ():
         if isinstance(action, Mapping):

@@ -899,7 +899,8 @@ def test_the_objective_step_holds_the_whole_objective(client: TestClient) -> Non
 
     hunt_id = asyncio.run(_go())
     steps = client.get(f"/api/v1/hunts/{hunt_id}").json()["timeline"]
-    (step,) = [s for s in steps if s["title"] == "Objective"]
+    (step,) = [s for s in steps if s["group"] == "Objective"]
+    assert step["title"] == "Lead 9 hunt: 192.0.2.20"
     assert step["detail"] == objective
 
 
@@ -1471,6 +1472,8 @@ def test_hunt_chat_message_runs_a_turn_and_round_trips(
             "actions": None,
             # A user turn holds no read link (dogfood 2026-12-15, 49007bce).
             "consoleHref": None,
+            "failedTools": None,
+            "rejectedTools": None,
         }
         assert thread["pending"] is True
 
@@ -1669,7 +1672,7 @@ def test_validate_hunt_findings_strips_fabricated_citation() -> None:
     assert f.citations == []  # fabricated citation stripped
     assert f.severity == "low"  # capped down from high
     assert f.validator_note is not None
-    assert "did not resolve" in f.validator_note.lower()
+    assert "not in the evidence" in f.validator_note.lower()
     assert counts["findings_capped"] == 1
     assert counts["citations_stripped"] == 1
 
@@ -1995,7 +1998,7 @@ def test_run_hunt_gate_strips_fabricated_citation_end_to_end(settings_kratos: Se
     f = report_ev.payload["findings"][0]
     assert f["citations"] == []
     assert f["severity"] == "low"
-    assert "did not resolve" in (f["validator_note"] or "").lower()
+    assert "not in the evidence" in (f["validator_note"] or "").lower()
 
 
 def test_hunt_detail_serializes_validator_note(client: TestClient) -> None:
@@ -2037,7 +2040,7 @@ def test_hunt_detail_serializes_validator_note(client: TestClient) -> None:
     assert body["findings"][0]["validatorNote"]
     # The page reads the note in one fact per sentence (R3 STE 25).
     assert body["findings"][0]["validatorNote"] == (
-        "The citations name no gathered evidence. soc-ai lowered the severity to low."
+        "The citations are not in the evidence of this hunt. soc-ai lowered the severity to low."
     )
 
 
@@ -4803,8 +4806,10 @@ def test_a_closed_lead_refuses_a_hunt_and_a_promotion(client: TestClient) -> Non
         assert res.status_code == 409, (route, res.text)
         detail = res.json()["detail"]
         assert detail["reason"] == "lead_is_closed"
-        assert f"Lead {lead_id}" in detail["hint"]
-        assert "known_change" in detail["hint"] and "Reopen" in detail["hint"]
+        assert f"dismissed lead {lead_id} on " in detail["hint"]
+        # The console prints the hint: the reason in words, and no stored code.
+        assert "Reason: A known change. Reopen" in detail["hint"]
+        assert "known_change" not in detail["hint"]
 
 
 def test_a_second_dismissal_answers_200_and_changes_nothing(client: TestClient) -> None:
@@ -6725,7 +6730,7 @@ def test_the_objective_step_shows_the_earlier_conclusions_and_their_records() ->
         ],
         "complete",
     )[0]
-    assert step.title == "Objective"
+    assert (step.group, step.title) == ("Objective", "o")
     assert step.detail.startswith("o\n\nE\n\n")
     assert "lead 46" in step.detail
 

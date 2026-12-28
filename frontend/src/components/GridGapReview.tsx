@@ -66,7 +66,7 @@ export function gapHoldOffer(hold: GridGapHold): string {
     );
   }
   if (others <= hold.budget) {
-    return 'The hold names another breach too. Read it under Versions.';
+    return 'The hold names another breach too. Read it under Status changes.';
   }
   return `The other ${plural(others, 'hit')} alone break the limit of ${plural(hold.budget, 'hit')} a day.`;
 }

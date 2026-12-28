@@ -3072,6 +3072,30 @@ class TestResolveRuleNames:
         assert _args[0] == "logs-*"
         assert _args[1] == {"ids": {"values": ["a1", "a2", "a3"]}}
 
+    @pytest.mark.parametrize(
+        ("note", "extra", "name"),
+        [
+            ("ATTACK::Discovery", True, "ATTACK::Discovery"),
+            # With the extra detections off, the Alerts page has no notice row.
+            ("ATTACK::Discovery", False, "zeek.notice"),
+            # An operational notice is in the row of its dataset.
+            ("CaptureLoss::Too_Much_Loss", True, "zeek.notice"),
+        ],
+    )
+    def test_a_notice_has_the_name_of_its_row(self, note: str, extra: bool, name: str) -> None:
+        import types
+
+        from soc_ai.webui import autotriage as at
+
+        source = {"event": {"dataset": "zeek.notice"}, "notice": {"note": note}}
+        es = AsyncMock()
+        es.search = AsyncMock(
+            return_value=types.SimpleNamespace(hits=[{"_id": "n1", "_source": source}])
+        )
+        state = self._state(es)
+        state.settings.webui_extra_detections = extra
+        assert asyncio.run(at._resolve_rule_names(state, ["n1"])) == ({"n1": name}, True)
+
     def test_a_reply_with_no_matches_still_counts_as_an_answer(self) -> None:
         """The empty map is ambiguous and the flag is what disambiguates it: the
         grid replied, it just had no docs for these ids."""

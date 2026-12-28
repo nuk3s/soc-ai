@@ -39,9 +39,10 @@ export function archiveReasonWords(reason: string | null): string | null {
   return ARCHIVE_REASONS.find((r) => r.value === reason)?.label ?? reason;
 }
 
-/** "2026-12-15 10:00 UTC" from an ISO time. */
+/** "2026-12-15 10:00 UTC" from an ISO time. A time with no zone is UTC, as
+ *  the server stores it. The browser reads such a time as its local time. */
 export function archiveTimeWords(iso: string): string {
-  const at = new Date(iso);
+  const at = new Date(/T.*(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
   if (Number.isNaN(at.getTime())) return iso;
   return `${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
 }

@@ -47,6 +47,7 @@ from soc_ai.webui.chat_actions.registry import (
     REGISTRY,
     ChatAction,
     Resolved,
+    TargetRefusal,
     TargetSpec,
     render_label,
 )
@@ -182,6 +183,11 @@ HINTS: dict[str, str] = {
         "The record types share no list. Propose one action for each type, or name one type."
     ),
     "no_targets": "No record matches the request. Tell the operator that nothing matches.",
+    # An alert id that the alert feed does not hold (visual dogfood, HHC-26).
+    "alert_not_found": (
+        "The grid holds no alert with an id of the request. Tell the operator. "
+        "Do not propose another id."
+    ),
     # A pause or a resume of a schedule that is in that state already
     # (range test of 2026-12-21, CHAT2-03).
     "schedule_paused": (
@@ -189,6 +195,11 @@ HINTS: dict[str, str] = {
     ),
     "schedule_running": (
         "The schedule exists and runs already. Tell the operator. The resume changes nothing."
+    ),
+    # An escalate of an investigation whose alert has a case (panel 1.6.2, M8).
+    "alert_on_case": (
+        "The alert of the investigation is on a Security Onion case already. "
+        "soc-ai opens no second case. Tell the operator this."
     ),
     "none_applies": (
         "Records match the request, and the verb applies to none of them. "
@@ -315,8 +326,13 @@ REFUSAL_WORDS: dict[str, str] = {
     "bad_params": "soc-ai could not make a card for this request. Use the page.",
     "bad_types": "One card takes one list of records. Ask for one type of record.",
     "no_targets": "No record matches the request.",
+    "alert_not_found": "No alert has an id of your message. Read the id on the Alerts page.",
     "schedule_paused": "The schedule is paused already. A pause changes nothing.",
     "schedule_running": "The schedule runs already. A resume changes nothing.",
+    "alert_on_case": (
+        "The alert of the investigation is on a Security Onion case already. "
+        "soc-ai opens no second case. The page of the investigation names the case."
+    ),
     "none_applies": "Records match the request. The change applies to none of them.",
     "too_many_targets": (
         "The request matches more records than one press takes. Name a shorter window."
@@ -568,8 +584,10 @@ async def _refuse(
 
     ``hint`` replaces the fixed sentence of the reason for the model, and
     ``say`` the sentence for the operator. Only the server writes them, from
-    fixed words and counts.
+    fixed words and counts. A :class:`TargetRefusal` brings both sentences.
     """
+    if isinstance(reason, TargetRefusal):
+        say, hint = say or reason.say, hint or reason.hint
     ctx.tally["refused"] = ctx.tally.get("refused", 0) + 1
     ctx.refused.append(action_id)
     words = say or _demo_words(ctx.state, reason) or refusal_words(reason)
@@ -919,6 +937,8 @@ async def _create_row(
         "total": resolved.total,
         "alerts": resolved.alerts,
         "high_alerts": resolved.high_alerts,
+        "true_positives": resolved.true_positives,
+        "facts": dict(resolved.facts) if resolved.facts is not None else None,
         "console_href": resolved.console_href,
         "effect": action.note,
         "scope_kind": ctx.scope_kind,

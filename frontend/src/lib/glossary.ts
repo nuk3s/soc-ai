@@ -17,6 +17,10 @@ export interface GlossaryEntry {
 
 export const GLOSSARY: readonly GlossaryEntry[] = [
   {
+    term: 'Acknowledge',
+    definition: 'Acknowledge marks the alert as handled in Security Onion. It has no undo in soc-ai.',
+  },
+  {
     term: 'Action on the target',
     definition:
       'Action on the target is the fourth stage of a campaign: the actor acts on a target machine after it gets access.',
@@ -28,12 +32,16 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     term: 'Alert group',
     definition:
-      'An alert group holds the alerts of one rule between two addresses. soc-ai investigates one alert of each group.',
+      'An alert group holds the alerts of one rule. A sweep of Alerts investigates one alert for each pair of machines in the group.',
   },
   {
     term: 'Analytic',
     definition:
       'An analytic is one written detection. The sweep reads the grid with each live analytic and each shadow analytic.',
+  },
+  {
+    term: 'Archive',
+    definition: 'Archive takes a record out of Needs you and out of the default lists. Restore puts it back.',
   },
   {
     term: 'Attack class',
@@ -51,9 +59,18 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'An investigation is beyond the authorization when an authorized campaign holds it and the authorization does not cover it. It waits on a decision.',
   },
   {
+    term: 'Blind',
+    definition:
+      'Blind means that soc-ai had no data to measure with. An analytic had no event, a host had no baseline, role or telemetry, or a profile row had no log source.',
+  },
+  {
     term: 'Campaign',
     definition:
       'A campaign holds the investigations of one attack activity, joined by proven links. The analyst decides once on the campaign.',
+  },
+  {
+    term: 'Case',
+    definition: 'A case is a record in Security Onion that holds alerts for more work.',
   },
   {
     term: 'Checked evidence',
@@ -61,8 +78,18 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'An open false positive has checked evidence when its evidence guards passed. A hold or a failed write stopped its automatic acknowledge.',
   },
   {
+    term: 'Confidence',
+    definition:
+      'Confidence is the score from 0 to 1 that soc-ai gives its verdict. A higher score means stronger support.',
+  },
+  {
     term: 'Departure',
     definition: 'A departure is the gap between what soc-ai measured on a machine and the baseline of that machine.',
+  },
+  {
+    term: 'Dismiss',
+    definition:
+      'Dismiss takes a record out of Needs you and declines its waiting actions. On a notification, it hides the row for you only.',
   },
   {
     term: 'Dossier',
@@ -70,9 +97,19 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'The dossier is the page of facts on one machine: its identity, its behavior, its work and its profile.',
   },
   {
+    term: 'Escalate',
+    definition:
+      'Escalate opens a case in Security Onion. Security Onion marks each alert on the case escalated and acknowledged.',
+  },
+  {
     term: 'Finding',
     definition:
-      'A finding is one result of a hunt. soc-ai investigates each threat finding that names a machine, a user or an address.',
+      'A finding is one result of a hunt. soc-ai investigates each threat finding that names a machine, an address, a user or a domain.',
+  },
+  {
+    term: 'Fleet condition',
+    definition:
+      'A fleet condition is one departure that more than 8 hosts hold at one time. It waits on no decision.',
   },
   {
     term: 'Follow-up queries',
@@ -99,6 +136,14 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'A hunt is one search of the grid for one objective. It returns findings and a narrative, and it writes no verdict.',
   },
   {
+    term: 'Impact',
+    definition: 'Impact states if the evidence shows that the attack worked on the target.',
+  },
+  {
+    term: 'Impact unknown',
+    definition: 'Impact unknown means that the evidence does not show if the attack worked.',
+  },
+  {
     term: 'Investigation',
     definition:
       'An investigation is the work of soc-ai on one alert or one finding. It ends in a verdict, recommended actions and an audit record.',
@@ -111,7 +156,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     term: 'Left to you',
     definition:
-      'A lead is left to you when auto-hunt starts no hunt for it: a shadow lead, a reopened lead or a lead with no documents.',
+      'A lead is left to you when auto-hunt starts no hunt for it: a shadow lead, a reopened lead or a lead with no events.',
   },
   {
     term: 'Link',
@@ -157,8 +202,9 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'The profile is the measured behavior of one machine, with one row for each dimension of its baseline.',
   },
   {
-    term: 'Run by',
-    definition: 'Run by names the analyst or the part of soc-ai that started the investigation.',
+    term: 'Same two machines',
+    definition:
+      'Same two machines counts the other alert groups between the two machines of an alert. They share a connection within 1 hour, or they are within 5 minutes.',
   },
   {
     term: 'Served by',
@@ -185,17 +231,27 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'A standing decision lets soc-ai acknowledge each later false positive of one rule for a term of days.',
   },
   {
+    term: 'Started by',
+    definition: 'Started by names the analyst or the part of soc-ai that started the investigation.',
+  },
+  {
     term: 'Store',
     definition:
       'The store is the database of soc-ai. It holds the investigations, the hunts, the leads, the campaigns and the audit records.',
   },
   {
     term: 'Sweep',
-    definition: 'The sweep reads the grid with each analytic every hour. The operator turns it on.',
+    definition:
+      'The analytic sweep reads the grid with each analytic every hour when the operator turns it on. ' +
+      'A sweep of Alerts investigates alert groups, and the schedule or a person starts it.',
   },
   {
     term: 'The model',
     definition: 'The model is the language model that investigates an alert or a finding and writes the verdict.',
+  },
+  {
+    term: 'Untriaged',
+    definition: 'An untriaged alert has no verdict.',
   },
   {
     term: 'Verdict',
@@ -203,8 +259,20 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
       'A verdict is the result of an investigation: true positive, false positive, needs more info or inconclusive.',
   },
   {
+    term: 'Waits',
+    definition: 'Waits means that the item needs a decision of the analyst.',
+  },
+  {
+    term: 'Wave',
+    definition: 'A wave is a group of events with no gap longer than 30 minutes.',
+  },
+  {
     term: 'Weak evidence',
     definition:
       'An open false positive has weak evidence when its base is weak, such as a low confidence, no citation or a dissent of the Oracle.',
+  },
+  {
+    term: 'Weak guess',
+    definition: 'A weak guess is a role of a machine with too little evidence to assert it.',
   },
 ];

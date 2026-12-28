@@ -1079,7 +1079,7 @@ def build_fallback(inv_id: str) -> tuple[Investigation, list, list]:
                 "provenance": "pipeline_fallback",
                 "phase": "synth_first_round1",
                 "error_type": "UnexpectedModelBehavior",
-                "hint": "Re-run this detection once the model gateway is healthy.",
+                "hint": "Investigate again when the model gateway answers.",
             },
         },
         src_ip=src,
@@ -1240,7 +1240,7 @@ def build_hunt_prev(hunt_id: str) -> tuple[Hunt, list]:
         "mitre_techniques": ["T1021.002", "T1558.003"],
         "recommended_actions": [
             {
-                "title": "Re-run this sweep tomorrow",
+                "title": "Hunt again tomorrow",
                 "rationale": "Confirm the SMB write burst was a one-off before closing it.",
             },
         ],
@@ -1346,7 +1346,7 @@ def build_hunt(hunt_id: str) -> tuple[Hunt, list]:
                 "yet — contain before that changes.",
             },
             {
-                "title": "Re-run this sweep after containment",
+                "title": "Hunt again after containment",
                 "rationale": "Confirm no delayed persistence or secondary staging "
                 "appears once the C2 channel is cut.",
             },
@@ -1504,8 +1504,8 @@ def build_hunt_error(hunt_id: str) -> tuple[Hunt, list]:
     narrative = (
         "Hunt did not finish — exploration budget/time limit reached before "
         "synthesis. Two of the planned SMB and Kerberos sweeps completed, but "
-        "the run was aborted before the findings could be assembled into a "
-        "report. Re-run to complete the sweep."
+        "the hunt stopped before the findings could be assembled into a "
+        "report. Hunt again to complete the sweep."
     )
     hunt = Hunt(
         id=hunt_id,

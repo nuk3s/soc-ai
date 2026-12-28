@@ -24,17 +24,17 @@ from soc_ai.hunting.wording import (
             "documents",
             6,
             2,
-            "6 documents in the recent window. The set it is new to holds 2 members.",
+            "6 events in the recent window. The set it is new to holds 2 values.",
         ),
-        ("documents", 1, None, "1 document matched."),
-        ("hour_documents", 14, 0, "14 documents in an hour with no activity in the baseline."),
-        ("estate_hosts", 0, 40, "0 of 40 profiled hosts hold this member."),
-        ("estate_hosts", 1, 40, "1 of 40 profiled hosts holds this member."),
+        ("documents", 1, None, "1 event matched."),
+        ("hour_documents", 14, 0, "14 events in an hour with no activity in the baseline."),
+        ("estate_hosts", 0, 40, "0 of 40 profiled hosts hold this value."),
+        ("estate_hosts", 1, 40, "1 of 40 profiled hosts holds this value."),
         (
             "hosts_departing",
             3,
             1,
-            "3 hosts gained this member in one sweep. 1 host held it before.",
+            "3 hosts gained this value in one sweep. 1 host held it before.",
         ),
         (
             "residual_z",
@@ -42,12 +42,12 @@ from soc_ai.hunting.wording import (
             100,
             "A residual z of 90 against an expected 100 per hour for that hour of the week.",
         ),
-        ("peer_share", 0, 5, "0 of 5 peers in the role hold this member."),
+        ("peer_share", 0, 5, "0 of 5 peers in the role hold this value."),
         (
             "plane_documents",
             0,
             412,
-            "0 documents on the silent plane in the silent hours. "
+            "0 events from the log source in the hours it stopped. "
             "The baseline expects 412 in those hours.",
         ),
         (

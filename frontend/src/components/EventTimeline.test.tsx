@@ -110,7 +110,7 @@ describe('EventTimelinePanel', () => {
     const header = within(waves[1]).getByText('Wave 2');
     expect(header.compareDocumentPosition(gap) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByText(/A new wave starts after a gap of more than 30 minutes/)).toBeTruthy();
-    expect(screen.getByText(/the alert and the documents that the verdict cites/)).toBeTruthy();
+    expect(screen.getByText(/the alert and the events that the verdict cites/)).toBeTruthy();
   });
 
   it('shows the UTC date and time with seconds and the length of a lasting row', () => {
@@ -133,16 +133,16 @@ describe('EventTimelinePanel', () => {
     t.entries[0] = { ...t.entries[0], findings: [0, 2] };
     renderPanel(t);
     const f1 = screen.getByText('F1');
-    expect(f1.getAttribute('title')).toBe('Finding 1 cites this document.');
-    expect(screen.getByText('F3').getAttribute('title')).toBe('Finding 3 cites this document.');
-    expect(screen.getByText(/the documents that the findings cite/)).toBeTruthy();
+    expect(f1.getAttribute('title')).toBe('Finding 1 cites this event.');
+    expect(screen.getByText('F3').getAttribute('title')).toBe('Finding 3 cites this event.');
+    expect(screen.getByText(/the events that the findings cite/)).toBeTruthy();
   });
 
   it('names the finding as the source of the list on a run that judges one finding', () => {
     renderPanel(timeline({ basis: 'finding' }));
     expect(
       screen.getByText(
-        /This list shows the documents that the finding cites and the documents that the verdict cites/,
+        /This list shows the events that the finding cites and the events that the verdict cites/,
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/that soc-ai loaded for this investigation/)).toBeNull();
@@ -156,22 +156,22 @@ describe('EventTimelinePanel', () => {
     t.entries[1] = { ...t.entries[1], cited: false };
     renderPanel(t);
     const chip = screen.getByText('cited');
-    expect(chip.getAttribute('title')).toBe('The verdict cites this document.');
+    expect(chip.getAttribute('title')).toBe('The verdict cites this event.');
     expect(screen.getAllByText('cited')).toHaveLength(1);
   });
 
-  it('states the untimed and the omitted documents in the singular and the plural', () => {
+  it('states the untimed and the omitted events in the singular and the plural', () => {
     const { unmount } = renderPanel(timeline({ untimed: 1, omitted: 1 }));
     expect(
-      screen.getByText('soc-ai holds no event time for 1 cited document. It is not on this list.'),
+      screen.getByText('soc-ai holds no event time for 1 cited event. It is not on this list.'),
     ).toBeTruthy();
-    expect(screen.getByText('This list stops at 2 documents. 1 later document is not on it.')).toBeTruthy();
+    expect(screen.getByText('This list stops at 2 events. 1 later event is not on it.')).toBeTruthy();
     unmount();
     renderPanel(timeline({ untimed: 3, omitted: 4 }));
     expect(
-      screen.getByText('soc-ai holds no event time for 3 cited documents. They are not on this list.'),
+      screen.getByText('soc-ai holds no event time for 3 cited events. They are not on this list.'),
     ).toBeTruthy();
-    expect(screen.getByText('This list stops at 2 documents. 4 later documents are not on it.')).toBeTruthy();
+    expect(screen.getByText('This list stops at 2 events. 4 later events are not on it.')).toBeTruthy();
   });
 
   it('shows a long label whole', () => {
@@ -193,12 +193,56 @@ describe('EventTimelinePanel', () => {
   });
 });
 
+// HHC-14, CI-17: the glossary defines a wave as a group of events.
+describe('the words of the list (p162)', () => {
+  const oneWave = () => {
+    const t = timeline();
+    t.entries = t.entries.map((e) => ({ ...e, wave: 1 }));
+    t.waves = [{ ...t.waves[0], documents: 2 }];
+    return t;
+  };
+
+  it('counts the events of each wave when the list has two waves', () => {
+    renderPanel(timeline());
+    for (const wave of screen.getAllByTestId('event-wave')) expect(wave).toHaveTextContent('UTC · 1 event ·');
+  });
+
+  it('states no count on the line of the one wave, because the header states it', () => {
+    renderPanel(oneWave());
+    const wave = screen.getByTestId('event-wave');
+    expect(wave).toHaveTextContent('192.0.2.10 → 198.51.100.20');
+    expect(wave.textContent).not.toMatch(/2 (events|documents)/);
+  });
+
+  it('states the limit of 200 events', () => {
+    const t = oneWave();
+    t.entries = Array.from({ length: 200 }, (_, i) => entry({ id: `docMany${i}`, at: iso(BASE + i * 1000) }));
+    renderPanel({ ...t, omitted: 1 });
+    expect(screen.getByText('This list stops at 200 events. 1 later event is not on it.')).toBeInTheDocument();
+    expect(eventTimelineMeta(t)).toBe('200 events · 1 wave · UTC');
+  });
+
+  it('prints the dataset one time when the label is the dataset', () => {
+    const t = timeline();
+    t.entries[0] = { ...t.entries[0], dataset: 'zeek.ssl', label: 'zeek.ssl' };
+    renderPanel(t);
+    expect(screen.getAllByText('zeek.ssl')).toHaveLength(1);
+    // NEGATIVE CONTROL: another label keeps its line.
+    expect(screen.getByText('ET EXPLOIT Example upload attempt')).toBeInTheDocument();
+  });
+
+  it.each(['alert', 'hunt', 'finding', 'hunt_subject'] as const)('says event in each text of the basis %s', (basis) => {
+    const { container } = renderPanel({ ...timeline({ basis, untimed: 2, omitted: 2 }) });
+    expect(container.textContent).not.toMatch(/document/i);
+  });
+});
+
 describe('eventTimelineMeta', () => {
-  it('counts the documents and the waves and names the zone', () => {
-    expect(eventTimelineMeta(timeline())).toBe('2 documents · 2 waves · UTC');
+  it('counts the events and the waves and names the zone', () => {
+    expect(eventTimelineMeta(timeline())).toBe('2 events · 2 waves · UTC');
     const one = timeline();
     one.entries = [one.entries[0]];
     one.waves = [one.waves[0]];
-    expect(eventTimelineMeta(one)).toBe('1 document · 1 wave · UTC');
+    expect(eventTimelineMeta(one)).toBe('1 event · 1 wave · UTC');
   });
 });

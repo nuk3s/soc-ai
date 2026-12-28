@@ -6,9 +6,9 @@
 // seven entries and their order, pages folded by default, the chevron that
 // shows them and stores the choice, the pages shown on a route of the group,
 // the warning count, and the icon rail that hides no page.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
@@ -26,7 +26,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getPreflight: vi.fn(),
 }));
 
-import { getHealth, getPreflight } from '../lib/api';
+import { ApiError, getHealth, getMe, getPreflight } from '../lib/api';
+import { SessionProvider } from './Session';
 import { ShellProvider } from './ShellContext';
 import { Sidebar } from './Sidebar';
 
@@ -60,12 +61,9 @@ describe('Sidebar entries of the operator', () => {
     const operator = await screen.findByTestId('sidebar-operator');
     expect(operator.textContent).toBe('Operator');
     expect(operator.getAttribute('href')).toBe('/operate');
-    // The count read fails in this file, so each badge reads "?". A badge is
-    // a link of its own and no entry.
-    const names = screen
-      .getAllByRole('link')
-      .map((l) => l.textContent?.trim() ?? '')
-      .filter((t) => t !== '?');
+    // The count read fails in this file, so a badge reads "?". It is a part
+    // of the text of its entry.
+    const names = screen.getAllByRole('link').map((l) => l.textContent?.trim().replace(/\?$/, '') ?? '');
     expect(names.slice(0, 7)).toEqual(['Needs you', 'Campaigns', 'Alerts', 'Investigations', 'Hosts', 'Hunts', 'Operator']);
     // The Dashboard is gone, and the group heading with it.
     expect(screen.queryByRole('link', { name: 'Dashboard' })).toBeNull();
@@ -99,7 +97,7 @@ describe('Sidebar entries of the operator', () => {
   });
 
   // E8: a folded group hid each failure. The entry states the count.
-  it('counts the system warnings on the Operator entry, and links the count to Status', async () => {
+  it('counts the system warnings on the Operator entry, in the one link to Status', async () => {
     vi.mocked(getHealth).mockResolvedValue({
       es: { ok: false, detail: 'connection refused' },
       llm: UP,
@@ -115,12 +113,19 @@ describe('Sidebar entries of the operator', () => {
     renderAt('/alerts');
 
     const mark = await screen.findByTestId('sidebar-system-warnings');
-    expect(mark.textContent).toBe('3');
-    expect(mark.getAttribute('href')).toBe('/operate');
-    expect(mark.getAttribute('aria-label')).toBe('3 system warnings. Open Status.');
-    expect(mark.getAttribute('title')).toBe(
-      'The grid is not reachable. 2 setup checks warn. Select the mark to open Status.',
-    );
+    // The 2 checks that warn stay in Setup health while the grid is down (D-33).
+    expect(mark.textContent).toBe('1');
+    // The mark is text of the entry (panel 1.6.2, O13).
+    const operator = screen.getByTestId('sidebar-operator');
+    expect(mark.closest('a')).toBe(operator);
+    expect(operator.getAttribute('href')).toBe('/operate');
+    expect(within(screen.getByRole('navigation')).getAllByRole('link').filter((l) => l.getAttribute('href') === '/operate')).toEqual([operator]);
+    expect(operator).toHaveAccessibleName('Operator, 1 system warning');
+    expect(operator.getAttribute('title')).toBe('The grid is not reachable. Setup health lists the checks that fail or warn.');
+    expect(mark.getAttribute('aria-hidden')).toBe('true');
+    expect(mark.getAttribute('title')).toBeNull();
+    // The chevron folds the pages, so it stays out of the link.
+    expect(operator.contains(screen.getByRole('button', { name: 'Show the Operator pages' }))).toBe(false);
     // A dependency that is down is a fault, so the mark is red, as the
     // health pill is (walk 2026-12-12).
     expect(mark.className).toContain('text-danger');
@@ -175,9 +180,10 @@ describe('Sidebar entries of the operator', () => {
     });
 
     // shell-f15 (review 2026-12-05): on the rail the system warning was a
-    // bare triangle and a count that overlapped the wrench. It is now the
-    // count badge of every other rail entry.
-    it('shows the system warnings as the count badge of the rail', async () => {
+    // bare triangle and a count that overlapped the wrench. It has the chip of
+    // the count badges. It prints "!", because a number read as a work count
+    // (dogfood 2026-12-25, SS-37, decision D-32).
+    it('shows the system warnings as "!" in the chip of the rail', async () => {
       vi.mocked(getHealth).mockResolvedValue({
         es: { ok: false, detail: 'connection refused' },
         llm: UP,
@@ -192,8 +198,12 @@ describe('Sidebar entries of the operator', () => {
       });
       renderAt('/alerts');
       const mark = await screen.findByTestId('sidebar-system-warnings');
-      expect(mark.textContent).toBe('3');
-      expect(mark.getAttribute('aria-label')).toBe('3 system warnings. Open Status.');
+      expect(mark.textContent).toBe('!');
+      // One link to Status, and the mark is text of it (panel 1.6.2, O13).
+      const status = screen.getByRole('link', { name: 'Status, 1 system warning' });
+      expect(mark.closest('a')).toBe(status);
+      expect(mark.getAttribute('aria-hidden')).toBe('true');
+      expect(mark.getAttribute('title')).toBeNull();
       const cls = mark.className.split(/\s+/);
       // The grid is down: a fault, in red (walk 2026-12-12).
       for (const c of ['rounded-chip', 'px-0.5', 'text-micro', 'bg-danger/[0.08]', 'text-danger']) expect(cls).toContain(c);
@@ -287,5 +297,103 @@ describe('the label tip of the collapsed rail', () => {
     fireEvent.mouseEnter(link);
     fireEvent.focus(link);
     expect(screen.queryByTestId('rail-tip')).toBeNull();
+  });
+});
+
+// Item O11 of the panel on 1.6.2: an analyst saw "Settings" in the menu, and
+// the page then refused the read. The warning mark counted setup checks that
+// only an admin can read or repair.
+describe('the Operator group for a role', () => {
+  const twoSetupWarnings = {
+    status: 'green',
+    failing: 0,
+    warned: 2,
+    checked_at: '2026-11-22T00:00:00+00:00',
+  } as const;
+
+  function renderAs(role: string) {
+    vi.mocked(getMe).mockResolvedValue({ username: 'casey', role, status: '' } as never);
+    return render(
+      <MemoryRouter initialEntries={['/operate']}>
+        <SessionProvider>
+          <ShellProvider>
+            <Sidebar />
+          </ShellProvider>
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+  }
+  // The version line shows after /me and /about, so the role is known then.
+  const settled = () => screen.findByRole('link', { name: /^About soc-ai/ });
+
+  afterEach(() => {
+    vi.mocked(getMe).mockReset().mockResolvedValue({ username: 'analyst', role: 'analyst', status: '' } as never);
+  });
+
+  it.each([
+    ['the open group', '0'],
+    ['the rail', '1'],
+  ])('shows no Settings entry to an analyst in %s, and keeps the other pages', async (_, rail) => {
+    localStorage.setItem(NAV_KEY, rail);
+    renderAs('analyst');
+    await settled();
+    expect(screen.getByRole('link', { name: /^Runbooks/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /^Backtest/ })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: /^Settings/ })).toBeNull();
+  });
+
+  it.each(['admin', 'demo'])('NEGATIVE CONTROL: keeps the Settings entry for the role %s', async (role) => {
+    renderAs(role);
+    await settled();
+    expect(screen.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/config');
+  });
+
+  it('NEGATIVE CONTROL: keeps the Settings entry when the /me read fails', async () => {
+    // The role is unknown, and the visitor can be an admin.
+    vi.mocked(getMe).mockRejectedValue(new ApiError('The server failed.', 500));
+    render(
+      <MemoryRouter initialEntries={['/operate']}>
+        <SessionProvider>
+          <ShellProvider>
+            <Sidebar />
+          </ShellProvider>
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+    await settled();
+    expect(screen.getByRole('link', { name: 'Settings' })).toBeInTheDocument();
+  });
+
+  it('counts no setup check for an analyst', async () => {
+    vi.mocked(getPreflight).mockResolvedValue(twoSetupWarnings);
+    renderAs('analyst');
+    await settled();
+    // The hover text states the read, so the answers are in.
+    await waitFor(() =>
+      expect(screen.getByTestId('sidebar-operator').getAttribute('title')).toBe('Each dependency answers.'),
+    );
+    expect(screen.queryByTestId('sidebar-system-warnings')).toBeNull();
+  });
+
+  it('counts a dependency that is down for an analyst, and names only that', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      es: { ok: false, detail: 'connection refused' },
+      llm: UP,
+      so: UP,
+      pcap: null,
+    } as never);
+    vi.mocked(getPreflight).mockResolvedValue(twoSetupWarnings);
+    renderAs('analyst');
+    const mark = await screen.findByTestId('sidebar-system-warnings');
+    await waitFor(() => expect(mark.textContent).toBe('1'));
+    expect(screen.getByTestId('sidebar-operator').getAttribute('title')).toBe('The grid is not reachable.');
+    expect(mark.className).toContain('text-danger');
+  });
+
+  it('NEGATIVE CONTROL: counts the setup checks for an admin', async () => {
+    vi.mocked(getPreflight).mockResolvedValue(twoSetupWarnings);
+    renderAs('admin');
+    const mark = await screen.findByTestId('sidebar-system-warnings');
+    expect(mark.textContent).toBe('2');
   });
 });

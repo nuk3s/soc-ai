@@ -231,7 +231,7 @@ def phrase(kind: Kind, departure: Any, *, window_hours: int = DEFAULT_RECENT_HOU
     which reads as a new thing appearing rather than an existing one stopping.
     The hour-of-day tests name the hour, not the "cell" the baseline is kept in.
 
-    A novel member states its documents in the window the sweep read. It
+    A new value states its events in the window the sweep read. It
     said "The sweep saw it 2 times" beside a chip that said "seen 19 times",
     and the two counted different things. ``window_hours`` is the window the
     caller read; the default is the one the sweep defaults to.
@@ -267,12 +267,12 @@ def phrase(kind: Kind, departure: Any, *, window_hours: int = DEFAULT_RECENT_HOU
             text += ". The sweep did not see the host in the window"
         return text
     try:
-        documents = int(count)
+        events = int(count)
     except (TypeError, ValueError):
-        documents = 0
+        events = 0
     text = f"new {noun(dimension)} for this host: {member}"
-    if documents > 0:
-        text += f". {plural(documents, 'document')} in the last {int(window_hours)} h"
+    if events > 0:
+        text += f". {plural(events, 'event')} in the last {int(window_hours)} h"
     measured = getattr(departure, "estate_measured", None)
     if measured is not None:
         text += f". {estate_sentence(getattr(departure, 'estate_hosts', 0), measured)}"
@@ -341,13 +341,13 @@ def statistic_sentence(statistic: Any, value: Any, baseline: Any) -> str:
     b = _number(baseline) if baseline is not None else None
     if name == "documents":
         if b is None:
-            return f"{plural(value, 'document')} matched."
+            return f"{plural(value, 'event')} matched."
         return (
-            f"{plural(value, 'document')} in the recent window. "
-            f"The set it is new to holds {plural(baseline, 'member')}."
+            f"{plural(value, 'event')} in the recent window. "
+            f"The set it is new to holds {plural(baseline, 'value')}."
         )
     if name == "hour_documents":
-        return f"{plural(value, 'document')} in an hour with no activity in the baseline."
+        return f"{plural(value, 'event')} in an hour with no activity in the baseline."
     if name == "robust_z":
         return f"A robust z of {v} against a median of {b} per hour."
     if name == "residual_z":
@@ -355,16 +355,16 @@ def statistic_sentence(statistic: Any, value: Any, baseline: Any) -> str:
     if name == "estate_hosts":
         held = int(float(value))
         verb = "holds" if held == 1 else "hold"
-        return f"{held} of {plural(baseline, 'profiled host')} {verb} this member."
+        return f"{held} of {plural(baseline, 'profiled host')} {verb} this value."
     if name == "peer_share":
         held = int(float(value))
         verb = "holds" if held == 1 else "hold"
-        return f"{held} of {plural(baseline, 'peer')} in the role {verb} this member."
+        return f"{held} of {plural(baseline, 'peer')} in the role {verb} this value."
     if name == "hosts_departing":
-        text = f"{plural(value, 'host')} gained this member in one sweep."
+        text = f"{plural(value, 'host')} gained this value in one sweep."
         return text + (f" {plural(baseline, 'host')} held it before." if b is not None else "")
     if name == "plane_documents":
-        text = f"{plural(value, 'document')} on the silent plane in the silent hours."
+        text = f"{plural(value, 'event')} from the log source in the hours it stopped."
         return text + (f" The baseline expects {b} in those hours." if b is not None else "")
     if name == "chain_minutes":
         text = f"The attempt came {v} {'minute' if v == '1' else 'minutes'} after the session."
@@ -413,7 +413,28 @@ _LEGACY_CELL = re.compile(r"connection rate around (work|off|weekend) (is far ab
 _LEGACY_NOVEL = re.compile(r"novel (\w+):? (\S+) x(\d+)")
 _LEGACY_SEEN = re.compile(r"\s*\(seen (once|\d+ times?)\)")
 _LEGACY_BASELINE = re.compile(r"\s*[—-]\s*against a baseline of (\d+) over (\d+)d")
+# An older catalog build wrote "(1 documents)".
 _LEGACY_ONE_DOCUMENTS = re.compile(r"\(1 documents\)")
+# The count of a catalog row: "<title>: <scope> (3 documents)", then the end of
+# the text or the quoted fields. An even older build wrote no title.
+_CATALOG_COUNT = re.compile(r"^((?:\S+|.*?: .+?) \()(\d+) documents?(?=\)(?:\.?$|\. ))")
+# The same count where the caller names no source. The scope is then one word,
+# as a host, an address and most accounts are. The title of a hunt finding can
+# have the same form, "Exfil: a large copy (3 documents)", and it can count
+# files.
+_UNSOURCED_CATALOG_COUNT = re.compile(r"^((?:.*?: )?\S+ \()(\d+) documents?(?=\)(?:\.?$|\. ))")
+# The sources whose summary holds the words of another writer: the title of a
+# hunt finding and the name of a rule. Their counts keep their word.
+_OTHER_WRITERS = frozenset({"hunt", "alert"})
+# The count sentences of the sweeps said "documents" before 2026-12-25: the
+# window count of a new value, and the two counts of a log source that fell
+# silent. The patterns name the whole sentence part, so that a text of another
+# writer keeps its words where the caller names no source.
+_LEGACY_DOCUMENT_COUNT = re.compile(
+    r"(?:(?<=\. )(\d+) document(s?)(?= in the last \d+ h\b)"
+    r"|\b(\d+) document(s?)"
+    r"(?= in \d+ hours?\. The baseline expects | against an expected ))"
+)
 _LOWER_START = re.compile(r"^(active|new|connection rate)(?= )")
 # The hour of a baseline is local (owner decision 2026-11-24). Two older forms
 # do not say so. A rate sentence before 2026-11-19 named the hour of the week
@@ -466,11 +487,15 @@ def _zone_words(text: str, observed_at: datetime | None) -> str:
     )
 
 
-def reword_legacy_summary(text: str | None, *, observed_at: datetime | None = None) -> str | None:
+def reword_legacy_summary(
+    text: str | None, *, observed_at: datetime | None = None, source: str | None = None
+) -> str | None:
     """An observation summary in today's words, whichever build wrote it.
 
     ``observed_at`` is the event time the row stores. It tells whether an
-    older off-hours sentence that says UTC is true. The store keeps its row.
+    older off-hours sentence that says UTC is true. ``source`` is the source
+    the row stores. With it, the count in a finding title or a rule name keeps
+    its word, and a catalog scope can hold a space. The store keeps its row.
     """
     if not text:
         return text
@@ -496,8 +521,14 @@ def reword_legacy_summary(text: str | None, *, observed_at: datetime | None = No
         lambda m: f". {baseline_sentence(m.group(1), m.group(2))}",
         s,
     )
-    # An older catalog build wrote "(1 documents)".
-    s = _LEGACY_ONE_DOCUMENTS.sub("(1 document)", s)
+    if source not in _OTHER_WRITERS:
+        # First, because a scope with a space and no source keeps its count word.
+        s = _LEGACY_ONE_DOCUMENTS.sub("(1 document)", s)
+        catalog = _CATALOG_COUNT if source else _UNSOURCED_CATALOG_COUNT
+        s = catalog.sub(lambda m: f"{m.group(1)}{plural(m.group(2), 'event')}", s)
+        s = _LEGACY_DOCUMENT_COUNT.sub(
+            lambda m: f"{m.group(1) or m.group(3)} event{m.group(2) or m.group(4) or ''}", s
+        )
     # The summary is the first sentence on the card, so it starts with a capital.
     # Only the words this module writes are raised: a summary that opens with an
     # entity name keeps that name as the grid holds it.

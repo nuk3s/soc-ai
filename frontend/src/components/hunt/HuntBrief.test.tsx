@@ -113,7 +113,7 @@ describe('the brief of a complete lead hunt', () => {
     );
     for (let i = 1; i < order.length; i += 1) expect(follows(order[i - 1], order[i])).toBe(true);
     expect(screen.getByTestId('hunt-meta').textContent).toBe(
-      'Lead hunt · started 2026-11-24 20:40 UTC · 3m 50s · by auto-hunt',
+      'Lead hunt · started 2026-11-24 20:40 UTC · 3m 50s · by soc-ai',
     );
     // The lead is dismissed, so the aside waits on nothing (hunt-y3).
     expect(eyebrows(brief)).toEqual(['Why soc-ai hunted', 'What the hunt found', 'Next step']);
@@ -136,9 +136,9 @@ describe('the brief of a complete lead hunt', () => {
 
   it('shows the confidence small, with the words and the hover text', () => {
     mount(hunt(), { lead: LEAD });
-    const words = screen.getByText('confidence');
+    const words = screen.getByText('confidence of the hunt');
     expect(words.parentElement?.getAttribute('title')).toBe(HUNT_CONFIDENCE_TITLE);
-    expect(words.parentElement?.textContent).toBe('confidence0.60');
+    expect(words.parentElement?.textContent).toBe('confidence of the hunt0.60');
     expect(words.parentElement?.querySelector('svg')?.getAttribute('width')).toBe('28');
   });
 
@@ -204,7 +204,7 @@ describe('the brief of a complete lead hunt', () => {
     );
     const line = screen.getByTestId('hunt-next-actions');
     expect(line.textContent).toBe(
-      '2 actions wait for you on finding F1.Press Acknowledge or Escalate to case on the investigation page.Open the investigation',
+      '2 actions wait on you for finding F1.Open the investigation and decide.Open the investigation',
     );
     expect(within(line).getByRole('link').getAttribute('href')).toBe('/investigation/inv-7');
     expect(screen.getByTestId('hunt-disposition').textContent).toMatch(/^\d+ threat findings? confirmed$|^Threats confirmed$/);
@@ -272,7 +272,7 @@ describe('the brief of an investigating hunt', () => {
     // The lead state waits until the hunt ends.
     expect(screen.queryByTestId('hunt-lead-state')).toBeNull();
     // No ring before the hunt concludes.
-    expect(screen.queryByText('confidence')).toBeNull();
+    expect(screen.queryByText('confidence of the hunt')).toBeNull();
   });
 });
 
@@ -357,9 +357,9 @@ describe('the brief of a failed hunt', () => {
 // positive of low severity. The chip read "1 threat finding confirmed" in red
 // over that answer, and the rail was red. The brief then stated the answer on
 // a grey chip, and the Hunts row showed a confirmed threat as no threat
-// (round 3, H8). Now a confirmed threat keeps the chip of the verdicts in the
-// threat tone, and the narrative names its source: "Hunt answer:". Verdicts
-// that found no threat under a "Malicious" answer leave the chip to the answer.
+// (round 3, H8). Now the verdicts keep the chip in both directions, and the
+// narrative names its source: "Hunt answer:". Decision D-39 of 2026-12-25
+// reversed the rule that left the chip to a "Malicious" answer.
 describe('an answer that the verdicts oppose', () => {
   const OPPOSED = hunt({
     narrative:
@@ -416,7 +416,7 @@ describe('an answer that the verdicts oppose', () => {
     expect(screen.getByTestId('hunt-answer-label')).toBeInTheDocument();
   });
 
-  it('states the answer on a grey chip when the verdicts found no threat under a "Malicious" answer', () => {
+  it('keeps the chip of the verdicts when they found no threat under a "Malicious" answer (D-39)', () => {
     mount(
       {
         ...OPPOSED,
@@ -430,17 +430,17 @@ describe('an answer that the verdicts oppose', () => {
       { lead: null },
     );
     const chip = screen.getByTestId('hunt-disposition');
-    expect(chip.textContent).toBe('Malicious');
-    expect(chip).toHaveAttribute('data-tone', 'neutral');
-    expect(chip).toHaveAttribute('data-split', 'true');
-    expect(screen.queryByTestId('hunt-answer-label')).toBeNull();
-    expect(screen.getByTestId('hunt-bottom-line-count').textContent).toBe(
-      'The investigations of the threat findings found no threat.',
+    expect(chip.textContent).toBe('No threat confirmed');
+    expect(chip).toHaveAttribute('data-tone', 'ok');
+    expect(chip).toHaveAttribute('data-split', 'verdicts');
+    expect(screen.getByTestId('hunt-answer-label')).toBeInTheDocument();
+    expect(screen.getByTestId('hunt-outcome-headline').textContent).toBe(
+      'The hunt stated malicious. The investigation found a false positive.',
     );
-    // NEGATIVE CONTROL: no confirmed threat, so no verdict line, and the
-    // answer keeps the answer size.
+    // NEGATIVE CONTROL: no confirmed threat, so no large verdict line. The
+    // hunt answer is a named source in the body size.
     expect(screen.queryByTestId('hunt-confirmed-verdict')).toBeNull();
-    expect(screen.getByTestId('hunt-bottom-line-narrative')).toHaveClass('text-lead');
+    expect(screen.getByTestId('hunt-bottom-line-narrative')).toHaveClass('text-body');
   });
 
   it('NEGATIVE CONTROL: a hunt that calls the activity malicious keeps the red chip of the verdicts', () => {

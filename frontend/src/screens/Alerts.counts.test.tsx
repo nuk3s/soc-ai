@@ -68,15 +68,15 @@ const mount = (url: string) =>
     </ToastProvider>,
   );
 
-const headerLine = () => screen.getByText(/untriaged ·/).textContent ?? '';
+const headerLine = () => screen.getByTestId('alerts-scope').textContent ?? '';
 // The line under the rows states no count (review 2026-12-06, triage-w7).
 const footerLine = () => screen.queryByTestId('alerts-footer')?.textContent ?? null;
 
-/** A chip's text is its label with its badge appended: "All59", or "All". */
+/** The text of each view chip. A chip states no count (panel 1.6.2, O6). */
 const chipTexts = (): string[] =>
   screen
     .getAllByRole('button')
-    .filter((b) => b.hasAttribute('aria-pressed') && (b.textContent ?? '').trim() !== '')
+    .filter((b) => b.hasAttribute('aria-pressed') && /^(Mine|In review|Critical|Needs decision|All)/.test((b.textContent ?? '').trim()))
     .map((b) => (b.textContent ?? '').trim());
 
 beforeEach(() => {
@@ -90,7 +90,7 @@ describe('Alerts counts what is on the screen', () => {
     await screen.findByText(CRITICAL.name);
 
     expect(screen.queryByText(REST[0].name)).toBeNull();
-    expect(headerLine()).toContain('1 detection ·');
+    expect(headerLine()).toContain('1 alert group matches the filters ·');
     // The footer does not state the count a third time.
     expect(footerLine()).toBe(ALERTS_FOOTER);
   });
@@ -99,11 +99,11 @@ describe('Alerts counts what is on the screen', () => {
     mount('/alerts?sev=critical');
     await screen.findByText(CRITICAL.name);
 
-    // Four events on the one row that survived the facet, not the 120 the
-    // window held across all fifty-nine.
+    // The window holds fifty-nine detections, so "1 detection in window" would
+    // be false. The words name the filters (panel 1.6.2, O6).
     // Review N1 and review 2 E4: the line states the scope while the toggle
     // hides the acknowledged and escalated alerts.
-    expect(headerLine()).toBe('1 untriaged · 1 detection · 4 events in window · acknowledged and escalated alerts hidden');
+    expect(headerLine()).toBe('1 alert group matches the filters · acknowledged and escalated alerts hidden');
     expect(screen.getByTestId('alerts-acked-scope').textContent).toBe(' · acknowledged and escalated alerts hidden');
     expect(screen.getByRole('button', { name: 'Hide acknowledged' })).toHaveAttribute(
       'title',
@@ -119,26 +119,23 @@ describe('Alerts counts what is on the screen', () => {
     expect(screen.getByTestId('alerts-acked-scope').textContent).toBe(' · acknowledged alerts included');
   });
 
-  it('counts the preset chips after the facets are applied', async () => {
-    mount('/alerts?sev=critical');
-    await screen.findByText(CRITICAL.name);
-
-    const chips = chipTexts();
-    expect(chips).toContain('All1');
-    expect(chips).toContain('Critical1');
-    expect(chips).not.toContain('All59');
+  it('states the count of a view in the header after a press on its chip', async () => {
+    mount('/alerts');
+    await screen.findByText(REST[0].name);
+    expect(headerLine()).toContain('59 alert groups in window');
+    fireEvent.click(screen.getByRole('button', { name: 'Critical' }));
+    await waitFor(() => expect(headerLine()).toBe('1 alert group matches the filters · acknowledged and escalated alerts hidden'));
   });
 
-  it('agrees with itself: the All chip and the footer describe one list', async () => {
+  it('states zero for a filter that no row matches', async () => {
     mount('/alerts?verdict=true_positive');
-    // Nothing survives the facet, so wait on the chips carrying a badge at all
-    // (they carry none until the fetch lands) rather than on a row.
-    await waitFor(() => expect(chipTexts().some((t) => /All\d/.test(t))).toBe(true));
+    // Nothing survives the facet, so wait on the count and not on a row. The
+    // header states "counting" until the fetch lands.
+    await waitFor(() => expect(headerLine()).toContain('0 alert groups match the filters'));
 
     expect(screen.queryByText(CRITICAL.name)).toBeNull();
     // No row: no line that asks for a select of a row.
     expect(footerLine()).toBeNull();
-    expect(chipTexts()).toContain('All0');
   });
 
   it('still counts every row when no facet narrows the list', async () => {
@@ -150,9 +147,9 @@ describe('Alerts counts what is on the screen', () => {
 
     expect(footerLine()).toBe(ALERTS_FOOTER);
     expect(footerLine()).not.toMatch(/\d/);
-    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window · acknowledged and escalated alerts hidden');
-    expect(chipTexts()).toContain('All59');
-    expect(chipTexts()).toContain('Critical1');
+    expect(headerLine()).toBe('59 alert groups in window · acknowledged and escalated alerts hidden');
+    // One count on the page: no digit on a view chip.
+    expect(chipTexts()).toEqual(['Mine', 'In review', 'Critical', 'Needs decision', 'All']);
   });
 });
 
@@ -174,11 +171,10 @@ describe('Alerts says when the queue is bigger than the rows', () => {
     // its own is enough: a bare "+" is a mark somebody has to already know how
     // to read, and a sentence with plain numbers above it leaves two readings
     // on screen at once.
-    expect(headerLine()).toContain('59+ detections');
-    expect(headerLine()).toContain('120+ events in window');
+    expect(headerLine()).toContain('59+ alert groups in window');
     expect(headerLine()).toContain('more than the queue can show');
-    const line = screen.getByText(/untriaged ·/);
-    expect(line.getAttribute('title') ?? '').toMatch(/These numbers are minimums/i);
+    const line = screen.getByTestId('alerts-scope');
+    expect(line.getAttribute('title') ?? '').toMatch(/This number is a minimum\./);
     // triage-13: the chart under the header no longer repeats the counts of
     // the header sentence, so the floor is stated once. Its bars keep the
     // "+" (AlertOutcomes.test.tsx).
@@ -192,8 +188,8 @@ describe('Alerts says when the queue is bigger than the rows', () => {
     mount('/alerts');
     await screen.findByText(CRITICAL.name);
 
-    expect(headerLine()).toBe('59 untriaged · 59 detections · 120 events in window · acknowledged and escalated alerts hidden');
-    expect(screen.getByText(/untriaged ·/).getAttribute('title')).toBeNull();
+    expect(headerLine()).toBe('59 alert groups in window · acknowledged and escalated alerts hidden');
+    expect(screen.getByTestId('alerts-scope').getAttribute('title')).toBeNull();
   });
 
   it('does not infer the cap from a full-looking page', async () => {

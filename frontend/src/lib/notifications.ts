@@ -11,7 +11,7 @@
 // the page: GET /notifications leaves out the dismissed rows from the next
 // read.
 
-import { ApiError, emitNeedsYouChanged, markAllShadowHitsRead, type NeedsYouCount } from './api';
+import { ApiError, emitNeedsYouChanged, markAllShadowHitsRead, type NeedsYouCount, type NotificationList } from './api';
 import { sendUnlessDemo } from './adminRead';
 import {
   executeBulk,
@@ -23,7 +23,7 @@ import {
 } from './bulkApi';
 import type { PageWindow } from './timeRange';
 import { OUTCOME_LABELS, TONE, humanize, outcomeMeta } from './labels';
-import { VERDICT } from './tokens';
+import { VERDICT } from './verdictTokens';
 import type { Notification, Verdict } from './types';
 
 const KEY = 'soc-ai:dismissed-notifications';
@@ -52,7 +52,7 @@ interface HiddenWindow {
  *  window, and the ids on screen that were not hidden before. Its Undo takes
  *  them back. */
 interface PressHide {
-  window: HiddenWindow;
+  window: HiddenWindow | null;
   ids: string[];
 }
 
@@ -119,8 +119,11 @@ function legacyClearedAt(): string | null {
   }
 }
 
-function announce(): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(NOTIFICATIONS_DISMISSED_EVENT));
+/** `reread` says that the press hid no row itself, so a list has to read the
+ *  server again. The bell reads it on each event. */
+function announce(reread = false): void {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent(NOTIFICATIONS_DISMISSED_EVENT, { detail: { reread } }));
 }
 
 /** The ids that this page hides: the dismissals of this page, and the ids that
@@ -209,29 +212,35 @@ function tokenLive(frozen: WindowDismissPreview): boolean {
  * the window hide at once on this page, and the Undo of the press
  * (`undoDismissPress`) takes the hide back. Resolves with the press, or null
  * when no row of the window applies.
+ *
+ * `cut` says that the server left rows of the window out of the preview, and
+ * null says that nobody knows yet (`windowCut`). The press then leaves rows of
+ * the window, and a row on screen can be one of them. So the page hides no row
+ * itself: the read after the press leaves out what the server dismissed.
  */
 export async function dismissAllInWindow(
   win: PageWindow,
   shown: ReadonlyArray<string> = [],
   frozen?: WindowDismissPreview | null,
+  cut: boolean | null = false,
 ): Promise<BulkPress | null> {
   const use = frozen && tokenLive(frozen) ? frozen : await previewWindowDismiss(win);
   const press = await pressDismiss(use.preview);
-  const window: HiddenWindow = {
-    since: Date.parse(use.since),
-    until: use.until ? Date.parse(use.until) : use.at,
-  };
-  pageHide().windows.push(window);
+  const whole = cut === false;
+  const window: HiddenWindow | null = whole
+    ? { since: Date.parse(use.since), until: use.until ? Date.parse(use.until) : use.at }
+    : null;
+  if (window) pageHide().windows.push(window);
   // A row with no moment states a condition now. The press took the rows of
   // the list on screen, so they hide by id.
   const ids: string[] = [];
-  for (const id of shown) {
+  for (const id of whole ? shown : []) {
     if (pageHide().hidden.has(id)) continue;
     pageHide().hidden.add(id);
     ids.push(id);
   }
   if (press) pageHide().pressHides.set(press.press_id, { window, ids });
-  announce();
+  announce(!whole);
   emitNeedsYouChanged();
   return press;
 }
@@ -254,7 +263,9 @@ export async function undoDismissPress(pressId: number): Promise<BulkPress> {
     pageHide().pressHides.delete(pressId);
   }
   pageHide().presses = pageHide().presses.filter((p) => p !== pressId);
-  announce();
+  // The list of another view can lack the rows of a press on a cut window: that
+  // press hid none here, so the list has to read them again.
+  announce(true);
   emitNeedsYouChanged();
   return undo;
 }
@@ -381,7 +392,9 @@ export type NotificationKind = 'system' | 'host' | 'campaign' | 'investigation' 
  * preset chips and its group headers both read this, so the two can never
  * disagree about what a kind is called or where it sits.
  *
- * "Hunting" holds shadow hits, leads and finished hunts. Shadow hits and leads
+ * "Hunts" holds shadow hits, leads and finished hunts, as the Hunts page does.
+ * The label was "Hunting", and each other type has the name of its menu page
+ * (dogfood 2026-12-25, SS-36). Shadow hits and leads
  * used to fall to "System" on the chips while their heading said HUNTING, so
  * the chip and the heading named one row two ways (D7, RD7).
  */
@@ -396,7 +409,7 @@ export const NOTIFICATION_KINDS: ReadonlyArray<{ id: NotificationKind; label: st
   // informational.
   { id: 'campaign', label: 'Campaigns' },
   { id: 'investigation', label: 'Investigations' },
-  { id: 'hunting', label: 'Hunting' },
+  { id: 'hunting', label: 'Hunts' },
 ];
 
 /** The one empty-state line for the bell and the Notifications screen. They
@@ -406,14 +419,22 @@ export const NO_NOTIFICATIONS = 'No active notifications.';
 export const NO_NOTIFICATION_SENTENCE = 'No notification. Finished investigations and hunts cover the last 24 hours.';
 
 /** The rows that are part of the needs-you count: the leads and the unread
- *  shadow hits. Every other row is an event. The bell panel and the
- *  Notifications screen show the count in a Needs-you block and ask the API
- *  for the events only, so these rows arrive only from an older server. Both
+ *  shadow hits. Every other row is an event. The bell panel shows the count
+ *  in a Needs-you block, and both surfaces ask the API for the events only, so these rows arrive only from an older server. Both
  *  surfaces leave them out, so one unit never shows twice. */
 const NEEDS_YOU_ROWS = new Set(['lead', 'lead-more', 'shadow-hit']);
 
 export function isNeedsYouRow(n: { id: string }): boolean {
   return NEEDS_YOU_ROWS.has(n.id.split(':', 1)[0]);
+}
+
+/** A red row that reports a fault of soc-ai or of a service that it needs: a
+ *  dependency that is down, a broken audit trail, an investigation that
+ *  failed. A confirmed threat, a new campaign and a hunt are red rows too, and
+ *  they are no fault. The bell marks a fault only (decision D-30). */
+export function isFaultRow(n: { id: string; tone: Notification['tone']; group?: unknown }): boolean {
+  if (n.tone !== 'danger') return false;
+  return notificationKind(n) === 'system' || n.id.split(':', 1)[0] === 'inv-failed';
 }
 
 /** A row for one change of a campaign: `campaign:{change id}`. The id is
@@ -426,14 +447,127 @@ export function isCampaignRow(n: { id: string }): boolean {
  *  (routes_meta.NOTIF_DEFAULT_LIMIT). The bell and the screen open on it. */
 export const NOTIFICATIONS_CAP = 12;
 
+/** The rows of a window at the largest limit of the server (useWholeWindow).
+ *  `more` is true when the server left rows out of that answer too. */
+export interface WholeWindow {
+  rows: Notification[];
+  more: boolean;
+  /** The faults of the window, as the server counts them in that read. */
+  faults?: WindowTotal | null;
+}
+
+/**
+ * The faults of the window, as the server counts them before its limit cuts the
+ * list. Null from an older server. A fault that this page hides already is no
+ * fault of the count.
+ */
+export function serverFaults(list: NotificationList): WindowTotal | null {
+  if (list.faults === undefined) return null;
+  const hidden = list.filter(isFaultRow).length - visibleNotifications(list).filter(isFaultRow).length;
+  return { n: list.faults - hidden, floor: list.faultsFloor === true };
+}
+
+/** The number of the notifications of a window. `floor` marks a minimum. */
+export interface WindowTotal {
+  n: number;
+  floor: boolean;
+}
+
+/** "1,200", or "200+" for a minimum. */
+export function windowTotalText(total: WindowTotal): string {
+  return `${total.n.toLocaleString('en-US')}${total.floor ? '+' : ''}`;
+}
+
+/**
+ * How many notifications the window holds, when the list holds a part of them.
+ *
+ * The tab "All 12" stood beside "Dismiss all 25" (dogfood 2026-12-25, SS-04).
+ * `count` is the number that Dismiss all takes. It is no total alone: the
+ * server lists 200 rows at most, 50 failed investigations at most among them.
+ * An older server counts them before it leaves out the dismissed ones. The page stated
+ * "12 loaded of 200" for a window of 260. So `whole` has to state that nothing
+ * is missing, and the larger number counts.
+ *
+ * Null for a whole list, and while `whole` is not read: the list then says
+ * that more notifications exist, and states no total.
+ */
+export function windowTotal(
+  rows: ReadonlyArray<{ dismissible?: boolean }>,
+  /** `more`: "Show more" can load rows. `cut`: the server left rows out. */
+  list: { more: boolean; cut: boolean },
+  whole: WholeWindow | null,
+  count: number | null,
+): WindowTotal | null {
+  if (list.more ? !whole : !list.cut) return null;
+  const fixed = (whole?.rows ?? rows).filter((n) => n.dismissible === false).length;
+  const n = Math.max(rows.length, whole?.rows.length ?? 0, (count ?? 0) + fixed);
+  const floor = whole ? whole.more : true;
+  return floor || n > rows.length ? { n, floor } : null;
+}
+
+/**
+ * Whether the count of Dismiss all misses rows of the window: true, false, or
+ * null while nobody knows, before the read of the whole window and after a
+ * failed one. A count of 200 is the limit of the server, so it is a minimum
+ * without that read too.
+ */
+export function windowCut(
+  more: boolean,
+  whole: WholeWindow | null,
+  total: WindowTotal | null,
+  count: number | null,
+): boolean | null {
+  if (total?.floor) return true;
+  if (!more || whole) return false;
+  return (count ?? 0) >= NOTIFICATIONS_MAX ? true : null;
+}
+
+/** How many rows of the whole window the list does not hold. */
+function unloaded(rows: ReadonlyArray<{ id: string }>, whole: WholeWindow): number {
+  const loaded = new Set(rows.map((n) => n.id));
+  return whole.rows.filter((n) => !loaded.has(n.id)).length;
+}
+
+/**
+ * Whether "Show more" can load a row.
+ *
+ * A cap of the server can cut a source at the largest limit too, and an older
+ * server cuts each source before it leaves out the dismissed rows. So a list of
+ * 3 rows can state that it left rows out, and no limit loads them.
+ * `whole` holds what the largest limit gives. Nine presses of the button gave
+ * nothing (review 2 of the lane, finding 1).
+ */
+export function canLoadMore(
+  rows: ReadonlyArray<{ id: string }>,
+  more: boolean,
+  whole: WholeWindow | null,
+  total: WindowTotal | null,
+): boolean {
+  if (!more || !whole) return more;
+  return unloaded(rows, whole) > 0 || (total !== null && !total.floor);
+}
+
 /** How many rows "Show more" adds. */
 export const NOTIFICATIONS_STEP = 20;
 
 /** The most rows GET /notifications returns (routes_meta.NOTIF_MAX_LIMIT). */
 export const NOTIFICATIONS_MAX = 200;
 
-/** The limit after one "Show more". */
-export function nextNotificationLimit(limit: number): number {
+/**
+ * The limit after one "Show more".
+ *
+ * `whole` is the read of the whole window. When it holds 20 rows or fewer that
+ * the list does not hold, one press asks for all of them. On an older server
+ * the dismissed rows take the places under the limit, and one waiting row
+ * needed ten presses (review 2 of the lane, finding 1).
+ */
+export function nextNotificationLimit(
+  limit: number,
+  rows: ReadonlyArray<{ id: string }> = [],
+  whole: WholeWindow | null = null,
+): number {
+  const left = whole ? unloaded(rows, whole) : 0;
+  if (left > 0 && left <= NOTIFICATIONS_STEP) return NOTIFICATIONS_MAX;
   return Math.min(limit + NOTIFICATIONS_STEP, NOTIFICATIONS_MAX);
 }
 
@@ -664,7 +798,7 @@ export async function dismissAll(p: {
  * whatever its prefix. The wire says "system" for every other row, so only
  * "hunting" on the wire decides anything.
  *
- * Anything unrecognised is `system`, never dropped: the bell badge counts the
+ * Anything unrecognised is `system`, never dropped: the bell lists the
  * same rows this pane shows, so a source a future build adds has to land in a
  * bucket rather than disappear out of one.
  */
@@ -718,6 +852,11 @@ const ROW_NOUN: Record<string, [string, string]> = {
 };
 const SYSTEM_NOUN: [string, string] = ['system notice', 'system notices'];
 
+/** The server left rows of the window out, and no press loads them. A window
+ *  that ends earlier does: the end applies before the server cuts. */
+const NOT_LOADABLE =
+  'More notifications can exist, but the page cannot load them. Select a custom time window that ends earlier to look for them.';
+
 /**
  * The header line of the Notifications screen.
  *
@@ -734,15 +873,26 @@ const SYSTEM_NOUN: [string, string] = ['system notice', 'system notices'];
  * Only finished runs have a window. A lead stays on the list until somebody
  * decides it, whenever it formed, so the window is said once, after the list,
  * and only when the list holds a finished run.
+ *
+ * With a `total` and no `more`, the server left rows out and no press loads
+ * them. The sentence says so, and an empty list is then no empty window.
  */
 export function describeNotifications(
   rows: ReadonlyArray<{ id: string }>,
   more: boolean,
   windowWords = 'the last 24 hours',
+  /** The total of the window when the list holds a part of it (windowTotal). */
+  total: WindowTotal | null = null,
 ): string {
   // An empty list states its window once. "0 notifications.", the chip "All
   // 0" and the panel line stated zero three times (walk 4 2026-12-07,
   // decide-y8).
+  if (rows.length === 0 && more) {
+    return total !== null
+      ? `0 of ${windowTotalText(total)} notifications are loaded. Select Show more to load ${total.floor ? 'more' : 'the others'}.`
+      : 'No notification is loaded. More notifications can exist. Select Show more to load them.';
+  }
+  if (rows.length === 0 && total?.floor) return `No notification is loaded. ${NOT_LOADABLE}`;
   if (rows.length === 0) {
     return windowWords === 'the last 24 hours'
       ? NO_NOTIFICATION_SENTENCE
@@ -767,6 +917,12 @@ export function describeNotifications(
   // One row has one name on every surface: a notification. The header said
   // "items" and the bell said "events" (dogfood 2026-10-19, V1-S7).
   const count = `${rows.length} notification${rows.length === 1 ? '' : 's'}`;
+  if (total !== null) {
+    const next = !more
+      ? ` ${rows.length >= NOTIFICATIONS_MAX ? `The page loads ${NOTIFICATIONS_MAX} notifications at most.` : NOT_LOADABLE}`
+      : ` Select Show more to load ${total.floor ? 'more' : 'the others'}.`;
+    return `${rows.length} loaded of ${windowTotalText(total)} notifications: ${list}.${next}${window}`;
+  }
   if (!more) return `${count}: ${list}.${window}`;
   return `${count} loaded: ${list}. More notifications exist. Select Show more to load them.${window}`;
 }

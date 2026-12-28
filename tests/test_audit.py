@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -226,6 +229,377 @@ def test_redact_value_non_string_passthrough() -> None:
     out, modified = redact_value(42)
     assert out == 42
     assert not modified
+
+
+# =====================================================================
+# Credentials of captured traffic (panel of 1.6.2, M14)
+# =====================================================================
+
+_CAPTURED = (
+    "POST /login?key=urlkey123&x=1 HTTP/1.1\r\n"
+    "Host: portal.example\r\n"
+    "Authorization: Basic dXNlcjpwYXNzd29yZA==\r\n"
+    "Cookie: sid=cookieval456\r\n"
+    "X-Api-Token: tokenval789\r\n"
+    "X-Session-Token: sessval321\r\n"
+    "\r\n"
+    "user=jdoe&password=Hunter2pw\r\n"
+)
+_CAPTURED_SECRETS = (
+    "urlkey123",
+    "dXNlcjpwYXNzd29yZA",
+    "cookieval456",
+    "tokenval789",
+    "sessval321",
+    "Hunter2pw",
+)
+# A marker that a later pattern cut in two.
+_BROKEN_MARKER = re.compile(
+    r"\[credential removed(?!, \d+ characters?\])|\](?:, \d+ characters?\])|\] ?removed,"
+)
+
+
+def _assert_no_secret(text: str) -> None:
+    for secret in _CAPTURED_SECRETS:
+        assert secret not in text, f"{secret} is still in {text}"
+    assert not _BROKEN_MARKER.search(text), text
+
+
+@pytest.mark.asyncio
+async def test_the_index_gets_no_credential_of_captured_traffic(
+    settings_with_misp: Settings,
+) -> None:
+    from soc_ai.tools.decode_payload import decode_payload
+
+    settings = settings_with_misp.model_copy(update={"audit_redact": True})
+    es = _CapturingES()
+    logger = _logger_with(es, settings)
+    encoded = base64.b64encode(_CAPTURED.encode()).decode()
+    await logger.log_kind(
+        "s", "enriched_alert_context", {"alert": {"payload_printable": _CAPTURED}}, user="admin"
+    )
+    # The two forms of t_decode_payload: the argument and the decoded result.
+    await logger.log_kind(
+        "s", "tool_call", {"tool_name": "t_decode_payload", "args": {"data": encoded}}
+    )
+    facts = await decode_payload(encoded)
+    assert "Authorization" in facts.preview
+    await logger.log_kind("s", "tool_result", {"result": facts.model_dump()})
+    await logger.log_kind("s", "tool_result", {"result": {"payload": encoded}})
+
+    for doc in es.docs:
+        text = json.dumps(doc["payload"], ensure_ascii=False)
+        # The value of a base64 argument stays readable: it is encoded again.
+        for run in re.findall(r"[A-Za-z0-9+/]{40,}={0,2}", text):
+            _assert_no_secret(base64.b64decode(run).decode("latin-1"))
+        _assert_no_secret(text)
+        assert doc["redacted"] is True
+    ok, broken = verify_chain(es.docs)
+    assert (ok, broken) == (True, None)
+
+
+def test_a_header_pair_and_a_json_text_lose_their_credential() -> None:
+    pair = {"name": "Cookie", "value": "sid=cookieval456"}
+    text = json.dumps(
+        {
+            "http": {"request_headers": [pair]},
+            "uri": "/a?password=Hunter2pw&x=1",
+            "owner": {"alice@example.com": 3},
+            "sid": 2029,
+        }
+    )
+    out, modified = redact_value({"headers": [pair], "message": text, "event_id": "abc"})
+    assert modified
+    _assert_no_secret(json.dumps(out))
+    assert "alice@example.com" not in out["message"]
+    # The text is still the same JSON, so a reader can open it.
+    opened = json.loads(out["message"])
+    assert opened["uri"] == "/a?password=[REDACTED:secret]"
+    assert opened["http"]["request_headers"][0]["name"] == "Cookie"
+    assert opened["sid"] == 2029
+    assert out["event_id"] == "abc"
+
+
+def test_a_header_pair_in_a_cut_json_text_loses_its_credential() -> None:
+    cut = '{"request_headers": [{"name": "Cookie", "value": "sid=cookieval456"}, {"na [truncated]'
+    out, modified = redact_value({"message": cut})
+    assert modified
+    _assert_no_secret(out["message"])
+
+
+@pytest.mark.parametrize(
+    "encode",
+    [
+        lambda raw: base64.b64encode(raw).decode(),
+        lambda raw: base64.encodebytes(raw).decode(),
+        lambda raw: raw.hex(),
+        lambda raw: raw.hex(" "),
+        # A clipped tool result: the run ends at any character.
+        lambda raw: base64.b64encode(raw + b"\r\nend of the body").decode()[:-9] + " [truncated]",
+    ],
+)
+def test_an_encoded_payload_loses_its_credentials_and_keeps_the_rest(encode: Any) -> None:
+    raw = b"\x00\x01\xff" + _CAPTURED.encode()
+    out, modified = redact_value({"payload": encode(raw)})
+    assert modified
+    body = "".join(out["payload"].removesuffix(" [truncated]").split())
+    decoded = (
+        bytes.fromhex(body)
+        if re.fullmatch(r"[0-9a-f]+", body)
+        else base64.b64decode(body + "=" * (-len(body) % 4))
+    ).decode("latin-1")
+    assert decoded.startswith("\x00\x01\xffPOST /login")
+    assert "Host: portal.example" in decoded
+    _assert_no_secret(decoded)
+
+
+def test_a_value_with_no_credential_stays_byte_for_byte() -> None:
+    """The control: an encoded payload, a hash, a path, and a JSON text with its own layout."""
+    value = {
+        "payload": base64.b64encode(b"GET /index.html HTTP/1.1\r\nHost: a.example\r\n").decode(),
+        "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+        "path": "/usr/share/zeek/scripts/base/protocols/http",
+        "message": '{"a":1,  "b": [1.50, null]}',
+        "binary": base64.b64encode(bytes(range(256))).decode(),
+        "prose": "The analyst read the header and the cookie of the request",
+        "tuple": ("a", 1),
+    }
+    out, modified = redact_value(value)
+    assert out == value
+    assert modified is False
+
+
+def test_a_marker_stays_whole_after_the_key_value_patterns() -> None:
+    marker = "[credential removed, 7 characters]"
+    assert redact_text(f"password={marker}")[0] == "password=[REDACTED:secret]"
+    assert redact_text(f"X-Session-Token: {marker}\r\nHost: a")[0] == (
+        "X-Session-Token: [REDACTED:session_token]\r\nHost: a"
+    )
+    assert redact_text("password = correct horse battery staple, user=bob")[0] == (
+        "password=[REDACTED:secret], user=bob"
+    )
+
+
+def test_a_deeply_nested_json_text_does_not_break_the_redaction() -> None:
+    out, modified = redact_value({"message": "[" * 5000 + "]" * 5000, "p": "password=Hunter2pw"})
+    assert modified
+    assert "Hunter2pw" not in out["p"]
+
+
+# The review of the lane: the forms that the first version kept.
+
+
+def _dump(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"/login?password=SECRETV":3}',
+        '{"GET /?api_key=SECRETV":3}',
+        '{"X-Session-Token: SECRETV":3}',
+        '{"uri":"/a?password=SECRETV","uri":""}',
+        '{"password":"SECRETV","password":""}',
+        '{"a":[{"Cookie":"SECRETV","Cookie":""}]}',
+        # The name ends with its sign in the key, and the value is the credential.
+        '{"password=":"SECRETV"}',
+        '{"x-session-token: ":{"v":"SECRETV"}}',
+        # A key that is a JSON text itself.
+        '{"{\\"password\\":\\"SECRETV\\"}":1}',
+    ],
+)
+def test_a_credential_in_a_key_leaves_the_record(text: str) -> None:
+    out, modified = redact_value({"message": text})
+    assert modified
+    assert "SECRETV" not in out["message"]
+    # The same tree as a payload that is no text.
+    tree, modified = redact_value(json.loads(text.replace(',"uri":""', "")))
+    assert "SECRETV" not in _dump(tree)
+
+
+def test_two_keys_that_become_equal_keep_both_values() -> None:
+    out, _ = redact_value({"/a?password=one": 3, "/a?password=two": 4, "plain": 5})
+    assert sorted(out.values()) == [3, 4, 5]
+    assert "one" not in _dump(out)
+    assert "two" not in _dump(out)
+
+
+_DIGEST = 'Digest username="jdoe", realm="r", uri="/a", response="SECRETV"'
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        'Cookie: sid="SECRETV"; a=b',
+        'Cookie: "SECRETV"',
+        "Cookie: a='x'; sid='SECRETV'",
+        'Cookie: prefs={"a":"b","token":"SECRETV"}; sid=SECRETV',
+        f"Authorization: {_DIGEST}",
+        f"Proxy-Authorization: {_DIGEST}",
+        'Authorization: Digest username="CORP\\nina", response="SECRETV"',
+        'Authorization: Digest username="CORP\\nina : x", response="SECRETV"',
+        # A header can go on in the next line, after a space or a tab.
+        'Authorization: Digest username="jdoe",\r\n response="SECRETV"',
+        'Authorization: Digest username="jdoe",\r\n\trealm="r",\r\n  response="SECRETV"',
+        "Cookie: a=b;\n sid=SECRETV",
+        'X-Api-Token: "SECRETV"',
+        'PASS ab"SECRETV',
+        'a001 LOGIN "jdoe" "SECRETV"',
+    ],
+)
+def test_a_quoted_part_of_a_login_leaves_the_record(header: str) -> None:
+    raw = f"GET /a HTTP/1.1\r\n{header}\r\nHost: portal.example\r\n\r\n"
+    once = json.dumps({"payload_printable": raw, "next": "kept"})
+    twice = json.dumps({"message": once, "next": "kept"})
+    forms = {
+        "raw": raw,
+        "alone": header,
+        "json": once,
+        "cut json": once[:-1] + " [truncated]",
+        "cut in the value": once[: once.index("SECRETV") + 7],
+        "cut json in json": twice[:-1] + " [truncated]",
+        "repr": repr({"payload_printable": raw, "next": "kept"}),
+    }
+    if "prefs=" in header:
+        # A quote, a comma, and a quote end the field in this form.
+        del forms["repr"]
+    for form, text in forms.items():
+        out, modified = redact_value({"message": text})
+        assert modified, form
+        assert "SECRETV" not in out["message"], (form, out["message"])
+        if form not in ("alone", "cut in the value"):
+            assert "Host: portal.example" in out["message"], (form, out["message"])
+        if "json" in form or form == "repr":
+            assert out["message"].count("kept") == text.count("kept"), (form, out["message"])
+        assert redact_value(out) == (out, False), form
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {"name": "Authorization", "value": _DIGEST},
+        {"name": "Cookie", "value": 'sid="SECRETV"; a=b'},
+        {"authorization": _DIGEST},
+        {"Cookie": ['sid="SECRETV"']},
+        {"password": 'ab"SECRETV'},
+        {"x-api-token": 'ab"SECRETV'},
+    ],
+)
+def test_a_quoted_part_in_a_cut_json_text_leaves_the_record(item: dict[str, Any]) -> None:
+    once = json.dumps({"headers": [item, {"name": "Host", "value": "kept"}]})
+    twice = json.dumps({"message": once})
+    for text in (once[:-1], twice[:-1], json.dumps({"m": twice})[:-1], "body: " + once, repr(item)):
+        out, modified = redact_value({"message": text})
+        assert modified
+        assert "SECRETV" not in out["message"], out["message"]
+        assert out["message"].count("kept") == text.count("kept")
+    cut = once[: once.index("SECRETV") + 7]
+    assert "SECRETV" not in redact_value({"message": cut})[0]["message"]
+
+
+def test_a_quoted_header_of_curl_and_a_quoted_attribute_leave_the_record() -> None:
+    text = 'curl -H "Cookie: sid=\\"SECRETV\\"" -H \'X-Auth-Token: "SECRETV"\' https://a.example/x'
+    out = redact_value({"command_line": text})[0]["command_line"]
+    assert "SECRETV" not in out
+    assert out.endswith("https://a.example/x")
+    out = redact_value({"m": '<login user="jdoe" pass="SECRETV" host="kept"/>'})[0]["m"]
+    assert "SECRETV" not in out
+    assert 'user="jdoe"' in out
+    assert 'host="kept"' in out
+
+
+def test_the_response_of_a_digest_with_a_full_url_leaves_the_record() -> None:
+    """A URL is the mark of an exploit, and a proxy login holds one as its uri."""
+    digest = f'Digest username="jdoe", uri="http://a.example/", response="{"0a" * 16}"'
+    for value in ({"Proxy-Authorization": digest}, f"Proxy-Authorization: {digest}\r\nHost: a"):
+        out, _ = redact_value({"m": value})
+        assert "0a0a" not in _dump(out)
+
+
+def test_a_value_with_the_mark_of_an_exploit_stays_in_a_quoted_header() -> None:
+    text = 'Cookie: sid="SECRETV"; x="${jndi:ldap://a.example/x}"\r\nHost: a'
+    out = redact_value({"m": text})[0]["m"]
+    assert "SECRETV" not in out
+    assert "${jndi:ldap://a.example/x}" in out
+
+
+@pytest.mark.parametrize("pad", ["", "?", "??>", "???~"])
+def test_each_common_form_of_an_encoded_payload_is_opened(pad: str) -> None:
+    raw = f"user=jdoe&x={pad}\xff\xfe&password=SECRETV\r\nHost: a.example\r\n".encode("latin-1")
+    plain = base64.b64encode(raw).decode()
+    url = base64.urlsafe_b64encode(raw).decode()
+    forms = [
+        plain,
+        url,
+        url.rstrip("="),
+        f"http://a.example/x/{plain}",
+        f"GET /a-b/x_y/{url.rstrip('=')} HTTP/1.1",
+        f"payload-{plain}",
+        raw.hex(":"),
+        raw.hex("-"),
+        "0x" + raw.hex(),
+        "".join(f"\\x{b:02x}" for b in raw),
+        ", ".join(f"0x{b:02X}" for b in raw),
+        "dump " + raw.hex(" ") + " end",
+    ]
+    for text in forms:
+        out, modified = redact_value({"payload": text})
+        assert modified, text
+        assert redact_value(out) == (out, False), text
+        body = out["payload"]
+        assert _hides(body, b"SECRETV"), body
+    out = redact_value({"payload": forms[4]})[0]["payload"]
+    assert out.startswith("GET /a-b/x_y/")
+    assert out.endswith(" HTTP/1.1")
+    assert "=" not in out
+
+
+def _hides(body: str, secret: bytes) -> bool:
+    """No base64 decode at any offset, and no hex decode, gives *secret*."""
+    digits = re.sub(r"0x|\\x|[^0-9a-fA-F]", "", body)
+    if secret.hex() in digits.lower():
+        return False
+    compact = body.replace("-", "+").replace("_", "/")
+    for run in re.findall(r"[A-Za-z0-9+/]{16,}", compact):
+        for start in range(4):
+            part = run[start:]
+            part = part[: len(part) // 4 * 4]
+            if secret in base64.b64decode(part):
+                return False
+    return True
+
+
+def test_an_indented_line_after_a_login_stays_when_it_is_no_part_of_it() -> None:
+    for raw, kept in (
+        ("GET / HTTP/1.1\r\n Cookie: a=SECRETV\r\n Host: portal.example", "Host: portal.example"),
+        ("USER jdoe\r\nPASS SECRETV\r\n 230 logged on", "230 logged on"),
+    ):
+        for text in (raw, json.dumps({"a": raw}), json.dumps({"a": raw})[:-1]):
+            out, _ = redact_value({"message": text})
+            assert "SECRETV" not in out["message"], text
+            assert kept in out["message"], out["message"]
+
+
+_NUMBER_KEYS = ("newPassword", "password2", "userpassword", "pwd", "pw", "api_key", "apikey")
+
+
+def test_a_numeric_password_leaves_the_record() -> None:
+    for value in (
+        {"password": 123456789},
+        {"message": '{"password":123456789}'},
+        {"message": '{"a":{"user_password": 123456789, "b": "cut'},
+        {"password": {"value": [123456789]}},
+        {"name": "password", "value": 123456789},
+        *({key: 123456789} for key in _NUMBER_KEYS),
+        *({"message": f'{{"{key}": 123456789, "b": "cut'} for key in _NUMBER_KEYS),
+    ):
+        out, modified = redact_value(value)
+        assert modified
+        assert "123456789" not in _dump(out)
+    # The control: a count, a flag, and a number under another key stay.
+    value = {"pass": 12, "password": None, "password_set": True, "secret": False, "sid": 2029}
+    assert redact_value(value) == (value, False)
 
 
 # =====================================================================

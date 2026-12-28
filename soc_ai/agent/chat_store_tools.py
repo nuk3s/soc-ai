@@ -254,7 +254,7 @@ def register_chat_store_tools(
         the window and each filter that the operator typed: `older_than_days`,
         or `since` and `until` as ISO times. `reasons` holds the hold reasons
         of a rule item. A "failed automatic acknowledge" is auto_ack_failed.
-        "Automatic acknowledge off" is auto_ack_off. The others are
+        "Automatic acknowledge was off" is auto_ack_off. The others are
         high_stakes, weak and below_threshold. A hold reason applies to the
         type rule only. The reason of a Dismiss or an Archive is no filter.
         soc-ai reads it from the message, and the card shows it chosen. This changes

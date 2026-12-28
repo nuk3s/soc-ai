@@ -20,6 +20,7 @@ import { PILL_HUNT_QUEUED } from '../lib/tooltips';
 import { forbiddenWords } from '../test/analystWords';
 import { LINK } from '../test/campaign';
 import { DismissLeadForm, LEAD_ACTION, LeadsStrip, dismissReasonLabel } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 
@@ -77,7 +78,7 @@ describe('a lead of a campaign on the leads strip', () => {
     expect(within(row).queryByTestId('lead-left-to-you-7')).toBeNull();
     expect(row.textContent).not.toMatch(/hunt queued|left to you|waits on/i);
     // The hunt stays on offer, and it is no primary act: the decision is on the campaign.
-    const hunt = within(row).getByRole('button', { name: LEAD_ACTION.hunt });
+    const hunt = within(row).getByRole('button', { name: onRow(LEAD_ACTION.hunt) });
     expect(hunt.className).not.toContain('bg-accent');
     expect(forbiddenWords(row)).toEqual([]);
   });

@@ -9,6 +9,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { IdentifierRow } from '../lib/api';
 import { ManagedList } from './ManagedList';
+import { onRow } from '../test/rowNames';
 
 function row(overrides: Partial<IdentifierRow> = {}): IdentifierRow {
   return {
@@ -55,7 +56,7 @@ describe('ManagedList — no optional props (unchanged behaviour)', () => {
     expect(screen.queryByRole('button', { name: /^Show /})).not.toBeInTheDocument();
     // the existing add input and per-row dismiss survive
     expect(screen.getByPlaceholderText('add value')).toBeInTheDocument();
-    expect(screen.getAllByRole('button', { name: 'Dismiss' })).toHaveLength(6);
+    expect(screen.getAllByRole('button', { name: onRow('Dismiss') })).toHaveLength(6);
   });
 
   it('keeps the per-row two-press dismiss confirm', async () => {
@@ -63,9 +64,9 @@ describe('ManagedList — no optional props (unchanged behaviour)', () => {
     const onDismiss = vi.fn();
     render(<ManagedList {...baseProps()} rows={manyRows(2)} onDismiss={onDismiss} />);
 
-    await user.click(screen.getAllByRole('button', { name: 'Dismiss' })[1]);
+    await user.click(screen.getAllByRole('button', { name: onRow('Dismiss') })[1]);
     expect(onDismiss).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Confirm' }));
+    await user.click(screen.getByRole('button', { name: onRow('Confirm') }));
     expect(onDismiss).toHaveBeenCalledWith(2);
   });
 });

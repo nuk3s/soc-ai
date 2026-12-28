@@ -1,6 +1,6 @@
 // The Notifications page tour points at real elements (tours/content.ts).
 //
-// The page renders with two notifications and a Needs-you count. Dismiss all
+// The page renders with two notifications. Dismiss all
 // then shows its button, and every anchor the tour names must be on the page,
 // so a renamed or removed `data-tour` attribute fails here.
 import { render, screen } from '@testing-library/react';
@@ -54,9 +54,11 @@ describe('the Notifications page tour', () => {
       </MemoryRouter>,
     );
     expect(await screen.findAllByTestId('notification-row')).toHaveLength(2);
-    await screen.findByTestId('needs-you-part-leads_needing_decision');
-    await screen.findByRole('button', { name: /in this window$/ });
+    await screen.findByRole('button', { name: /of the last 24 hours$/ });
 
+    // The box with the counts of Needs you left the page (decision D-31,
+    // 2026-12-25), and its step left the tour.
+    expect(NOTIFICATIONS_TOUR.steps.map((s) => s.anchor)).not.toContain('notifications-needs-you');
     expect(missingAnchors(NOTIFICATIONS_TOUR)).toEqual([]);
   });
 });

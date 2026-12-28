@@ -33,6 +33,8 @@ import {
 } from '../lib/api';
 import type { Investigation } from '../lib/types';
 import { ToastProvider } from '../lib/toast';
+import { confirmDismiss } from '../test/confirmDismiss';
+import { onRow } from '../test/rowNames';
 
 /** A "needs more info" verdict that the row can close. */
 const NMI: NeedsYouItem = {
@@ -117,10 +119,10 @@ describe('the group heading above a row that the page holds', () => {
     mount();
     const row = (await screen.findAllByTestId('needs-you-item'))[1];
     expect(headings()).toEqual(['True positive investigations', 'Other investigations']);
-    fireEvent.click(within(row).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
     const confirm = within(row).getByTestId('needs-you-item-close-confirm');
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'An old test of the owner.' } });
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: onRow('Close with no verdict') }));
     await waitFor(() => expect(closeWithNoVerdict).toHaveBeenCalledTimes(1));
     act(() => emitNeedsYouChanged());
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
@@ -130,7 +132,7 @@ describe('the group heading above a row that the page holds', () => {
     // group only (decide-w4).
     expect(headings()).toEqual([
       'True positive investigations',
-      'Other investigations · 0 wait · 1 decided on this page',
+      'Other investigations · 0 wait · 1 decided',
     ]);
   });
 
@@ -140,13 +142,14 @@ describe('the group heading above a row that the page holds', () => {
       .mockResolvedValue({ items: [NMI], total: 1 });
     mount();
     const line = await screen.findByTestId('waiting-action-run-tp-0');
-    // The Dismiss of a row writes on one press (finding queue-13).
+    // The Dismiss of a true positive asks first (panel of 1.6.2, M1).
     fireEvent.click(within(line).getByRole('button', { name: /Dismiss/ }));
+    await confirmDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(headings()).toEqual([
-      'True positive investigations · 0 wait · 1 decided on this page',
+      'True positive investigations · 0 wait · 1 decided',
       'Other investigations',
     ]);
   });
@@ -160,10 +163,11 @@ describe('the group heading above a row that the page holds', () => {
     const line = await screen.findByTestId('waiting-action-run-tp-0');
     expect(screen.getByTestId('needs-you-total')).toHaveTextContent('2 decisions wait on you.');
     fireEvent.click(within(line).getByRole('button', { name: /Dismiss/ }));
+    await confirmDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(headings()).toEqual([
-      'True positive investigations · 0 wait · 1 decided on this page',
+      'True positive investigations · 0 wait · 1 decided',
       'Other investigations',
     ]);
   });

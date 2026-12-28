@@ -132,6 +132,7 @@ nav:
       - Security policy: project/security.md
       - Brand: project/brand.md
       - Release notes:
+          - "1.7.0-rc1": releases/1.7.0-rc1.md
           - "1.6.3": releases/1.6.3.md
           - "1.6.2": releases/1.6.2.md
           - "1.6.1": releases/1.6.1.md
@@ -141,5 +142,6 @@ nav:
           - "1.5.1": releases/1.5.1.md
           - "1.5.0": releases/1.5.0.md
   - Blog:
+      - Getting an LLM to say what it did not see: blog/2026-12-getting-an-llm-to-say-what-it-did-not-see.md
       - soc-ai hunts on its own now: blog/2026-10-soc-ai-hunts-on-its-own-now.md
       - Getting an LLM to show its work: blog/2026-07-getting-an-llm-to-show-its-work.md

@@ -87,6 +87,13 @@ describe('How this flows', () => {
     expect(address()).toBe('/hunts?tab=hunts&flow=1');
   });
 
+  // Panel of 1.6.2, U4: no product word of the page led to the glossary.
+  it('opens the glossary from the header', async () => {
+    renderHunts('/hunts');
+    fireEvent.click(await screen.findByRole('button', { name: 'What the words mean' }));
+    expect(await screen.findByRole('dialog', { name: 'Glossary' })).toBeTruthy();
+  });
+
   it('carries the link at the end of every definition line', async () => {
     // Each tab states what its things are, and each line carries the link.
     const tabs: [string, string[]][] = [

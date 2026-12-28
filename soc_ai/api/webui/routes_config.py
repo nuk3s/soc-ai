@@ -1067,6 +1067,12 @@ class EgressDestinationOut(BaseModel):
     # count is complete. Every null count carries one: a blank cell with no
     # reason is what the panel showed on all nine rows.
     count_reason: str | None = None
+    # True for a path with no switch. The investigation model gets each
+    # investigation at the gateway, so "off" is never true for it.
+    always_on: bool = False
+    # True for a path that ends at the model gateway of ``gateway_host``. The
+    # locality of that host tells if the data leaves the network.
+    via_gateway: bool = False
 
 
 class EgressPolicyOut(BaseModel):
@@ -1173,9 +1179,10 @@ async def _secret_held(db: AsyncSession, spec: cfg_svc.SettingSpec, settings: Se
 # destination actually fired". Web search / page fetch have no dedicated kind
 # (they're generic ``tool_call``s, indistinguishable at the index level without
 # a payload filter), so they map to no kind → count stays null (honest "unknown",
-# not a misleading 0). Oracle counts both the escalation and the adjudication.
+# not a misleading 0). Oracle counts ``oracle_escalation`` only: soc-ai writes it
+# once before each review. ``oracle_adjudication`` is the answer of the same review.
 _EGRESS_AUDIT_KINDS: dict[str, list[str]] = {
-    "oracle": ["oracle_escalation", "oracle_adjudication"],
+    "oracle": ["oracle_escalation"],
     "web_search": [],
     "crawl": [],
     "online_enrichment": [],
@@ -1191,7 +1198,8 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
     """Build the egress destination rows from live Settings (no counts yet).
 
     "enabled" is derived TRUTHFULLY per destination: a toggle alone for Oracle /
-    online enrichment / analyst redaction / the release check; a toggle AND a
+    online enrichment / the release check; the locality of the gateway for the
+    analyst model, which has no switch (``always_on``); a toggle AND a
     reachable URL for web search / page fetch; a toggle AND a configured webhook
     for notifications; a configured URL alone for MISP (that is the only thing
     gating the client at startup).
@@ -1258,7 +1266,8 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
             "detail": (
                 "Web search of the investigation, hunt and chat agents. soc-ai removes each "
                 "internal address, each name on an internal suffix and each listed host. It "
-                "also removes each host or user name that the agent learned. A public name of "
+                "also removes each host or user name that the agent learned. A short host "
+                "name that only a DNS query or a text names stays. A public name of "
                 "the alert stays. A query with nothing external left is refused. A name that "
                 "no rule and no tool result named passes."
             ),
@@ -1286,14 +1295,14 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
         {
             "id": "analyst_cloud",
             "label": "Investigation model",
-            # The analyst model ALWAYS receives payloads — this "destination" is a
-            # real egress iff the model is pointed off-box. We can't know the
-            # gateway's downstream from here. The row is on when the redaction
-            # guard is engaged, or when the gateway host itself is outside the
-            # network: a cloud base URL set by hand in .env with the redaction off
-            # read "off", and the panel then said that no data left the network
-            # (review of item 7, R-03).
-            "enabled": bool(settings.analyst_cloud_redaction) or not gateway_is_local(settings),
+            # The analyst model ALWAYS receives payloads, so the row has no "off"
+            # (always_on). It is a real egress when the gateway host is outside
+            # the network (review of item 7, R-03). soc-ai cannot see where an
+            # internal gateway routes. The redaction switch is a protection, and
+            # it says nothing about the destination (panel of 1.6.2, F11).
+            "enabled": not gateway_is_local(settings),
+            "always_on": True,
+            "via_gateway": True,
             "redaction": analyst_redaction,
             "detail": (
                 f"soc-ai sends every investigation to the model {settings.analyst_model} "
@@ -1328,6 +1337,7 @@ def _egress_destinations(settings: Settings) -> list[dict[str, Any]]:
             # about what leaves the process either way.
             "enabled": bool(settings.rag_embed_model.strip())
             or bool(settings.rag_rerank_model.strip()),
+            "via_gateway": True,
             # The runbook retrieval uses a guard of its own when the cloud
             # redaction is on (soc_ai.rag.runbook_embeddings). R-08: the row said
             # "none" in that state.
@@ -1474,6 +1484,8 @@ async def api_egress_policy(
                 detail=row["detail"],
                 count_7d=count_7d,
                 count_reason=count_reason,
+                always_on=row.get("always_on", False),
+                via_gateway=row.get("via_gateway", False),
             )
         )
 

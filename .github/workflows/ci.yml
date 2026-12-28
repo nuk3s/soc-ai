@@ -192,13 +192,19 @@ jobs:
   # permalink → hunt → config, asserting the walkthrough checklist + zero console
   # errors. Excluded from the `ci` job's coverage-gated run (pyproject addopts
   # `--ignore=tests/browser`); runs here in isolation under `-m browser`.
-  # The limit is 50 minutes since release 1.6.2. The suite holds 596 tests, and
-  # the lab job took 14.5 minutes for about 275 tests on 2026-12-21.
+  # The suite runs as 2 jobs at the same time since 2026-12-27. The limit of each job
+  # is 50 minutes. The suite holds 985 tests, and one serial job of the lab pipeline
+  # reached the same limit at 95 %. The list `shard` is the only place of the count of
+  # jobs. tests/browser/shard.py selects the test files of each job.
   browser-smoke:
     name: browser smoke (E2E)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     needs: [ci, frontend]
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
 
     steps:
       - uses: actions/checkout@v7
@@ -235,6 +241,9 @@ jobs:
       # `--ignore=tests/browser`) so this job collects + runs ONLY the browser
       # smoke, with no coverage gate applied.
       - name: pytest (browser smoke)
+        env:
+          CI_NODE_INDEX: ${{ matrix.shard }}
+          CI_NODE_TOTAL: ${{ strategy.job-total }}
         run: uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
 
   # Strict docs build on every PR, so a page renamed out from under mkdocs.yml's

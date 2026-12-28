@@ -113,7 +113,7 @@ describe('hunt-kind provenance strip', () => {
 });
 
 describe('hunt-kind toolbar gates', () => {
-  it('hides Re-run and Deep re-run for a finding run with no finding to re-run', () => {
+  it('hides Investigate again and the start with the read tools for a finding run with no finding to re-run', () => {
     render(
       <MemoryRouter>
         <Investigation
@@ -122,17 +122,17 @@ describe('hunt-kind toolbar gates', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
-    expect(screen.queryByRole('button', { name: /Deep re-run/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Investigate again$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Investigate again with the read tools/ })).toBeNull();
   });
 
-  it('keeps Re-run for a suricata-kind run', () => {
+  it('keeps Investigate again for a suricata-kind run', () => {
     render(
       <MemoryRouter>
         <Investigation inv={baseInv({ kind: 'suricata' })} layout="page" />
       </MemoryRouter>,
     );
-    expect(screen.getByRole('button', { name: /Re-run investigation/i })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Investigate again$/ })).toBeTruthy();
   });
 
   it('hides Request more info for a promoted finding, even when the fixture otherwise qualifies', () => {
@@ -179,7 +179,7 @@ describe('hunt-kind error-state re-run', () => {
   // promotion owns the anchor, and a run with no finding on record cannot
   // use the promote route. failedEl points to the hunt instead of offering
   // a dead-end button.
-  it('replaces Re-run with a re-promote pointer to the hunt on a failed run', () => {
+  it('replaces Investigate again with a re-promote pointer to the hunt on a failed run', () => {
     const { container } = render(
       <MemoryRouter>
         <Investigation
@@ -193,7 +193,7 @@ describe('hunt-kind error-state re-run', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Investigate again$/ })).toBeNull();
     expect(container.textContent).toContain('Open an investigation on this finding again from its hunt.');
     // The prose right above that pointer must not ALSO instruct "re-run it" —
     // two different meanings ("click a button" vs "go re-promote from the
@@ -201,12 +201,12 @@ describe('hunt-kind error-state re-run', () => {
     expect(container.textContent).toContain(
       'soc-ai recorded no cause. Open an investigation on it again from its hunt.',
     );
-    expect(container.textContent).not.toContain('Re-run it to try again.');
+    expect(container.textContent).not.toMatch(/Investigate again to get a (new )?verdict\./);
     const link = screen.getByRole('link', { name: 'Sweep for beaconing to rare external IPs' });
     expect(link).toHaveAttribute('href', '/hunts/01HUNTERR00000000000000000');
   });
 
-  it('keeps the Re-run button on a failed suricata-kind run', () => {
+  it('keeps the Investigate again button on a failed suricata-kind run', () => {
     const { container } = render(
       <MemoryRouter>
         <Investigation inv={baseInv({ kind: 'suricata', status: 'error' })} layout="page" />
@@ -214,11 +214,12 @@ describe('hunt-kind error-state re-run', () => {
     );
     // Two: the toolbar's own Re-run plus failedEl's — both are ordinary for
     // a suricata-kind run; only the count (not zero) is under test here.
-    expect(screen.getAllByRole('button', { name: /Re-run investigation/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /^Investigate again$/ }).length).toBeGreaterThan(0);
     expect(container.textContent).not.toContain('Open an investigation on this finding again');
-    // The suricata copy names the missing cause and keeps the re-run advice.
+    // The suricata copy names the missing cause and keeps the advice. The
+    // report of this investigation holds a verdict, so the advice names a new one.
     expect(container.textContent).toContain(
-      'soc-ai recorded no cause. Re-run it to try again.',
+      'soc-ai recorded no cause. Investigate again to get a new verdict.',
     );
   });
 });
@@ -227,7 +228,7 @@ describe('hunt-kind pipeline-fallback re-run', () => {
   // Task 9's fallback panel offers the same startHunt('reRun') path as
   // failedEl — must gate identically, and must NOT gate the Dismiss button
   // beside it (dismissing a pipeline error is a soc-ai-only write, not SO).
-  it('replaces Re-run with a re-promote pointer in the fallback panel, keeps Dismiss', () => {
+  it('replaces Investigate again with a re-promote pointer in the fallback panel, keeps Dismiss', () => {
     const { container } = render(
       <MemoryRouter>
         <Investigation
@@ -241,14 +242,14 @@ describe('hunt-kind pipeline-fallback re-run', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Investigate again$/ })).toBeNull();
     expect(container.textContent).toContain('Open an investigation on this finding again from its hunt.');
     // Same copy-tension fix as failedEl: the sentence above the pointer must
     // agree with it instead of also saying "re-run it".
     expect(container.textContent).toContain(
       'soc-ai recorded the verdict Needs more info as a placeholder. Open an investigation on it again from its hunt.',
     );
-    expect(container.textContent).not.toContain('placeholder. Re-run it to get a real verdict.');
+    expect(container.textContent).not.toContain('placeholder. Investigate again to get a verdict.');
     // Two identical links here by design: the fallback panel's own pointer AND
     // the always-present provenance strip both target the same hunt — assert
     // on the href existing rather than a single unique match.
@@ -258,7 +259,7 @@ describe('hunt-kind pipeline-fallback re-run', () => {
     expect(screen.getByRole('button', { name: /Dismiss/i })).toBeTruthy();
   });
 
-  it('keeps the Re-run button in the fallback panel for a suricata-kind run', () => {
+  it('keeps the Investigate again button in the fallback panel for a suricata-kind run', () => {
     const { container } = render(
       <MemoryRouter>
         <Investigation
@@ -274,10 +275,10 @@ describe('hunt-kind pipeline-fallback re-run', () => {
     // Two: the toolbar's own Re-run plus the fallback panel's — both are
     // ordinary for a suricata-kind run; only the count (not zero) is under
     // test here.
-    expect(screen.getAllByRole('button', { name: /Re-run investigation/i }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: /^Investigate again$/ }).length).toBeGreaterThan(0);
     // Suricata prose is byte-identical to before this polish pass.
     expect(container.textContent).toContain(
-      'soc-ai recorded the verdict Needs more info as a placeholder. Re-run it to get a real verdict.',
+      'soc-ai recorded the verdict Needs more info as a placeholder. Investigate again to get a verdict.',
     );
   });
 });
@@ -304,12 +305,12 @@ describe('hunt-kind inconclusive/needs_more_info wayfinding', () => {
       </MemoryRouter>,
     );
     expect(container.textContent).toContain(
-      'Open an investigation on this finding again from its hunt to refine it. You can also ask a follow-up in Ask soc-ai. This screen cannot re-run the investigation of a finding.',
+      'Open an investigation on this finding again from its hunt to refine it. You can also ask a follow-up in Ask soc-ai. This page cannot start a new investigation of the finding.',
     );
-    expect(container.textContent).not.toContain('focused re-investigation');
+    expect(container.textContent).not.toContain('Start a new investigation');
     // No re-run affordance anywhere on this shape — the copy and the buttons
     // must agree.
-    expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Investigate again$/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Investigate again with these questions/i })).toBeNull();
   });
 
@@ -324,9 +325,9 @@ describe('hunt-kind inconclusive/needs_more_info wayfinding', () => {
     );
     expect(container.textContent).toContain('The model could not reach a verdict.');
     expect(container.textContent).toContain(
-      'Start a focused re-investigation. You can also resolve it in chat.',
+      'Start a new investigation. You can also resolve the verdict in chat.',
     );
-    expect(container.textContent).not.toContain('This screen cannot re-run the investigation of a finding');
+    expect(container.textContent).not.toContain('This page cannot start a new investigation of the finding');
   });
 
   it('adds the wayfinding line beside the open questions on a hunt-kind needs_more_info run', () => {
@@ -346,7 +347,7 @@ describe('hunt-kind inconclusive/needs_more_info wayfinding', () => {
     );
     expect(screen.getByText(/Is this host normally this chatty at night\?/i)).toBeTruthy();
     expect(container.textContent).toContain(
-      'Open an investigation on this finding again from its hunt to refine it. You can also ask a follow-up in Ask soc-ai. This screen cannot re-run the investigation of a finding.',
+      'Open an investigation on this finding again from its hunt to refine it. You can also ask a follow-up in Ask soc-ai. This page cannot start a new investigation of the finding.',
     );
     expect(screen.queryByRole('button', { name: /Investigate again with these questions/i })).toBeNull();
   });
@@ -442,7 +443,7 @@ describe('hunt-kind recommended actions', () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId('action-card-0').textContent).toContain(
-      'Open one Security Onion case for this alert.',
+      'Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.',
     );
   });
 
@@ -459,7 +460,7 @@ describe('hunt-kind recommended actions', () => {
       </MemoryRouter>,
     );
     expect(screen.getByTestId('action-card-0').textContent).toContain(
-      'Open one Security Onion case for this alert.',
+      'Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.',
     );
   });
 

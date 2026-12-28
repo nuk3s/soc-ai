@@ -12,6 +12,7 @@ import base64
 import struct
 
 import pytest
+from soc_ai.oracle.credentials import mask_credentials
 from soc_ai.tools.decode_payload import decode_payload
 
 
@@ -109,3 +110,14 @@ async def test_garbage_binary_never_raises() -> None:
     facts = await decode_payload(base64.b64encode(raw).decode("ascii"))
     assert facts.decoded_bytes == 200
     assert facts.protocol_guess is None
+
+
+@pytest.mark.asyncio
+async def test_the_preview_keeps_the_line_breaks_of_a_request() -> None:
+    """Each CR and LF was a "." and the credential mask of the headers found no line start."""
+    raw = b"GET / HTTP/1.1\r\nAuthorization: Basic dXNlcjpw\r\nCookie: sid=abc\r\n\r\n\x00\xff"
+    facts = await decode_payload(base64.b64encode(raw).decode())
+    assert facts.preview == raw[:-2].decode() + ".."
+    masked = mask_credentials(facts.model_dump())
+    assert "dXNlcjpw" not in masked["preview"]
+    assert "sid=abc" not in masked["preview"]

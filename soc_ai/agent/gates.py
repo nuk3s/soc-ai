@@ -19,6 +19,7 @@ from soc_ai.agent.evidence import (
     _PIVOT_ID_SAFE_ATTRS,
     _RAISE_SAFE_EVIDENCE_KEYS,
     _bundle_dump_text,
+    _cited_tools,
     _classify_citation,
     _collect_evidence_values,
     _num,
@@ -27,6 +28,7 @@ from soc_ai.agent.evidence import (
     count_successful_tool_calls,
 )
 from soc_ai.agent.narrative_grounding import _IPV4 as _ASSERTED_IPV4_RE
+from soc_ai.agent.narrative_grounding import NO_REASON_LEFT, is_no_reason_left
 from soc_ai.enrichment.blocklists import BlocklistDB
 from soc_ai.event_time import context_documents
 from soc_ai.store.relay import is_documentation
@@ -123,7 +125,9 @@ def _semantic_token_resolves(source: str, bundle_text: str) -> bool:
     return False
 
 
-def _retrieved_evidence_tokens(alert_ctx: Any, messages: list[Any] | None) -> frozenset[str]:
+def _retrieved_evidence_tokens(
+    alert_ctx: Any, messages: list[Any] | None, tool_results: Sequence[Any] | None = None
+) -> frozenset[str]:
     """Document ids + typed-evidence values this run actually RETRIEVED (lowercased).
 
     M2 (2026-08-25 audit): an id-shaped citation is a claim that specific
@@ -146,7 +150,10 @@ def _retrieved_evidence_tokens(alert_ctx: Any, messages: list[Any] | None) -> fr
       ``_id``/``uid``/``sid``/``uuid``, hash/JA3 leaves, detector rule
       metadata) inside the prefetch bundle's ``model_dump`` and inside the
       CONTENTS of real tool returns in the message history — documents the
-      investigation loop / targeted dispatch genuinely pulled.
+      investigation loop genuinely pulled,
+    * the same leaves of ``tool_results``, the raw results of the targeted
+      dispatches. That path threads no message history, so a document that a
+      follow-up check returned read as not retrieved (pilot item 7).
 
     The alert/pivot values are read from attributes AND from the ``model_dump``
     (consistent with the rest of the validator chain, which supports
@@ -194,7 +201,28 @@ def _retrieved_evidence_tokens(alert_ctx: Any, messages: list[Any] | None) -> fr
             if getattr(part, "part_kind", None) not in ("tool-return", "builtin-tool-return"):
                 continue
             _collect_evidence_values(getattr(part, "content", None), ids)
+    for result in tool_results or []:
+        _collect_evidence_values(result, ids)
     return frozenset(ids)
+
+
+def _resolve_named_tools(
+    citation: str, kind: str, target: str | None, messages: list[Any]
+) -> tuple[bool, bool]:
+    """``(resolved, semantic step allowed)`` for the tools that a citation names.
+
+    A text that names no tool keeps the semantic step. A tool with no answer
+    resolves nothing. "path alert.x from t_y" claims the path too, and the
+    answer of the tool does not prove a path that is not in the alert context,
+    so such a text gets only the semantic step.
+    """
+    named = _cited_tools(citation)
+    if not named:
+        return False, True
+    if not all(_tool_was_invoked([], name, messages=messages) for name in named):
+        return False, False
+    claims_path = kind == "path" and not (target or "").lower().startswith("t_")
+    return not claims_path, claims_path
 
 
 def _resolve_citations(
@@ -203,6 +231,7 @@ def _resolve_citations(
     transcripts: list[Any],
     *,
     messages: list[Any] | None = None,
+    tool_results: Sequence[Any] | None = None,
 ) -> dict[str, Any]:
     """Semantic citation resolution — returns continuous coverage_ratio.
 
@@ -219,7 +248,13 @@ def _resolve_citations(
     The new resolver tries (in order):
 
     1. **Strict path** — same dotted-path walk against alert_ctx.
-    2. **Strict tool** — same ToolCallPart-history check.
+    2. **Strict tool** — the named tool was called and answered
+       (:func:`_tool_was_invoked`). With a message history, a citation that
+       names a tool in any form (:func:`_cited_tools`) resolves only when
+       each named tool answered, and it gets NO semantic fallback: a refused
+       call and a tool that nobody called resolved on an address or a word
+       of the alert (F3). A resolved path or id needs no tool. Prose that
+       only holds the word "tool" names none, and it keeps step 4.
     3. **Strict id** — membership in :func:`_retrieved_evidence_tokens`:
        the citation must name EVIDENCE the run actually retrieved — a
        document id (the alert itself, a prefetched pivot, a doc inside a
@@ -279,7 +314,7 @@ def _resolve_citations(
             # by membership in the set of document ids and typed-evidence
             # values this run actually retrieved.
             if retrieved_ids is None:
-                retrieved_ids = _retrieved_evidence_tokens(alert_ctx, messages)
+                retrieved_ids = _retrieved_evidence_tokens(alert_ctx, messages, tool_results)
             if target and target.lower() in retrieved_ids:
                 resolved = True
                 resolution_kind = "strict_id"
@@ -287,18 +322,25 @@ def _resolve_citations(
             if target and _path_exists_in_alert(alert_ctx, target):
                 resolved = True
                 resolution_kind = "strict_path"
-        elif kind == "tool":
-            if target and _tool_was_invoked(transcripts, target, messages=messages):
+        elif kind == "tool" and messages is None:
+            if target and _tool_was_invoked(transcripts, target):
                 resolved = True
                 resolution_kind = "strict_tool"
 
-        if not resolved and kind != "id":
+        semantic_allowed = kind != "id"
+        if messages is not None and semantic_allowed and not resolved:
+            resolved, semantic_allowed = _resolve_named_tools(c, kind, target, messages)
+            if resolved:
+                resolution_kind = "strict_tool"
+
+        if not resolved and semantic_allowed:
             # Fall back to semantic resolution: any DISTINCTIVE token from the
             # citation appearing in the bundle dump counts (see
             # :func:`_semantic_token_resolves` for the stop-word / band rules).
             # Id-shaped citations are EXCLUDED from this fallback (M2): letting
             # a failed id membership check fall through to a substring match
-            # would re-open the exact forgery the strict branch closes.
+            # would re-open the exact forgery the strict branch closes. A citation
+            # that names a tool is excluded for the same reason once a history exists.
             if bundle_text is None:
                 bundle_text = _bundle_dump_text(alert_ctx)
             if _semantic_token_resolves(c, bundle_text):
@@ -648,7 +690,8 @@ def _synth_first_post_validate(
     ``targeted_tool_results`` carries the raw Phase-D dispatch result(s) —
     the targeted path threads no message history, so without them a verdict
     resting on a value the DISPATCH retrieved would read as unsupported to
-    the decisive-value support gate.
+    the decisive-value support gate, and a citation of a document of the
+    dispatch would not resolve.
 
     ``blocklist`` / ``internal_cidrs`` are forwarded to
     :func:`_apply_targeted_downgrades` (solicited-ICMP downgrade): the
@@ -687,7 +730,11 @@ def _synth_first_post_validate(
             )
         )
     citation_validation = _resolve_citations(
-        report.citations, enriched_ctx, synthetic_transcripts, messages=targeted_messages
+        report.citations,
+        enriched_ctx,
+        synthetic_transcripts,
+        messages=targeted_messages,
+        tool_results=targeted_tool_results,
     )
     audit["citation_validation"] = citation_validation
 
@@ -981,8 +1028,8 @@ _WEB_ATTACK_EVIDENCE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
 # summary when the gate fired, so its first sentence became the row headline:
 # "soc-ai changed the verdict from a true positive to needs more info". The
 # analyst read how soc-ai handled the verdict and did not read what the host
-# did. The summary now keeps the text of the model, and the change travels in
-# its own field (:func:`verdict_change_from_audit`). The lead stays here for
+# did. No gate writes to the summary now, and the change travels in its own
+# field (:func:`verdict_change_from_audit`). The lead stays here for
 # two readers: the Oracle case (:func:`oracle_view`) and the rows that an
 # older release stored (:func:`strip_stored_gate_lead`).
 _HOST_ANCHORED_TP_LEAD = (
@@ -1017,7 +1064,7 @@ def _host_anchored_tp_note(on_finding: bool) -> str:
     return (
         "soc-ai changed the verdict from a true positive to needs more info. "
         f"{_host_anchored_tp_reason(on_finding)} "
-        "Run the investigation again to find direct evidence."
+        "Investigate again to find direct evidence."
     )
 
 
@@ -1864,12 +1911,11 @@ def _downgrade_ungrounded_host_anchored_tp(
         "reason": _host_anchored_tp_reason(on_finding),
         "on_finding": on_finding,
     }
-    # The summary keeps the text of the model, whole and first (B2,
-    # 2026-11-13): its first sentence is the row headline and the digest of
-    # the session prior (recorder._first_rationale), and it states what the
-    # host did. The change travels in the audit entry above, which
-    # verdict_change_from_audit reads for the report, and the Oracle reads it
-    # through oracle_view. The note is appended, so the note of an earlier
+    # This gate does not write to the summary (B2, 2026-11-13). The change
+    # travels in the audit entry above, which verdict_change_from_audit reads
+    # for the report, and the Oracle reads it through oracle_view. The stored
+    # report then leads with a sentence of soc-ai and keeps the text of the
+    # model under its own key (report_text). The note is appended, so the note of an earlier
     # gate stays.
     return report.model_copy(
         update={
@@ -2753,7 +2799,7 @@ def _enforce_decisive_value_support(
         note = (
             "soc-ai changed the verdict from a true positive to needs more info. "
             "The verdict names " + ", ".join(unsupported) + ". No document that this "
-            "run read holds it."
+            "investigation read holds it."
         )
         prior_note = getattr(report, "validator_note", None)
         return report.model_copy(
@@ -2889,7 +2935,7 @@ def _downgrade_unevidenced_verdict(
     note = (
         f"soc-ai changed the verdict from {_verdict_phrase(report.verdict)} to needs more "
         "info. The verdict rested on the alert fields only, and no tool call returned "
-        "evidence. Run the investigation again."
+        "evidence. Investigate again."
     )
     prior_note = getattr(report, "validator_note", None)
     return report.model_copy(
@@ -3062,11 +3108,11 @@ def enforce_session_verdict_consistency(
         return report, None
     prior_id = str(prior.get("id") or "unknown")
     note = (
-        "Verdict held at needs_more_info by the same-session gate. This alert was "
-        f"settled false positive, but investigation {prior_id} already reached true "
-        "positive on the same network session, with the same community id. One "
-        "session cannot be both, so the false positive does not stand and the alert "
-        "is not recommended for acknowledgement. Read both before deciding."
+        "soc-ai held the verdict at needs more info. "
+        f"Investigation {prior_id} already reached a true positive on the same connection. "
+        "One connection cannot hold both verdicts, so the false positive does not stand. "
+        "soc-ai does not recommend an acknowledgement. "
+        "Read both investigations before you decide."
     )
     audit = {
         "original_verdict": "false_positive",
@@ -3132,6 +3178,10 @@ VOTE_STEP = "self_consistency_vote"
 """The step of the self-consistency vote. It runs before the gates, and it is
 no gate: the report after a vote is a sample that reached the voted verdict."""
 
+MACHINE_NAME_GATE = "machine_name_downgrade"
+"""The step of the machine name check (F3). It runs after the other gates, in
+:func:`soc_ai.agent.narrative_grounding.ground_machine_names`."""
+
 VERDICT_CHANGE_GATES: tuple[tuple[str, str], ...] = (
     (VOTE_STEP, "voted_verdict"),
     ("verdict_floor_rewrite", "capped_verdict"),
@@ -3142,6 +3192,7 @@ VERDICT_CHANGE_GATES: tuple[tuple[str, str], ...] = (
     ("ungrounded_host_anchored_tp_downgrade", "downgraded_verdict"),
     ("unsupported_decisive_value_downgrade", "capped_verdict"),
     ("evidence_gate_downgrade", "capped_verdict"),
+    (MACHINE_NAME_GATE, "capped_verdict"),
     ("session_verdict_conflict", "held_verdict"),
 )
 
@@ -3188,12 +3239,14 @@ def _change_icmp(p: dict[str, Any]) -> tuple[str, list[str]]:
 
 def _change_malware_name(_p: dict[str, Any]) -> tuple[str, list[str]]:
     return (
-        "The rule name signals malware, and the run has no evidence beyond the rule name.",
+        "The rule name signals malware or an attack, and the investigation has no evidence "
+        "beyond the rule name.",
         [
             _MISSING_IOC,
             "A decisive value from a related record that the report cites. Examples are "
             "a JA3 hash, a file hash and a Kerberos service name.",
-            "A tool result that confirms the malware claim. This run made no successful tool call.",
+            "A tool result that confirms the malware or the attack. "
+            "This investigation made no successful tool call.",
         ],
     )
 
@@ -3228,7 +3281,10 @@ def _change_host_history(p: dict[str, Any]) -> tuple[str, list[str]]:
     on_finding = bool(p.get("on_finding")) or (
         "on_finding" not in p and "this finding cites" in str(p.get("reason") or "")
     )
-    reason = "The run found no direct evidence of an attack beyond the alert history of the host."
+    reason = (
+        "The investigation found no direct evidence of an attack beyond the alert history "
+        "of the host."
+    )
     record = (
         "A record of the host with content of the event that the report cites by its id. "
         "Examples are a payload, an HTTP record and a DNS record."
@@ -3247,11 +3303,12 @@ def _change_decisive_value(p: dict[str, Any]) -> tuple[str, list[str]]:
     values = [str(v) for v in (p.get("unsupported_values") or []) if str(v).strip()][:5]
     if not values:
         return (
-            "The verdict names an indicator value. No document that this run read holds it.",
+            "The verdict names an indicator value. "
+            "No document that this investigation read holds it.",
             ["A document that holds the indicator value of the verdict."],
         )
     return (
-        f"The verdict names {', '.join(values)}. No document that this run read holds "
+        f"The verdict names {', '.join(values)}. No document that this investigation read holds "
         f"{'it' if len(values) == 1 else 'them'}.",
         [f"A document that holds {v}." for v in values],
     )
@@ -3259,21 +3316,35 @@ def _change_decisive_value(p: dict[str, Any]) -> tuple[str, list[str]]:
 
 def _change_evidence_gate(_p: dict[str, Any]) -> tuple[str, list[str]]:
     return (
-        "The verdict rests on the alert fields only. No tool call of this run returned evidence.",
+        "The verdict rests on the alert fields only. "
+        "No tool call of this investigation returned evidence.",
         [
-            "A tool result that confirms or refutes the verdict. This run made no "
+            "A tool result that confirms or refutes the verdict. This investigation made no "
             "successful tool call."
         ],
+    )
+
+
+def _change_machine_names(p: dict[str, Any]) -> tuple[str, list[str]]:
+    names = [str(n) for n in (p.get("names") or []) if str(n).strip()][:5]
+    if not names:
+        return (
+            "Each sentence of the summary named a machine that no record holds.",
+            ["A record that holds the machine name."],
+        )
+    return (
+        f"Each sentence of the summary named a machine that no record holds: {', '.join(names)}.",
+        [f"A record that holds the machine name {n}." for n in names],
     )
 
 
 def _change_session(p: dict[str, Any]) -> tuple[str, list[str]]:
     prior = str(p.get("prior_investigation_id") or "unknown")
     return (
-        f"Investigation {prior} reached a true positive on the same network session. "
-        "One session cannot hold both verdicts.",
+        f"Investigation {prior} reached a true positive on the same connection. "
+        "One connection cannot hold both verdicts.",
         [
-            f"Which verdict on this session is correct. Read investigation {prior} and "
+            f"Which verdict on this connection is correct. Read investigation {prior} and "
             "this investigation."
         ],
     )
@@ -3283,7 +3354,7 @@ def _change_vote(p: dict[str, Any]) -> tuple[str, list[str]]:
     if str(p.get("voted_verdict")) in _UNSETTLED_VERDICTS:
         return (
             "The samples of the model did not agree on one verdict.",
-            ["A verdict that the samples of the model agree on. Run the investigation again."],
+            ["A verdict that the samples of the model agree on. Investigate again."],
         )
     return ("Most samples of the model reached this verdict.", [])
 
@@ -3298,6 +3369,7 @@ _VERDICT_CHANGE_TEXT = {
     "ungrounded_host_anchored_tp_downgrade": _change_host_history,
     "unsupported_decisive_value_downgrade": _change_decisive_value,
     "evidence_gate_downgrade": _change_evidence_gate,
+    MACHINE_NAME_GATE: _change_machine_names,
     "session_verdict_conflict": _change_session,
 }
 
@@ -3371,25 +3443,35 @@ def oracle_view(report: Any, change: dict[str, Any] | None) -> Any:
 
 # ----- The headline never contradicts the final verdict -----
 #
-# Two cases, by what the gate did to the claim of the model.
+# A gate that changes the verdict takes the headline from the model (decision
+# D-38 of panel 1.6.2). The sentence of the model can state a threat that the
+# final verdict does not hold: "The web shell reached past the target of the
+# test" stood under "Needs more info". Until then a gate that LOWERED the claim
+# left that sentence as the headline, and only a gate that REFUTED the claim
+# replaced it.
 #
-# A gate LOWERS the claim to needs more info. The claim stands, unproven. The
-# sentence of the model stays the headline, and the Verdict change line
-# follows it.
+# The summary is a sentence of soc-ai and the reason of the gate. The text of
+# the model moves to its own key, ``model_summary``. Four gates have no general
+# sentence, because they do not judge the evidence of the answer. Three of them
+# lead with their reason, as a refutation does. The machine name check wrote
+# its own summary.
 #
-# A gate REFUTES the claim: it sets a settled verdict that the sentence of the
-# model contradicts. Today that is the solicited ICMP gate, a true positive to
-# a false positive. A false positive row with the headline "BPFDoor heartbeat
-# confirms a C2 tunnel" tells the analyst two things. So the reason of the
-# gate is the summary of a refuted report, and the text of the model moves to
-# its own key, ``model_summary``. The stored summary and the stored headline
-# are what every list, every digest and the page read, so no reader needs the
-# rule. :func:`report_text` writes that shape, and :func:`run_text` reads
-# every stored shape, the rows of older releases too.
+# The stored summary and the stored headline are what every list and the page
+# read, so no such reader needs the rule. :func:`report_text` writes that
+# shape, and :func:`run_text` reads every stored shape, the rows of older
+# releases too. A reader that is a model needs the facts that the model stated,
+# so it reads :mod:`soc_ai.agent.model_answer`.
 
 _UNSETTLED_VERDICTS = frozenset({"needs_more_info", "inconclusive"})
 # The end of the validator note that the solicited ICMP gate wrote before B2.
 _LEGACY_MODEL_TEXT_MARK = "Original agent summary:"
+# The headline of a report whose verdict a gate lowered.
+_NOT_SUPPORTED = "The evidence does not support the answer of the model."
+# The gates whose reason is the headline: they refuse a verdict for what the
+# alert is, or for another investigation.
+_REASON_IS_HEADLINE = frozenset(
+    {"decoy_benign_verdict_refused", "no_baseline_verdict_refused", "session_verdict_conflict"}
+)
 
 
 def is_refutation(change: Any) -> bool:
@@ -3408,20 +3490,49 @@ def is_refutation(change: Any) -> bool:
     return bool(after) and after != before and after not in _UNSETTLED_VERDICTS
 
 
+def gate_summary(change: Any) -> str | None:
+    """The summary of soc-ai for a report whose verdict a gate changed, else None.
+
+    None for no change and for a change of the vote alone, because the report
+    after a vote agrees with the voted verdict. None for the machine name check
+    too, because it wrote the summary itself. The last step decides: it set the
+    verdict that stands.
+    """
+    if not isinstance(change, dict) or change.get("gate") in (VOTE_STEP, MACHINE_NAME_GATE):
+        return None
+    steps = change.get("steps")
+    last = steps[-1] if isinstance(steps, list) and steps else change
+    if not isinstance(last, dict):
+        last = change
+    if not last.get("to_verdict") or last.get("from_verdict") == last.get("to_verdict"):
+        return None
+    reason = str(change.get("reason") or "").strip()
+    if is_refutation(change) or change.get("gate") in _REASON_IS_HEADLINE:
+        return reason or None
+    return f"{_NOT_SUPPORTED} {reason}".strip()
+
+
+def _lead_with_no_model_text(lead: str) -> str:
+    return _NOT_SUPPORTED if lead.startswith(_NOT_SUPPORTED) else lead
+
+
 def report_text(summary: str | None, change: dict[str, Any] | None) -> dict[str, str]:
     """The text keys of the stored report: ``summary``, and ``model_summary``.
 
-    A report whose claim a gate refuted leads with the reason of the gate, and
-    keeps the text of the model under ``model_summary``. Every other report
+    A report whose verdict a gate changed leads with the sentence of soc-ai
+    (:func:`gate_summary`), and keeps the text of the model under
+    ``model_summary``. That key is absent when the machine name check left no
+    sentence of the model, and the summary is then the general sentence alone:
+    the page prints the reason in the line "Verdict change". Every other report
     keeps the text of the model as its summary and has no second key.
     """
     text = summary or ""
-    if not is_refutation(change):
+    lead = gate_summary(change)
+    if lead is None:
         return {"summary": text}
-    reason = str((change or {}).get("reason") or "").strip()
-    if not reason:
-        return {"summary": text}
-    return {"summary": reason, "model_summary": text}
+    if text == NO_REASON_LEFT:
+        return {"summary": _lead_with_no_model_text(lead)}
+    return {"summary": lead, "model_summary": text}
 
 
 def _headline_sentence(text: str) -> str:
@@ -3437,7 +3548,7 @@ class RunText:
     headline: str
     # The body under the headline.
     summary: str
-    # The text of the model when a gate refuted its claim, else None. The page
+    # The text of the model when a gate changed its verdict, else None. The page
     # prints it under the label "The model wrote".
     model_text: str | None
 
@@ -3447,10 +3558,13 @@ def run_text(report: Any, *, rationale: str | None, summary: str | None) -> RunT
 
     The one reader of the text of a run. ``report`` is the stored report,
     and ``rationale`` and ``summary`` are the columns of the row. It reads
-    three stored shapes:
+    four stored shapes:
 
-    - a refuted report of this release: the summary is the reason of the
-      gate, and ``model_summary`` holds the text of the model;
+    - a report of this release whose verdict a gate changed: the summary is
+      the sentence of soc-ai, and ``model_summary`` holds the text of the model;
+    - a lowered report of an older release, with ``verdict_change`` and no
+      ``model_summary``: the summary is the text of the model, so the sentence
+      of soc-ai is built here;
     - a report that the solicited ICMP gate wrote before B2: the summary is
       the text of the gate, and the validator note ends with the text of the
       model;
@@ -3466,7 +3580,16 @@ def run_text(report: Any, *, rationale: str | None, summary: str | None) -> RunT
         # rationale of an action that the model wrote.
         return RunText(_headline_sentence(text), text, model_text.strip())
     text = strip_stored_gate_lead(text)
+    lead = gate_summary(stored.get("verdict_change"))
+    if lead is not None:
+        alone = _lead_with_no_model_text(lead)
+        if text in ("", alone, lead, NO_REASON_LEFT):
+            return RunText(_headline_sentence(lead), alone, None)
+        return RunText(_headline_sentence(lead), lead, text)
     headline = strip_stored_gate_lead(rationale) or text
+    if is_no_reason_left(headline):
+        # The name check removed the reason of the first action. The summary can stand.
+        headline = _headline_sentence(text)
     note = str(stored.get("validator_note") or "")
     _before, mark, legacy = note.partition(_LEGACY_MODEL_TEXT_MARK)
     return RunText(headline, text, legacy.strip() or None if mark else None)

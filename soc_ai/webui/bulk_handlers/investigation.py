@@ -41,7 +41,7 @@ import asyncio
 import logging
 from collections import Counter
 from collections.abc import AsyncIterator, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 from sqlalchemy import and_, or_, select
@@ -53,6 +53,9 @@ from soc_ai.store.archive import ArchivedMode
 from soc_ai.store.models import Investigation
 from soc_ai.webui import bulk_verbs
 from soc_ai.webui.bulk_handlers._archive import SKIP_ARCHIVED, SKIP_CHANGED, SKIP_GONE, ArchiveMixin
+from soc_ai.webui.bulk_handlers.campaign import CLOSE_REASONS
+from soc_ai.webui.bulk_handlers.lead import LEAD_REASON_OPTION
+from soc_ai.webui.bulk_handlers.lead import REASON_LABELS as LEAD_REASON_LABELS
 from soc_ai.webui.bulk_verbs import (
     PREVIEW_SCOPE,
     BulkFilter,
@@ -98,6 +101,19 @@ _HINTS = {
 # The reason of a clear that the press names when the operator gave none.
 DEFAULT_DISMISS_REASON = "Dismissed with the bulk bar"
 
+# The reasons of a Dismiss when the plan names none. The bulk bar holds the
+# same list (frontend/src/components/BulkBar.tsx, DISMISS_REASONS).
+DISMISS_REASONS: tuple[tuple[str, str], ...] = (
+    ("benign", "Benign activity"),
+    ("expected", "Expected activity"),
+    ("duplicate", "Duplicate"),
+    ("other", "Other"),
+)
+_REASON_OTHER = "other"
+
+# The option of a Dismiss plan and of an Archive plan that counts the true positives it takes.
+TRUE_POSITIVES_OPTION = "true_positives"
+
 # A replay status after which each next replay fails too.
 _SYSTEMIC_STATUSES = frozenset({401, 403, 429})
 
@@ -107,6 +123,24 @@ def _hint(reason: str) -> str | None:
 
     text = _HINTS.get(reason)
     return text.format(cap=INNER_CALL_CAP) if text is not None else None
+
+
+def dismiss_reason(ctx: PressCtx) -> str:
+    """The words of the reason of a Dismiss, as the investigation page prints them.
+
+    The store holds the label of the reason and never its code: the page read
+    "Reason: benign." The words of the operator win. In a mix of leads and
+    campaigns the note belongs to the lead reason "Other", so the
+    investigations keep the label of their own reason (panel 1.6.2, M1).
+    """
+    code = (ctx.reason or "").strip()
+    note = (ctx.note or "").strip()
+    options = ctx.options if isinstance(ctx.options, dict) else {}
+    of_the_leads = options.get(LEAD_REASON_OPTION) == _REASON_OTHER and code != _REASON_OTHER
+    if note and not of_the_leads:
+        return note
+    labels = {**LEAD_REASON_LABELS, **dict(CLOSE_REASONS), **dict(DISMISS_REASONS)}
+    return labels.get(code, code) or DEFAULT_DISMISS_REASON
 
 
 def _seen(row: Any) -> str:
@@ -283,6 +317,25 @@ class InvestigationHandler(ArchiveMixin):
     def skip_hint(self, reason: str) -> str | None:
         return _hint(reason) or super().skip_hint(reason)
 
+    async def archive_plan(
+        self, state: Any, verb: Verb, targets: list[Target], flt: BulkFilter
+    ) -> Plan | None:
+        """The plan of the archive, with the count of the true positives that an Archive takes."""
+        plan = await super().archive_plan(state, verb, targets, flt)
+        if plan is None or verb != "archive":
+            return plan
+        rows = await self.rows_of(state, [t.id for t in targets])
+        # The plan reads no page state either, so ``seen`` stays out.
+        count = sum(
+            1
+            for t in targets
+            if self._why_not(verb, replace(t, seen=None), rows.get(t.id)) is None
+            and rows[t.id].verdict == "true_positive"
+        )
+        if count:
+            plan.options[TRUE_POSITIVES_OPTION] = count
+        return plan
+
     # ── Resolve ─────────────────────────────────────────────────────────────
 
     async def resolve(self, state: Any, flt: BulkFilter, ids: list[str] | None) -> list[Target]:
@@ -387,6 +440,9 @@ class InvestigationHandler(ArchiveMixin):
         rows = await self.rows_of(state, [t.id for t in targets])
         if verb == "dismiss":
             why = await self._dismissable(state, targets, rows)
+            true_positives = sum(
+                1 for t in targets if why[t.id] is None and rows[t.id].verdict == "true_positive"
+            )
             return Plan(
                 verb="dismiss",
                 applies=sum(1 for t in targets if why[t.id] is None),
@@ -396,6 +452,7 @@ class InvestigationHandler(ArchiveMixin):
                 # The sample of a chat card leaves out each record that the
                 # press skips: "Dismiss 3 investigations" listed 4.
                 empty_ids=[t.id for t in targets if why[t.id] is not None],
+                options={TRUE_POSITIVES_OPTION: true_positives} if true_positives else {},
             )
         if verb == "acknowledge":
             budget = bulk_verbs.plan_budget()
@@ -533,7 +590,7 @@ class InvestigationHandler(ArchiveMixin):
         """Clear each target from Needs you, one audit record and one commit each."""
         from soc_ai.webui import needs_you_clear  # noqa: PLC0415 - cycle
 
-        reason = (ctx.note or "").strip() or (ctx.reason or "").strip() or DEFAULT_DISMISS_REASON
+        reason = dismiss_reason(ctx)
         audit = _audit_of(ctx.state)
         rows = await self.rows_of(ctx.state, [t.id for t in targets])
         eligible = await self._dismissable(ctx.state, targets, rows)
@@ -612,7 +669,9 @@ class InvestigationHandler(ArchiveMixin):
                 status, body = await ctx.call(
                     "POST",
                     f"/api/v1/investigations/{target.id}/actions/{action.index}/execute",
-                    json={"scope": "alert"},
+                    # The press does not read ``covered``, so the route makes
+                    # no grid read for it.
+                    json={"scope": "alert", "cover": False},
                 )
                 answer = body if isinstance(body, dict) else {}
                 cause = answer.get("failed_cause") or answer.get("write_cause")
@@ -747,6 +806,7 @@ bulk_verbs.register(InvestigationHandler())
 
 __all__ = [
     "DEFAULT_DISMISS_REASON",
+    "DISMISS_REASONS",
     "REASON_NEEDS_YOU",
     "REASON_PENDING_ACTION",
     "InvestigationHandler",

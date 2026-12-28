@@ -38,6 +38,7 @@ FAILURE_CAUSES: dict[str, str] = {
     "gateway": "The model gateway did not answer.",
     "token_limit": "The model hit its output limit before it wrote a verdict.",
     "time_limit": "The investigation hit its time limit before it reached a verdict.",
+    "stopped": "The investigation stopped before it reached a verdict.",
     "grid": "The grid did not answer.",
     "other": "The investigation stopped on an error before it reached a verdict.",
 }

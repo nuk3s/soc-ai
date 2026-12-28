@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from pydantic import SecretStr
+from soc_ai.agent.egress_guard import EgressGuard
 from soc_ai.api.webui.routes_config import (
     _egress_destinations,
     gateway_host,
@@ -102,15 +103,78 @@ def test_a_local_gateway_with_each_path_off_is_zero_egress(settings_kratos: Sett
     assert not any(r["enabled"] for r in rows)
 
 
+# F11 of the 1.6.2 panel: the redaction is a protection, so its switch says
+# nothing about where the data goes.
+@pytest.mark.parametrize("url", ["http://10.0.0.20:4000", "https://openrouter.ai/api"])
+def test_the_redaction_switch_changes_no_destination(settings_kratos: Settings, url: str) -> None:
+    off = _settings(settings_kratos, url)
+    on = off.model_copy(update={"analyst_cloud_redaction": True})
+    before = {r["id"]: r["enabled"] for r in _egress_destinations(off)}
+    after = {r["id"]: r["enabled"] for r in _egress_destinations(on)}
+    assert after == before
+    assert after["analyst_cloud"] is (not gateway_is_local(on))
+
+
+def test_only_the_investigation_model_is_always_in_use(settings_kratos: Settings) -> None:
+    rows = _egress_destinations(settings_kratos)
+    assert [r["id"] for r in rows if r.get("always_on")] == ["analyst_cloud"]
+    assert {r["id"] for r in rows if r.get("via_gateway")} == {"analyst_cloud", "rag_gateway"}
+
+
 def test_doctor_states_the_gateway_on_each_posture(settings_kratos: Settings) -> None:
     from soc_ai.doctor import check_egress_posture
 
-    local = check_egress_posture(settings_kratos)[0].detail
-    assert local.startswith("zero egress: yes.")
-    assert "only if that gateway routes to a cloud provider" in local
-    public = check_egress_posture(_settings(settings_kratos, "https://openrouter.ai/api"))
-    assert public[0].detail.startswith("zero egress: no.")
-    assert "openrouter.ai" in public[0].detail
+    local = check_egress_posture(settings_kratos)
+    assert local[0].detail.startswith("each optional egress destination is off.")
+    assert "only if that gateway routes to a cloud provider" in local[0].detail
+    model = next(r for r in local if r.name == "egress: analyst_cloud")
+    assert model.detail.startswith("in use. Investigation model.")
+
+    outside = _settings(settings_kratos, "https://openrouter.ai/api")
+    public = check_egress_posture(outside)
+    # The gateway is no optional destination, so the first sentence holds here too.
+    assert public[0].detail.startswith("each optional egress destination is off.")
+    assert "openrouter.ai, which is outside this network" in public[0].detail
+    model = next(r for r in public if r.name == "egress: analyst_cloud")
+    assert model.detail.startswith("leaves this network. Investigation model.")
+
+    on = check_egress_posture(settings_kratos.model_copy(update={"oracle_enabled": True}))
+    assert on[0].detail.startswith("at least one optional egress destination is on.")
+
+
+# A webhook sends the summary of an investigation past the gateway. The sentence
+# about the gateway must cover the data of the gateway only.
+def test_the_gateway_sentences_cover_only_the_data_of_the_gateway(
+    settings_kratos: Settings,
+) -> None:
+    from soc_ai.doctor import check_egress_posture, check_gateway_redaction
+
+    settings = settings_kratos.model_copy(
+        update={
+            "notify_enabled": True,
+            "notify_webhook_url": SecretStr("https://hooks.example.com/x"),
+        }
+    )
+    rows = {r.name: r.detail for r in check_egress_posture(settings)}
+    assert rows["egress: notifications"].startswith("ON.")
+    limited = "Data sent to that gateway leaves the network only if that gateway routes to a cloud"
+    assert limited in rows["egress"]
+    assert "Investigation data leaves the network only if" not in rows["egress"]
+    assert limited in check_gateway_redaction(settings)[0].detail
+
+
+def test_doctor_gives_one_gateway_one_answer(settings_kratos: Settings) -> None:
+    """The runbook models use the gateway of the investigation model."""
+    from soc_ai.doctor import check_egress_posture
+
+    rag = settings_kratos.model_copy(update={"rag_embed_model": "embed-x"})
+    for settings, state in (
+        (rag, "in use."),
+        (_settings(rag, "https://openrouter.ai/api"), "leaves this network."),
+    ):
+        rows = {r.name: r.detail for r in check_egress_posture(settings)}
+        assert rows["egress: analyst_cloud"].startswith(state)
+        assert rows["egress: rag_gateway"].startswith(state)
 
 
 # The doctor text once stood between the closed cloud route and its reason, so the
@@ -165,6 +229,15 @@ def test_the_web_search_row_states_what_the_check_refuses(settings_kratos: Setti
     # still names what passes.
     assert "user name that the agent learned" in row["detail"]
     assert "A public name of the alert stays." in row["detail"]
+    # Final review, gates 3: the guard leaves such a name out of the removal.
+    short = "short host name that only a DNS query or a text names stays"
+    assert short in row["detail"]
+    assert short in " ".join(_text("docs/SAFETY_MODEL.md").split())
+    by_query, by_field = (EgressGuard(extra_hosts=(), extra_suffixes=()) for _ in range(2))
+    by_query.sanitize_obj({"dns": {"query": {"name": "payrollsrv.internal"}}})
+    by_field.sanitize_obj({"host": {"name": "payrollsrv"}})
+    assert ("HOST", "payrollsrv") not in by_query.known_names()
+    assert ("HOST", "payrollsrv") in by_field.known_names()
     assert "A name that no rule and no tool result named passes." in row["detail"]
     assert "A user name passes." not in row["detail"]
     assert "restores each label" not in row["detail"]

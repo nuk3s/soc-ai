@@ -8,9 +8,12 @@ in ``detail`` behind the expander — that's where machine data belongs.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, get_args
 
 import pytest
+from soc_ai.agent.evidence import REFUSED_ERROR
+from soc_ai.api.webui._timeline import _build_timeline
 from soc_ai.audit.schemas import AuditKind
 from soc_ai.webui.timeline_labels import label_event, title_for
 
@@ -47,6 +50,58 @@ def test_template_match_and_verdict() -> None:
     assert "0.7" in v
 
 
+@pytest.mark.parametrize(
+    ("kind", "payload", "words"),
+    [
+        (
+            "citation_cap",
+            {"original_confidence": 0.92, "capped_confidence": 0.92 * 0.9},
+            "Adjusted confidence for citation coverage (0.92→0.83)",
+        ),
+        (
+            "confidence_floor_raise",
+            {"original_confidence": 0.92 * 0.9, "floored_confidence": 0.92},
+            "(0.83→0.92)",
+        ),
+        (
+            "template_ceiling",
+            {"template_confidence": 0.92 * 0.9},
+            "Capped confidence to pattern ceiling (0.83)",
+        ),
+        (
+            "coverage_cap",
+            {"original_confidence": 0.92, "capped_confidence": 0.92 * 0.9},
+            "Confidence capped (0.92→0.83): evidence coverage incomplete",
+        ),
+        (
+            "oracle_adjudication",
+            {"oracle_verdict": "true_positive", "oracle_confidence": 0.92 * 0.9},
+            "Oracle verdict: true positive (0.83)",
+        ),
+        (
+            "triage_report",
+            {"verdict": "true_positive", "confidence": 0.92 * 0.9},
+            "Verdict: true positive (0.83)",
+        ),
+    ],
+)
+def test_a_confidence_reads_with_two_decimals(
+    kind: str, payload: dict[str, Any], words: str
+) -> None:
+    """The timeline read "0.92→0.8280000000000001" beside "Confidence 0.83" (panel 1.6.2, L3)."""
+    title = title_for(kind, payload)
+    assert words in title
+    assert "0.828" not in title
+
+
+def test_a_title_with_no_stored_confidence_keeps_its_words() -> None:
+    """NEGATIVE CONTROL: the helper formats a number only."""
+    assert title_for("triage_report", {"verdict": "true_positive"}) == "Verdict: true positive"
+    assert title_for("triage_report", {"verdict": "true_positive", "confidence": "high"}) == (
+        "Verdict: true positive (high)"
+    )
+
+
 def test_label_event_shape() -> None:
     ev = label_event(
         "tool_call", {"tool_name": "query_events", "args": {"oql": "event.dataset:suricata.alert"}}
@@ -70,12 +125,12 @@ def test_a_hunt_subject_reads_as_a_hunt_subject() -> None:
         "enriched_alert_context",
         {"subject": "hunt", "subject_findings": 4, "subject_documents": [{}, {}, {}]},
     )
-    assert context == "Loaded the hunt subject: 4 findings, 3 documents"
+    assert context == "Loaded the hunt subject: 4 findings, 3 events"
     one = title_for(
         "enriched_alert_context",
         {"subject": "hunt", "subject_findings": 1, "subject_documents": [{}]},
     )
-    assert one == "Loaded the hunt subject: 1 finding, 1 document"
+    assert one == "Loaded the hunt subject: 1 finding, 1 event"
 
     skipped = title_for("decision_template_match", {"matched": False, "skipped": "hunt_subject"})
     assert skipped == "Templates do not run on a hunt subject"
@@ -94,7 +149,7 @@ def test_an_alert_run_keeps_the_alert_words() -> None:
 def test_unknown_kind_and_bad_payloads_never_raise() -> None:
     assert title_for("some_new_kind", {}) == "some new kind"
     assert label_event("tool_result", {"tool_name": "x", "result": None})["title"]
-    assert label_event("error", {"message": "boom"})["title"] == "Error: boom"
+    assert label_event("error", {"message": "boom"})["title"] == "Boom"
     assert label_event("session_start", None)["title"] == "Investigation started"
 
 
@@ -343,7 +398,7 @@ def test_vote_oracle_and_fast_path_kinds() -> None:
     t2 = title_for(
         "oracle_adjudication", {"oracle_verdict": "false_positive", "oracle_confidence": 0.8}
     )
-    assert t2 == "Oracle verdict: false positive (0.8)"
+    assert t2 == "Oracle verdict: false positive (0.80)"
     assert "Fast path" in title_for("fast_path_escalation", {"reason": "external_ip"})
     assert "suspicious" in title_for("fast_path_verdict_cap", {"capped_verdict": "suspicious"})
 
@@ -422,3 +477,73 @@ def test_every_audit_kind_has_a_clean_title(kind: str) -> None:
     ev = label_event(kind, payload)
     assert ev["title"] == title
     assert isinstance(ev["detail"], str)
+
+
+# Panel 1.6.2, U2: the console read a failure from the title of a step. The
+# server states it: ``failed`` and ``refused``, in one read with the title.
+
+
+def _steps(*events: tuple[str, dict[str, Any]]) -> list[Any]:
+    rows = [
+        SimpleNamespace(kind=kind, sequence=i, payload=payload)
+        for i, (kind, payload) in enumerate(events)
+    ]
+    return _build_timeline(rows)[0]
+
+
+def _call(tool: str, result: Any) -> Any:
+    call = {"tool_name": tool, "tool_call_id": "c1", "args": {"q": "x"}}
+    return _steps(("tool_call", call), ("tool_result", {**call, "result": result}))[0]
+
+
+def _dispatch(tool: str, result: Any) -> Any:
+    check = {"tool_name": tool, "question": "Which hosts did it reach?"}
+    return _steps(
+        ("targeted_dispatch", check), ("targeted_tool_result", {**check, "result": result})
+    )[0]
+
+
+_REFUSED = {
+    "error": REFUSED_ERROR,
+    "refused": True,
+    "reason": "bad_arguments",
+    "message": "The arguments of the call are not valid.",
+}
+# A grid document with a field ``error`` of its own.
+_DOCUMENT = {"@timestamp": "2026-12-01T00:00:00Z", "error": {"message": "no route"}, "message": "x"}
+
+
+@pytest.mark.parametrize("read", [_call, _dispatch])
+@pytest.mark.parametrize(
+    ("result", "failed", "refused"),
+    [
+        ({"error": True, "message": "unknown field"}, True, None),
+        ({"error": "could not parse the filter"}, True, None),
+        (_REFUSED, None, True),
+        ({"total": 0, "hits": []}, None, None),
+        ({"available": False, "error": "not_configured", "reason": "not_configured"}, None, None),
+        ([], None, None),
+        ("a plain answer", None, None),
+        (None, None, None),
+    ],
+)
+def test_a_step_states_its_outcome(
+    read: Any, result: Any, failed: bool | None, refused: bool | None
+) -> None:
+    step = read("t_query_events_oql", result)
+    assert (step.failed, step.refused) == (failed, refused)
+
+
+@pytest.mark.parametrize("read", [_call, _dispatch])
+def test_a_document_with_an_error_field_is_no_failed_read(read: Any) -> None:
+    step = read("t_get_event_raw", _DOCUMENT)
+    assert (step.failed, step.refused) == (None, None)
+    assert "failed" not in f"{step.title}\n{step.detail}"
+    # Control: the read of an id that no document has did fail.
+    missing = read("t_get_event_raw", {"error": "event not found", "event_id": "x"})
+    assert missing.failed is True
+
+
+def test_a_refused_write_stays_a_decision() -> None:
+    step = _call("t_ack_alert", _REFUSED)
+    assert step.group == "Decision"

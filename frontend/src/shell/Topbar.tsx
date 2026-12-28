@@ -1,40 +1,46 @@
 import { Bell, Check, ChevronDown, Menu, Network, Search, Settings, X } from 'lucide-react';
-import { CampaignNoticeMark } from '../components/campaign/shared';
+import { CampaignNoticeMark } from '../components/campaign/CampaignNoticeMark';
 import { type RefObject, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AskSocAiButton } from '../components/AskSocAiButton';
 import { Button } from '../components/ui/Button';
-import { DevBadge, SyntheticEvalBadge } from '../components/Badges';
+import { DevBadge, SyntheticEvalBadge } from '../components/PlainBadges';
 import { NotificationDismissControls } from '../components/NotificationDismissControls';
 import { HuntOutcomeChip } from '../components/HuntOutcomeChip';
 import { NeedsYouBlock } from '../components/NeedsYouBlock';
 import { LoadingInline, SkeletonBar } from '../components/States';
 import {
   ApiError,
-  type Health,
   RequestTimeoutError,
-  getHealth,
   getNotifications,
   getWorkspaces,
-  onHealthChanged,
   onNeedsYouChanged,
 } from '../lib/api';
 import {
   NOTIFICATIONS_CAP,
+  NOTIFICATIONS_MAX,
   NOTIFICATIONS_DISMISSED_EVENT,
   NO_NOTIFICATIONS,
   dismissNotification,
   notificationTitleWords,
   formatNotificationWhen,
   getClearedAt,
+  canLoadMore,
   hasMoreNotifications,
   isCampaignRow,
+  isFaultRow,
   isNeedsYouRow,
   migrateLocalDismissals,
   nextNotificationLimit,
+  serverFaults,
   visibleNotifications,
+  windowCut,
+  windowTotal,
+  windowTotalText,
+  type WindowTotal,
 } from '../lib/notifications';
 import { pageWindow } from '../lib/timeRange';
+import { useWholeWindow } from '../lib/useWholeWindow';
 import { actionsClosed, useDemo } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import type { Notification, Workspace } from '../lib/types';
@@ -51,12 +57,14 @@ import { type Crumb, crumbFor, crumbNameFromPage } from './pages';
 import { PALETTE_TRIGGER_ATTR, paletteKeyLabel } from './platform';
 import { UPSTREAM_COLOR, type UpstreamState, upstreamState } from './upstream';
 import { useSession } from './Session';
+import { needsAdmin, useSettingsLinks } from './settingsLinks';
 import { SIDEBAR_ID, useShell } from './ShellContext';
 import { TopbarClock } from './TopbarClock';
 import { useCrumbFits, useCrumbNameFits } from './crumbFit';
-import { isMachineKey } from '../lib/hostDossier';
+import { isMachineKey } from '../lib/machineKey';
+import { DEP_COLOR, healthPanelRows } from '../lib/depRows';
 import { useChat } from '../lib/chatScope';
-import { HEALTH_RETRY_MS } from '../lib/systemState';
+import { HEALTH_RETRY_MS, useSystemState } from '../lib/systemState';
 import { useSecondClock } from '../lib/clock';
 import { HelpMenu } from '../tours/HelpMenu';
 import { UtcTime } from '../components/UtcTime';
@@ -103,16 +111,16 @@ export function notificationSummary(
    *  The header then states the other rows only: the panel stated "12 need
    *  you" and "Needs you 12" one line apart (walk 2 2026-12-06, shell-w7). */
   countShown = false,
-  /** The count of the window from the server, when the list holds a part of
-   *  it. The header said "12 notifications" beside "Dismiss all 33 in this
-   *  window" (final review F13). */
-  total: number | null = null,
+  /** The total of the window, when the list holds a part of it. The header
+   *  said "12 notifications" beside "Dismiss all 33 in this window" (final
+   *  review F13). */
+  total: WindowTotal | null = null,
   /** True when the list was cut and more notifications exist. */
   more = false,
 ): string {
   const rest =
-    total !== null && total > events
-      ? `${events} loaded of ${total} notifications`
+    total !== null && (total.floor || total.n > events)
+      ? `${events} loaded of ${windowTotalText(total)} notifications`
       : `${events} notification${events === 1 ? '' : 's'}${more ? ' loaded' : ''}`;
   // "Could not count what needs you" stays: the block reads "0+" (H1-D10).
   if (countShown && typeof need === 'number' && !(need === 0 && floor)) return events > 0 ? rest : '';
@@ -132,6 +140,11 @@ export function notificationSummary(
   return events > 0 ? `${head} · ${rest}` : head;
 }
 
+/** "1 fault", "2 faults", or "50 or more faults" for a minimum. */
+function faultWords(n: number, floor: boolean): string {
+  return `${n} ${floor ? 'or more faults' : n === 1 ? 'fault' : 'faults'}`;
+}
+
 function isInside(target: EventTarget | null, refs: RefObject<HTMLElement | null>[]): boolean {
   if (!(target instanceof Node)) return false;
   return refs.some((r) => r.current?.contains(target));
@@ -146,13 +159,16 @@ function useBreadcrumb(): Crumb {
  *  shared read of the system state waits the same time. */
 export { HEALTH_RETRY_MS };
 
-/** The pill after two failed health reads. It names what did not answer:
- *  the soc-ai API. The upstream components have their own rows. */
 /** The longest hunt name that the top bar shows. A longer name is a title
  *  sentence, and the bar shows "Hunt". */
 export const HUNT_CRUMB_CHARS = 40;
 
-export const HEALTH_FAILED_LABEL ='soc-ai API unreachable';
+/** The pill after two failed health reads. It names what did not answer:
+ *  soc-ai. The dependencies have their own rows. */
+export const HEALTH_FAILED_LABEL = 'soc-ai does not answer';
+/** The pill when something answered the two reads with an error. It claims no
+ *  outage of soc-ai. */
+export const HEALTH_CHECK_FAILED_LABEL = 'health check failed';
 /** The bell panel after a failed read of the events (decide-x9). */
 export const BELL_READ_FAILED = 'soc-ai could not read the notifications.';
 
@@ -170,13 +186,26 @@ const PANEL_HEIGHT = 'flex max-h-[calc(100dvh-124px)] flex-col overflow-y-auto';
  *  (final review R53). */
 const PHONE_PANEL = 'max-sm:left-2 max-sm:right-2 max-sm:w-auto';
 
-/** Why the health read failed, as one sentence for the panel. */
+/** True when a failed health read is an answer and no outage. A proxy answers
+ *  502, 503 or 504 for a soc-ai that is stopped, so these three are an outage. A
+ *  SyntaxError is a page of a proxy in place of the JSON answer. */
+function healthAnswered(e: unknown): boolean {
+  if (e instanceof ApiError) return e.status < 502 || e.status > 504;
+  return e instanceof SyntaxError;
+}
+
+/** Why the health read failed, for the panel. The first sentence states the
+ *  same as the pill: the panel said "soc-ai answered two reads with HTTP 502."
+ *  under "soc-ai does not answer". */
 export function healthFailure(e: unknown): string {
   if (e instanceof RequestTimeoutError) {
-    return `The soc-ai API did not answer two reads in ${Math.round(e.timeoutMs / 1000)} s.`;
+    return `soc-ai does not answer. Two reads got no answer in ${Math.round(e.timeoutMs / 1000)} s.`;
   }
-  if (e instanceof ApiError) return `The soc-ai API answered two reads with HTTP ${e.status}.`;
-  return 'The browser could not reach the soc-ai API on two reads.';
+  if (e instanceof ApiError) {
+    return `${healthAnswered(e) ? 'The health check failed.' : 'soc-ai does not answer.'} Two reads got HTTP ${e.status}.`;
+  }
+  if (healthAnswered(e)) return 'The health check failed. The console could not read the answers to two reads.';
+  return 'soc-ai does not answer. The browser could not reach it on two reads.';
 }
 
 export function Topbar() {
@@ -184,6 +213,7 @@ export function Topbar() {
   // Every read below is a protected endpoint. Hold them until /me answers, so
   // a signed-out visit does not fire a burst of 401s before the redirect (D14).
   const ready = useSession().status === 'ready';
+  const settingsLinks = useSettingsLinks();
   const { crumb, crumb2: routeCrumb2 } = useBreadcrumb();
   const { pathname } = useLocation();
   // The breadcrumb of an object page states the list and the short name of
@@ -231,6 +261,8 @@ export function Topbar() {
   const [notifs, setNotifs] = useState<Notification[]>([]);
   // The rows the panel asks for. "Show more" adds 20. The poll keeps the
   // limit while the panel is open, and a closed panel goes back to 12.
+  // `limit` is the limit of the last answer: with the limit of an open read,
+  // the mark of a fault went off until the answer came.
   const [limit, setLimit] = useState(NOTIFICATIONS_CAP);
   const limitRef = useRef(NOTIFICATIONS_CAP);
   // How many rows the last answer held, before the hidden ones left. A full
@@ -239,15 +271,20 @@ export function Topbar() {
   // The server states that a cap of one source cut a row, so a short answer
   // can have more behind it too (range 2026-12-21, R2C-01).
   const [cut, setCut] = useState(false);
+  // The faults of the whole window, as the server counts them before its limit.
+  // Null from an older server.
+  const [counted, setCounted] = useState<WindowTotal | null>(null);
   // The last read of the events failed. The panel said "No other
   // notifications." for an unknown list (walk 3 2026-12-06, decide-x9). The
   // next good read clears the flag.
   const [notifsFailed, setNotifsFailed] = useState(false);
   const loadRef = useRef<() => void>(() => {});
-  const [health, setHealth] = useState<Health | null>(null);
+  // The one health read of the shell (lib/systemState).
+  const system = useSystemState();
+  const { health } = system;
   // Why the health read failed, as one sentence, after a retry. Null while
   // the reads answer.
-  const [healthFailed, setHealthFailed] = useState<string | null>(null);
+  const healthFailed = system.healthFailed ? healthFailure(system.healthError) : null;
 
   useEffect(() => {
     if (!ready) return;
@@ -268,27 +305,31 @@ export function Topbar() {
     // last 24 hours. The dismissals of the local storage of this browser
     // move to the server once (lib/notifications.ts).
     void migrateLocalDismissals();
-    const load = () =>
-      getNotifications(
-        { limit: limitRef.current, eventsOnly: true, after: getClearedAt() },
+    const load = () => {
+      const asked = limitRef.current;
+      return getNotifications(
+        { limit: asked, eventsOnly: true, after: getClearedAt() },
         BELL_WINDOW.bounds(),
       )
         .then((list) => {
           if (!alive) return;
           setReceived(list.length);
+          setLimit(asked);
           setCut(list.more === true);
           setNotifsFailed(false);
+          setCounted(serverFaults(list));
           setNotifs(visibleNotifications(list));
         })
         .catch(() => {
           if (alive) setNotifsFailed(true);
         });
+    };
     loadRef.current = load;
     load();
     // Topbar mounts on every in-shell route, so this poll runs for the whole
     // session. Skip a backgrounded tab (the house guard, lib/useAsync.ts:118) —
     // /notifications is the app's hottest endpoint and nobody is watching the
-    // bell in a parked tab — and re-read once on return to visible so the badge
+    // bell in a parked tab — and re-read once on return to visible so the list
     // is current the moment the analyst looks again.
     const t = setInterval(() => {
       if (document.hidden) return;
@@ -299,7 +340,7 @@ export function Topbar() {
     };
     document.addEventListener('visibilitychange', onVisible);
     // A dismiss from anywhere (this bell, the Notifications pane, "Clear all")
-    // re-reads immediately so the badge count can't lag its 15s poll.
+    // re-reads immediately so the list can't lag its 15s poll.
     window.addEventListener(NOTIFICATIONS_DISMISSED_EVENT, load);
     // The bell holds a notice per unread shadow hit. An analyst who reads a hit
     // on the Hunts page watched the strip and the sidebar move while the bell
@@ -327,9 +368,8 @@ export function Topbar() {
     setNotifs((ns) => ns.filter((n) => n.id !== id));
   };
   const showMore = () => {
-    const next = nextNotificationLimit(limitRef.current);
+    const next = nextNotificationLimit(limitRef.current, events, whole);
     limitRef.current = next;
-    setLimit(next);
     loadRef.current();
   };
   // A closed panel polls the default list again. The longer list is for the
@@ -337,7 +377,6 @@ export function Topbar() {
   useEffect(() => {
     if (notifOpen || limitRef.current === NOTIFICATIONS_CAP) return;
     limitRef.current = NOTIFICATIONS_CAP;
-    setLimit(NOTIFICATIONS_CAP);
   }, [notifOpen]);
   const openNotif = (n: Notification) => {
     if (n.href) {
@@ -345,60 +384,6 @@ export function Topbar() {
       setNotifOpen(false);
     }
   };
-
-  // Poll upstream health (ES / model gateway / Security Onion API / PCAP) for
-  // the status indicator.
-  useEffect(() => {
-    if (!ready) return;
-    let alive = true;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    // One failed read showed "unreachable" until the next poll, 60 s later,
-    // while the route answered in under 0.1 s (dogfood 2026-11-17, AB4). A
-    // read can fail for a moment: a client timeout behind a slow page, a
-    // dropped connection, a laptop that woke up. The pill keeps the last
-    // answer and reads once more before it states a failure.
-    const tick = (attempt = 0): Promise<void> =>
-      getHealth()
-        .then((h) => {
-          if (!alive) return;
-          setHealth(h);
-          setHealthFailed(null);
-        })
-        .catch((e: unknown) => {
-          if (!alive) return;
-          if (attempt === 0) {
-            clearTimeout(retry);
-            retry = setTimeout(() => {
-              if (alive) void tick(1);
-            }, HEALTH_RETRY_MS);
-            return;
-          }
-          setHealth(null);
-          setHealthFailed(healthFailure(e));
-        });
-    void tick();
-    // Same hidden-tab guard as the notifications poll above: don't probe
-    // upstream health for a parked tab, and refresh once on return to visible.
-    const t = setInterval(() => {
-      if (document.hidden) return;
-      void tick();
-    }, 60_000);
-    const onVisible = () => {
-      if (!document.hidden) void tick();
-    };
-    document.addEventListener('visibilitychange', onVisible);
-    // A write to Security Onion answered. The pill read green "connected"
-    // beside the red card of a refused acknowledge until its next poll
-    // (walk 2026-12-13, state 4b).
-    const stopHealth = onHealthChanged(() => void tick());
-    return () => {
-      alive = false;
-      clearInterval(t);
-      clearTimeout(retry);
-      document.removeEventListener('visibilitychange', onVisible);
-      stopHealth();
-    };
-  }, [ready]);
 
   // Every component the pill's one word speaks for. `so` covers the Security
   // Onion web API, the path every acknowledge, escalate and case write takes.
@@ -435,7 +420,9 @@ export function Topbar() {
           ? 'degraded'
           : 'unknown';
   const healthLabel = healthFailed
-    ? HEALTH_FAILED_LABEL
+    ? healthAnswered(system.healthError)
+      ? HEALTH_CHECK_FAILED_LABEL
+      : HEALTH_FAILED_LABEL
     : health === null
       ? 'checking'
       : healthOk
@@ -447,10 +434,11 @@ export function Topbar() {
           ]
             .filter(Boolean)
             .join(', ');
-  // grey = initial load or a leg that soc-ai does not know yet; amber = fetch
-  // failed or a dependency degraded; red = a dependency down; green = all ok
+  // grey = initial load or a leg that soc-ai does not know yet; amber = a
+  // dependency degraded; red = a dependency down, or a failed health read
+  // (amber until SS-18 of the dogfood of 2026-12-25); green = all ok
   const healthColor = healthFailed
-    ? 'rgb(var(--warn))'
+    ? UPSTREAM_COLOR.down
     : healthState === null
       ? 'rgb(var(--faint))'
       : UPSTREAM_COLOR[healthState];
@@ -495,88 +483,81 @@ export function Topbar() {
     };
   }, [menusOpen, notifOpen, healthOpen]);
 
-  // The badge states the needs-you count, the number the Dashboard tile and
-  // the sidebar badges state. The bell used to count its own danger and warn
-  // rows, with a 24 h window on leads and only shadow leads in warn, so it said
-  // "None need attention" while 10 leads waited (dogfood 2026-10-06).
-  // Two fallbacks keep the bell honest. With no count to read, the badge counts
-  // the danger and warn rows, the old rule. With nothing needing the analyst
-  // and a danger row on the list, such as a dependency down or a failed
-  // triage, the badge shows "!" so a fault still lights the bell.
-  //
-  // The badge counts decisions only. An unread shadow hit is review work: one
-  // press of Dismiss all reads every hit, and 233 of them held a red "280"
-  // (production review 2026-11-12, ui-core 4). The panel states the hits on
-  // their own neutral line, and the name of the bell says them.
+  // The bell shows no number. A red "!" marks a fault on the list, such as a
+  // dependency that is down, also while decisions wait (decision D-30 of the
+  // dogfood of 2026-12-25, which reverses decision 41 of the bulk plan). The
+  // mark was the count of the threat decisions: the page under it said "No
+  // notification." and the bell said 18 (SS-03). The Needs you entry of the
+  // menu states that number. The name of the bell and the block in its panel
+  // state what waits, and the shadow hits apart.
   const needsYou = useNeedsYouCount();
   const events = notifs.filter((n) => !isNeedsYouRow(n));
-  const faults = events.filter((n) => n.tone === 'danger').length;
-  // The badge counts the threat decisions, as the sidebar does (bulk plan,
-  // decision 41). The panel states each part, the rules too.
+  const behind = hasMoreNotifications(received, limit, cut);
+  // The threats and the decisions come before the faults, so the 12 rows of
+  // the bell can hold no fault of a window that has one. The whole window
+  // states the faults of a cut list.
+  const whole = useWholeWindow(ready && behind, BELL_WINDOW.key, () => BELL_WINDOW.bounds());
+  const loadedFaults = events.filter(isFaultRow);
+  const loadedIds = new Set(events.map((n) => n.id));
+  const faultsBelow = (whole?.rows ?? []).filter((n) => isFaultRow(n) && !loadedIds.has(n.id)).length;
+  const listed = loadedFaults.length + faultsBelow;
+  // The whole window holds 200 rows at most, so 200 threats can hide a fault
+  // from it too. The count of the server holds each fault (SS-03).
+  const faults = Math.max(listed, counted?.n ?? 0, whole?.faults?.n ?? 0);
+  // The faults that no press of Show more loads.
+  const faultsBeyond = whole?.more ? faults - listed : 0;
+  // A minimum: the server reads a limited number of failed investigations. The
+  // limit is lower for 12 rows than for the whole window, so the whole window
+  // decides when it is read. With nothing left out of it, the number is exact.
+  const byServer = whole ? whole.faults : counted;
+  const faultFloor =
+    whole && !whole.more ? false : byServer ? byServer.floor : behind || cut;
   const need = needsYou.data ? threatDecisionCount(needsYou.data) : null;
   const floor = needsYou.data ? threatDecisionFloor(needsYou.data) : false;
   const review = needsYou.data ? reviewCount(needsYou.data) : null;
-  // The fallback counts the rows after a failed count read only. While the
-  // count loads, the badge showed a red "2" and then an amber "13": two
-  // counts and a threat color on one badge (walk 3 2026-12-06, decide-x8).
-  const fallback = needsYou.failed ? notifs.filter((n) => n.tone !== 'accent').length : 0;
-  const badge: string | null =
+  // The name states a floor in words: it read "34 need you" for a count that
+  // missed a part (dogfood 2026-10-19, R1-D18). While the count loads, the
+  // name states no count.
+  const waits =
     need === null
-      ? fallback > 0
-        ? String(fallback)
+      ? needsYou.failed
+        ? 'could not read what needs you'
         : null
       : need > 0
-        ? `${need}${floor ? '+' : ''}`
-        : faults > 0
-          ? '!'
+        ? `${need}${floor ? ' or more need' : need === 1 ? ' needs' : ' need'} you`
+        : floor
+          ? 'could not count what needs you'
           : null;
-  // The badge of a decision count is amber, as the sidebar count is: it waits
-  // on the analyst. Red is for a fault ("!") and for the fallback count of
-  // danger rows (design system, 2026-12-05, finding queue-12).
-  const badgeWaits = need !== null && need > 0;
-  // The name states the floor the badge marks with "+". It read "34 need you"
-  // under a badge of "34+" (dogfood 2026-10-19, R1-D18).
-  const bellHead =
-    need !== null && need > 0
-      ? floor
-        ? `Notifications, ${need} or more need you`
-        : `Notifications, ${need} need${need === 1 ? 's' : ''} you`
-      : need === 0 && floor
-        ? 'Notifications, could not count what needs you'
-        : badge === '!'
-        ? `Notifications, ${faults} urgent`
-        : need === null && fallback > 0
-          ? `Notifications, ${fallback} need${fallback === 1 ? 's' : ''} attention`
-          : 'Notifications';
+  const bellHead = ['Notifications', waits, faults > 0 ? faultWords(faults, faultFloor) : null]
+    .filter(Boolean)
+    .join(', ');
   const bellName = review !== null && review > 0 ? `${bellHead}. ${reviewText(review)}` : bellHead;
   const showSummary = notifs.length > 0 || (need ?? 0) > 0 || (review ?? 0) > 0 || needsYou.failed;
-  // The decision parts of the badge, shown above the events. They add up to
-  // the badge. The review line follows them.
+  // The decision parts, shown above the events. The review line follows them.
   const needsYouParts = needsYouLines(needsYou.data);
   const showNeedsYouBlock = needsYouParts.length > 0 || needsYouReviewLine(needsYou.data) !== null;
-  const more = hasMoreNotifications(received, limit, cut);
   const [windowCount, setWindowCount] = useState<number | null>(null);
+  const total = windowTotal(events, { more: behind, cut }, whole, windowCount);
+  const more = canLoadMore(events, behind, whole, total);
   const summary = notificationSummary(
     needsYou.data ? need : needsYou.failed ? null : undefined,
     events.length,
     floor,
     needsYouParts.length > 0,
-    windowCount,
+    total,
     more,
   );
   const secondClockOn = useSecondClock().mode !== 'off';
   const healthLong = healthLabel.length > 'connected'.length;
   // The name of the page uses two lines at most. A longer name falls back to
   // the short form of the page, the id or the number, and the hover text
-  // holds the name (review 2026-12-06, shell S1). The health label and the
-  // bell badge take room from the name, so a change of their words measures
-  // the name again. A flag for a long label did not change from "1 degraded"
+  // holds the name (review 2026-12-06, shell S1). The health label takes room
+  // from the name, so a change of its words measures the name again. A flag for a long label did not change from "1 degraded"
   // to "2 down, 1 degraded" (review 2026-12-06, shell-r3).
   const barRef = useRef<HTMLDivElement>(null);
   const [crumb2Ref, nameFits] = useCrumbNameFits(barRef, crumb2Name ?? huntName, [
     secondClockOn,
     healthLabel,
-    badge,
     crumbPage,
   ]);
   // A short hunt name that does not fit gives the word of the page. The hover
@@ -595,9 +576,14 @@ export function Topbar() {
         ? named.title
         : crumb2Name;
   // The second part as the bar shows it. A part that does not fit is left
-  // out, also a raw address: it has no short form.
-  const crumb2Shown = crumb2 ? (crumb2WordShown ?? shownName ?? (crumb2Key ? 'machine' : crumb2)) : null;
-  const crumb2Fits = useCrumbFits(barRef, crumb2Shown, [secondClockOn, healthLabel, badge, crumbPage, crumb2Waits]);
+  // out, also a raw address: it has no short form. A machine whose name does
+  // not fit has none either: "Hosts / machine" stood in the place of a name
+  // that the page title states (dogfood 2026-12-25, WK-25). The word stands
+  // for the raw key only while the page has not given the name.
+  const crumb2Short = crumb2Key ? (crumb2Name ? null : 'machine') : (crumb2 ?? null);
+  const crumb2Shown = crumb2 ? (crumb2WordShown ?? shownName ?? crumb2Short) : null;
+  const crumb2Fits =
+    useCrumbFits(barRef, crumb2Shown, [secondClockOn, healthLabel, crumbPage, crumb2Waits]) && crumb2Shown !== null;
 
   return (
     // `topbar` makes the bar a container: its parts give way by the room of
@@ -765,7 +751,7 @@ export function Topbar() {
                 className={`text-dim ${shownName ? 'min-w-0 break-words text-body' : 'flex-none whitespace-nowrap font-mono text-meta'}`}
                 title={crumb2Title}
               >
-                <TimeText text={shownName ?? (crumb2Key ? 'machine' : crumb2)} />
+                <TimeText text={crumb2Shown ?? ''} />
               </span>
             )}
           </>
@@ -818,7 +804,7 @@ export function Topbar() {
           It never shrinks: the search field gives way first. */}
       <TopbarClock />
 
-      {/* upstream health (ES / LLM / PCAP) */}
+      {/* The dependencies: the pill and its panel. */}
       <button
         ref={healthBtnRef}
         aria-haspopup="dialog"
@@ -828,7 +814,7 @@ export function Topbar() {
           setWsOpen(false);
           setNotifOpen(false);
         }}
-        title={healthFailed ? `Upstream health. ${healthFailed}` : 'Upstream health'}
+        title={healthFailed ? `Dependencies. ${healthFailed}` : 'Dependencies'}
         data-state={healthState ?? undefined}
         className="flex h-8 flex-none items-center gap-1.5 rounded-control border border-border-2 px-2 text-meta text-dim hover:border-border-strong hover:text-text"
       >
@@ -842,59 +828,59 @@ export function Topbar() {
             (index.css). The label stays the name of the button. */}
         <span className="topbar-health-label">{healthLabel}</span>
       </button>
-      {/* health dropdown: ES / LLM / Security Onion / PCAP / audit, with the PCAP hint */}
       {healthOpen && (
         <div
           ref={healthPanelRef}
           role="dialog"
-          aria-label="Upstream health"
+          aria-label="Dependencies"
           className={`absolute right-[150px] top-12 z-[33] w-[360px] animate-fadeUp overflow-x-hidden rounded-panel border border-border-input bg-surface-card shadow-dropdown ${PANEL_HEIGHT} ${PHONE_PANEL}`}>
           <div className="border-b border-border-2 px-3.5 py-3 text-body font-semibold">
-            Upstream health
+            Dependencies
           </div>
           {healthFailed && (
-            <div data-testid="health-failed" className="px-3.5 py-6 text-center text-meta text-warn">
-              {healthFailed} The console reads it again in 1 minute.
+            <div data-testid="health-failed" className="px-3.5 py-6 text-center text-meta text-danger">
+              {healthFailed} The console reads it again in 15 seconds.
             </div>
           )}
           {!healthFailed && health === null && (
             <div className="px-3.5 py-6 text-center text-meta text-faint"><LoadingInline>Checking</LoadingInline></div>
           )}
-          {/* One term per thing: "the grid" is Security Onion and its
-              Elasticsearch, and "the model gateway" serves the model. */}
-          {([
-            ['Grid: Elasticsearch', health?.es],
-            ['Model gateway', health?.llm],
-            ['Grid: Security Onion API', health?.so],
-            // Before PCAP, so the PCAP hint below stays beside its row.
-            ['Audit trail', health?.audit],
-            ['Sensor PCAP', health?.pcap],
-          ] as const).map(([label, c]) => {
-            if (c == null) return null;
-            const st = upstreamState(c);
-            const color = UPSTREAM_COLOR[st];
-            return (
-              <div key={label} className="flex gap-2.5 border-b border-border-faint px-3.5 py-3 last:border-0">
-                <span
-                  className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
-                  style={{ background: color, boxShadow: `0 0 7px ${color}` }}
-                />
-                <div className="min-w-0 flex-1">
-                  <div className="text-body font-semibold">
-                    {label} <span style={{ color }}>{st}</span>
-                  </div>
-                  <div className="mt-0.5 break-words text-meta text-faint">
-                    <TimeText text={c.detail} />
+          {/* The rows of Status. After a failed read an older "up" is no state
+              of now. */}
+          {health !== null &&
+            !healthFailed &&
+            healthPanelRows(health).map((r) => {
+              const color = DEP_COLOR[r.state];
+              return (
+                <div
+                  key={r.key}
+                  data-testid="health-row"
+                  className="flex gap-2.5 border-b border-border-faint px-3.5 py-3 last:border-0"
+                >
+                  <span
+                    className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
+                    style={{ background: color, boxShadow: `0 0 7px ${color}` }}
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-body font-semibold">
+                      <span data-part="name">{r.name}</span>{' '}
+                      <span data-part="state" className="inline-block first-letter:uppercase" style={{ color }}>
+                        {r.state}
+                      </span>
+                    </div>
+                    {r.effect && <div className="mt-0.5 text-body text-text-2">{r.effect}</div>}
+                    <div data-part="reason" className="mt-0.5 break-words text-body text-text-2">
+                      <TimeText text={r.reason} />
+                    </div>
+                    {r.detail && (
+                      <div data-part="detail" className="mt-0.5 break-words text-meta text-faint">
+                        <TimeText text={r.detail} />
+                      </div>
+                    )}
                   </div>
                 </div>
-              </div>
-            );
-          })}
-          {health?.pcap == null && health !== null && (
-            <div className="px-3.5 py-2.5 text-meta text-faint">
-              PCAP fetch is off. The setting pcap_enabled is false.
-            </div>
-          )}
+              );
+            })}
         </div>
       )}
 
@@ -914,18 +900,15 @@ export function Topbar() {
         className="relative flex h-8 w-8 flex-none items-center justify-center rounded-control border border-border-2 text-dim hover:border-border-strong hover:text-text"
       >
         <Bell size={16} />
-        {badge !== null && (
+        {faults > 0 && (
           <span
             data-testid="notif-badge"
-            data-tone={badgeWaits ? 'waits' : 'threat'}
             // A pill on the corner, clear of the glyph: at 11 px a square
             // badge of 26 by 16 px at the old anchor covered the top of the
             // bell (review 2026-12-05, R2).
-            className={`absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-surface-1 px-1 font-mono text-micro leading-none font-semibold tabular-nums ${
-              badgeWaits ? 'bg-warn text-bg' : 'bg-danger text-bg'
-            }`}
+            className="absolute -right-2 -top-2 flex h-4 min-w-4 items-center justify-center rounded-full border-2 border-surface-1 bg-danger px-1 font-mono text-micro font-semibold leading-none text-bg"
           >
-            {badge}
+            !
           </span>
         )}
       </button>
@@ -939,7 +922,9 @@ export function Topbar() {
           ref={notifPanelRef}
           role="dialog"
           aria-label="Notifications"
-          className={`absolute right-[46px] top-12 z-[33] w-[332px] animate-fadeUp overflow-x-hidden rounded-panel border border-border-input bg-surface-card shadow-dropdown ${PANEL_HEIGHT} ${PHONE_PANEL}`}>
+          // The focus stays in the panel after a press that removes its button.
+          tabIndex={-1}
+          className={`absolute right-[46px] top-12 z-[33] w-[332px] animate-fadeUp focus:outline-none overflow-x-hidden rounded-panel border border-border-input bg-surface-card shadow-dropdown ${PANEL_HEIGHT} ${PHONE_PANEL}`}>
           <div className="flex flex-wrap items-baseline gap-2 border-b border-border-2 px-3.5 py-3">
             <span className="text-body font-semibold">Notifications</span>
             {/* The summary has a line of its own under the title: beside the
@@ -957,18 +942,29 @@ export function Topbar() {
                 window={BELL_WINDOW}
                 needsYou={needsYou}
                 onCount={setWindowCount}
+                cut={windowCut(behind, whole, total, windowCount)}
               />
             </span>
           </div>
-          {/* Every unit of the badge, part by part, with its scope. The panel
-              listed 12 shadow hits under a badge of 309 (production
-              2026-10-14). */}
+          {/* What waits on the analyst, part by part, with its scope. */}
           {showNeedsYouBlock && (
             <NeedsYouBlock
               state={needsYou}
               onFollow={() => setNotifOpen(false)}
               className="border-b border-border-2 px-3.5 py-2.5"
             />
+          )}
+          {/* The mark of the bell stands for a fault that these rows do not
+              hold, so the panel says where it is. */}
+          {faultsBelow > 0 && (
+            <div data-testid="bell-faults-below" className="border-b border-border-2 px-3.5 py-2 text-meta text-text-2">
+              {`${faultWords(faultsBelow, false)} ${faultsBelow === 1 ? 'is' : 'are'} lower in the list. Select Show more to load ${faultsBelow === 1 ? 'it' : 'them'}.`}
+            </div>
+          )}
+          {faultsBeyond > 0 && (
+            <div data-testid="bell-faults-beyond" className="border-b border-border-2 px-3.5 py-2 text-meta text-text-2">
+              {`${faultWords(faultsBeyond, faultFloor)} ${faultsBeyond === 1 && !faultFloor ? 'is' : 'are'} after the ${NOTIFICATIONS_MAX} notifications that this list can load. Dismiss notifications to load ${faultsBeyond === 1 && !faultFloor ? 'it' : 'them'}.`}
+            </div>
           )}
           {/* The events scroll inside the panel, so "Show more" cannot push the
               panel past the bottom of the window. Three rows or more give up
@@ -980,10 +976,17 @@ export function Topbar() {
           >
           {events.length === 0 && (
             <div className="px-3.5 py-6 text-center text-meta text-faint">
-              {notifsFailed ? BELL_READ_FAILED : showNeedsYouBlock ? 'No other notifications.' : NO_NOTIFICATIONS}
+              {notifsFailed
+                ? BELL_READ_FAILED
+                : more
+                  ? 'No notification is loaded. Select Show more to load more.'
+                  : total?.floor
+                    ? 'No notification is loaded. More notifications can exist, but this list cannot load them.'
+                    : showNeedsYouBlock ? 'No other notifications.' : NO_NOTIFICATIONS}
             </div>
           )}
           {events.map((nt) => {
+            const opens = !!nt.href && (settingsLinks || !needsAdmin(nt.href));
             const body = (
               <>
                 <div className="text-body leading-[1.45]">
@@ -1042,11 +1045,11 @@ export function Topbar() {
             return (
               <div
                 key={nt.id}
-                className={`flex gap-2.5 border-b border-border-faint px-3.5 py-3 hover:bg-surface-3${nt.href ? ' cursor-pointer' : ''}`}
+                className={`flex gap-2.5 border-b border-border-faint px-3.5 py-3 hover:bg-surface-3${opens ? ' cursor-pointer' : ''}`}
                 /* A click anywhere on the row opens it, the way the old block
                    did; the body button below carries the keyboard path and
                    its click bubbles here. Dismiss stops the bubble. */
-                onClick={nt.href ? () => openNotif(nt) : undefined}
+                onClick={opens ? () => openNotif(nt) : undefined}
               >
                 <span
                   className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
@@ -1056,7 +1059,7 @@ export function Topbar() {
                     sits in the Tab order beside Dismiss. As a div with an
                     onClick, Tab skipped it, and the only thing the keyboard
                     could do to a notification was make it disappear. */}
-                {nt.href ? (
+                {opens ? (
                   <button type="button" className="min-w-0 flex-1 text-left">
                     {body}
                   </button>

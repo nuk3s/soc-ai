@@ -101,7 +101,7 @@ describe('InvestigationCampaignStrip decisions', () => {
     // NEGATIVE CONTROL. An absent field claims no decision.
     mount(LINK_DIFFERS);
     expect(screen.getByTestId('investigation-campaign-sentence')).toHaveTextContent(
-      'Same session as the campaign actor-a against web-1. The verdict differs.',
+      'Listed in the campaign actor-a against web-1. The verdict differs.',
     );
     expect(screen.getByTestId('campaign-state')).toHaveAttribute('data-waits', 'false');
   });

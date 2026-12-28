@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -1180,6 +1181,164 @@ def test_reused_key_is_made_readable_by_container_uid(tmp_path: Path) -> None:
     assert _key_readable_by_uid_1000(run.workdir / "certs" / "key.pem")
 
 
+# ── the names of the self-signed certificate ──────────────────────────────────
+
+
+def _real_openssl() -> str:
+    """A stub that calls the real openssl. The plain stub takes every argument, so
+    it hid each certificate fault."""
+    path = shutil.which("openssl")
+    assert path, "these tests need the openssl command"
+    return f'#!/bin/sh\nexec "{path}" "$@"\n'
+
+
+_HOST_IP = "192.0.2.77"
+_CERT_TICK = "Generated self-signed certs/"
+_NO_NAME = "certs/cert.pem holds no host name."
+
+
+def _cert_stubs() -> dict[str, str]:
+    return {"openssl": _real_openssl(), "hostname": f"#!/bin/sh\necho '{_HOST_IP} '\n"}
+
+
+def _cert_names(cert: Path) -> set[str]:
+    """The entries of subjectAltName, as openssl prints them."""
+    out = subprocess.run(
+        ["openssl", "x509", "-in", str(cert), "-noout", "-ext", "subjectAltName"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return {part.strip() for part in " ".join(out.splitlines()[1:]).split(",") if part.strip()}
+
+
+@pytest.mark.parametrize(
+    ("answer", "names"),
+    [
+        ("soc.example.lan", {"DNS:soc.example.lan", f"IP Address:{_HOST_IP}"}),
+        # Controls: an address was written in before.
+        ("192.0.2.5", {"IP Address:192.0.2.5"}),
+        ("2001:db8::5", {"IP Address:2001:DB8:0:0:0:0:0:5"}),
+        ("", {f"IP Address:{_HOST_IP}"}),
+    ],
+)
+def test_the_certificate_holds_the_name_of_the_answer(
+    tmp_path: Path, answer: str, names: set[str]
+) -> None:
+    """A DNS name gave a certificate with no name, with a green tick. setup.sh
+    wrote each answer as an IP entry, and a second openssl call hid the error."""
+    conf = BASE_CONF + f"CERT_HOST={answer}\n"
+    run = run_setup_full(tmp_path, conf, stubs=_cert_stubs())
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert _CERT_TICK in run.proc.stdout
+    assert _cert_names(run.workdir / "certs" / "cert.pem") == {*names, "DNS:soc-ai.local"}
+    assert sorted(p.name for p in (run.workdir / "certs").iterdir()) == ["cert.pem", "key.pem"]
+
+
+_BAD_CERT_HOSTS = ["https://a.lan", "192.0.2.5:8443", "999.1.1.1", "a,DNS:b"]
+_BAD_CERT_HOST = (
+    "CERT_HOST must be an IP address or a DNS name with no scheme and no port. The value is '{}'."
+)
+
+
+@pytest.mark.parametrize("value", _BAD_CERT_HOSTS)
+def test_a_bad_certificate_name_stops_the_automatic_install(tmp_path: Path, value: str) -> None:
+    run = run_setup_full(tmp_path, BASE_CONF + f"CERT_HOST={value}\n", stubs=_cert_stubs())
+    assert run.proc.returncode != 0
+    assert _BAD_CERT_HOST.format(value) in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+    assert not (run.workdir / "certs").exists()
+
+
+def test_a_bad_certificate_name_has_no_effect_on_a_kept_certificate(tmp_path: Path) -> None:
+    """Negative control: setup.sh keeps the pair and does not read CERT_HOST, so
+    the value of an old setup.conf does not stop a second --auto."""
+    conf = BASE_CONF + "CERT_HOST=192.0.2.5:8443\n"
+    run = run_setup_full(tmp_path, conf, existing_key_mode=0o644)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+
+
+def test_an_interactive_install_asks_again_for_the_certificate_name(tmp_path: Path) -> None:
+    """The refused value comes from the environment, so it is the first default.
+    The next Enter takes the address of the host."""
+    env = {**_RECONFIGURE_ENV, "CERT_HOST": "https://a.lan:8443/x"}
+    run = run_interactive(tmp_path, "", env=env, args=(), stubs=_cert_stubs())
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    refusal = (
+        "Type an IP address or a DNS name with no scheme and no port. "
+        "The value is 'https://a.lan:8443/x'."
+    )
+    assert out.count(refusal) == 1
+    names = _cert_names(run.workdir / "certs" / "cert.pem")
+    assert names == {f"IP Address:{_HOST_IP}", "DNS:soc-ai.local"}
+
+
+def test_an_openssl_failure_stops_the_install_with_its_error(tmp_path: Path) -> None:
+    """The error went to /dev/null, and the second call made a certificate with no
+    name."""
+    fail = """#!/bin/sh
+if [ "$1" = req ]; then echo "req: Unknown option: -addext" >&2; exit 1; fi
+echo stubsecret
+"""
+    run = run_setup_full(tmp_path, BASE_CONF, stubs={"openssl": fail})
+    assert run.proc.returncode != 0
+    assert "req: Unknown option: -addext" in run.proc.stderr
+    assert "openssl did not make the certificate. The error is above." in run.proc.stderr
+    assert _CERT_TICK not in run.proc.stdout
+    assert list((run.workdir / "certs").iterdir()) == []
+    assert "compose up" not in (tmp_path / "docker.log").read_text()
+
+
+@pytest.mark.parametrize(
+    ("named", "old_env", "domain", "warns"),
+    [
+        pytest.param(False, None, "", True, id="no name"),
+        pytest.param(True, None, "", False, id="named"),
+        # The proxy profile is on in .env and no domain is given. This call turns
+        # the proxy path off, so soc-ai serves the pair itself.
+        pytest.param(False, "COMPOSE_PROFILES=proxy\n", "", True, id="proxy turned off"),
+        # On the proxy path no client reads the pair.
+        pytest.param(False, None, "soc-ai.example.test", False, id="proxy on"),
+    ],
+)
+def test_a_reused_certificate_with_no_name_gets_a_warning(
+    tmp_path: Path, named: bool, old_env: str | None, domain: str, warns: bool
+) -> None:
+    """The next start printed a green "Reusing existing certs/." for the pair with
+    no name. setup.sh replaces nothing, because the pair can be the operator's."""
+    pair = tmp_path / "pair"
+    pair.mkdir()
+    subprocess.run(
+        ["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2"]
+        + ["-subj", "/CN=soc-ai", "-keyout", str(pair / "key.pem"), "-out", str(pair / "cert.pem")]
+        + (["-addext", "subjectAltName=DNS:soc.example.lan"] if named else []),
+        check=True,
+        capture_output=True,
+    )
+    cert, key = (pair / "cert.pem").read_text(), (pair / "key.pem").read_text()
+    # The docker stub puts the pair in place at the first call, before setup.sh
+    # looks for it.
+    head, _, body = FULL_STUBS["docker"].partition("\n")
+    place = f'[ -d certs ] || {{ mkdir certs; cp "{pair}"/*.pem certs/; }}'
+    stubs = {"docker": f"{head}\n{place}\n{body}", "openssl": _real_openssl()}
+    run = run_setup_full(
+        tmp_path,
+        BASE_CONF + (f"HTTPS_DOMAIN={domain}\n" if domain else ""),
+        existing_env=old_env,
+        tls_proxy_stub=True,
+        stubs=stubs,
+    )
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert "Reusing existing certs/." in out
+    assert ("✓ Reusing existing certs/." in out) is named
+    assert (_NO_NAME in out) is warns
+    assert _CERT_TICK not in out
+    assert (run.workdir / "certs" / "cert.pem").read_text() == cert
+    assert (run.workdir / "certs" / "key.pem").read_text() == key
+
+
 # ── published port ────────────────────────────────────────────────────────────
 
 
@@ -1248,6 +1407,151 @@ def test_https_ca_must_be_auto_or_internal(tmp_path: Path) -> None:
     assert run.proc.returncode != 0
     assert "HTTPS_CA must be auto or internal" in run.proc.stderr
     assert not (tmp_path / "tls-proxy.log").exists()
+    # The stop came after .env and the certificate (panel 1.6.2, I09).
+    assert not (run.workdir / ".env").exists()
+    assert not (run.workdir / "certs").exists()
+
+
+_BAD_DOMAIN = (
+    "The HTTPS domain may hold letters, digits, dots and hyphens, with at least one dot. "
+    "The value is '{}'."
+)
+
+
+@pytest.mark.parametrize("domain", ["localhost", "https://soc-ai.example.test"])
+def test_a_bad_https_domain_stops_the_automatic_install(tmp_path: Path, domain: str) -> None:
+    """scripts/tls-proxy.sh refused it, after the build of the image."""
+    conf = BASE_CONF + f"HTTPS_DOMAIN={domain}\n"
+    run = run_setup_full(tmp_path, conf, tls_proxy_stub=True)
+    assert run.proc.returncode != 0
+    assert _BAD_DOMAIN.format(domain) in run.proc.stderr
+    assert not (run.workdir / ".env").exists()
+    assert not (tmp_path / "tls-proxy.log").exists()
+
+
+def test_a_certificate_source_with_no_domain_is_not_read(tmp_path: Path) -> None:
+    """Negative control: the direct path does not use HTTPS_CA."""
+    run = run_setup_full(tmp_path, BASE_CONF + "HTTPS_CA=letsencrypt\n", tls_proxy_stub=True)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("domain", "source", "refusal"),
+    [
+        (
+            "soc-ai.example.test",
+            "letsencrypt",
+            "The certificate source must be auto or internal. The value is 'letsencrypt'.",
+        ),
+        ("localhost", "internal", _BAD_DOMAIN.format("localhost")),
+    ],
+)
+def test_an_interactive_install_asks_again_for_a_refused_https_answer(
+    tmp_path: Path, domain: str, source: str, refusal: str
+) -> None:
+    """One refused answer stopped the install after .env was written. Each refused
+    value here is the first default, and the next Enter takes the next one."""
+    env = {**_RECONFIGURE_ENV, "HTTPS_DOMAIN": domain, "HTTPS_CA": source}
+    run = run_interactive(tmp_path, "", env=env, args=(), tls_proxy_stub=True)
+    out = run.proc.stdout
+    assert run.proc.returncode == 0, run.proc.stderr + out
+    assert out.count(refusal) == 1
+    log = tmp_path / "tls-proxy.log"
+    if domain == "localhost":
+        assert not log.exists()
+    else:
+        assert log.read_text() == f"enable {domain} internal\n"
+
+
+_PROXY_ENV = """SOC_AI_DOMAIN=soc-ai.example.test
+COMPOSE_PROFILES=proxy
+SOC_AI_CADDY_TLS={tls}
+"""
+_ACME_URL = "https://ca.example.test/acme/local/directory"
+_OWN_SOURCES = [
+    (
+        f"import acme_ca {_ACME_URL} /certs/acme-ca-root.pem",
+        ("acme-ca-root.pem",),
+        f"acme {_ACME_URL} certs/acme-ca-root.pem",
+    ),
+    (
+        "tls /certs/proxy-cert.pem /certs/proxy-key.pem",
+        ("proxy-cert.pem", "proxy-key.pem"),
+        "certs/proxy-cert.pem certs/proxy-key.pem",
+    ),
+]
+
+
+def _own_source_files(tmp_path: Path, names: tuple[str, ...]) -> dict[str, str]:
+    """A docker stub that writes the files of the earlier enable into certs/ first."""
+    lines = "".join(f"[ -f certs/{n} ] || echo old > certs/{n}\n" for n in names)
+    head, _, body = FULL_STUBS["docker"].partition("\n")
+    return {"docker": f"{head}\nmkdir -p certs\n{lines}{body}"}
+
+
+@pytest.mark.parametrize(("tls", "files", "source"), _OWN_SOURCES, ids=["acme", "files"])
+@pytest.mark.parametrize("saved", ["", "HTTPS_DOMAIN=soc-ai.example.test\nHTTPS_CA=internal\n"])
+def test_a_second_install_keeps_the_own_certificate_source(
+    tmp_path: Path, tls: str, files: tuple[str, ...], source: str, saved: str
+) -> None:
+    """The second run changed the source to the CA of Caddy, so each client lost its trust."""
+    run = run_setup_full(
+        tmp_path,
+        BASE_CONF + saved,
+        existing_env=_PROXY_ENV.format(tls=tls),
+        tls_proxy_stub=True,
+        stubs=_own_source_files(tmp_path, files),
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    log = (tmp_path / "tls-proxy.log").read_text()
+    assert log == f"enable soc-ai.example.test {source}\n"
+    assert "soc-ai keeps the certificate source of .env" in run.proc.stdout
+    assert "caddy-root.crt" not in run.proc.stdout
+
+
+@pytest.mark.parametrize(
+    ("env", "conf", "names"),
+    [
+        # Another domain: the certificate of the earlier domain does not fit it.
+        (_OWN_SOURCES[0][0], "HTTPS_DOMAIN=other.example.test\n", _OWN_SOURCES[0][1]),
+        # The file of the source is gone.
+        (_OWN_SOURCES[0][0], "", ()),
+        # The CA of Caddy is no own source.
+        ("tls internal", "", ()),
+    ],
+)
+def test_negative_control_an_install_with_no_own_source_uses_the_default(
+    tmp_path: Path, env: str, conf: str, names: tuple[str, ...]
+) -> None:
+    run = run_setup_full(
+        tmp_path,
+        BASE_CONF + conf,
+        existing_env=_PROXY_ENV.format(tls=env),
+        tls_proxy_stub=True,
+        stubs=_own_source_files(tmp_path, names),
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    assert (tmp_path / "tls-proxy.log").read_text().endswith(" internal\n")
+
+
+@pytest.mark.parametrize(("answer", "source"), [("", _OWN_SOURCES[0][2]), ("n", "internal")])
+def test_an_interactive_second_install_asks_about_the_source_of_env(
+    tmp_path: Path, answer: str, source: str
+) -> None:
+    tls, files, _source = _OWN_SOURCES[0]
+    # The first three questions: the new .env, the certificate name, the domain.
+    run = run_interactive(
+        tmp_path,
+        f"\n\n\n{answer}\n",
+        env={**_RECONFIGURE_ENV, "HTTPS_DOMAIN": "soc-ai.example.test"},
+        existing_env=_PROXY_ENV.format(tls=tls),
+        args=(),
+        tls_proxy_stub=True,
+        stubs=_own_source_files(tmp_path, files),
+    )
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    log = (tmp_path / "tls-proxy.log").read_text()
+    assert log == f"enable soc-ai.example.test {source}\n"
 
 
 def test_https_keys_in_saved_conf_key_list_and_conf_example() -> None:
@@ -1537,10 +1841,12 @@ def test_the_source_update_line_rebuilds(tmp_path: Path) -> None:
 def _docker_with_failing_pull(error: str) -> str:
     """A docker stub whose `compose pull` prints `error` on stderr and fails.
 
-    Every other docker call succeeds, so the build-from-source fallback runs.
+    The host holds no image, so `image inspect` fails too. Every other
+    docker call succeeds, so the build-from-source fallback runs.
     """
     return f"""#!/bin/sh
 [ -n "${{DOCKER_LOG:-}}" ] && printf '%s\\n' "$*" >> "$DOCKER_LOG"
+[ "$1 $2" = "image inspect" ] && exit 1
 if [ "$1 $2" = "compose pull" ]; then
   echo '{error}' >&2
   exit 1
@@ -1583,6 +1889,64 @@ def test_a_prebuilt_pull_of_a_missing_tag_names_the_tag(tmp_path: Path) -> None:
     assert "The registry refused this tag or holds no image for it." in out
     assert "The last lines of the pull output follow:" not in out
     assert "Building and starting the stack" in out
+
+
+def _image_ref(run: SetupRun) -> str:
+    return "ghcr.io/nuk3s/soc-ai:" + env_values(run.env_text)["SOC_AI_IMAGE_TAG"]
+
+
+def test_prebuilt_uses_an_image_that_is_on_the_host(tmp_path: Path) -> None:
+    """Panel 1.6.2, I06: --prebuilt always pulled. On a host with no internet the
+    pull failed, also after `docker load`, and --auto then built from source."""
+    # The plain stub answers `image inspect` with 0: the image is on the host.
+    run = run_setup_full(tmp_path, BASE_CONF, extra_args=("--prebuilt",))
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    calls = (tmp_path / "docker.log").read_text().splitlines()
+    ref = _image_ref(run)
+    assert any(c.startswith("image inspect") and c.endswith(ref) for c in calls), calls
+    assert not any(c.startswith("compose pull") or "--build" in c for c in calls), calls
+    assert "compose up -d" in [c.strip() for c in calls]
+    assert f"The image {ref} is on this host. setup.sh does not pull it." in run.proc.stdout
+
+
+_NO_IMAGE = """#!/bin/sh
+printf '%s\\n' "$*" >> "$DOCKER_LOG"
+[ "$1 $2" = "image inspect" ] && exit 1
+exit 0
+"""
+
+
+@pytest.mark.parametrize(
+    ("tag", "stubs"),
+    [
+        # The host holds no image of the pin.
+        ("", {"docker": _NO_IMAGE}),
+        # A copy of the moving tag says nothing about its age.
+        ("latest", {}),
+    ],
+)
+def test_negative_control_prebuilt_pulls_an_image_that_it_cannot_use(
+    tmp_path: Path, tag: str, stubs: dict[str, str]
+) -> None:
+    conf = BASE_CONF + (f"SOC_AI_IMAGE_TAG={tag}\n" if tag else "")
+    run = run_setup_full(tmp_path, conf, extra_args=("--prebuilt",), stubs=stubs)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    calls = (tmp_path / "docker.log").read_text().splitlines()
+    assert "compose pull soc-ai" in calls
+    assert "setup.sh does not pull it" not in run.proc.stdout
+
+
+def test_a_failed_pull_names_the_tag_of_a_kept_env(tmp_path: Path) -> None:
+    """With a kept .env the warning read `<unpinned>`, and .env held the pin."""
+    error = "Error response from daemon: manifest unknown"
+    run = run_setup_full(
+        tmp_path,
+        BASE_CONF,
+        existing_env="SOC_AI_IMAGE_TAG=1.6.1\n",
+        extra_args=("--prebuilt",),
+        stubs={"docker": _docker_with_failing_pull(error)},
+    )
+    assert "pull the prebuilt image ghcr.io/nuk3s/soc-ai:1.6.1." in run.proc.stdout
 
 
 def test_a_denied_socket_is_not_read_as_a_missing_tag(tmp_path: Path) -> None:
@@ -1776,6 +2140,7 @@ def run_interactive(
     conf: str | None = None,
     args: tuple[str, ...] = ("--env-only",),
     stubs: dict[str, str] | None = None,
+    tls_proxy_stub: bool = False,
 ) -> SetupRun:
     """An interactive install. *answers* holds the first lines of the input, and
     Enter answers each question after them."""
@@ -1788,6 +2153,11 @@ def run_interactive(
         (workdir / ".env").write_text(base + "\n" + existing_env)
     if conf is not None:
         (workdir / "setup.conf").write_text(conf)
+    if tls_proxy_stub:
+        (workdir / "scripts").mkdir()
+        proxy = workdir / "scripts" / "tls-proxy.sh"
+        proxy.write_text(TLS_PROXY_STUB)
+        proxy.chmod(0o755)
     stubbin = tmp_path / "stubbin"
     stubbin.mkdir()
     for tool, body in {**FULL_STUBS, **(stubs or {})}.items():
@@ -1796,7 +2166,12 @@ def run_interactive(
     proc = subprocess.run(
         ["bash", "setup.sh", *args],
         cwd=workdir,
-        env={**_hermetic_env(tmp_path), **(_RECONFIGURE_ENV if env is None else env)},
+        env={
+            **_hermetic_env(tmp_path),
+            "DOCKER_LOG": str(tmp_path / "docker.log"),
+            "TLS_PROXY_LOG": str(tmp_path / "tls-proxy.log"),
+            **(_RECONFIGURE_ENV if env is None else env),
+        },
         input=answers + "\n" * 200,
         capture_output=True,
         text=True,
@@ -1805,6 +2180,76 @@ def run_interactive(
     )
     env_file = workdir / ".env"
     return SetupRun(proc, env_file.read_text() if env_file.exists() else "", workdir)
+
+
+def _active_keys(text: str) -> list[str]:
+    return [m.group(1) for m in re.finditer(r"(?m)^([A-Z][A-Z0-9_]*)=", text)]
+
+
+def test_a_fresh_env_assigns_each_key_one_time(tmp_path: Path) -> None:
+    """Panel 1.6.2, I09: .env held a placeholder at the top and the real value 350
+    lines below it."""
+    run = run_setup(tmp_path, BASE_CONF + "MAXMIND_LICENSE_KEY=placeholder\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    keys = _active_keys(run.env_text)
+    assert sorted(k for k in set(keys) if keys.count(k) > 1) == []
+    assert "# SO_HOST: see the setup.sh block at the end of this file.\n" in run.env_text
+    values = env_values(run.env_text)
+    assert values["SO_HOST"] == "https://so.test.lan"
+    assert values["MAXMIND_LICENSE_KEY"] == "placeholder"
+    # A key that the block does not set keeps its line of the template.
+    template = env_values((REPO / ".env.example").read_text())
+    assert values["SESSION_TTL_HOURS"] == template["SESSION_TTL_HOURS"]
+    assert set(template) <= set(values)
+
+
+def test_negative_control_a_reconfigure_keeps_a_line_that_was_set_by_hand(tmp_path: Path) -> None:
+    line = "MAXMIND_LICENSE_KEY=set-by-hand"
+    run = run_interactive(tmp_path, "y\n", existing_env=f"SO_HOST=https://old.test.lan\n{line}\n")
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    lines = run.env_text.splitlines()
+    assert "SO_HOST=https://old.test.lan" in lines
+    assert line in lines
+    assert env_values(run.env_text)["MAXMIND_LICENSE_KEY"] == "set-by-hand"
+
+
+@pytest.mark.parametrize(
+    ("url", "asked"),
+    [
+        ("http://10.1.1.1:4000", False),
+        ("", False),
+        ("https://10.1.1.1:4000", True),
+        ("HTTPS://10.1.1.1:4000", True),
+    ],
+)
+def test_only_an_https_gateway_gets_the_tls_question(tmp_path: Path, url: str, asked: bool) -> None:
+    """Panel 1.6.2, I09: an http:// gateway has no certificate. `read` prints a
+    question to a terminal only, so an answer of n shows whether it was asked."""
+    env = {**_RECONFIGURE_ENV, "LITELLM_BASE_URL": url}
+    # Five questions come before the TLS question of the gateway: the grid URL, its
+    # TLS check, the user name, the Elasticsearch URL and the gateway URL.
+    run = run_interactive(tmp_path, "\n" * 5 + "n\n", env=env)
+    assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
+    values = env_values(run.env_text)
+    assert values["LITELLM_VERIFY_SSL"] == ("false" if asked else "true")
+    # The answer went to the next question when setup.sh did not ask.
+    assert (values["ANALYST_MODEL"] == "n") is not asked
+
+
+def test_enter_after_a_failed_pull_does_not_build(tmp_path: Path) -> None:
+    """Panel 1.6.2, I09: Enter started a build of 3 minutes. The controls are the
+    --auto tests above, which still build."""
+    run = run_interactive(
+        tmp_path,
+        "",
+        args=("--prebuilt",),
+        stubs={"docker": _docker_with_failing_pull("Error response from daemon: manifest unknown")},
+    )
+    assert run.proc.returncode != 0
+    assert "no image to run yet." in run.proc.stderr
+    log = (tmp_path / "docker.log").read_text()
+    assert "compose pull soc-ai" in log
+    assert "--build" not in log
 
 
 def test_a_reconfigure_keeps_the_key_and_the_admin_password(tmp_path: Path) -> None:
@@ -2084,6 +2529,19 @@ def test_negative_control_the_backup_step_of_sqlite_keeps_the_command(tmp_path: 
     assert run.proc.returncode == 0, run.proc.stderr + run.proc.stdout
     assert _BACKUP_COMMAND in run.proc.stdout
     assert _BACKUP_POSTGRES not in run.proc.stdout
+
+
+def test_the_backup_step_writes_a_dated_archive_where_status_reads(tmp_path: Path) -> None:
+    """Panel 1.6.2, I03: the step wrote `<data>/backup.tar.gz`, which Status and the
+    doctor do not read, and no step copied it off the volume."""
+    out = run_setup_full(tmp_path, BASE_CONF).proc.stdout
+    assert (
+        "soc_ai backup --out /var/lib/soc-ai/data/backups/"
+        "soc-ai-backup-$(date -u +%Y%m%dT%H%M%SZ).tar.gz\n"
+    ) in out
+    assert (
+        "Then copy the archive off this host. See docs/DOCKER.md, section Backup and restore."
+    ) in out
 
 
 # ── --auto on a host with a .env ──────────────────────────────────────────────
@@ -2446,6 +2904,9 @@ def test_conf_example_states_that_a_reconfigure_keeps_the_secret(key: str) -> No
 # ── the recorded install walkthrough ──────────────────────────────────────────
 
 
+_ANSI_CODE = re.compile(r"\x1b\[[0-9;]*m")
+
+
 def test_the_walkthrough_shows_the_texts_of_setup(tmp_path: Path) -> None:
     """The recording kept two texts that setup.sh no longer prints."""
     setup = (REPO / "setup.sh").read_text()
@@ -2455,6 +2916,11 @@ def test_the_walkthrough_shows_the_texts_of_setup(tmp_path: Path) -> None:
         text = next(line for line in setup.splitlines() if start in line)
         text = text[text.index(start) :].rstrip('"')
         assert text in output, text
+    # The recording shows the TLS question of the gateway, so its gateway is https.
+    question = "Verify the gateway's TLS cert? (No for a self-signed gateway)"
+    assert question in setup
+    assert question in output
+    assert re.search(r"Gateway URL, .*?: https://", _ANSI_CODE.sub("", output))
     # The script beside the recording makes the same recording. The script reads
     # the version from pyproject.toml, two folders up. The scratch copy holds the
     # version of the recording, so a version bump alone does not fail this test.

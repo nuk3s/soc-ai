@@ -174,7 +174,7 @@ describe('bulkResultLine: the alerts of an Acknowledge add up', () => {
       const bare = 'Acknowledged 0 of 2 alerts. 2 alerts failed.';
       expect(bulkResultLine(rules([REFUSED, null]))).toBe(bare);
       expect(bulkResultLine(rules([null, REFUSED]))).toBe(bare);
-      expect(bulkResultLine(rules([REFUSED, 'The audit trail did not take the record.']))).toBe(bare);
+      expect(bulkResultLine(rules([REFUSED, 'soc-ai cannot write the audit trail.']))).toBe(bare);
     });
 
     it('states the writes when Security Onion refused more than one', () => {

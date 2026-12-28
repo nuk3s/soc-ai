@@ -40,7 +40,7 @@ import { useOptionalShell } from '../shell/ShellContext';
 
 /** The id of the scrolling content of the shell (AppShell MAIN_CONTENT_ID).
  *  The focus goes there when the bar closes under it. */
-const PAGE_ID = 'main-content';
+export const PAGE_ID = 'main-content';
 
 interface SlotState {
   slot: HTMLElement | null;
@@ -166,6 +166,33 @@ function growReserve(reserve: HTMLDivElement, px: number): void {
   reserve.style.height = `${reserve.offsetHeight + Math.ceil(px)}px`;
 }
 
+/** Scrolls the page to `top`, also when the page is too short for that place:
+ *  the reserve grows by the height that is missing (components/LateNotice). */
+export function useScrollPageTo(): (top: number) => void {
+  const reserve = useContext(SlotCtx)?.reserve;
+  return useCallback(
+    (top: number) => {
+      const main = document.getElementById(PAGE_ID);
+      if (!main) return;
+      const el = reserve?.current;
+      if (el) {
+        // The scroll height of a page that is shorter than the window is the
+        // height of the window, so the end of the content comes from the
+        // reserve, the last element of the page.
+        const end =
+          el.getBoundingClientRect().bottom -
+          main.getBoundingClientRect().top +
+          main.scrollTop +
+          parseFloat(getComputedStyle(main).paddingBottom || '0');
+        const missing = top + main.clientHeight - end;
+        if (missing > 0) growReserve(el, missing);
+      }
+      main.scrollTop = top;
+    },
+    [reserve],
+  );
+}
+
 interface KeepPlaceProps {
   frame: RefObject<HTMLElement>;
   reserve: MutableRefObject<HTMLDivElement | null> | null;
@@ -245,13 +272,39 @@ function firstControl(bar: HTMLElement | null): HTMLElement | null {
   return null;
 }
 
+/** The control that had the focus when the key b moved it into the bar. Null
+ *  once the focus left the bar. One bar is open at a time. */
+let cameFrom: HTMLElement | null = null;
+
+function inBar(el: EventTarget | null): boolean {
+  return el instanceof Element && !!el.closest('[data-selection-bar]');
+}
+
+/** Give the focus to the page element. The next Tab starts there. */
+function focusPage(): void {
+  document.getElementById(PAGE_ID)?.focus({ preventScroll: true });
+}
+
 /** Move the focus to the page when it is in the bar, before the bar closes.
- *  The focus then stays in the page, and the next Tab starts there. */
+ *  After the key b it goes back to the control that had it, such as a row of
+ *  the list, while that control is on the page (visual dogfood,
+ *  widths-themes-keys:obs-9). In each other case it goes to the page element. */
 export function focusPageFromBar(): void {
+  if (!inBar(document.activeElement)) return;
+  const back = cameFrom;
+  cameFrom = null;
+  if (back?.isConnected) back.focus({ preventScroll: true });
+  if (inBar(document.activeElement)) focusPage();
+}
+
+/** Give the focus to the page after a press. The press turns its button off,
+ *  the browser drops the focus on the body, and the next Tab started at the
+ *  top of the page (visual dogfood, needs-you:obs-1). `closes` says that the
+ *  bar closes, so a control in it loses the focus too. A control of the page
+ *  keeps the focus: a press can end long after it started. */
+export function focusPageAfterPress(closes: boolean): void {
   const active = document.activeElement;
-  if (active instanceof Element && active.closest('[data-selection-bar]')) {
-    document.getElementById(PAGE_ID)?.focus({ preventScroll: true });
-  }
+  if (!active || active === document.body || (closes && inBar(active))) focusPage();
 }
 
 /**
@@ -284,9 +337,9 @@ export function SelectionBarFrame({
     if (takesEscape(target)) return;
     if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]')) return;
     const nowhere = !target || target === document.body || target === document.documentElement;
-    const inBar = !!target && !!ref.current?.contains(target);
+    const inThisBar = !!target && !!ref.current?.contains(target);
     const inPage = !!target && !!document.getElementById(PAGE_ID)?.contains(target);
-    if (!nowhere && !inBar && !inPage) return;
+    if (!nowhere && !inThisBar && !inPage) return;
     // A listener of the page on the window can run after this one, such as
     // the shortcut sheet of Alerts: the page adds it again when the sheet
     // opens. One Escape closed the sheet and cleared the selection too
@@ -319,11 +372,21 @@ export function SelectionBarFrame({
       const first = firstControl(ref.current);
       if (!first) return;
       e.preventDefault();
+      const from = document.activeElement;
+      // A second b in the bar keeps the first control.
+      if (!inBar(from)) cameFrom = from instanceof HTMLElement && from !== document.body ? from : null;
       first.focus();
     };
     window.addEventListener('keydown', onBarKey);
     return () => window.removeEventListener('keydown', onBarKey);
   }, [listening]);
+
+  useEffect(
+    () => () => {
+      cameFrom = null;
+    },
+    [],
+  );
 
   const frame = (
     <section
@@ -331,6 +394,9 @@ export function SelectionBarFrame({
       aria-label="The selection"
       data-testid={testId}
       data-selection-bar=""
+      onBlur={(e) => {
+        if (!inBar(e.relatedTarget)) cameFrom = null;
+      }}
       // The bar takes at most 40 percent of the height of the window, and
       // scrolls inside that height. On a window of 390 x 664 it took 547 px,
       // and its last line lay under the window (dogfood round 2, R2-BAR-01).

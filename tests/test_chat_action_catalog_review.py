@@ -472,7 +472,7 @@ def test_the_title_of_an_analytic_status_states_the_status() -> None:
         {"analytic_id": "an-1", "status": "live", "daily_limit": 5}
     )
     title = catalog_hunts._status_title({"title": "DNS beacons"}, params)
-    assert title == "DNS beacons: status live, daily limit 5"
+    assert title == "DNS beacons: status live, daily hit limit 5"
 
 
 def test_a_state_of_a_rule_is_its_own_action_and_its_card_states_the_state(

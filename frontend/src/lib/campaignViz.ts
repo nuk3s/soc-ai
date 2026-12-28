@@ -24,15 +24,15 @@ export const STAGE_SEQUENCE: readonly CampaignStage[] = [
 
 /** The color of a stage: one hue, five steps, the highest stage the lightest.
  *  A stage is a position in a sequence, so the reader must see the order in
- *  the color. The steps pass the ordinal checks on the dark surface: the
- *  lightness rises in equal steps, the hue holds, and the darkest step reads
- *  2.4:1 against the panel. */
+ *  the color. The lightness rises from step to step and the hue holds. Each
+ *  step is 3 to 1 or more on the panel, the limit of a graphic: the darkest
+ *  step was 2.4 to 1 (dogfood 1.6.3, WK-10, decision D-15). */
 export const STAGE_COLOR: Record<CampaignStage, string> = {
-  reconnaissance: '#7a4200',
-  attempt: '#a15b00',
-  access: '#c77618',
-  action: '#ed9235',
-  movement: '#ffb96b',
+  reconnaissance: '#905203',
+  attempt: '#b46806',
+  access: '#d88018',
+  action: '#f79c40',
+  movement: '#ffc38f',
 };
 
 /** The color of a mark with no proven stage. */
@@ -76,6 +76,7 @@ export interface GraphNode {
   party: CampaignParty | null;
   /** The machines that this node stands for when it is the fold of a column. */
   folded: CampaignParty[];
+  height: number;
 }
 
 export interface GraphLink {
@@ -109,6 +110,11 @@ export interface GraphLink {
 export interface GraphLayout {
   width: number;
   height: number;
+  /** True in a narrow room: a machine box is narrower and as tall as its
+   *  name needs, and the count of an arrow stands on two lines beside it. */
+  compact: boolean;
+  /** The width of each machine box. */
+  nodeWidth: number;
   columns: { column: 0 | 1 | 2; x: number; count: number }[];
   nodes: GraphNode[];
   links: GraphLink[];
@@ -120,7 +126,88 @@ const ROW_GAP = 14;
 const TOP = 34;
 const BOTTOM = 14;
 export const FOLD_KEY = 'fold:';
-const HEAD_GAP = 5;
+
+// The narrow form. In a window of 390 px the graph has 308 px, and two boxes
+// of 196 px left the target outside the panel (dogfood 1.6.3, CI-14).
+const NARROW_NODE_WIDTH = 100;
+/** The room between two boxes for a count such as "2 alerts" on two lines. */
+export const NARROW_GAP = 48;
+/** The room for "2 findings" on two lines. */
+export const NARROW_GAP_FINDINGS = 62;
+/** The height of a count on two lines. */
+export const NARROW_LABEL_HEIGHT = 30;
+/** The height of a count on one line, and its width at the most: "1,204 alerts". */
+export const LABEL_HEIGHT = 20;
+const LABEL_WIDTH = 92;
+/** The free pixels between two counts. */
+const LABEL_CLEAR = 2;
+/** The free pixels between a machine box and a line that passes its column. */
+const PASS_CLEAR = 5;
+/** The most arrows that carry a count on the chart. More read as noise. */
+export const MAX_LABELS = 8;
+/** The height of the mark that counts the investigations beyond the authorization. */
+export const OUTSIDE_MARK_HEIGHT = 18;
+/** The room of that mark beside a count, in the wide form. */
+const OUTSIDE_MARK_ROOM = 30;
+
+/** The sizes of the arrows in the two forms. `gap` is the space between a head
+ *  and its box, `most` is the width of the widest line, and the two bends are
+ *  the room where the lines turn: the least room, and the room to ask for. */
+const WIDE_ARROW = { gap: 5, most: 7, bend: 24, bendWish: 24 };
+const NARROW_ARROW = { gap: 3, most: 4, bend: 12, bendWish: 28 };
+const headSize = (width: number): number => 7 + width;
+
+/** The border and the padding of a machine box, both sides. */
+const NARROW_NODE_INSET = 18;
+/** The row of the marks of a narrow box, with its gap and the padding. */
+const NARROW_NODE_BASE = 42;
+/** The line of the name and the line of the address, in pixels. */
+const NAME_LINE = 17;
+const ADDRESS_LINE = 14;
+
+/** The width of a character of a name, at the most. */
+function charWidth(c: string): number {
+  if (/[.,:;'|il ]/.test(c)) return 4.5;
+  if (/[mwMW@]/.test(c)) return 12.5;
+  return /[A-Z]/.test(c) ? 9.5 : 8;
+}
+
+/** The parts of a machine name or an address. A line can break after each. */
+export function nameParts(name: string): string[] {
+  return name.match(/[^.:_\- ]*[.:_\- ]|[^.:_\- ]+$/g) ?? [name];
+}
+
+/** The lines that a name takes in `room` pixels. */
+function linesOf(name: string, room: number, widthOf: (c: string) => number): number {
+  let lines = 1;
+  let x = 0;
+  for (const part of nameParts(name)) {
+    const width = [...part].reduce((n, c) => n + widthOf(c), 0);
+    if (x > 0 && x + width > room) {
+      lines += 1;
+      x = 0;
+    }
+    if (width <= room) {
+      x += width;
+      continue;
+    }
+    // A part that is wider than the box breaks inside the word.
+    for (const c of part) {
+      if (x + widthOf(c) > room) {
+        lines += 1;
+        x = 0;
+      }
+      x += widthOf(c);
+    }
+  }
+  return lines;
+}
+
+function narrowHeight(name: string, address: string | undefined, nodeWidth: number): number {
+  const room = nodeWidth - NARROW_NODE_INSET;
+  const second = address && address !== name ? linesOf(address, room, () => 7) : 0;
+  return NARROW_NODE_BASE + linesOf(name, room, charWidth) * NAME_LINE + second * ADDRESS_LINE;
+}
 
 /** True when an investigation outside the authorization joins the two nodes
  *  of an arrow, in either direction. A folded node stands for each of its
@@ -141,12 +228,12 @@ export function linkOutside(
   );
 }
 
-/** The width of an arrow for its count: 1.5 px for a count of one, 7 px for
- *  the largest arrow of the graph. The square root keeps one large arrow from
+/** The width of an arrow for its count: 1.5 px for a count of one, and `widest`
+ *  for the largest arrow of the graph. The square root keeps one large arrow from
  *  making every other arrow a hairline. */
-export function linkWidth(count: number, most: number): number {
+export function linkWidth(count: number, most: number, widest = WIDE_ARROW.most): number {
   if (count <= 0 || most <= 0) return 1.5;
-  return 1.5 + 5.5 * Math.sqrt(Math.min(count, most) / most);
+  return 1.5 + (widest - 1.5) * Math.sqrt(Math.min(count, most) / most);
 }
 
 /** The sum of two counts that the server can leave out. */
@@ -159,25 +246,103 @@ function columnOf(party: CampaignParty): 0 | 1 | 2 {
   return party.beyond ? 2 : 1;
 }
 
+/** One arrow or one related line between two nodes, before it has a place. */
+interface Raw {
+  source: GraphNode;
+  target: GraphNode;
+  runs: number;
+  alerts: number | null;
+  stage: CampaignStage | null;
+  firstAt: string | null;
+  lastAt: string | null;
+  beyond: boolean;
+  fromDocuments: boolean;
+  related: boolean;
+  port: number | null;
+  ports: number[];
+  documents: number;
+}
+
+/** A side of the gap between two columns. */
+type Side = 'left' | 'right';
+
+/** One end of a line: the node, and the gap and the side where the line meets it. */
+interface LineEnd {
+  node: GraphNode;
+  gap: number;
+  side: Side;
+}
+
+/** The way of one line. A `plain` line crosses one gap. A `long` line passes a
+ *  column. A `loop` joins two machines of one column, and both of its ends
+ *  are on one side of that column. */
+interface Way {
+  key: string;
+  raw: Raw;
+  shape: 'plain' | 'long' | 'loop';
+  from: LineEnd;
+  to: LineEnd;
+  width: number;
+  /** The height of the count and the count mark. 0 for a line with neither. */
+  block: number;
+  /** The height that the line takes at a node where it has no count. */
+  line: number;
+  /** The side of the middle column where a `long` line passes it. */
+  pass?: 'above' | 'below';
+}
+
+const pairKey = (r: Raw): string => `${r.source.key}|${r.target.key}`;
+
+function waysOf(r: Raw, lastGap: number): Pick<Way, 'shape' | 'from' | 'to'> {
+  const [a, b] = [r.source.column, r.target.column];
+  const end = (node: GraphNode, side: Side): LineEnd => ({
+    node,
+    side,
+    gap: side === 'left' ? node.column : node.column - 1,
+  });
+  if (a === b) {
+    const side = a <= lastGap ? 'left' : 'right';
+    return { shape: 'loop', from: end(r.source, side), to: end(r.target, side) };
+  }
+  return {
+    shape: Math.abs(a - b) > 1 ? 'long' : 'plain',
+    from: end(r.source, a < b ? 'left' : 'right'),
+    to: end(r.target, a < b ? 'right' : 'left'),
+  };
+}
+
 /** Where each machine and each arrow of the graph sits.
  *
  *  Three columns: the actors, the targets, and the targets beyond the first
  *  target. A column orders its machines by the rows of the machines they
- *  connect to, so the arrows cross as little as the data allows. */
+ *  connect to, so the arrows cross as little as the data allows.
+ *
+ *  A room too narrow for the wide boxes takes the narrow form. `narrowGap` is
+ *  the room of a count there.
+ *
+ *  Each count stands on the line of its own arrow, and on no other line. The
+ *  counts of a gap stand in one strip beside a column. Each line runs level
+ *  through the strip, at its own height, and turns only outside the strip. A
+ *  line that joins the first and the last column passes above or below the
+ *  boxes of the middle column. It ran behind a box, and the count of another
+ *  arrow stood on it (dogfood 1.6.3, CI-14, review 3). A machine box grows
+ *  when its counts need more height. A free place for each count put it on the
+ *  line of another arrow (dogfood 1.6.3, CI-14, review 2). */
 export function layoutGraph(
   parties: readonly CampaignParty[],
   edges: readonly CampaignEdge[],
   sessions: readonly CampaignRelatedSession[],
   width: number,
+  narrowGap: number = NARROW_GAP,
+  /** The name that a box shows. The caller gives it: an import of the words
+   *  of a campaign here adds 53 kB to the entry chunk. */
+  nameOf: (party: CampaignParty) => string = (p) => p.name ?? p.machineKey,
+  /** The investigations beyond the authorization. Their arrows have a mark. */
+  outside: readonly { sourceKey: string | null; targetKey: string | null }[] = [],
 ): GraphLayout {
   const byColumn: CampaignParty[][] = [[], [], []];
   for (const p of parties) byColumn[columnOf(p)].push(p);
-  const used = byColumn.map((c) => c.length > 0);
-  const columnCount = Math.max(2, used[2] ? 3 : 2);
-  const inner = Math.max(width, NODE_WIDTH * columnCount + 80 * (columnCount - 1));
-  const xOf = (column: number): number =>
-    columnCount === 1 ? 0 : (column * (inner - NODE_WIDTH)) / (columnCount - 1);
-
+  const columnCount = byColumn[2].length > 0 ? 3 : 2;
   // The row of each actor decides the order of the targets, and so on.
   const order: Map<string, number> = new Map();
   byColumn[0].forEach((p, i) => order.set(p.machineKey, i));
@@ -212,50 +377,30 @@ export function layoutGraph(
 
   const nodes: GraphNode[] = [];
   const nodeOf: Map<string, GraphNode> = new Map();
-  let tallest = 0;
   ([0, 1, 2] as const).forEach((column) => {
     const all = byColumn[column];
     const shown = all.length > MAX_COLUMN_NODES ? all.slice(0, MAX_COLUMN_NODES - 1) : all;
     const rest = all.slice(shown.length);
-    const count = shown.length + (rest.length > 0 ? 1 : 0);
-    tallest = Math.max(tallest, count);
     shown.forEach((party) => {
-      const node: GraphNode = { key: party.machineKey, column, x: xOf(column), y: 0, party, folded: [] };
+      const node: GraphNode = { key: party.machineKey, column, x: 0, y: 0, party, folded: [], height: NODE_HEIGHT };
       nodes.push(node);
       nodeOf.set(party.machineKey, node);
     });
     if (rest.length > 0) {
-      const node: GraphNode = { key: `${FOLD_KEY}${column}`, column, x: xOf(column), y: 0, party: null, folded: rest };
+      const node: GraphNode = {
+        key: `${FOLD_KEY}${column}`,
+        column,
+        x: 0,
+        y: 0,
+        party: null,
+        folded: rest,
+        height: NODE_HEIGHT,
+      };
       nodes.push(node);
       for (const p of rest) nodeOf.set(p.machineKey, node);
     }
   });
-  const height = TOP + tallest * NODE_HEIGHT + Math.max(0, tallest - 1) * ROW_GAP + BOTTOM;
-  ([0, 1, 2] as const).forEach((column) => {
-    const mine = nodes.filter((n) => n.column === column);
-    const block = mine.length * NODE_HEIGHT + Math.max(0, mine.length - 1) * ROW_GAP;
-    const start = TOP + (height - TOP - BOTTOM - block) / 2;
-    mine.forEach((n, i) => {
-      n.y = start + i * (NODE_HEIGHT + ROW_GAP);
-    });
-  });
-
   // Arrows that end at one fold node merge into one arrow.
-  interface Raw {
-    source: GraphNode;
-    target: GraphNode;
-    runs: number;
-    alerts: number | null;
-    stage: CampaignStage | null;
-    firstAt: string | null;
-    lastAt: string | null;
-    beyond: boolean;
-    fromDocuments: boolean;
-    related: boolean;
-    port: number | null;
-    ports: number[];
-    documents: number;
-  }
   const raw: Map<string, Raw> = new Map();
   const add = (key: string, next: Raw): void => {
     const held = raw.get(key);
@@ -323,69 +468,303 @@ export function layoutGraph(
   const byAlerts = arrows.some((r) => (r.alerts ?? 0) > 0);
   const weight = (r: Raw): number => (byAlerts ? (r.alerts ?? 0) : r.runs);
   const most = Math.max(1, ...arrows.map(weight));
-  // Each arrow takes its own place on the side of a node, in the order of the
-  // rows at its other end, so the arrows of one node fan out and do not cross.
   const entries = [...raw.entries()].map(([key, r]) => ({ key, r }));
   // A related line has no place of its own when its two machines have an
   // arrow: it runs under that arrow.
-  const pairKey = (r: Raw): string => `${r.source.key}|${r.target.key}`;
   const runPairs = new Set(entries.filter((e) => !e.r.related).map((e) => pairKey(e.r)));
-  const placed = entries.filter((e) => !e.r.related || !runPairs.has(pairKey(e.r)));
-  const slotOf = (side: 'out' | 'in'): Map<string, number> => {
-    const out: Map<string, number> = new Map();
-    const groups: Map<string, { key: string; r: Raw }[]> = new Map();
-    for (const e of placed) {
-      const node = side === 'out' ? e.r.source : e.r.target;
-      const right = e.r.target.x >= e.r.source.x;
-      const id = `${node.key}|${side === 'out' ? right : !right}`;
-      groups.set(id, [...(groups.get(id) ?? []), e]);
-    }
-    for (const group of groups.values()) {
-      group.sort((a, b) => {
-        const ya = side === 'out' ? a.r.target.y : a.r.source.y;
-        const yb = side === 'out' ? b.r.target.y : b.r.source.y;
-        return ya - yb || a.key.localeCompare(b.key);
+  const underArrow = new Set(entries.filter((e) => e.r.related && runPairs.has(pairKey(e.r))).map((e) => pairKey(e.r)));
+  const labelled = arrows.length <= MAX_LABELS;
+  const marked = new Set(arrows.filter((r) => linkOutside(r, outside)));
+  const gapCount = columnCount - 1;
+
+  /** The lines in one of the two forms, and the least room between two columns. */
+  const formOf = (narrow: boolean) => {
+    const form = narrow ? NARROW_ARROW : WIDE_ARROW;
+    const headRoom = form.gap + headSize(form.most);
+    // A line under an arrow is just below the widest arrow of the graph.
+    const under = form.most / 2 + 4;
+    const ways = entries
+      .filter((e) => !e.r.related || !runPairs.has(pairKey(e.r)))
+      .map(({ key, r }): Way => {
+        const lineWidth = r.related ? 1.5 : linkWidth(weight(r), most, form.most);
+        const mark = marked.has(r) ? OUTSIDE_MARK_HEIGHT : 0;
+        const label = narrow ? NARROW_LABEL_HEIGHT + (mark > 0 ? mark + LABEL_CLEAR : 0) : LABEL_HEIGHT;
+        return {
+          key,
+          raw: r,
+          ...waysOf(r, gapCount - 1),
+          width: lineWidth,
+          block: r.related ? 0 : labelled ? label : mark,
+          line: lineWidth + LABEL_CLEAR + (underArrow.has(pairKey(r)) ? 2 * under : 0),
+        };
       });
-      const room = NODE_HEIGHT - 10;
-      group.forEach((e, i) => out.set(pairKey(e.r), 5 + (room * (i + 1)) / (group.length + 1)));
-    }
-    return out;
+    const countRoom = narrow ? narrowGap : LABEL_WIDTH + narrowGap - NARROW_GAP;
+    const markRoom = marked.size === 0 ? 0 : narrow ? 0 : OUTSIDE_MARK_ROOM;
+    const strip = labelled ? countRoom + markRoom : marked.size > 0 ? OUTSIDE_MARK_ROOM : 0;
+    const gaps = Array.from({ length: gapCount }, (_, gap) => {
+      const has = (side: Side, test: (w: Way) => boolean) =>
+        ways.some((w) => test(w) && [w.from, w.to].some((e) => e.gap === gap && e.side === side));
+      const headAt = (side: Side) =>
+        ways.some((w) => !w.raw.related && w.to.gap === gap && w.to.side === side) ? headRoom : 0;
+      // The count of a loop is beside its column. A long line turns in each
+      // gap, on its way to its height past the middle column. Its count is
+      // beside the last column.
+      const passes = ways.some((w) => w.shape === 'long');
+      const loops = (side: Side) => has(side, (w) => w.shape === 'loop');
+      const sides: Record<Side, boolean> = {
+        left: (passes && gap === 0) || loops('left'),
+        right: (passes && gap === 1) || loops('right'),
+      };
+      const strips = Math.max(1, Number(sides.left) + Number(sides.right));
+      const head = { left: headAt('left'), right: headAt('right') };
+      return { sides, head, least: 2 + strips * strip + head.left + head.right };
+    });
+    return { form, under, ways, strip, countRoom, gaps, least: Math.max(...gaps.map((g) => g.least)) };
   };
-  const outSlot = slotOf('out');
-  const inSlot = slotOf('in');
-  const links: GraphLink[] = [];
-  for (const { key, r } of entries) {
-    const forward = r.target.x >= r.source.x;
-    const width = r.related ? 1.5 : linkWidth(weight(r), most);
-    const size = r.related ? 0 : 7 + width;
-    const x0 = forward ? r.source.x + NODE_WIDTH : r.source.x;
-    // The arrow stops short of the node, so its head shows.
-    const tip = forward ? r.target.x - HEAD_GAP : r.target.x + NODE_WIDTH + HEAD_GAP;
-    const x1 = forward ? tip - size * 0.7 : tip + size * 0.7;
-    // A related line under an arrow sits just below the widest arrow of the graph.
-    const under = r.related && runPairs.has(pairKey(r)) ? linkWidth(most, most) / 2 + 4 : 0;
-    const y0 = r.source.y + (outSlot.get(pairKey(r)) ?? NODE_HEIGHT / 2) + under;
-    const y1 = r.target.y + (inSlot.get(pairKey(r)) ?? NODE_HEIGHT / 2) + under;
-    const bend = Math.max(40, Math.abs(x1 - x0) * 0.45) * (forward ? 1 : -1);
-    const back = forward ? tip - size : tip + size;
-    links.push({
+
+  // One machine in each column gives level lines, which need no room to turn.
+  const level =
+    ([0, 1, 2] as const).every((column) => nodes.filter((n) => n.column === column).length <= 1) &&
+    entries.every(({ r }) => Math.abs(r.source.column - r.target.column) === 1);
+  const wide = formOf(false);
+  const compact = width < NODE_WIDTH * columnCount + (wide.least + WIDE_ARROW.bend) * gapCount;
+  const { form, under, ways, strip, countRoom, gaps, least } = compact ? formOf(true) : wide;
+  const nodeWidth = compact
+    ? Math.min(
+        NODE_WIDTH,
+        Math.max(
+          NARROW_NODE_WIDTH,
+          Math.floor((width - (least + (level ? 0 : form.bendWish)) * gapCount) / columnCount),
+        ),
+      )
+    : NODE_WIDTH;
+  const inner = Math.max(width, nodeWidth * columnCount + (least + (level ? 0 : form.bend)) * gapCount);
+  // The title "Beyond the first target" takes two lines over a narrow box.
+  const top = compact && columnCount === 3 ? 48 : TOP;
+  const xOf = (column: number): number => (column * (inner - nodeWidth)) / gapCount;
+
+  // The height of a box, then the place of each box in its column.
+  for (const n of nodes) {
+    n.x = xOf(n.column);
+    // The fold node reads "12 more hosts".
+    if (compact) n.height = narrowHeight(n.party ? nameOf(n.party) : '00 more hosts', n.party?.addresses[0], nodeWidth);
+  }
+  let height = 0;
+  const byRows = (a: Way, b: Way): number =>
+    a.from.node.y + a.to.node.y - (b.from.node.y + b.to.node.y) || a.key.localeCompare(b.key);
+  /** The lines that pass the middle column on one side, from the top down. */
+  const passing = (side: 'above' | 'below'): Way[] => ways.filter((w) => w.pass === side).sort(byRows);
+  const roomOf = (side: 'above' | 'below'): number => {
+    const lines = passing(side);
+    return lines.length === 0 ? 0 : PASS_CLEAR + lines.reduce((n, w) => n + w.line, 0);
+  };
+  const stack = (): void => {
+    const [above, below] = [roomOf('above'), roomOf('below')];
+    const columns = ([0, 1, 2] as const).map((column) => nodes.filter((n) => n.column === column));
+    const blockOf = (mine: readonly GraphNode[]): number =>
+      mine.reduce((n, node) => n + node.height, 0) + Math.max(0, mine.length - 1) * ROW_GAP;
+    const tallest = Math.max(blockOf(columns[0]), above + blockOf(columns[1]) + below, blockOf(columns[2]));
+    height = top + tallest + BOTTOM;
+    for (const mine of columns) {
+      let y = top + (tallest - blockOf(mine)) / 2;
+      if (mine === columns[1]) y = Math.min(Math.max(y, top + above), top + tallest - below - blockOf(mine));
+      for (const n of mine) {
+        n.y = y;
+        y += n.height + ROW_GAP;
+      }
+    }
+  };
+  stack();
+
+  // Each long line takes the side of the middle column that is nearer to its
+  // two ends. In a row of equals, it takes the side with fewer lines.
+  const long = ways.filter((w) => w.shape === 'long').sort(byRows);
+  const center = (n: GraphNode): number => n.y + n.height / 2;
+  const middleRow = top + (height - top - BOTTOM) / 2;
+  const taken = { above: 0, below: 0 };
+  for (const w of long) {
+    const off = (center(w.from.node) + center(w.to.node)) / 2 - middleRow;
+    w.pass = Math.abs(off) < 1 ? (taken.above <= taken.below ? 'above' : 'below') : off < 0 ? 'above' : 'below';
+    taken[w.pass] += 1;
+  }
+  if (long.length > 0) stack();
+
+  // The lines that meet one side of a node, in the order of the rows at their
+  // other ends, so the lines of one node fan out and do not cross. A line that
+  // passes above the middle column comes first, and one that passes below last.
+  type Slot = { way: Way; end: LineEnd; other: LineEnd };
+  const groups: Map<string, Slot[]> = new Map();
+  for (const way of ways) {
+    for (const [end, other] of [[way.from, way.to], [way.to, way.from]]) {
+      const id = `${end.node.key}|${end.side}`;
+      groups.set(id, [...(groups.get(id) ?? []), { way, end, other }]);
+    }
+  }
+  for (const group of groups.values()) {
+    const rank = (s: Slot): number => (s.way.pass === 'above' ? -1 : s.way.pass === 'below' ? 1 : 0);
+    group.sort(
+      (a, b) => rank(a) - rank(b) || a.other.node.y - b.other.node.y || a.way.key.localeCompare(b.way.key),
+    );
+  }
+
+  // The side of each gap where the counts of the plain lines stand: the side
+  // where the boxes grow least, then the side with the fewest lines on a node.
+  const sideOf = gaps.map(({ sides }, gap): Side => {
+    if (sides.left !== sides.right) return sides.left ? 'left' : 'right';
+    const cost = (side: Side): [number, number] => {
+      let [grow, most] = [0, 0];
+      for (const group of groups.values()) {
+        if (group[0].end.gap !== gap || group[0].end.side !== side) continue;
+        const need = group.reduce((n, s) => n + (s.way.block > 0 ? s.way.block + LABEL_CLEAR : s.way.line), 0);
+        grow += Math.max(0, need - group[0].end.node.height);
+        most = Math.max(most, group.length);
+      }
+      return [grow, most];
+    };
+    const [l, r] = [cost('left'), cost('right')];
+    return r[0] < l[0] || (r[0] === l[0] && r[1] < l[1]) ? 'right' : 'left';
+  });
+  /** The end of a line that has the count. */
+  const countEnd = (way: Way): LineEnd => {
+    if (way.shape === 'loop') return way.from;
+    const [left, right] = way.from.side === 'left' ? [way.from, way.to] : [way.to, way.from];
+    if (way.shape === 'long') return right;
+    return sideOf[left.gap] === 'left' ? left : right;
+  };
+  const holdsCount = (s: Slot): boolean => s.way.block > 0 && countEnd(s.way) === s.end;
+  // A line that passes the middle column is the first or the last line of a
+  // node. The room beside it keeps it off the round corner of the box.
+  const needOf = (s: Slot): number =>
+    holdsCount(s) ? s.way.block + LABEL_CLEAR : s.way.line + (s.way.pass ? 2 * PASS_CLEAR : 0);
+  for (const group of groups.values()) {
+    if (!group.some(holdsCount)) continue;
+    const node = group[0].end.node;
+    node.height = Math.max(node.height, group.reduce((n, s) => n + needOf(s), 0));
+  }
+  stack();
+
+  // The height of each line at each of its two ends.
+  const yAt: Map<LineEnd, number> = new Map();
+  const labelHeight = !labelled ? OUTSIDE_MARK_HEIGHT : compact ? NARROW_LABEL_HEIGHT : LABEL_HEIGHT;
+  const counting = [...groups.values()].filter((g) => g.some(holdsCount));
+  const rest = [...groups.values()].filter((g) => !g.some(holdsCount));
+  for (const group of counting) {
+    const node = group[0].end.node;
+    const free = (node.height - group.reduce((n, s) => n + needOf(s), 0)) / (group.length + 1);
+    let y = node.y + free;
+    for (const s of group) {
+      // The count is the upper part of its block, and the mark is under it.
+      yAt.set(s.end, holdsCount(s) ? y + (LABEL_CLEAR + labelHeight) / 2 : y + needOf(s) / 2);
+      y += needOf(s) + free;
+    }
+  }
+  for (const group of rest) {
+    const node = group[0].end.node;
+    // A line runs level when the box is beside each of its other ends.
+    const others = group.map((s) => yAt.get(s.other));
+    const beside = others.every(
+      (y, i) =>
+        y !== undefined && y >= node.y + 8 && y <= node.y + node.height - 8 && (i === 0 || y > (others[i - 1] as number)),
+    );
+    const room = node.height - 10;
+    group.forEach((s, i) =>
+      yAt.set(s.end, beside ? (others[i] as number) : node.y + 5 + (room * (i + 1)) / (group.length + 1)),
+    );
+  }
+  const heightAt = (end: LineEnd): number => yAt.get(end) as number;
+
+  // The height of each long line past the middle column: the height of its
+  // left end where that is free, else the nearest free height.
+  const passAt: Map<Way, number> = new Map();
+  const middleBoxes = nodes.filter((n) => n.column === 1);
+  const place = (lines: readonly Way[], from: number, to: number): void => {
+    let y = from;
+    let left = lines.reduce((n, w) => n + w.line, 0);
+    for (const w of lines) {
+      const start = w.from.side === 'left' ? w.from : w.to;
+      const at = Math.min(Math.max(heightAt(start), y + w.line / 2), to - left + w.line / 2);
+      passAt.set(w, at);
+      y = at + w.line / 2;
+      left -= w.line;
+    }
+  };
+  if (middleBoxes.length === 0) {
+    for (const w of long) passAt.set(w, heightAt(w.from.side === 'left' ? w.from : w.to));
+  } else if (long.length > 0) {
+    const last = middleBoxes[middleBoxes.length - 1];
+    place(passing('above'), top, middleBoxes[0].y - PASS_CLEAR);
+    place(passing('below'), last.y + last.height + PASS_CLEAR, height - BOTTOM);
+  }
+
+  // The strip of the counts and the room where the lines turn, in each gap.
+  const places = gaps.map(({ sides, head }, gap) => {
+    const [x0, x1] = [xOf(gap) + nodeWidth, xOf(gap + 1)];
+    const left = sides.left || sideOf[gap] === 'left';
+    const right = sides.right || sideOf[gap] === 'right';
+    const [from, to] = [x0 + head.left + 1, x1 - head.right - 1];
+    const here = ways.filter((w) => w.from.gap === gap || w.to.gap === gap);
+    // With each line level, the counts stand in the middle of the gap.
+    const flat = here.every((w) => w.shape === 'plain' && Math.abs(heightAt(w.from) - heightAt(w.to)) < 0.5);
+    return {
+      strip: flat ? { left: (from + to - strip) / 2, right: (from + to - strip) / 2 } : { left: from, right: to - strip },
+      turn: [left ? from + strip : from, right ? to - strip : to] as const,
+    };
+  });
+
+  const wayOf = new Map(ways.map((w) => [pairKey(w.raw), w]));
+  const links: GraphLink[] = entries.map(({ key, r }) => {
+    const way = wayOf.get(pairKey(r)) as Way;
+    const below = r.related && way.raw !== r;
+    const lineWidth = below ? 1.5 : way.width;
+    const drop = below ? under : 0;
+    const size = r.related ? 0 : headSize(lineWidth);
+    const [y0, y1] = [heightAt(way.from) + drop, heightAt(way.to) + drop];
+    const x0 = way.from.side === 'left' ? r.source.x + nodeWidth : r.source.x;
+    // The arrow stops short of the node, so its head shows. The head points
+    // to the left at the right side of a box.
+    const into = way.to.side === 'left' ? -1 : 1;
+    const tip = (into < 0 ? r.target.x + nodeWidth : r.target.x) - into * form.gap;
+    const x1 = tip - into * size * 0.7;
+    const back = tip - into * size;
+    /** The place where the line starts to turn in a gap, and the place where it ends. */
+    const turnIn = (gap: number): readonly [number, number] => {
+      const [t0, t1] = places[gap].turn;
+      return way.from.side === 'left' ? [t0, t1] : [t1, t0];
+    };
+    const bend = ([p, q]: readonly [number, number], h0: number, h1: number): string =>
+      `C ${(p + q) / 2} ${h0}, ${(p + q) / 2} ${h1}, ${q} ${h1}`;
+    const [a, b] = turnIn(way.from.gap);
+    // A loop leaves the strip, turns in the free part of the gap, and comes back.
+    const out = a + Math.sign(b - a) * Math.min(80, Math.abs(b - a));
+    let turn = bend([a, b], y0, y1);
+    if (way.shape === 'loop') turn = `C ${out} ${y0}, ${out} ${y1}, ${a} ${y1}`;
+    if (way.shape === 'long') {
+      const pass = (passAt.get(way) as number) + drop;
+      const next = turnIn(way.to.gap);
+      turn = `${bend([a, b], y0, pass)} L ${next[0]} ${pass} ${bend(next, pass, y1)}`;
+    }
+    const count = countEnd(way);
+    const stripX = places[count.gap].strip[count.side];
+    return {
       key,
       ...r,
-      width,
-      path: `M ${x0} ${y0} C ${x0 + bend} ${y0}, ${x1 - bend} ${y1}, ${x1} ${y1}`,
+      width: lineWidth,
+      path: `M ${x0} ${y0} L ${a} ${y0} ${turn} L ${x1} ${y1}`,
       head: r.related ? '' : `${tip},${y1} ${back},${y1 - size * 0.5} ${back},${y1 + size * 0.5}`,
-      labelX: (x0 + x1) / 2,
-      labelY: (y0 + y1) / 2,
-    });
-  }
+      labelX: stripX + (labelled ? countRoom : strip) / 2,
+      labelY: heightAt(count),
+    };
+  });
   // The related sessions draw first, under the arrows.
   links.sort((a, b) => Number(b.related) - Number(a.related) || a.key.localeCompare(b.key));
   return {
     width: inner,
     height,
+    compact,
+    nodeWidth,
     columns: ([0, 1, 2] as const)
-      .map((column) => ({ column, x: xOf(column), count: byColumn[column].length }))
-      .filter((c) => c.column < columnCount),
+      .filter((column) => column < columnCount)
+      .map((column) => ({ column, x: xOf(column), count: byColumn[column].length })),
     nodes,
     links,
   };

@@ -53,8 +53,8 @@ describe('StageLadder', () => {
     const number = action.querySelector('span[aria-hidden]') as HTMLElement;
     expect(number).toHaveTextContent('4');
     expect(number.style.background).toBe(STAGE_COLOR.action);
-    // NEGATIVE CONTROL: a reached stage does not read "Not seen", and it states no count.
-    expect(within(action).queryByText('Not seen')).toBeNull();
+    // NEGATIVE CONTROL: a reached stage does not read "Not proven", and it states no count.
+    expect(within(action).queryByText('Not proven')).toBeNull();
     expect(action).not.toHaveTextContent(/\b1 (member|run|investigation)/);
   });
 
@@ -77,11 +77,11 @@ describe('StageLadder', () => {
     );
   });
 
-  it('reads "Not seen" for a step that the campaign did not reach', () => {
+  it('reads "Not proven" for a step that the campaign did not reach', () => {
     mount();
     const movement = screen.getByTestId('ladder-movement');
     expect(movement).toHaveAttribute('data-reached', 'false');
-    expect(within(movement).getByText('Not seen').className).toContain('text-faint');
+    expect(within(movement).getByText('Not proven').className).toContain('text-faint');
     expect(within(movement).queryByRole('link')).toBeNull();
     // NEGATIVE CONTROL: the number of a step not seen wears no stage color.
     expect((movement.querySelector('span[aria-hidden]') as HTMLElement).style.background).toBe('');
@@ -130,7 +130,7 @@ describe('StageLadder', () => {
     const access = screen.getByTestId('ladder-access');
     expect(access).toHaveAttribute('data-reached', 'false');
     expect(access).toHaveAttribute('data-implied', 'true');
-    expect(within(access).queryByText('Not seen')).toBeNull();
+    expect(within(access).queryByText('Not proven')).toBeNull();
     expect(within(access).getByTestId('ladder-time')).toHaveTextContent(/^by 2026-10-28 22:44:56/);
     expect(within(access).getByTestId('ladder-held')).toHaveTextContent(
       'No investigation proves this stage itself. Action on the target needs this stage and has proof at this time.',
@@ -140,8 +140,8 @@ describe('StageLadder', () => {
     expect(dot.style.background).toBe('');
     expect(dot.style.borderColor).not.toBe('');
     expect(within(access).queryByRole('link')).toBeNull();
-    // NEGATIVE CONTROL: a stage that no later stage needs still reads "Not seen".
-    expect(within(screen.getByTestId('ladder-movement')).getByText('Not seen')).toBeInTheDocument();
+    // NEGATIVE CONTROL: a stage that no later stage needs still reads "Not proven".
+    expect(within(screen.getByTestId('ladder-movement')).getByText('Not proven')).toBeInTheDocument();
     expect(screen.getByTestId('ladder-movement')).toHaveAttribute('data-implied', 'false');
   });
 
@@ -149,6 +149,6 @@ describe('StageLadder', () => {
     mount([CAMPAIGN.ladder[1]]);
     const ladder = screen.getByTestId('stage-ladder');
     expect(within(ladder).getAllByRole('listitem')).toHaveLength(5);
-    expect(within(ladder).getAllByText('Not seen')).toHaveLength(4);
+    expect(within(ladder).getAllByText('Not proven')).toHaveLength(4);
   });
 });

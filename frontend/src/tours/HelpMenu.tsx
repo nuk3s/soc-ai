@@ -40,7 +40,7 @@ const REPORT_WAIT_MS = 2500;
  *
  * - Keyboard shortcuts: the shortcut sheet.
  * - Glossary: one plain sentence for each term of the console, in a drawer.
- * - Open the guide: the console guide on the docs site, in a new tab.
+ * - Open the guide on the docs site: the console guide on the docs site, in a new tab.
  * - Release notes: the notes of the running version, in a new tab.
  * - Copy test report: the facts of this tab for a report, as text. The menu
  *   stays open, so the item can state that the text is copied.
@@ -230,7 +230,7 @@ export function HelpMenu() {
             onClick={() => setOpen(false)}
             className="flex w-full items-center gap-2 rounded-control px-2.5 py-2 text-left text-body text-text-2 outline-none hover:bg-surface-3 focus:bg-surface-3"
           >
-            <span className="flex-1">Open the guide</span>
+            <span className="flex-1">Open the guide on the docs site</span>
             <span className="flex text-faint" aria-hidden="true">
               <ExternalLink size={12} />
             </span>

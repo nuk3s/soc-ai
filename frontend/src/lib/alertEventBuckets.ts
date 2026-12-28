@@ -24,6 +24,7 @@ const keyOf = (ev: AlertEvent): string =>
     ev.invId ?? '',
     // The line of a held alert is a part of the row.
     ev.holdNote ?? '',
+    ev.escalationNote ?? '',
   ].join('|');
 
 /**
@@ -31,12 +32,13 @@ const keyOf = (ev: AlertEvent): string =>
  * verdict provenance) into buckets, preserving order. Consecutive-run rather
  * than global grouping: a flood is contiguous in a newest-first list, and
  * interleaved distinct events must stay where they are on the timeline.
+ * `alsoBy` keeps events apart on one more value that the caller shows.
  */
-export function bucketEvents(events: AlertEvent[]): EventBucket[] {
+export function bucketEvents(events: AlertEvent[], alsoBy: (ev: AlertEvent) => string = () => ''): EventBucket[] {
   const out: EventBucket[] = [];
   for (const ev of events) {
     const prev = out[out.length - 1];
-    if (prev && keyOf(prev.head) === keyOf(ev)) prev.events.push(ev);
+    if (prev && keyOf(prev.head) === keyOf(ev) && alsoBy(prev.head) === alsoBy(ev)) prev.events.push(ev);
     else out.push({ head: ev, events: [ev] });
   }
   for (const b of out) {

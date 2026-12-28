@@ -111,14 +111,14 @@ describe('huntGraphView: the threat finding', () => {
     const red = map.view.edges.filter((e) => e.threat);
     expect(red.length).toBe(2);
     expect(red.every((e) => e.source === findingNodeId(0) && e.color === HUNT_COLOR.threat)).toBe(true);
-    expect(map.view.legend.some((l) => l.label === 'a threat finding names this host')).toBe(true);
+    expect(map.view.legend.some((l) => l.label === 'a threat finding lists this host')).toBe(true);
   });
 
   it('negative control: no threat finding, no red line', () => {
     const calm = FINDINGS.map((f) => ({ ...f, category: 'observation' }));
     const map = huntGraphView(calm);
     expect(map.view.edges.some((e) => e.threat || e.color === HUNT_COLOR.threat)).toBe(false);
-    expect(map.view.legend.some((l) => l.label === 'a threat finding names this host')).toBe(false);
+    expect(map.view.legend.some((l) => l.label === 'a threat finding lists this host')).toBe(false);
   });
 
   it('reads a finding with no category as a threat, as the backend does', () => {
@@ -183,6 +183,6 @@ describe('huntGraphView: a calm map', () => {
     expect(threat.every((e) => e.width === 2 && e.color === HUNT_COLOR.threat)).toBe(true);
     expect(other.every((e) => e.width === 1 && e.color === HUNT_COLOR.line)).toBe(true);
     // The hover keeps the count of the cited documents.
-    expect(threat[0].tooltip.join(' ')).toContain('The finding cites 4 documents.');
+    expect(threat[0].tooltip.join(' ')).toContain('The finding cites 4 events.');
   });
 });

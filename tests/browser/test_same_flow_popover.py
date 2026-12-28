@@ -76,4 +76,4 @@ def test_the_popover_of_sixteen_siblings_fits_the_screen(page: Page, demo_stack:
     assert note_box is not None
     assert note_box["y"] >= box["y"]
     assert note_box["y"] + note_box["height"] <= box["y"] + box["height"] + 1
-    expect(note).to_contain_text("within 1 hour of the other")
+    expect(note).to_contain_text("within 1 hour of an alert of this group")

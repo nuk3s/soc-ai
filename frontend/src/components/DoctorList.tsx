@@ -53,7 +53,20 @@ function gradeOf(status: string): Grade {
   return GRADE[status.toUpperCase()] ?? GRADE.INFO;
 }
 
+// The words of the Setup health card on Status. The grade of the server (FAIL,
+// WARN) stays the key and the test id, because `soc-ai doctor` prints it.
 const GRADE_WORD: Record<string, string> = { FAIL: 'failing', WARN: 'warning', INFO: 'info', PASS: 'passing' };
+
+/** The word of a grade, in lower case: "failing", "warning". */
+export function gradeWord(status: string): string {
+  return GRADE_WORD[status.toUpperCase()] ?? status.toLowerCase();
+}
+
+/** The word of a grade as a label: "Failing", "Warning". */
+function gradeLabel(status: string): string {
+  const word = gradeWord(status);
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
 
 /** One sentence per count, for the line above the rows. */
 export function doctorCounts(rows: PreflightRow[]): string {
@@ -63,17 +76,14 @@ export function doctorCounts(rows: PreflightRow[]): string {
     const key = r.status.toUpperCase();
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
-  // The grade as a word in the line, in lower case (design system: no caps
-  // outside a column head).
-  const word = (k: string) => GRADE_WORD[k] ?? k.toLowerCase();
-  const known = order.filter((k) => counts.has(k)).map((k) => `${counts.get(k)} ${word(k)}`);
-  const other = [...counts.keys()].filter((k) => !order.includes(k)).map((k) => `${counts.get(k)} ${word(k)}`);
+  const known = order.filter((k) => counts.has(k)).map((k) => `${counts.get(k)} ${gradeWord(k)}`);
+  const other = [...counts.keys()].filter((k) => !order.includes(k)).map((k) => `${counts.get(k)} ${gradeWord(k)}`);
   return [...known, ...other].join(' · ');
 }
 
 function readFailure(e: unknown): string {
-  if (e instanceof ApiError && e.status === 403) return 'Only an admin can read the doctor rows.';
-  return 'The doctor read failed. The result is unknown. Select Refresh to try again.';
+  if (e instanceof ApiError && e.status === 403) return 'Only an admin can read the checks.';
+  return 'The setup health read failed. The result is unknown. Select Re-check to try again.';
 }
 
 /** The WARN rows of a doctor read. */
@@ -145,10 +155,12 @@ function CopyCommand({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   const canCopy = typeof navigator !== 'undefined' && !!navigator.clipboard;
   return (
-    <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
+    <span className="inline-flex min-w-0 max-w-full flex-wrap items-center gap-1.5">
+      {/* One line that scrolls. A command that broke in the middle of a path
+          read as two commands (SS-19 of the 1.6.2 dogfood). */}
       <code
         data-testid="doctor-fix-command"
-        className="break-all rounded-chip bg-surface-3 px-1.5 py-px font-mono text-meta text-text-2"
+        className="max-w-full overflow-x-auto whitespace-nowrap rounded-chip bg-surface-3 px-1.5 py-px font-mono text-meta text-text-2"
       >
         {command}
       </code>
@@ -247,7 +259,7 @@ export function DoctorList({
   const [busy, setBusy] = useState(true);
 
   // The newest stored read, when the pane opens. The server keeps the doctor
-  // result for 10 minutes, and Refresh runs the checks again.
+  // result for 10 minutes, and Re-check runs the checks again.
   useEffect(() => {
     let live = true;
     getPreflightDetail()
@@ -318,7 +330,7 @@ export function DoctorList({
   return (
     <div data-testid="doctor-list" className="border-t border-border-faint">
       <div className="flex flex-wrap items-center gap-2 px-4 py-2.5">
-        <span className="text-body font-semibold text-text-2">Doctor</span>
+        <span className="text-body font-semibold text-text-2">Setup health</span>
         {detail && (
           <span className="text-meta text-dim" title={timeTitle(detail.checked_at)}>
             {rows.length ? `${doctorCounts(rows)} · ` : ''}checked {ago(detail.checked_at)}
@@ -329,9 +341,9 @@ export function DoctorList({
           onClick={refresh}
           disabled={busy}
           icon={<RotateCw size={12} />}
-          title="Refresh runs every doctor check now and ignores the 10 min cache."
+          title="Re-check runs every check now and ignores the 10 min cache."
         >
-          {busy ? 'Reading' : 'Refresh'}
+          {busy ? 'Reading' : 'Re-check'}
         </Button>
       </div>
       {failed && (
@@ -340,13 +352,13 @@ export function DoctorList({
         </div>
       )}
       {!detail && !failed && busy && (
-        <div className="px-4 pb-3 text-meta text-dim"><LoadingInline>Reading the doctor rows</LoadingInline></div>
+        <div className="px-4 pb-3 text-meta text-dim"><LoadingInline>Reading the checks</LoadingInline></div>
       )}
       {detail && rows.length === 0 && (
-        <div className="px-4 pb-3 text-meta text-dim">The doctor returned no row.</div>
+        <div className="px-4 pb-3 text-meta text-dim">soc-ai returned no check.</div>
       )}
       {only && detail && shown.length === 0 && (
-        <div className="px-4 pb-3 text-meta text-dim">No row is {only}.</div>
+        <div className="px-4 pb-3 text-meta text-dim">No check has this state.</div>
       )}
       {shown.length > 0 && (
         <ul className="divide-y divide-border-faint border-t border-border-faint">
@@ -358,12 +370,8 @@ export function DoctorList({
                 data-testid={`doctor-row-${r.name}`}
                 className="flex items-start gap-2.5 px-4 py-2 text-meta leading-[1.5]"
               >
-                {/* The grade word stays the text. The chip shows it in
-                    sentence case, in the tone of its colour role. */}
-                <StateChip tone={grade.tone} title={grade.title} className="w-14">
-                  <span data-testid="doctor-status" className="inline-block lowercase first-letter:uppercase">
-                    {r.status.toUpperCase()}
-                  </span>
+                <StateChip tone={grade.tone} title={grade.title} className="w-20">
+                  <span data-testid="doctor-status">{gradeLabel(r.status)}</span>
                 </StateChip>
                 <div className="min-w-0 flex-1">
                   <span className="font-semibold text-text-2">{r.name}</span>

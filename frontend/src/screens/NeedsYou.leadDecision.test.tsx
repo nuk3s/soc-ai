@@ -41,6 +41,7 @@ import {
 import { LeadsStrip } from '../components/LeadsStrip';
 import { ToastProvider } from '../lib/toast';
 import { ShellProvider } from '../shell/ShellContext';
+import { onRow } from '../test/rowNames';
 
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
 
@@ -199,7 +200,7 @@ describe('the machine of a lead row on Needs you', () => {
       total: 1,
     });
     mountQueue();
-    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`jump01 ${address}Lead 16`));
+    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`jump01 ${address} Lead 16`));
     expect(screen.getByTestId('needs-you-item-detail').textContent).toContain(` on jump01 at ${address}`);
     // The machine chip repeated the title.
     expect(screen.getAllByText(address, { exact: false }).filter((el) => el.children.length === 0)).toHaveLength(2);
@@ -208,8 +209,18 @@ describe('the machine of a lead row on Needs you', () => {
   it('NEGATIVE CONTROL: keeps the address of a machine with no host name', async () => {
     vi.mocked(getLeads).mockResolvedValue([lead({ ...seen, machine_names: {} })]);
     mountQueue();
-    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`${address}Lead 16`));
+    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`${address} Lead 16`));
     expect(screen.getByTestId('needs-you-item-detail').textContent).toContain(` on ${address}`);
+  });
+});
+
+describe('a lead on a host name', () => {
+  it('names the machine once', async () => {
+    vi.mocked(getLeads).mockResolvedValue([
+      lead({ status: 'open', hunt_id: null, entities: [['host', 'dc-02']], machine_names: { 'dc-02': 'dc-02' } }),
+    ]);
+    mountQueue();
+    await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe('dc-02 Lead 16'));
   });
 });
 
@@ -233,7 +244,7 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     // The same controls in the same order as on the Leads tab.
     expect(controlsOf(row)).toEqual(tabControls);
     // The row offers Dismiss, and no link "Decide on the lead".
-    expect(within(row).getByRole('button', { name: 'Dismiss' })).toBeTruthy();
+    expect(within(row).getByRole('button', { name: /^Dismiss: / })).toBeTruthy();
     expect(within(row).queryByTestId('needs-you-item-action')).toBeNull();
   });
 
@@ -255,7 +266,7 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     await waitFor(() => expect(screen.getByTestId('needs-you-filter-lead')).toHaveTextContent('Leads1'));
     // The row shows Dismiss when the read of the lead record has landed.
     // Wait for it before the reads stop answering.
-    const dismissButton = await within(row).findByRole('button', { name: 'Dismiss' });
+    const dismissButton = await within(row).findByRole('button', { name: /^Dismiss: / });
     // The lead states what formed it in a whole sentence (decide-y10).
     expect(within(row).getByTestId('needs-you-item-extra')).toHaveTextContent(/^Formed from 1 alert\.$/);
     vi.mocked(getNeedsYouCount).mockReturnValue(new Promise(() => {}));
@@ -272,7 +283,7 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     expect(within(row).getByTestId('dismiss-threat-warning').querySelector('svg')).toHaveClass('text-dim');
     expect(within(row).getByTestId('dismiss-threat-warning').querySelector('svg')).not.toHaveClass('text-warn');
     fireEvent.change(within(row).getByLabelText('Reason'), { target: { value: 'benign_repeat' } });
-    fireEvent.click(within(row).getByRole('button', { name: 'Confirm dismiss' }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow('Confirm dismiss') }));
     await waitFor(() => expect(dismissLead).toHaveBeenCalledWith(16, 'benign_repeat', undefined));
     const receipt = await within(row).findByTestId('needs-you-item-closed');
     // The line has the form of the other receipts: who, the write, the time.
@@ -287,7 +298,7 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     await waitFor(() => expect(screen.getByTestId('needs-you-filter-lead')).toHaveTextContent('Leads0'));
     expect(screen.getByTestId('needs-you-total')).toHaveTextContent('0 decisions wait on you.');
     // The undo of the Leads tab.
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Reopen the lead' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Reopen the lead') }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(16));
     await waitFor(() => expect(screen.getByTestId('needs-you-filter-lead')).toHaveTextContent('Leads1'));
     expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.');
@@ -298,14 +309,14 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     vi.mocked(closeLeadAsPromoted).mockResolvedValue({} as never);
     mountQueue();
     const [row] = await screen.findAllByTestId('needs-you-item');
-    fireEvent.click(await within(row).findByRole('button', { name: 'Close the lead' }));
+    fireEvent.click(await within(row).findByRole('button', { name: /^Close the lead: / }));
     await waitFor(() => expect(closeLeadAsPromoted).toHaveBeenCalledWith(16, 'inv-f2'));
     const receipt = await within(row).findByTestId('needs-you-item-closed');
     expect(receipt).toHaveTextContent(
       /You closed lead 16 on the verdict of its investigation at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\./,
     );
     expect(receipt.textContent?.match(/UTC/g)).toHaveLength(1);
-    expect(within(receipt).getByRole('button', { name: 'Reopen the lead' })).toBeTruthy();
+    expect(within(receipt).getByRole('button', { name: onRow('Reopen the lead') })).toBeTruthy();
   });
 
   it('NEGATIVE CONTROL: a lead whose hunt answered keeps Read hunt as the primary, and Hunt again stays quiet', async () => {
@@ -314,7 +325,7 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     mountQueue();
     const [row] = await screen.findAllByTestId('needs-you-item');
     await waitFor(() => expect(primaryOf(row)).toEqual(['Read hunt']));
-    expect(within(row).getByRole('button', { name: 'Hunt again' })).toHaveAttribute('data-variant', 'quiet');
+    expect(within(row).getByRole('button', { name: /^Hunt again: / })).toHaveAttribute('data-variant', 'quiet');
     expect(controlsOf(row)).toEqual(['Read hunt', 'Dismiss', 'Hunt again']);
   });
 
@@ -335,13 +346,13 @@ describe('the row keys on a lead row', () => {
     vi.mocked(getLeads).mockResolvedValue([lead(HUNTED)]);
     mountQueue();
     const [row] = await screen.findAllByTestId('needs-you-item');
-    await within(row).findByRole('button', { name: 'Dismiss' });
+    await within(row).findByRole('button', { name: /^Dismiss: / });
     press('j');
     press('d');
     expect(within(row).getByLabelText('Reason')).toBeTruthy();
     expect(dismissLead).not.toHaveBeenCalled();
     // NEGATIVE CONTROL: h finds no step on a lead and states so.
-    fireEvent.click(within(row).getByRole('button', { name: 'Cancel' }));
+    fireEvent.click(within(row).getByRole('button', { name: onRow('Cancel') }));
     press('h');
     expect(within(row).getByRole('status')).toHaveTextContent('The key h marks an investigation as handled. Open the lead to decide.');
     press('o');

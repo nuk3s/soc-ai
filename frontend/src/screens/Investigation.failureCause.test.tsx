@@ -53,11 +53,16 @@ const mount = (i: Inv) =>
   );
 
 const CASES: Array<[string, string, string]> = [
-  ['gateway', 'The model gateway did not answer. The investigation has no verdict.', 'Re-run it when the gateway answers again.'],
-  ['token_limit', 'The model hit its output limit before it wrote a verdict.', 'Re-run it to try again.'],
-  ['time_limit', 'The investigation hit its time limit before it reached a verdict.', 'Re-run it to try again.'],
-  ['grid', 'The grid did not answer. The investigation has no verdict.', 'Re-run it when the grid answers again.'],
-  ['other', 'The investigation stopped on an error before it reached a verdict.', 'Re-run it to try again.'],
+  ['gateway', 'The model gateway did not answer. The investigation has no verdict.', 'Investigate again when the gateway answers again.'],
+  ['token_limit', 'The model hit its output limit before it wrote a verdict.', 'Investigate again to get a verdict.'],
+  ['time_limit', 'The investigation hit its time limit before it reached a verdict.', 'Investigate again to get a verdict.'],
+  [
+    'stopped',
+    'The investigation stopped before it reached a verdict. A sweep time limit, a restart or a closed connection stopped it.',
+    'Investigate again to get a verdict.',
+  ],
+  ['grid', 'The grid did not answer. The investigation has no verdict.', 'Investigate again when the grid answers again.'],
+  ['other', 'The investigation stopped on an error before it reached a verdict.', 'Investigate again to get a verdict.'],
 ];
 
 describe('the failed-run card', () => {
@@ -89,7 +94,7 @@ describe('the failed-run card', () => {
     const { container } = mount(failed({ cause: 'alert not found: ev-1', permanent: true, kind: 'other' }));
     const text = container.textContent ?? '';
     expect(text).toContain('A new investigation cannot change the recorded cause.');
-    expect(text).not.toContain('Re-run it');
+    expect(text).not.toMatch(/Investigate again (to|when)/);
   });
 
   it('control: a run with no recorded cause says so and has no toggle', () => {

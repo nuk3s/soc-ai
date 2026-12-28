@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { HuntCatalog, HuntCatalogSpec, LoopHealth } from './api';
-import { loopResultLine, specRunState, statusLabel } from './analyticRuns';
+import { blindWords, loopResultLine, specRunState, statusLabel } from './analyticRuns';
 
 // Dogfood 2026-10-19 R3-D1, H1-D2, R5-I3. Nine live query analytics read a
 // green "live" while every sweep failed, and nine profile analytics read
@@ -62,12 +62,12 @@ describe('specRunState', () => {
   it('reads a failed newest run as failed, not live', () => {
     const s = spec({ last_error: 'precondition: x', last_error_text: 'soc-ai could not connect to the grid.' });
     expect(specRunState(catalog(), s)).toBe('failed');
-    expect(statusLabel('live', 'failed')).toBe('live, last run failed');
+    expect(statusLabel('live', 'failed')).toBe('live, last sweep failed');
   });
 
   it('reads a blind newest run as blind', () => {
     expect(specRunState(catalog(), spec({ blind: true }))).toBe('blind');
-    expect(statusLabel('live', 'blind')).toBe('live, blind on the last run');
+    expect(statusLabel('live', 'blind')).toBe('live, blind on the last sweep');
   });
 
   it('reads a profile run that measured no host as unmeasured', () => {
@@ -113,7 +113,7 @@ describe('loopResultLine', () => {
   it('states the last result, the failed runs of the day and the first failure', () => {
     expect(loopResultLine(failed, NOW)).toBe(
       'Last sweep failed 13m ago. soc-ai could not connect to the grid. ' +
-        '25 of 25 runs failed in 24 h. First failure 4d ago.',
+        '25 of 25 sweeps failed in 24 h. First failure 4d ago.',
     );
   });
 
@@ -122,7 +122,7 @@ describe('loopResultLine', () => {
       { ...failed, last_outcome: 'ok', last_error_text: null, failing_since: null, failed_24h: 24 },
       NOW,
     );
-    expect(line).toBe('Last sweep completed 13m ago. 24 of 25 runs failed in 24 h.');
+    expect(line).toBe('Last sweep completed 13m ago. 24 of 25 sweeps failed in 24 h.');
   });
 
   it('says a skipped run did not run', () => {
@@ -140,7 +140,7 @@ describe('loopResultLine', () => {
     );
     expect(line).toBe(
       'Last sweep did not run 13m ago. The grid did not answer the health check. ' +
-        'soc-ai skipped the sweep. 3 of 3 runs did not complete in the last 3 h. First failure 3h ago.',
+        'soc-ai skipped the sweep. 3 of 3 sweeps did not complete in the last 3 h. First failure 3h ago.',
     );
   });
 
@@ -149,11 +149,27 @@ describe('loopResultLine', () => {
       { ...failed, last_outcome: 'ok', last_error_text: null, failing_since: null, failed_24h: 0, runs_24h: 1 },
       NOW,
     );
-    expect(line).toBe('Last sweep completed 13m ago. 1 of 1 run completed in 24 h.');
+    expect(line).toBe('Last sweep completed 13m ago. 1 of 1 sweep completed in 24 h.');
   });
 
   it('has no line for a loop with no run on record', () => {
     expect(loopResultLine(null, NOW)).toBeNull();
     expect(loopResultLine(undefined, NOW)).toBeNull();
+  });
+});
+
+// SS-14: the table said "25 blind" with no unit, and Status said "blind hosts".
+describe('blindWords', () => {
+  it.each([
+    [25, 'host', '25 blind hosts'],
+    [1, 'host', '1 blind host'],
+    [0, undefined, '0 blind hosts'],
+    [2, 'user', '2 blind accounts'],
+    [2, 'ip', '2 blind addresses'],
+    [1, 'ip', '1 blind address'],
+    [3, 'cloud_identity', '3 blind cloud accounts'],
+    [2, 'mailbox', '2 blind mailboxes'],
+  ])('states %i of %s as "%s"', (n, scope, want) => {
+    expect(blindWords(n, scope)).toBe(want);
   });
 });

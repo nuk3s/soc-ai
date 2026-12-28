@@ -221,7 +221,7 @@ cmd_enable(){
   # The main stack bind-mounts the two files. Without them Docker creates two
   # directories with those names, and a later disable fails on them.
   [[ -f certs/cert.pem && -f certs/key.pem ]] \
-    || die "certs/cert.pem and certs/key.pem are missing. Run ./setup.sh, or create a self-signed pair: openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=soc-ai -keyout certs/key.pem -out certs/cert.pem"
+    || die "certs/cert.pem and certs/key.pem are missing. Run ./setup.sh, or create a self-signed pair: openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj /CN=soc-ai -addext \"subjectAltName=DNS:soc-ai.local,IP:<your-host-ip>\" -keyout certs/key.pem -out certs/cert.pem"
 
   case $src in
     auto)     tls_value="" ;;
@@ -264,13 +264,13 @@ cmd_enable(){
   backup_env
   if [[ $src == files ]]; then
     mkdir -p certs
-    cp "$cert" certs/proxy-cert.pem; chmod 0644 certs/proxy-cert.pem
-    cp "$key"  certs/proxy-key.pem;  chmod 0640 certs/proxy-key.pem
+    [[ $cert -ef certs/proxy-cert.pem ]] || cp "$cert" certs/proxy-cert.pem; chmod 0644 certs/proxy-cert.pem
+    [[ $key -ef certs/proxy-key.pem ]] || cp "$key" certs/proxy-key.pem; chmod 0640 certs/proxy-key.pem
     ok "Copied the certificate and the key into ./certs/ as proxy-cert.pem (0644) and proxy-key.pem (0640)."
   fi
   if [[ $src == acme ]]; then
     mkdir -p certs
-    cp "$acme_root" "$ACME_ROOT_FILE"; chmod 0644 "$ACME_ROOT_FILE"
+    [[ $acme_root -ef $ACME_ROOT_FILE ]] || cp "$acme_root" "$ACME_ROOT_FILE"; chmod 0644 "$ACME_ROOT_FILE"  # setup.sh names the copy
     ok "Copied the ACME CA root into ./${ACME_ROOT_FILE} (0644)."
   fi
   env_set SOC_AI_TLS_CERT ""

@@ -105,3 +105,17 @@ describe('AgentToolsPanel feed state', () => {
     expect(rowOf('enrich_hash').querySelector('code')?.textContent).toBe('soc-ai blocklists refresh');
   });
 });
+
+// L2 of the 1.6.2 panel: the first sentence said that the agents can call each
+// tool of the list, and five rows are writes.
+describe('AgentToolsPanel write rows', () => {
+  it('says that the model cannot call a tool with the Write mark', async () => {
+    const { container } = renderPanel([tool({ name: 'ack_alert', category: 'Action', read_only: false })]);
+    await screen.findByText('ack_alert');
+    expect(rowOf('ack_alert').textContent).toContain('Write');
+    expect(container.textContent).toContain(
+      'The list holds tools of soc-ai. The model cannot call a tool with the Write mark.',
+    );
+    expect(container.textContent).not.toContain('every tool the triage agent');
+  });
+});

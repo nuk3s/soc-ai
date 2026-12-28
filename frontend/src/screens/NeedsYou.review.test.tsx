@@ -9,7 +9,6 @@
 //   - The bar of the banner keeps its press when the rule strip leaves.
 //   - The list of an earlier window shows no row under the new window.
 //   - The empty list, the part counts and the floor obey the filter.
-//   - The timeline has no mark of a hidden rule row.
 //   - A jump keeps the time filter.
 //   - The `seen` of a rule row is the window of the read of the row.
 //   - The line of the old items names only the type of the filter.
@@ -50,7 +49,7 @@ import { emitNeedsYouChanged, getNeedsYouCount, getNeedsYouItems, type NeedsYouC
 import type { BulkPlan, BulkPress, BulkPreview, BulkPreviewRequest } from '../lib/bulkApi';
 import type { NeedsYouList } from '../lib/needsYouItems';
 import { ToastProvider } from '../lib/toast';
-import { RULE_FEED_HOLD, RULE_NOTHING_OPEN, RULE_ON_TRUE_POSITIVE, RULE_WEAK_ONLY } from '../components/queue/NeedsYouRules';
+import { RULE_FEED_HOLD, RULE_LEFT_ON_TRUE_POSITIVE, RULE_NOTHING_OPEN, RULE_ON_TRUE_POSITIVE, RULE_WEAK_ONLY } from '../components/queue/NeedsYouRules';
 
 const INV: NeedsYouItem = {
   type: 'investigation',
@@ -251,7 +250,7 @@ describe('the row button of a rule', () => {
     expect(button.textContent).toBe('Acknowledge 520 false positives');
     fireEvent.click(button);
     const line = await screen.findByTestId('needs-you-rule-ack-line');
-    expect(line.textContent).toContain('One press acknowledges 1 alert in Security Onion.');
+    expect(line.textContent).toContain('soc-ai wrote nothing. The rule has 1 alert to acknowledge.');
     expect(bulk.executeBulk).not.toHaveBeenCalled();
     expect(screen.getByTestId('needs-you-rule-ack').textContent).toBe('Acknowledge 1 alert');
     // The next press acts on the count that the label now states.
@@ -284,6 +283,32 @@ describe('the row button of a rule', () => {
     await openRules();
     fireEvent.click(screen.getByTestId('needs-you-rule-ack'));
     expect((await screen.findByTestId('needs-you-rule-ack-line')).textContent).toBe(RULE_WEAK_ONLY);
+    // A checked false positive on the machines of a true positive can stand
+    // beside the weak ones, so the line claims only what the press can take.
+    expect(RULE_WEAK_ONLY).toBe(
+      'Each open false positive that the press can take has weak evidence. Decide on the rule.',
+    );
+  });
+
+  it('states the weak evidence in place of a button that takes nothing', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      ...LIST,
+      items: [INV, { ...RULE, acknowledges: 0, confident: 0 }],
+    } as never);
+    mount();
+    await openRules();
+    expect(screen.queryByTestId('needs-you-rule-ack')).toBeNull();
+    expect(screen.getByTestId('needs-you-rule-ack-reason').textContent).toBe(
+      'Each open false positive of this rule has weak evidence. Decide on the rule.',
+    );
+  });
+
+  it('names the true positive for the skip on_true_positive', async () => {
+    rulePreview(plan('acknowledge', 0, { alerts: 0, skips: [{ reason: 'on_true_positive', count: 1 }] }));
+    mount();
+    await openRules();
+    fireEvent.click(screen.getByTestId('needs-you-rule-ack'));
+    expect((await screen.findByTestId('needs-you-rule-ack-line')).textContent).toBe(RULE_LEFT_ON_TRUE_POSITIVE);
   });
 
   it('names the feed hit for the skip rule_feed_hold', async () => {
@@ -295,12 +320,11 @@ describe('the row button of a rule', () => {
   });
 
   it('names the true positive when the checked evidence is all on its machines', async () => {
-    vi.mocked(getNeedsYouItems).mockResolvedValue({ ...LIST, items: [INV, { ...RULE, acknowledges: 0 }] } as never);
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ ...LIST, items: [INV, { ...RULE, acknowledges: 0, onTruePositive: 520 }] } as never);
     mount();
     await openRules();
-    const button = screen.getByTestId('needs-you-rule-ack') as HTMLButtonElement;
-    expect(button.disabled).toBe(true);
-    expect(button.title).toBe(RULE_ON_TRUE_POSITIVE);
+    expect(screen.queryByTestId('needs-you-rule-ack')).toBeNull();
+    expect(screen.getByTestId('needs-you-rule-ack-reason').textContent).toBe(RULE_ON_TRUE_POSITIVE);
   });
 });
 
@@ -372,7 +396,7 @@ describe('the time filter', () => {
     expect(screen.queryByTestId('needs-you-filter-clear')).toBeNull();
   });
 
-  it('counts the two parts under the filter', async () => {
+  it('counts each type under the filter', async () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({
       ...LIST,
       items: [INV, RULE],
@@ -382,11 +406,8 @@ describe('the time filter', () => {
     } as never);
     mount('/needs-you?range=older:30d');
     await screen.findAllByTestId('needs-you-item');
-    const parts = screen.getByTestId('needs-you-parts').textContent ?? '';
-    expect(parts).toContain('4');
-    expect(parts).toContain('5');
-    expect(parts).not.toContain('31');
-    expect(parts).not.toContain('106');
+    expect(screen.getByTestId('needs-you-filter-investigation').textContent).toBe('Investigations4');
+    expect(screen.getByTestId('needs-you-filter-rule').textContent).toBe('Rules5');
   });
 
   it('marks the floor and names the unread type under the filter', async () => {
@@ -414,8 +435,8 @@ describe('the time filter', () => {
   });
 });
 
-describe('the marks and the jumps', () => {
-  it('opens the closed rule section when a mark of a rule is pressed, then goes to the row', async () => {
+describe('the jumps', () => {
+  it('goes to a row of a shown section at once, and leaves the closed rules closed', async () => {
     const scrolled: string[] = [];
     const proto = Element.prototype as unknown as { scrollIntoView: () => void };
     const before = proto.scrollIntoView;
@@ -423,48 +444,33 @@ describe('the marks and the jumps', () => {
       scrolled.push(this.id);
     };
     try {
+      vi.mocked(getNeedsYouItems).mockResolvedValue({
+        ...LIST,
+        items: [{ ...INV, relatedGroupId: 'g1' }, { ...INV2, relatedGroupId: 'g1' }, RULE],
+      } as never);
       mount();
-      await screen.findAllByTestId('needs-you-item');
-      expect(screen.getByTestId('needs-you-rules-show')).toBeTruthy();
-      const mark = screen
-        .getAllByTestId('queue-timeline-mark')
-        .find((m) => (m.getAttribute('aria-label') ?? '').includes('ET USER_AGENTS Steam'))!;
-      fireEvent.click(mark);
-      await waitFor(() => expect(screen.queryByTestId('needs-you-rules-show')).toBeNull());
-      const row = screen.getAllByTestId('needs-you-item').find((r) => r.dataset.type === 'rule')!;
-      expect(row.closest('[hidden]')).toBeNull();
-      await waitFor(() => expect(scrolled.some((id) => id.startsWith('queue-rule-'))).toBe(true));
-    } finally {
-      proto.scrollIntoView = before;
-    }
-  });
-
-  it('goes to a row of a shown section at once', async () => {
-    const scrolled: string[] = [];
-    const proto = Element.prototype as unknown as { scrollIntoView: () => void };
-    const before = proto.scrollIntoView;
-    proto.scrollIntoView = function (this: HTMLElement) {
-      scrolled.push(this.id);
-    };
-    try {
-      mount();
-      await screen.findAllByTestId('needs-you-item');
-      const mark = screen
-        .getAllByTestId('queue-timeline-mark')
-        .find((m) => (m.getAttribute('aria-label') ?? '').includes('ET SCAN probe 2'))!;
-      fireEvent.click(mark);
-      expect(scrolled).toContain('queue-investigation-inv-2');
-      expect(screen.getByTestId('needs-you-rules-show')).toBeTruthy();
+      const [row] = await screen.findAllByTestId('needs-you-item');
+      fireEvent.click(within(within(row).getByTestId('needs-you-item-siblings')).getByRole('link'));
+      expect(scrolled).toEqual(['queue-investigation-inv-2']);
+      expect(screen.getByTestId('needs-you-rules-show')).toHaveAttribute('aria-expanded', 'false');
     } finally {
       proto.scrollIntoView = before;
     }
   });
 
   it('keeps the time filter when a jump leaves the type filter', async () => {
-    vi.mocked(getNeedsYouItems).mockResolvedValue({ ...LIST, matching: 30, older: null } as never);
-    mount('/needs-you?type=investigation&range=older:30d');
-    await screen.findAllByTestId('needs-you-item');
-    fireEvent.click(screen.getByTestId('needs-you-count-housekeeping'));
+    // The link of a row to another item of its activity. The two counts of
+    // the header made this jump before they left the page.
+    const lead = { ...INV, type: 'lead', id: 'lead-1', href: '/leads/lead-1', verdict: null, relatedGroupId: 'g1' };
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      ...LIST,
+      items: [{ ...INV, relatedGroupId: 'g1' }, lead, RULE],
+      matching: 30,
+      older: null,
+    } as never);
+    mount('/needs-you?type=lead&range=older:30d');
+    const [row] = await screen.findAllByTestId('needs-you-item');
+    fireEvent.click(within(within(row).getByTestId('needs-you-item-siblings')).getAllByRole('link')[0]);
     await waitFor(() => expect(screen.getByTestId('where').textContent).not.toContain('type='));
     expect(screen.getByTestId('where').textContent).toBe('/needs-you?range=older%3A30d');
   });

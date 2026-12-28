@@ -17,6 +17,7 @@ import os
 import sqlite3
 import stat
 import tarfile
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -318,6 +319,62 @@ def test_restore_rejects_a_non_backup_archive(tmp_path: Path) -> None:
         restore_backup(bogus, tmp_path / "dst")
 
 
+def _cut(data: bytes, share: float) -> bytes:
+    return data[: int(len(data) * share)]
+
+
+def _damaged(data: bytes, share: float) -> bytes:
+    """The archive with 50 other bytes at one place, as after a bad copy."""
+    at = int(len(data) * share)
+    return data[:at] + bytes(b ^ 0xFF for b in data[at : at + 50]) + data[at + 50 :]
+
+
+@pytest.mark.parametrize("break_it", [_cut, _damaged])
+async def test_a_broken_archive_changes_nothing(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], break_it: Callable[[bytes, float], bytes]
+) -> None:
+    """A cut archive ended in a traceback, and a damaged one was restored with no message."""
+    from soc_ai import cli
+
+    src_dir = tmp_path / "src"
+    await _seed_store(_settings(src_dir))
+    _write_sidecars(src_dir)
+    good = tmp_path / "good.tar.gz"
+    create_backup(src_dir, good)
+    dst_dir = tmp_path / "dst"
+    restore_backup(good, dst_dir)
+    before = {p.name: p.read_bytes() for p in dst_dir.iterdir()}
+
+    broken = tmp_path / "broken.tar.gz"
+    for share in (0.001, 0.1, 0.3, 0.5, 0.7, 0.9, 0.999):
+        broken.write_bytes(break_it(good.read_bytes(), share))
+        with pytest.raises(BackupError, match=r"cut off or damaged\. Copy the archive again"):
+            restore_backup(broken, dst_dir, assume_yes=True)
+        fresh = tmp_path / "fresh"
+        with pytest.raises(BackupError):
+            restore_backup(broken, fresh)
+        assert not fresh.exists()
+        rc = cli._restore(argparse.Namespace(archive=str(broken), yes=True, data_dir=str(dst_dir)))
+        assert rc == 1
+        assert "restore failed" in capsys.readouterr().err
+    assert {p.name: p.read_bytes() for p in dst_dir.iterdir()} == before
+
+
+def test_the_manifest_of_a_cut_archive_gives_a_backup_error(tmp_path: Path) -> None:
+    good = tmp_path / "good.tar.gz"
+    with tarfile.open(good, "w:gz") as tar:
+        info = tarfile.TarInfo("manifest.json")
+        info.size = 4000
+        tar.addfile(info, io.BytesIO(os.urandom(4000)))
+    broken = tmp_path / "broken.tar.gz"
+    broken.write_bytes(_cut(good.read_bytes(), 0.5))
+    with pytest.raises(BackupError, match="cut off or damaged"):
+        read_manifest(broken)
+    # The whole file reads, and its content is no JSON text.
+    with pytest.raises(BackupError, match="cannot read backup archive"):
+        read_manifest(good)
+
+
 def test_backup_without_a_store_fails_honestly(tmp_path: Path) -> None:
     with pytest.raises(BackupError, match="nothing to back up"):
         create_backup(tmp_path / "empty", tmp_path / "out.tar.gz")
@@ -400,6 +457,8 @@ async def test_cli_backup_and_restore_handlers_round_trip(
     out = capsys.readouterr().out
     assert "archive:" in out
     assert "excluded" in out  # the cache-exclusion note is printed
+    assert "not in the archive" in out  # .env stays outside, so the operator copies it
+    assert "archive:" in out.rstrip().splitlines()[-1]  # the last line stays the last
 
     dst_dir = tmp_path / "dst"
     rc = cli._restore(argparse.Namespace(archive=str(archive), yes=False, data_dir=str(dst_dir)))

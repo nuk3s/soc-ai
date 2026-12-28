@@ -86,7 +86,7 @@ describe('the investigation page of an open false positive', () => {
     page(inv({ ruleDecision: null }));
     await screen.findByTestId('action-scope');
     expect(screen.queryByTestId('actions-rule-decision')).toBeNull();
-    expect(screen.getByText('1 action waits for you')).toBeInTheDocument();
+    expect(screen.getByText('1 action waits on you')).toBeInTheDocument();
     expect(screen.getByTestId('flow-control-action')).not.toHaveTextContent('Decide on the rule');
   });
 });

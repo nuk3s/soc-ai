@@ -37,6 +37,8 @@ WINDOW_DAYS = 90
 MAX_ITEMS = 3
 # The longest summary sentence that the block quotes, in characters.
 SUMMARY_CAP = 240
+# The longest verdict change that the block states, in characters.
+CHANGE_CAP = 400
 
 EVENT_KIND = "earlier_verdicts"
 
@@ -92,7 +94,8 @@ def item_view(item: EarlierVerdict) -> dict[str, Any]:
     The date is the ISO date of the event time. The confidence has the two
     decimals of the block. The summary is the cut and neutralized sentence of
     the block. The block and the trace event both read this view, so the trace
-    holds the same text that the model read.
+    holds the same text that the model read. A verdict that a gate lowered has
+    the key ``change``, and its summary is then the text of the model.
     """
     conf = round(float(item.confidence), 2) if isinstance(item.confidence, int | float) else None
     return {
@@ -101,12 +104,15 @@ def item_view(item: EarlierVerdict) -> dict[str, Any]:
         "verdict": item.verdict,
         "confidence": conf,
         "summary": summary_sentence(item.summary) or None,
+        **({"change": neutralize_untrusted(item.change, cap=CHANGE_CAP)} if item.change else {}),
     }
 
 
 def _item_line(view: dict[str, Any]) -> str:
     conf = f" {view['confidence']:.2f}" if view["confidence"] is not None else ""
     text = f'"{view["summary"]}"' if view["summary"] else "no summary recorded"
+    if change := view.get("change"):
+        text = f"The model wrote: {text} {change}" if view["summary"] else change
     return f"- {view['at'] or 'date unknown'} {view['verdict']}{conf}: {text}"
 
 

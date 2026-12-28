@@ -1,5 +1,5 @@
 // The audit-chain verify control — the Diagnostics panel's third probe,
-// alongside Test ES / Test LLM. This is what makes the Operate hub's
+// alongside Test Elasticsearch and Test the model gateway. This is what makes the Operate hub's
 // "Audit chain" card promise real (soc_ai/api/webui/routes_config.py:
 // GET /config/audit/verify-chain).
 //
@@ -522,11 +522,11 @@ describe('Diagnostics, the grade chips', () => {
     const warn = await screen.findByTestId('doctor-warn-chip');
     const chips = warn.parentElement!.querySelectorAll('button');
     const grades = [...chips].map((c) => c.textContent?.split(' ')[1]);
-    const order = ['FAIL', 'WARN', 'INFO'].filter((g) => grades.includes(g));
+    const order = ['failing', 'warning', 'info'].filter((g) => grades.includes(g));
     expect(grades).toEqual(order);
     expect(screen.queryByTestId('doctor-pass-chip')).toBeNull();
-    expect(screen.getByTestId('doctor-fail-chip').textContent).toBe('1 FAIL');
-    expect(screen.getByTestId('doctor-info-chip').textContent).toBe('1 INFO');
+    expect(screen.getByTestId('doctor-fail-chip').textContent).toBe('1 failing');
+    expect(screen.getByTestId('doctor-info-chip').textContent).toBe('1 info');
     fireEvent.click(screen.getByTestId('doctor-fail-chip'));
     expect(screen.getByTestId('doctor-row-elasticsearch')).toBeTruthy();
     expect(screen.queryByTestId('doctor-row-auth')).toBeNull();
@@ -535,7 +535,7 @@ describe('Diagnostics, the grade chips', () => {
   it('counts the WARN rows and filters the list to them', async () => {
     renderDiagnostics();
     const chip = await screen.findByTestId('doctor-warn-chip');
-    expect(chip.textContent).toBe('2 WARN');
+    expect(chip.textContent).toBe('2 warning');
     expect(chip).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(chip);
     expect(chip).toHaveAttribute('aria-pressed', 'true');
@@ -545,5 +545,15 @@ describe('Diagnostics, the grade chips', () => {
     // A second press shows every row again.
     fireEvent.click(chip);
     expect(screen.getByTestId('doctor-row-network model')).toBeTruthy();
+  });
+});
+
+// SS-19 of the 1.6.2 dogfood: Status says Elasticsearch and Model gateway.
+describe('Diagnostics, the connection tests', () => {
+  it('names each dependency in full', async () => {
+    renderDiagnostics();
+    expect(await screen.findByRole('button', { name: 'Test Elasticsearch' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Test the model gateway' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: /^Test (ES|LLM)$/ })).toBeNull();
   });
 });

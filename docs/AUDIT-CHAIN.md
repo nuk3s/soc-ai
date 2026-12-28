@@ -35,8 +35,8 @@ because a new chain has no link to the records before it.
 The audit trail is fail closed. During the outage, soc-ai stops each acknowledge,
 escalate-to-case and add-comment. The result of the action says that soc-ai could not write
 the audit record and that nothing changed in Security Onion. The Audit trail row on the
-Status page states that soc-ai cannot write the audit trail. soc-ai drops the record of a
-read and logs a warning.
+Status page states that soc-ai cannot write the audit trail. soc-ai keeps the record of a
+read in its store and logs a warning. See [Records that wait](#records-that-wait).
 
 The outage ends with no step by the operator. The next write reads the head again. When the
 grid answers, the record links to the newest record before the outage. A 404 answer means
@@ -45,6 +45,50 @@ that no audit index exists yet. Only that answer starts the chain at position 0.
 An ES identity with no read privilege on the audit index gets the same stop on each action. The
 row `audit chain head` of `soc-ai doctor` sends the same read. The row is FAIL when the read
 privilege is missing, and its hint names the grant script.
+
+## Records that wait
+
+When the grid does not take the audit record of a read, a triage, an account action or a
+result, the record waits in the store of soc-ai. The Audit trail row on the Status page states
+the number of records that wait. With `AUDIT_FAIL_CLOSED=false`, the record of an acknowledge,
+an escalation or a comment waits too.
+
+soc-ai looks for waiting records each 30 seconds. It writes them in the order of the actions,
+and it stops at the first record that the grid does not take. A late record has these marks:
+
+- `timestamp` is the time of the late write.
+- `payload.late` is `true`.
+- `payload.first_tried_at` is the time of the action.
+- `payload.outbox_id` is the id of the waiting record.
+
+A write with no answer can be in the index. Before a late write, soc-ai reads the position of the
+first write and compares the hash. So the index holds the record one time.
+
+An action that fail-closed stops leaves no waiting record, because the action did not run. When
+the write of its intent got no answer, the intent can be in the index. soc-ai then adds a result
+with `ok: false` and `sent: false` after it.
+
+A delete and a decision have no intent record. Examples are `hunt_deleted`,
+`investigation_deleted`, `campaign_closed` and `rule_decision_made`. soc-ai writes the one record
+before the action. When that write gets no answer, soc-ai stops the action, and the record can
+be in the index. No second record then says that the action did not run. Compare such a record
+with the state in the console.
+
+soc-ai loses a record in these cases, and the Audit trail row counts it:
+
+- 20,000 records wait already.
+- The store does not take the record. One cause is another write that holds the SQLite store for
+  more than 5 seconds.
+- The grid refuses the record itself with a 400 or a 413 answer. The shard limit is no such refusal.
+
+A waiting record is not in the chain yet. A person with write access to the store can change it
+before soc-ai writes it, and the chain check does not show that change.
+
+The waiting records are in the backup of the store. After a restart or a restore, soc-ai searches
+the index for each waiting record before it writes the record. A record that is in the index does
+not go again. When the search fails, the record waits. The command line and the MCP server keep no waiting records.
+
+A stop of soc-ai during a write to Security Onion can still leave an intent with no result.
 
 ## Types of break
 

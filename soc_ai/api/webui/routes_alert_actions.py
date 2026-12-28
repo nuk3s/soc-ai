@@ -5,34 +5,47 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import logging
-from collections.abc import Iterable, Mapping
+import time
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from elastic_transport import TransportError
 from elasticsearch import ApiError
-from fastapi import Depends, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from fastapi import Depends, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
+from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from soc_ai.api.bounds import TIME_HINT, StoreTime, check_window, time_in_range
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
-from soc_ai.api.webui import action_rules
-from soc_ai.api.webui._errors import oql_refusal
+from soc_ai.api.webui import _timeline, action_rules
+from soc_ai.api.webui._errors import api_error, oql_refusal
 from soc_ai.api.webui._shared import (
     _iso_z,
     router,
 )
 from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_read_error
+from soc_ai.campaigns import service as campaign_svc
+from soc_ai.campaigns.facts import chunked
 from soc_ai.config import Settings
 from soc_ai.errors import OqlValidationError
+from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.so_client.fields import get_dotted
+from soc_ai.so_client.models import SoCase
 from soc_ai.store import assignments as assign_svc
 from soc_ai.store import escalations as esc_svc
 from soc_ai.store import investigations as inv_svc
 from soc_ai.tools.escalate_to_case import fit_case_title
+from soc_ai.tools.query_cases import query_cases
 from soc_ai.tools.write_exec import (
+    ATTACH_TOOL,
+    GROUP_CASE_TOOL,
     SYSTEMIC_AUDIT,
     SYSTEMIC_GRID,
     execute_write_tool,
@@ -41,8 +54,16 @@ from soc_ai.tools.write_exec import (
 )
 from soc_ai.webui import alerts_query as aq
 from soc_ai.webui import anchor_check
-from soc_ai.webui.case_links import case_ids_for_alerts, case_url
-from soc_ai.webui.no_answer import HeldClaim, held_claim, lost_cases
+from soc_ai.webui.case_links import MAX_LOOKUP_IDS, case_ids_for_alerts, case_url
+from soc_ai.webui.no_answer import (
+    HeldClaim,
+    claim_note,
+    group_case_text,
+    held_claim,
+    lost_cases,
+    shown_cases,
+)
+from soc_ai.webui.pair_cases import PAIR_CASE_DAYS
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -51,6 +72,11 @@ _LOGGER = logging.getLogger(__name__)
 # page size made ``capped`` unreachable (a >200-event group was silently
 # part-acked with ``capped=false``, F21).
 _ACK_CAP = 199  # maximum events acknowledged per ack-group call
+# How many alerts of the ledger, newest first, one press reads for the case of a pair.
+_OLDER_CASE_ALERTS = 1000
+# How long Security Onion can take to show a new case in its case index. The
+# index refreshes each second, and a busy grid needs longer.
+_CASE_INDEX_LAG = timedelta(seconds=60)
 _ACK_CONCURRENCY = 8  # bounded fan-out for bulk ack to keep ES/SO round-trips parallel-but-capped
 
 # How far :func:`_scan_group` will page looking for events that still
@@ -62,6 +88,14 @@ _ACK_CONCURRENCY = 8  # bounded fan-out for bulk ack to keep ES/SO round-trips p
 # this many already-acknowledged events reports what is outstanding rather than
 # a false all-clear.
 _ACK_MAX_SCAN = 2000
+
+
+# The group of a rule changed between the count on the button and the press.
+# The console reads the count again and states it on the button.
+ACK_COUNT_CHANGED = (
+    "The alerts of this rule changed after soc-ai counted them. "
+    "soc-ai acknowledged no alert. The button now states the new count."
+)
 
 
 # The cause of the failed writes of one press, as the answer names it.
@@ -102,6 +136,11 @@ class _AckTally:
     already: int = 0
     # The part of ``failed`` that Security Onion answered with an error.
     refused: int = 0
+    # The alerts that Security Onion answered as acknowledged by this press.
+    written: frozenset[str] = frozenset()
+    # The alerts that another press acknowledged after this one read the grid.
+    # They are in ``already`` too.
+    overtaken: frozenset[str] = frozenset()
 
 
 async def _ack_tally(
@@ -112,6 +151,8 @@ async def _ack_tally(
     caller: str,
     times: Mapping[str, Any] | None = None,
     known_acked: Iterable[str] = (),
+    since: float | None = None,
+    rules: str | Mapping[str, str] | None = None,
 ) -> _AckTally:
     """Acknowledge ``alert_ids`` through the one bounded fan-out of the bulk verbs.
 
@@ -126,7 +167,10 @@ async def _ack_tally(
     console no reason to show). ``times`` holds the ``@timestamp`` of each
     alert, so each write searches a narrow range (round 2, lane 2).
     ``known_acked`` names the alerts that the caller read as acknowledged.
-    They get no write and count in ``already``, not in ``acked``.
+    They get no write and count in ``already``, not in ``acked``. ``since`` is
+    the :func:`time.monotonic` time from before that read. An alert that
+    another press wrote after it counts in ``already`` too (panel 1.6.2, L13).
+    ``rules`` names the rule of the alerts, for the name on the Alerts row.
     """
     from soc_ai.webui import rule_decisions as rd  # noqa: PLC0415 - lazy
     from soc_ai.webui.bulk_writes import ack_bounded  # noqa: PLC0415 - lazy, keeps the import light
@@ -138,8 +182,16 @@ async def _ack_tally(
         user=caller,
         times=times,
         known_acked=set(known_acked),
+        since=since,
+        rules=rules,
     )
-    await rd.note_acknowledged(request.app.state, [*report.done, *report.already_acknowledged])
+    # The other press notes the alerts that it wrote. Two notes of one alert
+    # at the same moment lose the whole second note on the unique index.
+    overtaken = frozenset(report.overtaken)
+    await rd.note_acknowledged(
+        request.app.state,
+        [*report.done, *(a for a in report.already_acknowledged if a not in overtaken)],
+    )
     cause: WriteCause | None = _shared_cause([report.cause])
     failed = len(report.failed) + len(report.unconfirmed) + len(report.held_back)
     return _AckTally(
@@ -151,6 +203,10 @@ async def _ack_tally(
         no_answer=cause == "grid" and report.no_answer,
         already=len(report.already_acknowledged),
         refused=len(report.refused),
+        # A write with no answer that a read then found acknowledged is left
+        # out: the read does not say who acknowledged the alert.
+        written=frozenset(report.done) - frozenset(report.rechecked),
+        overtaken=overtaken,
     )
 
 
@@ -215,6 +271,16 @@ class AckGroupIn(BaseModel):
     # the escalate on it, so the true positive waits on no surface. The
     # Alerts console sends none.
     investigation_id: str | None = Field(default=None, max_length=64)
+    # The count that the button of the card stated. The press plans the group
+    # again, and a plan with another count writes nothing (409
+    # ``ack_count_changed``). The Alerts console sends none, and the escalate
+    # route does not read it.
+    expected: int | None = Field(default=None, ge=0, le=1_000_000)
+    # The most alerts that the confirm of an escalate stated. The write has no
+    # undo, so the press takes no alert above it, and the answer counts the
+    # others as left. Only the escalate route reads it. With no value the cap
+    # of the route is the limit.
+    at_most: int | None = Field(default=None, ge=0, le=1_000_000)
 
     model_config = {"populate_by_name": True}
 
@@ -314,6 +380,53 @@ def _remaining(matched: int, handled: int, *, more: bool) -> int:
     return max(1, matched - handled)
 
 
+class _CampaignHold:
+    """The alerts of one escalate press that a campaign holds (panel 1.6.2, M8).
+
+    The analyst decides on the campaign, and the campaign opens the one case.
+    The action card refuses the escalate of such an investigation
+    (:func:`action_rules.action_block`), and the group escalate opened a case
+    for its alert all the same. The rule is :func:`campaign_svc.held` over the
+    investigations of the alert. An investigation that an analyst excluded
+    from the campaign holds nothing, also before the rebuild.
+    """
+
+    def __init__(self, maker: Any) -> None:
+        self._maker = maker
+        self._links: dict[str, campaign_svc.CampaignLink] = {}
+        # The alerts that the scan left out, in the order of the scan.
+        self.left: dict[str, campaign_svc.CampaignLink] = {}
+
+    async def read(self, alert_ids: list[str]) -> None:
+        """Read the campaign of each alert of one page. A store error stops the press."""
+        if not alert_ids:
+            return
+        from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+        async with self._maker() as db:
+            rows = await db.execute(
+                select(Investigation.id, Investigation.alert_es_id).where(
+                    Investigation.alert_es_id.in_(alert_ids),
+                    inv_svc.not_hunt_subject(),
+                    inv_svc.not_backtest(),
+                )
+            )
+            alert_of = {str(run): str(alert) for run, alert in rows.all()}
+            links = await campaign_svc.links_of(db, alert_of)
+            excluded = await campaign_svc.excluded_runs(db, links)
+        for run, link in links.items():
+            if campaign_svc.held(link) and run not in excluded:
+                self._links[alert_of[run]] = link
+
+    def takes(self, alert_id: str) -> bool:
+        """Whether a campaign holds the alert. The alert then goes in ``left``."""
+        link = self._links.get(alert_id)
+        if link is None:
+            return False
+        self.left[alert_id] = link
+        return True
+
+
 async def _scan_group(
     elastic: ElasticClient,
     settings: Settings,
@@ -321,6 +434,8 @@ async def _scan_group(
     *,
     cap: int,
     hide_acked: bool = True,
+    hold: _CampaignHold | None = None,
+    only: Callable[[Any], bool] | None = None,
 ) -> tuple[list[Any], list[Any], bool]:
     """Page a group, splitting it into the events still worth writing to and the
     events Security Onion says it has already handled.
@@ -348,6 +463,10 @@ async def _scan_group(
     the alert, so an alert this returns as writable may already have a case.
     Deciding that is the escalate route's job, against the ledger and the grid's
     own case links.
+
+    ``hold`` takes the alerts that a campaign holds. They are in neither list
+    and use no place of the cap, so a press reaches the alerts after them.
+    ``only`` leaves out each alert that it refuses, in the same way.
     """
     writable: list[Any] = []
     handled: list[Any] = []
@@ -372,9 +491,15 @@ async def _scan_group(
         if not page:
             return writable, handled, False
         scanned += len(page)
+        if hold is not None:
+            await hold.read([ev.es_id for ev in page if not (ev.acknowledged or ev.escalated)])
         for event in page:
+            if only is not None and not only(event):
+                continue
             if event.acknowledged or event.escalated:
                 handled.append(event)
+            elif hold is not None and hold.takes(event.es_id):
+                continue
             elif len(writable) < cap:
                 writable.append(event)
             else:
@@ -435,11 +560,23 @@ class AckGroupOut(BaseModel):
     # did not answer the acknowledge." and not "did not accept" (recheck of
     # round 2, RC-CON-05).
     failed_no_answer: bool = False
+    # True when the press put the decision of the analyst on the
+    # investigation of the body. The press of the card can write nothing to
+    # Security Onion and still record the decision.
+    recorded: bool = False
 
 
 async def _record_settled(
-    request: Request, body: AckGroupIn, action: str, *, alerts: int, caller: str
-) -> None:
+    request: Request,
+    body: AckGroupIn,
+    action: str,
+    *,
+    alerts: int,
+    written: Collection[str],
+    found: Collection[str],
+    caller: str,
+    cases: Mapping[str, str] | None = None,
+) -> bool:
     """Record the acknowledge or the escalate of the card "No automatic action".
 
     The card of the run page writes through the group routes, and nothing
@@ -449,21 +586,28 @@ async def _record_settled(
     receipts of the applied actions. soc-ai records it only when Security
     Onion holds one or more alerts of the group acknowledged or on a case
     after the press, and only for the investigation of the same rule. A
-    failed record never fails the write: the write is done.
+    failed record never fails the write: the write is done. Returns whether
+    the record landed.
+
+    ``alerts`` counts the alerts that are acknowledged or on a case after the
+    press. ``written`` names the alerts that the press wrote, and ``found``
+    the alerts that it read as done. The record states which of the two holds
+    the alert of the investigation. A count of the group cannot tell: the scan
+    does not see each alert that another person handled. ``cases`` holds the
+    case of each alert that an escalate wrote.
     """
     if not body.investigation_id or alerts <= 0:
-        return
+        return False
     from soc_ai.store.auth import utcnow  # noqa: PLC0415 - lazy
     from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
 
     try:
         async with request.app.state.db_sessionmaker() as db:
             inv = await db.get(Investigation, body.investigation_id)
-            if inv is None:
-                return
-            name = inv.rule_name or f"Alert {inv.alert_es_id or inv.id}"
-            if name != body.rule_name:
-                return
+            if inv is None or not _is_run_of_rule(inv, body.rule_name):
+                return False
+            own = inv.alert_es_id
+            state = "written" if own in written else "already" if own in found else None
             await inv_svc.append_next_events(
                 db,
                 inv.id,
@@ -475,6 +619,8 @@ async def _record_settled(
                             "by": caller,
                             "at": utcnow().isoformat(),
                             "alerts": alerts,
+                            "alert": state,
+                            "case_id": (cases or {}).get(own or ""),
                         },
                     }
                 ],
@@ -483,6 +629,331 @@ async def _record_settled(
         logging.getLogger(__name__).warning(
             "the record of a settled %s failed (continuing)", action, exc_info=True
         )
+        return False
+    return True
+
+
+def _is_run_of_rule(inv: Any, rule_name: str) -> bool:
+    """Whether the page of ``inv`` names the group ``rule_name``."""
+    return (inv.rule_name or f"Alert {inv.alert_es_id or inv.id}") == rule_name
+
+
+@dataclass(frozen=True)
+class _GroupAckPlan:
+    """What one press of a group acknowledge writes, worked out before the write.
+
+    The count read and the press build it from the same body, so the count on
+    the button is the count of the write (panel 1.6.2, M20).
+    """
+
+    # The alerts of the write, each with its time.
+    times: dict[str, Any]
+    # The alerts that Security Onion already holds acknowledged or on a case.
+    already: int
+    # True when alerts of the group can remain after the press.
+    more: bool
+    # The alerts that remain, by the count of the group. 0 with no ``more``.
+    remaining: int
+    # True when the plan holds the alert of the investigation because the
+    # window does not.
+    own_outside: bool = False
+    # The alerts of the scan that Security Onion holds acknowledged. An alert
+    # on a case is in ``already`` too, and it can hold no acknowledge.
+    acknowledged: frozenset[str] = frozenset()
+
+    @property
+    def at_cap(self) -> bool:
+        """The cap of one press stopped the plan. The scan bound did not."""
+        return self.more and len(self.times) >= _ACK_CAP
+
+
+@dataclass(frozen=True)
+class _OwnAlert:
+    """The alert of the investigation of a press, outside the scan of the group."""
+
+    es_id: str
+    at: datetime | None
+    # Security Onion holds it acknowledged or on a case, as :func:`_scan_group`
+    # reads an event. It takes no write.
+    handled: bool
+
+
+async def _own_alert_state(
+    elastic: ElasticClient, settings: Settings, es_id: str, *, at: datetime | None
+) -> Literal["open", "handled", "gone"]:
+    """The state of one alert by its id, in the terms of the scan of the group.
+
+    :func:`_timeline._alert_ack_state` reads the acknowledged flag only. An
+    escalated alert is handled too, and a grid that hides it from the scan
+    would then get a write for it. ``gone``: the time of the alert is known,
+    the answer is complete, and the grid holds no such document. A read that
+    fails gives ``open``.
+    """
+    try:
+        async with asyncio.timeout(_timeline._acked_probe_timeout_s(settings)):
+            lookup = await id_lookup.find_ids(
+                elastic,
+                settings.events_index_pattern,
+                [es_id],
+                times=at,
+                source=["event.acknowledged", "event.escalated"],
+                require_complete=at is not None,
+            )
+    except Exception:
+        _LOGGER.info("group ack: the state of an alert is not known", exc_info=True)
+        return "open"
+    if not lookup.hits:
+        return "gone" if at is not None else "open"
+    source = lookup.hits[0].get("_source", {})
+    flags = (get_dotted(source, "event.acknowledged"), get_dotted(source, "event.escalated"))
+    return "handled" if any(bool(f) for f in flags) else "open"
+
+
+async def _own_alert(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    body: AckGroupIn,
+    seen: set[str],
+) -> _OwnAlert | None:
+    """The alert of the investigation of the body, when the scan did not see it.
+
+    The page asks to acknowledge the alert that it shows, and that alert can
+    be older than the window. It joins the plan only for an investigation of
+    the same rule, and only when the document is an alert: the anchor of a
+    promotion can be telemetry, and a replay takes no write. An alert that the
+    grid no longer holds takes no write either. A read of its state that does
+    not answer keeps the alert in the plan, as the action card does: the
+    acknowledge is idempotent.
+    """
+    if not body.investigation_id or body.q or body.severity or body.from_ or body.to:
+        return None
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    maker = request.app.state.db_sessionmaker
+    async with maker() as db:
+        inv = await db.get(Investigation, body.investigation_id)
+        if inv is None or not inv.alert_es_id or not _is_run_of_rule(inv, body.rule_name):
+            return None
+        own_id = str(inv.alert_es_id)
+        if own_id in seen or inv_svc.is_promoted(inv) or inv_svc.is_backtest(inv):
+            return None
+        anchored = own_id in await inv_svc.hunt_anchor_kinds(db, [own_id])
+    if anchored:
+        status = await anchor_check.alert_status(request.app.state, [own_id])
+        if status.get(own_id) != anchor_check.ALERT:
+            return None
+    at = await inv_svc.lookup_time(maker, own_id)
+    state = await _own_alert_state(elastic, settings, own_id, at=at)
+    if state == "gone":
+        return None
+    return _OwnAlert(es_id=own_id, at=at, handled=state == "handled")
+
+
+_RANGE_UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+
+
+def _in_window(at: datetime | None, time_range: str) -> bool:
+    """Whether ``at`` is inside a relative window such as ``24h``."""
+    if at is None:
+        return False
+    moment = at if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    span = timedelta(**{_RANGE_UNITS[time_range[-1]]: int(time_range[:-1])})
+    return moment >= datetime.now(UTC) - span
+
+
+async def _plan_group_ack(
+    request: Request, elastic: ElasticClient, settings: Settings, body: AckGroupIn
+) -> _GroupAckPlan:
+    """Plan a group acknowledge, or raise the answer of a grid that failed.
+
+    The reads have the console time budget, and no write comes before the
+    plan. A failed read then acknowledges nothing.
+    """
+    try:
+        async with asyncio.timeout(settings.webui_grid_timeout_s):
+            events, handled, more = await _scan_group(elastic, settings, body, cap=_ACK_CAP)
+            if not events and not handled:
+                handled = await _scan_handled(elastic, settings, body, cap=_ACK_CAP)
+            own = await _own_alert(
+                request, elastic, settings, body, {ev.es_id for ev in (*events, *handled)}
+            )
+            already = len(handled)
+            counted = len(events)
+            outside = False
+            if own is not None and own.handled:
+                # It matters only to a press with nothing to write: that
+                # press records the decision.
+                already += 0 if events or handled else 1
+            elif own is not None:
+                inside = _in_window(own.at, body.range)
+                outside = not inside
+                if len(events) >= _ACK_CAP:
+                    # The alert of the page takes the last place of the press.
+                    events, more = events[: _ACK_CAP - 1], True
+                counted = len(events) + (1 if inside else 0)
+            # Only worth a query when the scan stopped short; a drained group
+            # already knows its answer. Still a read, and still before the
+            # first write, so a grid failure here acknowledges nothing.
+            matched = await _count_group(elastic, settings, body) if more else 0
+    except OqlValidationError as exc:
+        raise oql_refusal(exc) from exc
+    except (TimeoutError, TransportError) as exc:
+        raise _grid_read_error(exc, analyst_query=body.q) from exc
+    except ApiError as exc:
+        # An ES ApiError is NOT a TransportError — without this arm an ES 4xx
+        # still escapes the tuple above as an unhandled 500.
+        raise _es_api_error_http(exc) from exc
+    times: dict[str, Any] = {ev.es_id: getattr(ev, "timestamp", None) for ev in events}
+    if own is not None and not own.handled:
+        times[own.es_id] = own.at
+    return _GroupAckPlan(
+        times=times,
+        already=already,
+        more=more,
+        remaining=_remaining(matched, len(handled) + counted, more=more),
+        own_outside=outside,
+        acknowledged=frozenset(ev.es_id for ev in handled if ev.acknowledged),
+    )
+
+
+# The words of each window that a body can name.
+_RANGE_WORDS = {
+    "15m": "the last 15 minutes",
+    "1h": "the last hour",
+    "4h": "the last 4 hours",
+    "24h": "the last 24 hours",
+    "3d": "the last 3 days",
+    "7d": "the last 7 days",
+    "30d": "the last 30 days",
+}
+
+
+def _alerts_text(n: int, *, other: bool = False) -> str:
+    return f"{n:,} {'other ' if other else ''}alert{'' if n == 1 else 's'}"
+
+
+def _plan_sentence(plan: _GroupAckPlan, window: str, *, recorded: bool) -> str:
+    """What the press writes, said before the press."""
+    n = len(plan.times)
+    none = f"soc-ai has no alert of this rule to acknowledge from {window}."
+    if n == 0 and plan.already and not recorded:
+        head = (
+            "Security Onion already holds the alerts of this rule as acknowledged or on a case. "
+            "The press records your decision. It writes nothing to Security Onion."
+        )
+    elif n == 0:
+        head = none
+        if recorded:
+            head += " Your team already recorded a decision on this investigation."
+    elif plan.own_outside and n == 1:
+        head = (
+            "Acknowledge the alert of this investigation. "
+            f"soc-ai has no other alert of this rule to acknowledge from {window}."
+        )
+    elif plan.own_outside:
+        head = (
+            "Acknowledge the alert of this investigation and "
+            f"{_alerts_text(n - 1, other=True)} of this rule from {window}."
+        )
+    else:
+        head = f"Acknowledge {_alerts_text(n)} of this rule from {window}."
+    if plan.at_cap:
+        left = plan.remaining
+        head += (
+            f" One press acknowledges at most {_ACK_CAP} alerts. {left:,} more "
+            f"{'alert of this rule remains' if left == 1 else 'alerts of this rule remain'}."
+        )
+    elif plan.more:
+        # The scan stopped at its bound. It read no alert past the bound, so
+        # it can state no count of the rest.
+        head += (
+            f" soc-ai read the newest {_ACK_MAX_SCAN:,} alerts of this rule. More alerts can wait."
+        )
+    return head
+
+
+class AckGroupScopeOut(BaseModel):
+    """What the group acknowledge of the card "No automatic action" writes.
+
+    The fields that the action scope also has carry the same meaning, so the
+    console draws both buttons from one shape. ``already`` is the number of
+    alerts that Security Onion holds acknowledged or on a case. ``recorded``
+    is true when soc-ai already holds a decision: a press of the card, or an
+    escalate of the alert from another page.
+    """
+
+    tool: str = "ack_alert"
+    scope: str = "group"
+    count: int
+    hosts: int | None = None
+    held: int = 0
+    rangeLabel: str
+    sentence: str
+    already: int = 0
+    recorded: bool = False
+
+
+async def _decision_recorded(request: Request, inv_id: str | None) -> bool:
+    """Whether soc-ai holds a decision on the investigation.
+
+    A press of the card is an event of the investigation. An escalate from
+    another page is in the ledger under the alert. Needs you reads both.
+    """
+    if not inv_id:
+        return False
+    from soc_ai.store.models import Investigation, InvestigationEvent  # noqa: PLC0415 - lazy
+
+    async with request.app.state.db_sessionmaker() as db:
+        found = await db.scalar(
+            select(InvestigationEvent.id)
+            .where(
+                InvestigationEvent.investigation_id == inv_id,
+                InvestigationEvent.kind == action_rules.SETTLED_EVENT,
+            )
+            .limit(1)
+        )
+        if found is not None:
+            return True
+        inv = await db.get(Investigation, inv_id)
+        # The alert of a hunt investigation is a time anchor.
+        if inv is None or not inv.alert_es_id or inv_svc.is_hunt_subject(inv):
+            return False
+        return inv.alert_es_id in await esc_svc.cases_for_alerts(db, [inv.alert_es_id])
+
+
+@router.get("/alerts/ack-group/scope", response_model=AckGroupScopeOut)
+async def ack_group_scope(
+    request: Request,
+    rule_name: Annotated[str, Query(max_length=1024)],
+    kind: Annotated[str, Query(max_length=32)] = "suricata",
+    investigation_id: Annotated[str | None, Query(max_length=64)] = None,
+    settings: Settings = Depends(get_settings_dep),
+    elastic: ElasticClient = Depends(get_elastic),
+) -> AckGroupScopeOut:
+    """The count of a group acknowledge, from the plan that the press then uses.
+
+    The window is the default window of the press. The read writes nothing. The
+    grid can move between the read and the press, so the press sends the count
+    as ``expected``.
+    """
+    try:
+        body = AckGroupIn(rule_name=rule_name, kind=kind, investigation_id=investigation_id)
+    except ValidationError as exc:
+        # The rule of the write decides which types the read takes.
+        raise RequestValidationError(
+            [{**e, "loc": ("query", *e["loc"])} for e in exc.errors(include_context=False)]
+        ) from exc
+    plan = await _plan_group_ack(request, elastic, settings, body)
+    recorded = await _decision_recorded(request, investigation_id)
+    window = _RANGE_WORDS[body.range]
+    return AckGroupScopeOut(
+        count=len(plan.times),
+        rangeLabel=window,
+        sentence=_plan_sentence(plan, window, recorded=recorded),
+        already=plan.already,
+        recorded=recorded,
+    )
 
 
 @router.post("/alerts/ack-group", response_model=AckGroupOut)
@@ -509,44 +980,47 @@ async def ack_group(
     503 can never arrive on top of a partial ack that a retry would double.
     """
     caller = await identify_caller(request)
-    try:
-        async with asyncio.timeout(settings.webui_grid_timeout_s):
-            events, handled, more = await _scan_group(elastic, settings, body, cap=_ACK_CAP)
-            if not events and not handled:
-                handled = await _scan_handled(elastic, settings, body, cap=_ACK_CAP)
-            already_acked = len(handled)
-            # Only worth a query when the scan stopped short; a drained group
-            # already knows its answer. Still a read, and still before the
-            # first write, so a grid failure here acknowledges nothing.
-            matched = await _count_group(elastic, settings, body) if more else 0
-    except OqlValidationError as exc:
-        raise oql_refusal(exc) from exc
-    except (TimeoutError, TransportError) as exc:
-        raise _grid_read_error(exc, analyst_query=body.q) from exc
-    except ApiError as exc:
-        # An ES ApiError is NOT a TransportError — without this arm an ES 4xx
-        # still escapes the tuple above as an unhandled 500.
-        raise _es_api_error_http(exc) from exc
+    since = time.monotonic()
+    plan = await _plan_group_ack(request, elastic, settings, body)
+    if body.expected is not None and len(plan.times) != body.expected:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "ack_count_changed",
+                "hint": ACK_COUNT_CHANGED,
+                "count": len(plan.times),
+            },
+        )
 
     tally = _AckTally(acked=0, failed=0, cause=None)
-    if events:
+    if plan.times:
         tally = await _ack_tally(
             request,
-            [ev.es_id for ev in events],
+            list(plan.times),
             session_id=f"ack-group:{body.rule_name}",
             caller=caller,
-            times={ev.es_id: getattr(ev, "timestamp", None) for ev in events},
+            times=plan.times,
+            since=since,
+            rules=body.rule_name,
         )
     acked, failed = tally.acked, tally.failed
+    already = plan.already + tally.already
 
-    remaining = _remaining(matched, already_acked + len(events), more=more)
-    await _record_settled(request, body, "ack", alerts=acked + already_acked, caller=caller)
-    if more:
+    recorded = await _record_settled(
+        request,
+        body,
+        "ack",
+        alerts=acked + already,
+        written=tally.written,
+        found=plan.acknowledged | tally.overtaken,
+        caller=caller,
+    )
+    if plan.more:
         logging.getLogger(__name__).warning(
             "ack-group capped at %d events for rule %r, %d left (caller=%s)",
             _ACK_CAP,
             body.rule_name,
-            remaining,
+            plan.remaining,
             caller,
         )
 
@@ -554,25 +1028,240 @@ async def ack_group(
         acked=acked,
         failed=failed,
         total=acked + failed,
-        capped=more,
-        already_acked=already_acked,
-        remaining=remaining,
+        capped=plan.more,
+        already_acked=already,
+        remaining=plan.remaining,
         failed_cause=tally.cause,
         held_back=tally.held_back,
         unconfirmed=tally.unconfirmed,
         failed_no_answer=tally.no_answer,
+        recorded=recorded,
     )
 
 
-# Escalate is capped far tighter than ack: each escalate opens a SOC case, so a
-# group escalate must not spray hundreds of cases. One case per matching event
-# mirrors the single-alert escalate_to_case action; the cap bounds the blast.
+# Escalate is capped far tighter than ack: each alert of a press goes on a case
+# and leaves the alert list, and there is no undo. The cap counts the alerts, so
+# a press opens at most this many cases, and one for each pair of machines.
 _ESCALATE_CAP = 25
+# The other alerts that the press of an escalate card can put on its case.
+PAIR_ALERTS_CAP = _ESCALATE_CAP - 1
+
+
+@dataclass(eq=False)
+class _PairPress:
+    """One escalate at work, and the alerts that it and the others started.
+
+    An alert is started when its press is about to write the title of a case on
+    its claim. The lists hold alert ids only. The ledger says what became of
+    each, so a list can name an alert whose create never left soc-ai.
+    """
+
+    presses: _PairPresses
+    started: dict[inv_svc.PairKey, set[str]] = dataclasses.field(default_factory=dict)
+    # The alerts that a press which overlaps this one started, by pair.
+    others: dict[inv_svc.PairKey, set[str]] = dataclasses.field(default_factory=dict)
+
+    def start(self, key: inv_svc.PairKey, alert_ids: Iterable[str]) -> None:
+        """Tell each other press that this one starts ``alert_ids`` for the pair ``key``."""
+        ids = set(alert_ids)
+        self.started.setdefault(key, set()).update(ids)
+        for press in self.presses.active:
+            if press is not self:
+                press.others.setdefault(key, set()).update(ids)
+
+
+@dataclass(eq=False)
+class _PairPresses:
+    """The escalates at work in this app process: of a group and of one alert (L-11).
+
+    The case of a finding and the case of a campaign do not enter the list. One
+    such case holds the alerts of many pairs.
+
+    A press claims its alerts, and the title of the case goes on a claim only at
+    the turn of its pair. A claim with no title says nothing of a case, so two
+    presses with different alerts of one pair each opened a case for it.
+
+    ``lock`` makes the turn of a pair one step: the look at what the other
+    presses started, and the title (:func:`_take_turn`). A press holds it for
+    the ledger only and waits for nothing else inside it, so two presses cannot
+    wait for each other. The lock and the list end with the request, so a press
+    that died holds no pair. An alert of another press can be outside the grid
+    read of this one, so the presses tell each other their alerts.
+
+    The rule needs one app process for each store, as
+    :func:`esc_svc.end_presses_at_start` does.
+    """
+
+    lock: asyncio.Lock = dataclasses.field(default_factory=asyncio.Lock)
+    active: list[_PairPress] = dataclasses.field(default_factory=list)
+
+    @contextmanager
+    def press(self) -> Iterator[_PairPress]:
+        """Enter one press. Call it before the press reads the ledger."""
+        mine = _PairPress(self)
+        for other in self.active:
+            for key, ids in other.started.items():
+                mine.others.setdefault(key, set()).update(ids)
+        self.active.append(mine)
+        try:
+            yield mine
+        finally:
+            self.active.remove(mine)
+
+
+def _pair_presses(state: Any) -> _PairPresses:
+    """The presses of ``state``, the app.state of the server. The first call creates them."""
+    presses = getattr(state, "escalate_pair_presses", None)
+    if not isinstance(presses, _PairPresses):
+        presses = _PairPresses()
+        state.escalate_pair_presses = presses
+    return presses
+
+
+@dataclass(frozen=True)
+class _Turn:
+    """What the turn of one pair decided."""
+
+    # The alerts that the write may cover.
+    started: list[str]
+    # The case that takes them. None for a new case.
+    case_id: str | None = None
+    # The claims of another press that can have a case with no known number.
+    # Then no write leaves, and the claims of this press are free.
+    waits: list[HeldClaim] = dataclasses.field(default_factory=list)
+
+
+async def _started_by_others(
+    request: Request, alert_ids: list[str]
+) -> tuple[list[str], list[HeldClaim]]:
+    """The cases that other presses got for ``alert_ids``, and their claims with no case yet."""
+    async with request.app.state.db_sessionmaker() as db:
+        # Before the cases, so a case that lands between the two reads is seen.
+        titled = await esc_svc.titled_claims(db, alert_ids, now=_utcnow())
+        cases = await esc_svc.cases_for_alerts(db, alert_ids)
+    landed = [c for a in alert_ids if (c := cases.get(a))]
+    named = [c.no_answer_case_id for c in titled.values() if c.no_answer_case_id]
+    return list(dict.fromkeys([*landed, *named])), [
+        held_claim(a, c)
+        if c.press_ended
+        # The press works on its create now, so the hold has no end.
+        else dataclasses.replace(held_claim(a, c), held_until=None)
+        for a, c in titled.items()
+        if not c.no_answer_case_id and not cases.get(a)
+    ]
+
+
+async def _closed_cases(request: Request, case_ids: list[str]) -> set[str]:
+    """The cases of ``case_ids`` that Security Onion shows as closed.
+
+    Another press opened these cases a moment ago, so the index can miss one of
+    them. A case that is not there, or that no read gave, is not known to be
+    closed. It takes the alerts, because a new case can be a second one.
+    """
+    settings = request.app.state.settings
+    try:
+        async with asyncio.timeout(settings.webui_grid_timeout_s):
+            read = await query_cases(
+                "*",
+                elastic=request.app.state.elastic,
+                settings=settings,
+                require_complete=True,
+                case_ids=case_ids,
+            )
+    except Exception:
+        _LOGGER.warning("escalate: the case of another press was not read", exc_info=True)
+        return set()
+    return {
+        case.id
+        for case in read
+        if isinstance(case, SoCase) and case.status.strip().lower() == "closed"
+    }
+
+
+async def _take_turn(
+    request: Request,
+    press: _PairPress | None,
+    key: inv_svc.PairKey,
+    alert_ids: list[str],
+    *,
+    title: str,
+    taken_at: datetime,
+    case_id: str | None,
+    join: bool = True,
+) -> _Turn:
+    """Start the write of one pair, right before it leaves soc-ai.
+
+    The press read the cases of its pairs before it waited for this turn.
+    Another press can have started a case for the pair since then. With a case
+    number, the alerts go on that case. With none, a case can exist or can
+    still open, so this press opens none and frees its claims.
+
+    The other press can have started an alert of this one: it takes over a claim
+    that waited longer than the settling window. So ``alert_ids`` count too.
+
+    A person can close the case while this press waits, and a closed case takes
+    no alert. The read of the case leaves soc-ai outside the lock, so the look
+    at the other presses comes again after it. A case that the press read as
+    open before the wait (``case_id``) is not read again.
+
+    With ``join`` False the caller puts no alert on the case of another press:
+    the turn names that case, starts nothing and frees the claims.
+
+    A store error is no proof that the other press opened no case, so no write
+    leaves. Alerts that name no machine are no pair, and each gets its own case.
+    """
+    if press is None or not inv_svc.names_a_subject(key):
+        started = await _start_create(request, alert_ids, title=title, taken_at=taken_at)
+        return _Turn(started, case_id)
+    seen: set[str] = set()
+    closed: set[str] = set()
+    while True:
+        async with press.presses.lock:
+            others = sorted(press.others.get(key, ()))
+            unseen: list[str] = []
+            if case_id is None and others:
+                try:
+                    cases, waits = await _started_by_others(request, others)
+                except Exception:
+                    _LOGGER.warning("escalate: the other presses were not read", exc_info=True)
+                    await _free_unstarted(request, alert_ids, taken_at=taken_at)
+                    return _Turn([])
+                unseen = [c for c in cases if c not in seen]
+                case_id = next((c for c in cases if c not in closed), None)
+                if case_id is None and waits:
+                    await _free_unstarted(request, alert_ids, taken_at=taken_at)
+                    return _Turn([], waits=waits)
+            if not unseen and case_id is not None and not join:
+                await _free_unstarted(request, alert_ids, taken_at=taken_at)
+                return _Turn([], case_id)
+            if not unseen:
+                press.start(key, alert_ids)
+                started = await _start_create(request, alert_ids, title=title, taken_at=taken_at)
+                return _Turn(started, case_id)
+        case_id = None
+        seen.update(unseen)
+        closed |= await _closed_cases(request, unseen)
+
+
+async def _free_unstarted(request: Request, alert_ids: list[str], *, taken_at: datetime) -> None:
+    """Free the claims of a pair whose write does not leave. Best effort.
+
+    After the settling window another press can own the claims. Such claims
+    stay, and the next press can take them over. ``taken_at`` is a little later
+    than the claims, so at the edge of the window the store tests each claim too.
+    """
+    if _utcnow() - taken_at >= esc_svc.SETTLING:
+        return
+    try:
+        async with request.app.state.db_sessionmaker() as db:
+            await esc_svc.release_unstarted(db, alert_ids, taken_at=taken_at)
+    except Exception:
+        _LOGGER.warning("escalate: the claims with no create were not freed", exc_info=True)
 
 
 @dataclass(frozen=True)
 class _EscalatedMany:
-    """The outcome of :func:`_escalate_many`."""
+    """The outcome of :func:`_escalate_many`. ``escalated`` and ``failed`` count alerts."""
 
     escalated: int
     failed: int
@@ -583,14 +1272,20 @@ class _EscalatedMany:
     # the caller does not end them: another press can hold them by now
     # (cloud review 3, Q6).
     refused: list[str]
-    # Alerts whose attach got no answer, mapped to the case that Security
-    # Onion created for each (cloud review 3, Q16c).
+    # Alerts whose attach got no answer, mapped to the case that can hold each
+    # (cloud review 3, Q16c).
     unconfirmed: dict[str, str]
-    # Alerts whose create got no answer. A case can exist for each, and soc-ai
+    # Alerts whose create got no answer. A case can exist for them, and soc-ai
     # knows no case id (audit 2026-12-22, sem-writes-2).
     unconfirmed_creates: list[str]
     # The title of each case that the press asked for.
     title: str
+    # The open cases of another press that took alerts of this one.
+    joined: frozenset[str] = frozenset()
+    # Alerts of a pair whose case another press opens now. No write left for
+    # them and their claims are free. ``pair_waits`` are the claims of that press.
+    left: list[str] = dataclasses.field(default_factory=list)
+    pair_waits: list[HeldClaim] = dataclasses.field(default_factory=list)
 
 
 async def _escalate_many(
@@ -601,73 +1296,78 @@ async def _escalate_many(
     session_id: str,
     caller: str,
     taken_at: datetime,
+    open_cases: Mapping[inv_svc.PairKey, str] | None = None,
+    press: _PairPress | None = None,
 ) -> _EscalatedMany:
-    """Escalate ``events`` to Security Onion cases under a bounded semaphore.
+    """Put ``events`` on Security Onion cases, one case for each rule and machine pair.
 
-    Each event goes through the same ``execute_write_tool`` write path as the
-    per-action escalate (identical auth/audit/correctness), fanning out via
-    ``asyncio.gather`` capped at ``_ACK_CONCURRENCY``. The escalate tool needs a
-    title + description, which the model supplies for the single-alert action;
-    here we synthesize a compact, secret-free case title/description from the
-    rule name and the event's endpoints.
+    Each pair is one audited write through ``execute_write_tool``, at most
+    ``_ACK_CONCURRENCY`` at one time. A pair with an open case in
+    ``open_cases`` adds its alerts to that case (:data:`ATTACH_TOOL`). Each
+    other pair opens one case and attaches its alerts (:data:`GROUP_CASE_TOOL`).
+    The title is the rule name, and the description names the pair and the
+    alerts.
 
-    Returns an :class:`_EscalatedMany`. ``case_ids`` maps
-    each alert to the case that was opened for it, so the caller can write the
-    answer onto the ledger claim it took out before the write. An alert missing
-    from it either failed or came back without an id, and its claim stays open
-    rather than being resolved either way. The one exception is a write known
-    to have opened no case (``_no_case_was_opened``): its claim is freed, so a
-    failed create can be tried again at once. Such an alert is in ``refused``.
+    Returns an :class:`_EscalatedMany`. ``case_ids`` maps each alert to its
+    case, so the caller can write the answer onto the ledger claim it took out
+    before the write. An alert missing from it did not reach a case, and its
+    claim stays open. The one exception is a write known to have put no alert
+    on a case (``_escalate_opened_nothing``, and each error of an attach to an
+    open case): those claims are freed, so the next press can try again at
+    once. Such an alert is in ``refused``.
 
-    A write that created a case and attached nothing to it counts as a failure,
-    not an escalate: the alert is on no case. Its case id goes in
-    ``empty_cases`` rather than onto the claim, because an empty case with an
-    incident's title is now sitting in Security Onion's queue and only the
-    operator can close or reuse it.
+    A new case that holds no alert goes in ``empty_cases``, because only the
+    operator can close or reuse it. An alert that did not attach counts as a
+    failure, whatever the other alerts of its case did.
 
     ``cause`` is the cause of the failed writes, as :func:`_shared_cause`
-    names it. An empty case gives no cause: the write reached the grid.
+    names it. An alert that did not attach gives no cause: the write reached
+    the grid.
 
     An attach that raised can still land, so its case is not known to be
-    empty (cloud review 3, Q16c). Its case goes in ``unconfirmed``, keyed by
-    the alert, and the caller keeps the claim of the alert in flight. A create
-    with no answer, or with an answer that names no case, goes in
+    empty (cloud review 3, Q16c). The alert goes in ``unconfirmed`` with the
+    case, and the caller keeps the claim in flight. A create with no answer, or
+    with an answer that names no case, puts each alert of the pair in
     ``unconfirmed_creates``: the case can exist, and no attach went out, so
     the case links never show it.
 
-    ``taken_at`` is the time when the caller got the claims. Each create first
-    writes its title on its claim (:func:`_start_create`), and a claim that
-    does not take the title gets no create.
+    ``taken_at`` is the time when the caller got the claims. Each write first
+    puts its title on its claims (:func:`_start_create`), and an alert whose
+    claim does not take the title is left out.
+
+    ``press`` is the press in the list of :class:`_PairPresses`. A pair that
+    another press started since the read of ``open_cases`` joins the case of that
+    press, or gets no write and goes in ``left`` (:func:`_take_turn`).
     """
-    from soc_ai.api.webui.routes_actions import _escalate_opened_nothing  # noqa: PLC0415 - cycle
-
     title = fit_case_title(f"{rule_name}") or "Escalated alert"
-
     sem = asyncio.Semaphore(_ACK_CONCURRENCY)
-    # The alerts whose write is known to have opened no case. Their claims are
-    # freed below, so the next press can try again at once.
-    refused: list[str] = []
-    unconfirmed_creates: list[str] = []
-    # The alerts whose claim did not take the title, so no create left.
-    not_started: list[str] = []
 
-    # (alert_id, case_id, alert_linked, attach_unknown), or the error when the
-    # write itself failed.
-    async def _one(ev: Any) -> tuple[str, str | None, bool, bool] | str:
+    async def _one(key: inv_svc.PairKey, group: list[Any]) -> _PairWrite:
         async with sem:
-            endpoints = f"{ev.src} → {ev.dst}" if getattr(ev, "src", None) else ""
-            if not await _start_create(request, [ev.es_id], title=title, taken_at=taken_at):
-                not_started.append(str(ev.es_id))
-                return CREATE_NOT_RECORDED
+            ids = [str(ev.es_id) for ev in group]
+            turn = await _take_turn(
+                request,
+                press,
+                key,
+                ids,
+                title=title,
+                taken_at=taken_at,
+                case_id=(open_cases or {}).get(key),
+            )
+            started, case_id = turn.started, turn.case_id
+            if turn.waits:
+                return _PairWrite(ids, not_started=[], waits=turn.waits)
+            held_back = [a for a in ids if a not in started]
+            if not started:
+                return _PairWrite(ids, not_started=held_back)
             result, error = await execute_write_tool(
-                "escalate_to_case",
-                {
-                    "alert_id": ev.es_id,
+                ATTACH_TOOL if case_id else GROUP_CASE_TOOL,
+                {"case_id": case_id, "alert_ids": started}
+                if case_id
+                else {
                     "case_title": title,
-                    "case_description": (
-                        f"Escalated from soc-ai: {rule_name}"
-                        + (f" ({endpoints})" if endpoints else "")
-                    ),
+                    "case_description": _case_text(rule_name, group[0], started),
+                    "alert_ids": started,
                 },
                 auth=request.app.state.auth,
                 settings=request.app.state.settings,
@@ -676,81 +1376,571 @@ async def _escalate_many(
                 user=caller,
                 grid_record=grid_write_record(request.app.state),
             )
-            if error is not None:
-                opened_none = _escalate_opened_nothing(error)
-                (refused if opened_none else unconfirmed_creates).append(str(ev.es_id))
-                return error
-            body = result if isinstance(result, dict) else {}
-            if body.get("create_unknown"):
-                unconfirmed_creates.append(str(ev.es_id))
-            case_id = body.get("case_id")
-            return (
-                str(ev.es_id),
-                str(case_id) if case_id else None,
-                bool(body.get("alert_linked")),
-                bool(body.get("attach_unknown")),
+            written = _PairWrite(
+                started,
+                not_started=held_back,
+                result=result if isinstance(result, dict) else {},
+                error=error,
+                joined=case_id,
             )
+            # Now, and not after the other pairs of the press: until then the
+            # claim named a case, and another press opened none for the pair.
+            if written.refused:
+                await _release_refused(request, started)
+            return written
 
+    sets = _pair_sets(rule_name, events)
     results = await asyncio.gather(
-        *(_one(ev) for ev in events),
-        return_exceptions=True,
+        *(_one(key, group) for key, group in sets), return_exceptions=True
     )
-    await _release_refused(request, refused)
-    escalated = 0
-    failed = 0
-    case_ids: dict[str, str] = {}
-    empty_cases: list[str] = []
-    unconfirmed: dict[str, str] = {}
-    causes: list[str | None] = []
-    for r in results:
-        if isinstance(r, tuple):
-            alert_id, case_id, linked, unknown = r
-            if linked:
-                escalated += 1
-                if case_id:
-                    case_ids[alert_id] = case_id
-                continue
-            if unknown and case_id:
-                # The attach got no answer and can still land. No order to
-                # close the case, and the claim stays in flight (Q16c).
-                failed += 1
-                unconfirmed[alert_id] = case_id
-                _LOGGER.warning(
-                    "escalate attach of alert %s to case %s got no answer (session=%s)",
-                    alert_id,
-                    case_id,
-                    session_id,
-                )
-                continue
-            # A case with nothing on it. The claim stays open so the next press
-            # can ask the grid and settle it, and the case id is handed back so
-            # the operator hears about the case they now have to deal with.
-            failed += 1
-            if case_id:
-                empty_cases.append(case_id)
-            _LOGGER.warning(
-                "escalate attached nothing for alert %s (case=%s, session=%s)",
-                alert_id,
-                case_id or "none",
-                session_id,
-            )
+    done = _EscalateTally()
+    for (_key, group), written in zip(sets, results, strict=True):
+        if isinstance(written, BaseException):
+            done.failed += len(group)
+            _LOGGER.warning("group escalate raised (session=%s): %r", session_id, written)
         else:
-            failed += 1
-            if isinstance(r, BaseException):
-                _LOGGER.warning("bulk-escalate write raised (session=%s): %r", session_id, r)
-            else:
-                causes.append(systemic_failure(r))
+            done.add(written, session_id=session_id)
     return _EscalatedMany(
-        escalated=escalated,
-        failed=failed,
-        case_ids=case_ids,
-        empty_cases=empty_cases,
-        cause=_shared_cause(causes),
-        refused=[*refused, *not_started],
-        unconfirmed=unconfirmed,
-        unconfirmed_creates=unconfirmed_creates,
+        escalated=len(done.case_ids),
+        failed=done.failed,
+        case_ids=done.case_ids,
+        empty_cases=done.empty_cases,
+        cause=_shared_cause(done.causes),
+        refused=[*done.refused, *done.not_started],
+        unconfirmed=done.unconfirmed,
+        unconfirmed_creates=done.unconfirmed_creates,
         title=title,
+        joined=frozenset(done.joined),
+        left=done.left,
+        pair_waits=done.pair_waits,
     )
+
+
+async def _settle_many(request: Request, events: list[Any], many: _EscalatedMany) -> None:
+    """Write the result of :func:`_escalate_many` onto the ledger claims of ``events``.
+
+    A case id the store did not take keeps its claim in flight, so no later
+    press takes the claim over before the settling window ends. An attach with
+    no answer does the same (Q16c), and so does a create with no answer (audit
+    2026-12-22, sem-writes-2). A refused create already freed its claim, and
+    another press can hold that alert by now, so this press does not end it.
+    The same holds for an alert in ``left``.
+    """
+    unwritten = set(await _record_cases(request, many.case_ids))
+    for alert_id, case_id in many.unconfirmed.items():
+        await _hold_no_answer(request, [alert_id], title=many.title, case_id=case_id)
+    await _hold_no_answer(request, many.unconfirmed_creates, title=many.title)
+    done = unwritten | {
+        *many.refused,
+        *many.left,
+        *many.unconfirmed,
+        *many.unconfirmed_creates,
+    }
+    await _end_press(request, [ev.es_id for ev in events if ev.es_id not in done])
+
+
+@dataclass(frozen=True)
+class _PairWrite:
+    """The write of the alerts of one pair."""
+
+    # The alerts that the write named. With ``not_started`` alone, no write left.
+    alert_ids: list[str]
+    not_started: list[str]
+    result: dict[str, Any] = dataclasses.field(default_factory=dict)
+    error: str | None = None
+    # The open case that the write added to. None for a new case.
+    joined: str | None = None
+    # The claims of another press that opens the case of the pair. No write left.
+    waits: list[HeldClaim] = dataclasses.field(default_factory=list)
+
+    @property
+    def refused(self) -> bool:
+        """Whether the write is known to have put no alert on a case."""
+        from soc_ai.api.webui.routes_actions import (  # noqa: PLC0415 - cycle
+            _escalate_opened_nothing,
+        )
+
+        # Each error of an attach to an open case says that no alert is on it.
+        return self.error is not None and (
+            self.joined is not None or _escalate_opened_nothing(self.error)
+        )
+
+
+@dataclass
+class _EscalateTally:
+    """The sum of the pair writes of one press."""
+
+    failed: int = 0
+    case_ids: dict[str, str] = dataclasses.field(default_factory=dict)
+    empty_cases: list[str] = dataclasses.field(default_factory=list)
+    refused: list[str] = dataclasses.field(default_factory=list)
+    not_started: list[str] = dataclasses.field(default_factory=list)
+    unconfirmed: dict[str, str] = dataclasses.field(default_factory=dict)
+    unconfirmed_creates: list[str] = dataclasses.field(default_factory=list)
+    causes: list[str | None] = dataclasses.field(default_factory=list)
+    joined: set[str] = dataclasses.field(default_factory=set)
+    left: list[str] = dataclasses.field(default_factory=list)
+    pair_waits: list[HeldClaim] = dataclasses.field(default_factory=list)
+
+    def add(self, pair: _PairWrite, *, session_id: str) -> None:
+        if pair.waits:
+            self.left += pair.alert_ids
+            self.pair_waits += pair.waits
+            return
+        self.not_started += pair.not_started
+        self.failed += len(pair.not_started)
+        if pair.not_started:
+            self.causes.append(None)
+        ids = [a for a in pair.alert_ids if a not in pair.not_started]
+        if not ids:
+            return
+        case_id = str(pair.result.get("case_id") or "")
+        if pair.error is not None:
+            self.failed += len(ids)
+            self.causes.append(systemic_failure(pair.error))
+            (self.refused if pair.refused else self.unconfirmed_creates).extend(ids)
+            return
+        if not case_id:
+            self.failed += len(ids)
+            self.unconfirmed_creates.extend(ids)
+            return
+        attached = set(pair.result.get("alerts_attached") or [])
+        unknown = set(pair.result.get("alerts_attach_unknown") or []) - attached
+        on_case = [a for a in ids if a in attached]
+        self.case_ids.update(dict.fromkeys(on_case, case_id))
+        self.unconfirmed.update({a: case_id for a in ids if a in unknown})
+        self.failed += len(ids) - len(on_case)
+        if on_case and pair.joined:
+            self.joined.add(case_id)
+        if len(on_case) == len(ids):
+            return
+        if not on_case and not unknown and not pair.joined:
+            self.empty_cases.append(case_id)
+        _LOGGER.warning(
+            "group escalate: %d of %d alerts are not confirmed on case %s (session=%s): %s",
+            len(ids) - len(on_case),
+            len(ids),
+            case_id,
+            session_id,
+            pair.result.get("alerts_unattached"),
+        )
+
+
+def _pair_of(rule_name: str, event: Any) -> inv_svc.PairKey:
+    """The rule and the machines of an alert: the key of the verdict inheritance."""
+    return inv_svc.pair_key(
+        rule_name,
+        getattr(event, "src_ip", None),
+        getattr(event, "dst_ip", None),
+        getattr(event, "subject_host", None),
+    )
+
+
+def _pair_sets(rule_name: str, events: list[Any]) -> list[tuple[inv_svc.PairKey, list[Any]]]:
+    """The alerts of a press in sets of one rule and machine pair, in the order of the scan.
+
+    An alert that names no address and no machine is a set of its own, because
+    nothing shows that two of them are about one machine.
+    """
+    sets: dict[Any, tuple[inv_svc.PairKey, list[Any]]] = {}
+    for event in events:
+        key = _pair_of(rule_name, event)
+        slot = key if inv_svc.names_a_subject(key) else event.es_id
+        sets.setdefault(slot, (key, []))[1].append(event)
+    return list(sets.values())
+
+
+async def _pair_of_investigation(
+    maker: Any, inv_id: str, kind: str
+) -> tuple[inv_svc.PairKey, str, str | None] | None:
+    """The pair, the rule and the alert of ``inv_id``. None when it names no pair."""
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    async with maker() as db:
+        inv = await db.get(Investigation, inv_id)
+    if inv is None or not inv.rule_name or kind not in _VALID_GROUP_KINDS:
+        return None
+    key = inv_svc.pair_key(inv.rule_name, inv.src_ip, inv.dest_ip, inv.host_name)
+    if not inv_svc.names_a_subject(key):
+        return None
+    return key, str(inv.rule_name), inv.alert_es_id
+
+
+async def pair_alerts(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    *,
+    inv_id: str,
+    kind: str,
+    time_range: str,
+) -> tuple[inv_svc.PairKey, list[Any]]:
+    """The other open alerts of the rule and the machines of investigation ``inv_id``.
+
+    The escalate card puts them on the case of its own alert. The list leaves
+    out an alert that is acknowledged, on a case, claimed by another press, or
+    held by a campaign. With its own alert, one press takes ``_ESCALATE_CAP``.
+    Raises when the grid or the store does not answer.
+    """
+    maker = request.app.state.db_sessionmaker
+    subject = await _pair_of_investigation(maker, inv_id, kind)
+    if subject is None:
+        return ("", "", "", ""), []
+    key, rule, own = subject
+    body = AckGroupIn(rule_name=rule, kind=kind, range=time_range)
+    async with asyncio.timeout(settings.webui_grid_timeout_s):
+        events, _handled, _more = await _scan_group(
+            elastic,
+            settings,
+            body,
+            cap=PAIR_ALERTS_CAP,
+            hold=_CampaignHold(maker),
+            only=lambda ev: ev.es_id != own and _pair_of(rule, ev) == key,
+        )
+    async with maker() as db:
+        claims = await esc_svc.cases_for_alerts(db, [ev.es_id for ev in events])
+    return key, [ev for ev in events if ev.es_id not in claims]
+
+
+async def pair_lost_claims(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    *,
+    inv_id: str,
+    kind: str,
+    time_range: str,
+) -> list[HeldClaim]:
+    """The lost escalates of other alerts with the rule and the machines of ``inv_id``.
+
+    The escalate card states them before its press. The read takes the newest
+    alerts of the rule in ``time_range``, as a group escalate does. It leaves
+    out a claim that the grid settled, and a claim whose hold ended and whose
+    case the look did not find. Reads only. Raises when a read fails.
+    """
+    subject = await _pair_of_investigation(request.app.state.db_sessionmaker, inv_id, kind)
+    if subject is None:
+        return []
+    key, rule, own = subject
+    async with asyncio.timeout(settings.webui_grid_timeout_s):
+        newest = await aq.fetch_group_events(
+            elastic,
+            settings,
+            rule_name=rule,
+            kind=kind,
+            time_range=time_range,
+            size=aq.MAX_EVENTS,
+            time_zone=settings.so_timezone,
+            hide_acked=False,
+        )
+        ids = [str(e.es_id) for e in newest if e.es_id != own and _pair_of(rule, e) == key]
+        _cases, claims, _blind = await _pair_claims(request, elastic, settings, ids, settled=set())
+    return list(claims.values())
+
+
+async def attach_pair(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    *,
+    key: inv_svc.PairKey,
+    events: list[Any],
+    case_id: str,
+    session_id: str,
+    caller: str,
+) -> tuple[int, int, int]:
+    """Put ``events``, the alerts of one pair, on the case ``case_id``.
+
+    Returns how many alerts are on the case, how many are not confirmed on it,
+    and how many got no write. Each alert is reserved first, as in a group
+    escalate, so an alert on another case or in another escalate gets none.
+    The write enters the list of :class:`_PairPresses`, so a group escalate at
+    work puts its alerts of the pair on ``case_id`` too.
+    """
+    reserved = await _reserve(
+        request, elastic, settings, [ev.es_id for ev in events], caller=caller, wait=False
+    )
+    taken_at = _utcnow()
+    writable = [ev for ev in events if ev.es_id in set(reserved.claimed)]
+    if not writable:
+        return 0, 0, len(events)
+    with _pair_presses(request.app.state).press() as press:
+        many = await _escalate_many(
+            request,
+            writable,
+            rule_name=key[0],
+            session_id=session_id,
+            caller=caller,
+            taken_at=taken_at,
+            open_cases={key: case_id},
+            press=press,
+        )
+        await _settle_many(request, writable, many)
+    return many.escalated, many.failed, len(events) - len(writable)
+
+
+def _case_text(rule_name: str, event: Any, alert_ids: Iterable[str]) -> str:
+    """The description of a new case: the rule, the machines and the alerts. It holds no secret."""
+    _rule, src, dst, host = _pair_of(rule_name, event)
+    where = " → ".join(end for end in (src, dst) if end) or host
+    return group_case_text(rule_name + (f" ({where})" if where else ""), alert_ids)
+
+
+@dataclass(frozen=True)
+class _PairCases:
+    """The cases that earlier escalates made for the pairs of a press."""
+
+    # The open case of a pair.
+    still_open: dict[inv_svc.PairKey, str] = dataclasses.field(default_factory=dict)
+    # The pairs whose case soc-ai could not read, with the cases that the
+    # ledger names. No name when the alerts of the rule were not read.
+    unread: dict[inv_svc.PairKey, list[str]] = dataclasses.field(default_factory=dict)
+    # The pairs whose earlier escalate has no confirmed case, with its claims. No
+    # read failed, and a case can exist.
+    waits: dict[inv_svc.PairKey, list[HeldClaim]] = dataclasses.field(default_factory=dict)
+    # The pairs with a case that only the title of an earlier escalate matches.
+    # The case can be for other machines, so it takes no alert.
+    unsure: dict[inv_svc.PairKey, list[str]] = dataclasses.field(default_factory=dict)
+
+    def left_out(self, rule_name: str, events: list[Any]) -> tuple[list[str], ...]:
+        """The alerts of ``events`` in ``unread``, in ``waits`` and in ``unsure``."""
+        pairs = [(_pair_of(rule_name, ev), str(ev.es_id)) for ev in events]
+        return tuple(
+            [a for key, a in pairs if key in part]
+            for part in (self.unread, self.waits, self.unsure)
+        )
+
+    def title_matches(self, held: list[HeldClaim]) -> list[str]:
+        """The cases that only a title matches, of ``unsure`` and of ``held``."""
+        own = [h.found_case_id for h in held if h.found_case_id and h.found_by_title]
+        return list(dict.fromkeys([*own, *(c for ids in self.unsure.values() for c in ids)]))
+
+
+async def _pair_claims(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    alert_ids: list[str],
+    *,
+    settled: set[str],
+) -> tuple[dict[str, str], dict[str, HeldClaim], list[str]]:
+    """What the ledger and the grid say of a case of ``alert_ids``. Reads only.
+
+    Returns the case of each alert on a case, the claims whose create or
+    attach has no answer, and the alerts that no read settled. A claim with no
+    title is left out, because no create left soc-ai for it or the result of
+    the create is known. The caller knows the claims of ``settled``.
+    """
+    async with request.app.state.db_sessionmaker() as db:
+        # Before the cases, so a case that lands between the two reads is seen.
+        titled = await esc_svc.titled_claims(
+            db, [a for a in alert_ids if a not in settled], now=_utcnow()
+        )
+        ledger = await esc_svc.cases_for_alerts(db, alert_ids)
+    known = await _read_known(request, elastic, settings, list(titled))
+    waits = {h.alert_id: h for h in known.held}
+    # The press of these claims works on its create now, so the hold has no end.
+    waits.update(
+        (a, dataclasses.replace(held_claim(a, titled[a]), held_until=None)) for a in known.waiting
+    )
+    on_ledger = {a: case_id for a, case_id in ledger.items() if case_id}
+    return {**on_ledger, **known.cases}, waits, known.blind
+
+
+async def _older_pair_cases(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    body: AckGroupIn,
+    *,
+    known: Collection[str],
+    of: Collection[inv_svc.PairKey],
+) -> dict[inv_svc.PairKey, list[str]]:
+    """The cases of the pairs ``of`` whose alerts are outside the read of the press.
+
+    The ledger names the alerts that soc-ai put on a case in the last
+    ``PAIR_CASE_DAYS`` days, and Security Onion gives the rule and the machines of
+    each. ``known`` are the alerts that the press read already. Raises when a read
+    fails.
+    """
+    since = _utcnow() - timedelta(days=PAIR_CASE_DAYS)
+    async with request.app.state.db_sessionmaker() as db:
+        ledger = await esc_svc.recent_case_alerts(db, since=since, limit=_OLDER_CASE_ALERTS)
+    older = {a: case for a, case in ledger.items() if a not in known}
+    if not older:
+        return {}
+    async with asyncio.timeout(settings.webui_grid_timeout_s):
+        events = await aq.fetch_group_events_by_id(
+            elastic,
+            settings,
+            rule_name=body.rule_name,
+            kind=body.kind,
+            times={a: claimed_at for a, (_case, claimed_at) in older.items()},
+        )
+    out: dict[inv_svc.PairKey, list[str]] = {}
+    for ev in events:
+        if ev.es_id in older and (key := _pair_of(body.rule_name, ev)) in of:
+            out.setdefault(key, []).append(older[ev.es_id][0])
+    return {key: list(dict.fromkeys(ids)) for key, ids in out.items()}
+
+
+async def _read_pair_cases(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    with_case: Mapping[inv_svc.PairKey, list[str]],
+) -> tuple[set[str], dict[inv_svc.PairKey, list[str]]]:
+    """The open cases of ``with_case``, and the pairs with a case of no known state.
+
+    A case that Security Onion does not show has no known state while it is
+    younger than ``_CASE_INDEX_LAG``. After that it is gone.
+    """
+    if not with_case:
+        return set(), {}
+    case_ids = [c for ids in with_case.values() for c in ids]
+    try:
+        async with asyncio.timeout(settings.webui_grid_timeout_s):
+            shown = await shown_cases(elastic, settings, case_ids)
+        hidden = [c for c in case_ids if c not in shown]
+        async with request.app.state.db_sessionmaker() as db:
+            new = await esc_svc.new_cases(db, hidden, since=_utcnow() - _CASE_INDEX_LAG)
+    except Exception:
+        _LOGGER.warning("escalate: the cases of the pairs were not read", exc_info=True)
+        return set(), dict(with_case)
+    return (
+        {c for c, is_open in shown.items() if is_open},
+        {key: ids for key, ids in with_case.items() if new.intersection(ids)},
+    )
+
+
+async def _open_pair_cases(
+    request: Request,
+    elastic: ElasticClient,
+    settings: Settings,
+    body: AckGroupIn,
+    events: list[Any],
+    *,
+    scanned: list[Any],
+    held: list[HeldClaim],
+) -> _PairCases:
+    """The open case of each pair of ``events`` that an earlier escalate made.
+
+    The cap of a press leaves alerts of a pair for the next press, and an
+    attach can fail for one alert. A new case for them gives one pair two
+    cases. The read takes the newest alerts of the rule in the window of the
+    press and, for a pair with no known open case, the alerts that the ledger
+    names (:func:`_older_pair_cases`). The ledger names the case of each, and
+    Security Onion says whether the case is open. A pair whose case is closed or
+    gone gets a new case. A case that Security Onion does not show is gone only
+    when it is older than ``_CASE_INDEX_LAG``. A younger one can still come, so
+    its pair is ``unread``.
+
+    A read that fails is no proof that the pair has no open case, so its pair
+    goes in ``unread``. The press then opens no case for it. A pair with a known
+    hold and no known case stays in ``waits`` or ``unsure``.
+
+    An earlier escalate with no answer can have a case too. While soc-ai cannot
+    name that case, its pair goes in ``waits``, and the press opens no case for
+    it. ``held`` gives those claims for ``scanned``, the alerts that the press
+    reached. The scan stops at the cap, newest first, so the ledger gives the
+    claims of the other alerts of the pair (:func:`_pair_claims`).
+
+    A case that soc-ai found by its title alone can be for other machines. The
+    attach has no undo, so the pair goes in ``unsure`` and no alert goes on it.
+    """
+    wanted = {k for k, _ in _pair_sets(body.rule_name, events) if inv_svc.names_a_subject(k)}
+    if not wanted:
+        return _PairCases()
+    pairs = {str(ev.es_id): _pair_of(body.rule_name, ev) for ev in scanned}
+    by_pair: dict[inv_svc.PairKey, list[str]] = {key: [] for key in wanted}
+    waits: dict[inv_svc.PairKey, list[HeldClaim]] = {}
+    unsure: dict[inv_svc.PairKey, list[str]] = {}
+
+    def take(claim: HeldClaim) -> None:
+        if (key := pairs[claim.alert_id]) not in wanted:
+            return
+        if claim.found_case_id and claim.found_by_title:
+            unsure.setdefault(key, []).append(claim.found_case_id)
+        elif named := claim.found_case_id or claim.case_id:
+            by_pair[key].append(named)
+        else:
+            waits.setdefault(key, []).append(claim)
+
+    for claim in held:
+        take(claim)
+    try:
+        async with asyncio.timeout(settings.webui_grid_timeout_s):
+            newest = await aq.fetch_group_events(
+                elastic,
+                settings,
+                rule_name=body.rule_name,
+                kind=body.kind,
+                time_range=body.range,
+                size=aq.MAX_EVENTS,
+                abs_from=body.from_,
+                abs_to=body.to,
+                time_zone=settings.so_timezone,
+                hide_acked=False,
+            )
+            pairs.update((str(ev.es_id), _pair_of(body.rule_name, ev)) for ev in newest)
+            on_case, others, blind = await _pair_claims(
+                request,
+                elastic,
+                settings,
+                [a for a, key in pairs.items() if key in wanted],
+                settled={h.alert_id for h in held},
+            )
+    except Exception:
+        _LOGGER.warning("escalate: the alerts of the pairs were not read", exc_info=True)
+        no_case = {**waits, **unsure}
+        unread = {key: ids for key, ids in by_pair.items() if ids or key not in no_case}
+        waits = _only(waits, unread)
+        return _PairCases(unread=unread, waits=waits, unsure=_only(unsure, {**unread, **waits}))
+    for claim in others.values():
+        take(claim)
+    for alert_id, key in pairs.items():
+        if alert_id in on_case:
+            by_pair[key].append(on_case[alert_id])
+    unread = {pairs[a]: [] for a in blind}
+    with_case = {key: list(dict.fromkeys(ids)) for key, ids in by_pair.items() if ids}
+    still_open, unshown = await _read_pair_cases(request, elastic, settings, with_case)
+    # A pair with a known open case needs no older alert. The read costs the
+    # shards of 60 days, and its failure stops each pair that waits on it.
+    rest = {key for key in wanted if not still_open.intersection(by_pair[key])}
+    try:
+        older = (
+            await _older_pair_cases(request, elastic, settings, body, known=pairs, of=rest)
+            if rest
+            else {}
+        )
+    except Exception:
+        _LOGGER.warning("escalate: the older alerts of the rule were not read", exc_info=True)
+        unread = {key: [] for key in rest}
+        older = {}
+    older_open, older_unshown = await _read_pair_cases(request, elastic, settings, older)
+    still_open |= older_open
+    for key, ids in older.items():
+        with_case[key] = list(dict.fromkeys([*with_case.get(key, []), *ids]))
+    unshown |= {key: with_case[key] for key in older_unshown}
+    unread |= unshown
+    found = {
+        key: next(c for c in ids if c in still_open)
+        for key, ids in with_case.items()
+        if still_open.intersection(ids)
+    }
+    # A known hold states its end, and a failed read that names no case does not.
+    no_case = {**waits, **unsure}
+    unread = {key: ids for key, ids in _only(unread, found).items() if ids or key not in no_case}
+    waits = _only(waits, {**found, **unread})
+    unsure = _only(unsure, {**found, **unread, **waits})
+    return _PairCases(still_open=found, unread=unread, waits=waits, unsure=unsure)
+
+
+def _only[T](
+    pairs: Mapping[inv_svc.PairKey, T], leave_out: Mapping[inv_svc.PairKey, Any]
+) -> dict[inv_svc.PairKey, T]:
+    """``pairs`` with no pair of ``leave_out``. Each pair of a press gets one result."""
+    return {key: value for key, value in pairs.items() if key not in leave_out}
 
 
 class EscalatedCase(BaseModel):
@@ -767,7 +1957,19 @@ def _case_url(settings: Settings, case_id: str) -> str | None:
     return case_url(settings, case_id)
 
 
+class HoldingCampaign(BaseModel):
+    """One campaign that holds alerts of the group, and what the analyst does next."""
+
+    id: int
+    title: str
+    # The sentence of the action card, for example "Part of the campaign X.
+    # Decide on the campaign."
+    note: str
+
+
 class EscalateGroupOut(BaseModel):
+    # The alerts that this press put on a case, and those that it could not.
+    # One case holds the alerts of one rule and machine pair (panel 1.6.2, M8).
     escalated: int
     failed: int
     total: int
@@ -798,6 +2000,8 @@ class EscalateGroupOut(BaseModel):
     # not called empty, and the claim of the alert stays in flight for the
     # settling window. Each alert is counted in ``failed``.
     unconfirmed_cases: list[str] = []
+    # The alerts of those attaches. One case can wait for more than one alert.
+    unconfirmed_attaches: int = 0
     # Alerts of this press whose case create got no answer. A case can exist
     # for each, with the title ``case_title``. Each alert is counted in
     # ``failed``, and its claim holds the alert for the settling window.
@@ -814,13 +2018,38 @@ class EscalateGroupOut(BaseModel):
     found_cases: list[str] = []
     held_titles: list[str] = []
     remaining: int = 0
+    # Of ``escalated``: the alerts that went on a case that was open before the
+    # press, for the same rule and machines. ``joined_cases`` names each case.
+    joined: int = 0
+    joined_cases: list[EscalatedCase] = []
+    # Alerts of a pair whose earlier case soc-ai could not read. That case can
+    # be open, so the press opened no case for them and freed them. A new press
+    # can go on. ``unread_cases`` names the cases that the ledger holds.
+    case_unread: int = 0
+    unread_cases: list[str] = []
+    # Alerts of a pair whose earlier escalate has no confirmed case. A case can
+    # exist, so the press opened none for them and freed them. No read failed.
+    # ``case_wait_titles`` are the titles to look for, with no title of
+    # ``held_titles``. ``case_wait_until`` is the first full minute after the
+    # hold: a press from then on looks for the case and then goes on. None, with
+    # no title, while the earlier escalate still works on its case.
+    case_waits: int = 0
+    case_wait_titles: list[str] = []
+    case_wait_until: datetime | None = None
+    # Alerts of a pair with an open case that only the title of an earlier
+    # escalate matches. The case can be for other machines, so the press opened
+    # no case for them, attached none and freed them. ``unsure_cases`` names each
+    # such case, also a case of ``found_cases`` that soc-ai matched in that way.
+    case_unsure: int = 0
+    unsure_cases: list[str] = []
     # The cases this press opened, one entry per distinct case id, in the order
     # the writes returned them. The operator needs the id to find the case, and
     # a toast that says "Opened 2 cases" with no id sends them searching.
     cases: list[EscalatedCase] = []
     # The cases the already-escalated alerts are on, from soc-ai's own ledger.
     # A second press said "Opened no cases" and named no case (R2-I2). At most
-    # _EXISTING_CASES_SHOWN entries. A case opened outside soc-ai has no id here.
+    # _EXISTING_CASES_SHOWN entries. A case opened outside soc-ai has no id
+    # here, except the case of an alert that a campaign holds.
     existing_cases: list[EscalatedCase] = []
     # The cause of the failed writes, as AckGroupOut.failed_cause states it.
     failed_cause: WriteCause | None = None
@@ -828,6 +2057,13 @@ class EscalateGroupOut(BaseModel):
     # whose press freed the claim or ended with no case id. This press opened
     # no case for them, and a new press can (cloud review 3, Q6).
     retry_now: int = 0
+    # Alerts that a campaign holds, with no case and no open escalate that
+    # soc-ai knows of. The campaign opens the one case, so this press opened
+    # none for them (panel 1.6.2, M8). ``campaigns`` names each of those
+    # campaigns. An alert of a campaign that is on a case counts in
+    # ``already_escalated``, and one with an open escalate in ``unresolved``.
+    campaign_held: int = 0
+    campaigns: list[HoldingCampaign] = []
 
 
 _EXISTING_CASES_SHOWN = 10
@@ -845,15 +2081,17 @@ async def _existing_case_links(
     design: the ledger is what makes a repeated press safe, and this is the
     wider check that also covers cases opened from Security Onion's own console
     or by another instance. Letting it fail the escalate would trade a
-    recoverable gap for an outage.
+    recoverable gap for an outage. One read takes ``MAX_LOOKUP_IDS`` alerts, and
+    a campaign can hold more alerts of a group than that.
     """
-    if not alert_ids:
-        return {}
+    links: dict[str, str] = {}
     try:
-        return await case_ids_for_alerts(elastic, settings, alert_ids)
+        for ids in chunked(alert_ids, MAX_LOOKUP_IDS):
+            links.update(await case_ids_for_alerts(elastic, settings, ids))
     except Exception:
         _LOGGER.warning("case-link lookup failed; falling back to the ledger", exc_info=True)
         return None
+    return links
 
 
 class _Reservation(BaseModel):
@@ -863,6 +2101,8 @@ class _Reservation(BaseModel):
     # Alerts a case already exists for: ledger, grid links, or a claim another
     # request took out first.
     already_escalated: int = 0
+    # The alerts that the ledger or the grid held on a case before the press.
+    on_case: list[str] = []
     # Alerts an earlier escalate claimed and never resolved, that the grid could
     # not be asked about. Left alone rather than escalated or written off.
     unresolved: int = 0
@@ -889,8 +2129,8 @@ class _Waited:
     landed: int = 0
     # The claims still in flight at the end of the wait, or not read at all.
     in_flight: int = 0
-    # The claims that their press freed or ended with no case id.
-    retry_now: int = 0
+    # The alerts whose claim their press freed or ended with no case id.
+    freed: tuple[str, ...] = ()
     # The claims whose press got no answer from Security Onion.
     held: tuple[HeldClaim, ...] = ()
 
@@ -928,8 +2168,8 @@ async def _wait_for_cases(
     deadline = loop.time() + _IN_FLIGHT_WAIT_S
     while True:
         async with request.app.state.db_sessionmaker() as db:
-            claims = await esc_svc.cases_for_alerts(db, alert_ids)
-            pending = await esc_svc.open_claims(db, alert_ids, now=_utcnow())
+            # One read: a case id that lands between two reads is in neither.
+            claims, pending = await esc_svc.read_claims(db, alert_ids, now=_utcnow())
         held = [held_claim(a, c) for a, c in pending.items() if c.in_flight and c.no_answer]
         flying = {a for a, c in pending.items() if c.in_flight and not c.no_answer}
         if not flying or loop.time() >= deadline:
@@ -953,12 +2193,13 @@ async def _settle_waiting(request: Request, alert_ids: list[str]) -> _Waited:
     except Exception:
         _LOGGER.warning("escalate: the wait for the claims of other presses failed", exc_info=True)
         return _Waited(in_flight=len(alert_ids))
-    landed = sum(1 for alert_id in alert_ids if cases.get(alert_id))
-    in_flight = sum(1 for alert_id in alert_ids if not cases.get(alert_id) and alert_id in flying)
+    # The alerts with no case id and no claim that still holds them.
+    open_ids = [alert_id for alert_id in alert_ids if not cases.get(alert_id)]
+    kept = flying | {h.alert_id for h in held}
     return _Waited(
-        landed=landed,
-        in_flight=in_flight,
-        retry_now=len(alert_ids) - landed - in_flight - len(held),
+        landed=len(alert_ids) - len(open_ids),
+        in_flight=sum(1 for alert_id in open_ids if alert_id in flying),
+        freed=tuple(alert_id for alert_id in open_ids if alert_id not in kept),
         held=tuple(held),
     )
 
@@ -1089,23 +2330,117 @@ async def _split_lost(
     elastic: ElasticClient,
     settings: Settings,
     stale: dict[str, esc_svc.OpenClaim],
-) -> tuple[dict[str, esc_svc.OpenClaim], list[HeldClaim], int]:
+) -> tuple[dict[str, esc_svc.OpenClaim], list[HeldClaim], list[str]]:
     """Look for the case of each settled claim whose create or attach got no answer.
 
     Returns the claims that a press can take over, the claims whose case
-    soc-ai found, and the count of the claims that no read settled.
+    soc-ai found, and the alerts of the claims that no read settled.
     """
     try:
         found = await lost_cases(request.app.state.db_sessionmaker, elastic, settings, stale)
     except Exception:
         _LOGGER.warning("escalate: the look for an unconfirmed case failed", exc_info=True)
-        blind = {a for a, c in stale.items() if c.no_answer}
-        return {a: c for a, c in stale.items() if a not in blind}, [], len(blind)
+        blind = [a for a, c in stale.items() if c.no_answer]
+        return {a: c for a, c in stale.items() if not c.no_answer}, [], blind
     held = [
-        dataclasses.replace(held_claim(a, stale[a]), found_case_id=case_id)
-        for a, case_id in found.items()
+        dataclasses.replace(
+            held_claim(a, stale[a]), found_case_id=case.case_id, found_by_title=case.by_title
+        )
+        for a, case in found.items()
     ]
-    return {a: c for a, c in stale.items() if a not in found}, held, 0
+    return {a: c for a, c in stale.items() if a not in found}, held, []
+
+
+def _settle_escalates(request: Request, alert_ids: Iterable[str]) -> None:
+    """Take earlier escalates out of the write record, because the grid gave their result.
+
+    The Status page then does not count them as unconfirmed.
+    """
+    record = grid_write_record(request.app.state)
+    for alert_id in alert_ids:
+        record.settle("escalate_to_case", alert_id)
+
+
+@dataclass(frozen=True)
+class _Known:
+    """What the ledger and the grid hold on some alerts, before a press writes anything."""
+
+    # The alerts on a case, each with its case id. ``found`` is the part whose
+    # open claim the grid can put a case id on.
+    cases: dict[str, str]
+    found: dict[str, str]
+    # The claims that the grid proves never became a case.
+    stale: dict[str, esc_svc.OpenClaim]
+    # The claims of another press that may be in flight.
+    waiting: list[str]
+    # The claims whose create or attach got no answer.
+    held: list[HeldClaim]
+    # The claims whose outcome nobody can know right now.
+    blind: list[str]
+    # The alerts with no claim and no case link.
+    free: list[str]
+
+
+async def _read_known(
+    request: Request, elastic: ElasticClient, settings: Settings, alert_ids: list[str]
+) -> _Known:
+    """Sort ``alert_ids`` by what is known of a case for each. Reads only.
+
+    :func:`_reserve` states the sources and their order. The alerts that a
+    campaign holds get this read too: the press takes no claim on them, and
+    the answer still states an earlier case and an earlier lost escalate.
+    """
+    if not alert_ids:
+        return _Known({}, {}, {}, [], [], [], [])
+    async with request.app.state.db_sessionmaker() as db:
+        claims, open_claims = await esc_svc.read_claims(db, alert_ids, now=_utcnow())
+    young = {a for a, c in open_claims.items() if c.in_flight and not c.no_answer}
+    holds = {a for a, c in open_claims.items() if c.in_flight and c.no_answer}
+    # Ask the grid only about what the ledger cannot settle: alerts never
+    # claimed, and settled claims whose outcome is open.
+    links = await _existing_case_links(
+        elastic,
+        settings,
+        [i for i in alert_ids if (i not in claims or i in open_claims) and i not in young],
+    )
+
+    cases: dict[str, str] = {}
+    found: dict[str, str] = {}
+    stale: dict[str, esc_svc.OpenClaim] = {}
+    waiting: list[str] = []
+    held: list[HeldClaim] = []
+    blind: list[str] = []
+    free: list[str] = []
+    for alert_id in alert_ids:
+        if case_id := claims.get(alert_id):
+            cases[alert_id] = case_id  # our own ledger already holds a case for it
+        elif alert_id in young:
+            waiting.append(alert_id)
+        elif links is not None and alert_id in links:
+            # With no claim, a case somebody else opened. It does not go on the
+            # ledger, which holds soc-ai's own escalations, and the grid
+            # answers for it on every press anyway.
+            cases[alert_id] = links[alert_id]
+            if alert_id in open_claims:
+                found[alert_id] = links[alert_id]
+        elif alert_id in holds:
+            held.append(held_claim(alert_id, open_claims[alert_id]))
+        elif alert_id not in open_claims:
+            free.append(alert_id)
+        elif links is None:
+            blind.append(alert_id)  # outcome unknown and unknowable right now
+        else:
+            stale[alert_id] = open_claims[alert_id]  # no case was ever opened
+    stale, lost, unread = await _split_lost(request, elastic, settings, stale)
+    return _Known(
+        cases=cases,
+        found=found,
+        stale=stale,
+        waiting=waiting,
+        held=[*held, *lost],
+        blind=[*blind, *unread],
+        free=free,
+    )
 
 
 async def _reserve(
@@ -1151,52 +2486,13 @@ async def _reserve(
     A store error after a takeover ends the press of the claims taken over
     before the error leaves, so they do not stay in flight with no press
     behind them.
-    """
-    async with request.app.state.db_sessionmaker() as db:
-        claims = await esc_svc.cases_for_alerts(db, candidate_ids)
-        open_claims = await esc_svc.open_claims(db, esc_svc.unresolved(claims), now=_utcnow())
-    young = {a for a, c in open_claims.items() if c.in_flight and not c.no_answer}
-    holds = {a for a, c in open_claims.items() if c.in_flight and c.no_answer}
-    # Ask the grid only about what the ledger cannot settle: alerts never
-    # claimed, and settled claims whose outcome is open.
-    links = await _existing_case_links(
-        elastic,
-        settings,
-        [i for i in candidate_ids if (i not in claims or i in open_claims) and i not in young],
-    )
 
-    unresolved = 0
-    already = 0
-    stale: dict[str, esc_svc.OpenClaim] = {}  # claims the grid proves never became a case
-    resolved: dict[str, str] = {}  # claims the grid can put a case id on
-    to_claim: list[str] = []
-    waiting: list[str] = []  # claims of another press that may be in flight
-    held: list[HeldClaim] = []  # claims whose create or attach got no answer
-    for alert_id in candidate_ids:
-        if claims.get(alert_id):
-            already += 1  # our own ledger already holds a case for it
-        elif alert_id in young:
-            waiting.append(alert_id)
-        elif alert_id in open_claims:
-            if links is not None and alert_id in links:
-                resolved[alert_id] = links[alert_id]
-                already += 1
-            elif alert_id in holds:
-                held.append(held_claim(alert_id, open_claims[alert_id]))
-            elif links is None:
-                unresolved += 1  # outcome unknown and unknowable right now
-            else:
-                stale[alert_id] = open_claims[alert_id]  # no case was ever opened; retake it
-        elif links is not None and alert_id in links:
-            # A case somebody else opened. Not written to the ledger, which
-            # holds soc-ai's own escalations, and the grid answers for it on
-            # every press anyway.
-            already += 1
-        else:
-            to_claim.append(alert_id)
-    stale, found, blind = await _split_lost(request, elastic, settings, stale)
-    held.extend(found)
-    unresolved += len(held) + blind
+    A store that stays locked answers 503 ``store_unavailable``. The press
+    opened no case, so a new press is safe.
+    """
+    known = await _read_known(request, elastic, settings, candidate_ids)
+    on_case = list(known.cases)
+    unresolved = len(known.held) + len(known.blind)
 
     # Claiming is a write, and the session must not stay open across the
     # Security Onion round-trips the caller makes next: a SQLite write lock
@@ -1204,38 +2500,70 @@ async def _reserve(
     retaken: list[str] = []
     try:
         async with request.app.state.db_sessionmaker() as db:
-            for alert_id, case_id in resolved.items():
-                await esc_svc.record_case(db, alert_id, case_id)
-            retaken, lost = await esc_svc.retake_settled(db, stale, actor=caller, now=_utcnow())
-            claimed, already_held = await esc_svc.claim(db, to_claim, actor=caller)
-    except Exception:
+            for alert_id, case_id in known.found.items():
+                await esc_svc.record_case(db, alert_id, case_id, found=True)
+            retaken, lost = await esc_svc.retake_settled(
+                db, known.stale, actor=caller, now=_utcnow()
+            )
+            claimed, already_held = await esc_svc.claim(db, known.free, actor=caller)
+    except Exception as exc:
         # ``retake_settled`` committed, and no case opens for those claims.
         await _end_press(request, retaken)
+        if isinstance(exc, OperationalError):
+            _LOGGER.warning("escalate: the store did not take the claims", exc_info=True)
+            raise api_error(503, "store_unavailable", CREATE_NOT_RECORDED) from exc
         raise
+    _settle_escalates(request, [*known.found, *retaken])
     # Keep the order of the candidates, as ``claim`` does.
     taken = set(retaken) | set(claimed)
     claimed = [alert_id for alert_id in dict.fromkeys(candidate_ids) if alert_id in taken]
-    already_held = [*lost, *already_held]
     # A claim lost on the unique index belongs to a press that got there
     # first. Its case is the answer of this press too.
-    waiting.extend(already_held)
+    waiting = [*known.waiting, *lost, *already_held]
     if not wait:
         return _Reservation(
             claimed=claimed,
-            already_escalated=already,
+            already_escalated=len(on_case),
+            on_case=on_case,
             unresolved=unresolved,
             waiting=waiting,
-            held=held,
+            held=known.held,
         )
     waited = await _settle_waiting(request, waiting)
     return _Reservation(
         claimed=claimed,
-        already_escalated=already + waited.landed,
+        already_escalated=len(on_case) + waited.landed,
+        on_case=on_case,
         unresolved=unresolved + waited.in_flight + len(waited.held),
         in_flight=waited.in_flight,
-        retry_now=waited.retry_now,
-        held=[*held, *waited.held],
+        retry_now=len(waited.freed),
+        held=[*known.held, *waited.held],
     )
+
+
+def _escalate_cap(body: AckGroupIn) -> int:
+    """How many alerts one escalate press takes."""
+    return _ESCALATE_CAP if body.at_most is None else min(_ESCALATE_CAP, body.at_most)
+
+
+async def _read_escalate_group(
+    elastic: ElasticClient, settings: Settings, body: AckGroupIn, hold: _CampaignHold
+) -> tuple[list[Any], list[Any], bool, int]:
+    """The scan of an escalate press and the count of its group, or the answer of a failed grid."""
+    cap = _escalate_cap(body)
+    try:
+        async with asyncio.timeout(settings.webui_grid_timeout_s):
+            events, handled, more = await _scan_group(elastic, settings, body, cap=cap, hold=hold)
+            if not events and not handled and not hold.left:
+                handled = await _scan_handled(elastic, settings, body, cap=_ESCALATE_CAP)
+            matched = await _count_group(elastic, settings, body) if more else 0
+    except OqlValidationError as exc:
+        raise oql_refusal(exc) from exc
+    except (TimeoutError, TransportError) as exc:
+        raise _grid_read_error(exc, analyst_query=body.q) from exc
+    except ApiError as exc:
+        raise _es_api_error_http(exc) from exc
+    return events, handled, more, matched
 
 
 @router.post("/alerts/escalate-group", response_model=EscalateGroupOut)
@@ -1248,9 +2576,9 @@ async def escalate_group(
     """Escalate a detection group to Security Onion cases.
 
     Sibling of :func:`ack_group` — same auth/CSRF/signature, the same filters,
-    the same :func:`_scan_group` paging. Each matching alert opens a case via
-    the ``escalate_to_case`` write tool; ``_ESCALATE_CAP`` bounds the number of
-    cases so a group escalate can never spray hundreds.
+    the same :func:`_scan_group` paging. The alerts of one rule and machine
+    pair go on one case (:func:`_escalate_many`). ``_ESCALATE_CAP`` bounds the
+    alerts of a press, so a group escalate can never spray hundreds of cases.
 
     Where the ack sibling can decide everything from the alert document, this
     route cannot. Attaching an alert to a case writes a related document on the
@@ -1262,20 +2590,29 @@ async def escalate_group(
 
     Same guarded, bounded, read-before-write shape as :func:`ack_group`: a failed
     fetch opens no cases, so the 503 is never a report on a half-done escalate.
+
+    An alert that a campaign holds gets no case here (:class:`_CampaignHold`).
+
+    Two presses at one time open one case for a pair (:class:`_PairPresses`).
     """
+    with _pair_presses(request.app.state).press() as press:
+        return await _escalate_group(request, body, settings, elastic, press)
+
+
+async def _escalate_group(
+    request: Request,
+    body: AckGroupIn,
+    settings: Settings,
+    elastic: ElasticClient,
+    press: _PairPress,
+) -> EscalateGroupOut:
+    """The reads, the writes and the answer of :func:`escalate_group`."""
     caller = await identify_caller(request)
-    try:
-        async with asyncio.timeout(settings.webui_grid_timeout_s):
-            events, handled, more = await _scan_group(elastic, settings, body, cap=_ESCALATE_CAP)
-            if not events and not handled:
-                handled = await _scan_handled(elastic, settings, body, cap=_ESCALATE_CAP)
-            matched = await _count_group(elastic, settings, body) if more else 0
-    except OqlValidationError as exc:
-        raise oql_refusal(exc) from exc
-    except (TimeoutError, TransportError) as exc:
-        raise _grid_read_error(exc, analyst_query=body.q) from exc
-    except ApiError as exc:
-        raise _es_api_error_http(exc) from exc
+    hold = _CampaignHold(request.app.state.db_sessionmaker)
+    events, handled, more, matched = await _read_escalate_group(elastic, settings, body, hold)
+    # Read before the first write, so a store error here opens no case. The
+    # press takes no claim on these alerts and writes nothing for them.
+    left = await _read_known(request, elastic, settings, list(hold.left))
 
     # Security Onion's own record of the two skips, kept apart. An escalated
     # alert is on a case; an acknowledged one was dismissed.
@@ -1295,8 +2632,19 @@ async def escalate_group(
     empty_cases: list[str] = []
     unconfirmed: list[str] = []
     unconfirmed_creates = 0
+    unconfirmed_attaches = 0
+    joined: frozenset[str] = frozenset()
+    pair_waits: list[HeldClaim] = []
     case_title: str | None = None
     cause: WriteCause | None = None
+    earlier = await _open_pair_cases(
+        request, elastic, settings, body, writable, scanned=events, held=reserved.held
+    )
+    unread, waits, unsure = earlier.left_out(body.rule_name, writable)
+    no_write = {*unread, *waits, *unsure}
+    # No write leaves for these alerts, so the next press can take them at once.
+    await _release_refused(request, list(no_write))
+    writable = [ev for ev in writable if ev.es_id not in no_write]
     if writable:
         many = await _escalate_many(
             request,
@@ -1305,45 +2653,59 @@ async def escalate_group(
             session_id=f"escalate-group:{body.rule_name}",
             caller=caller,
             taken_at=taken_at,
+            open_cases=earlier.still_open,
+            press=press,
         )
+        await _settle_many(request, writable, many)
         escalated, failed, case_ids = many.escalated, many.failed, many.case_ids
         empty_cases, cause = many.empty_cases, many.cause
         unconfirmed = list(dict.fromkeys(many.unconfirmed.values()))
-        # A case id the store did not take keeps its claim in flight, so no
-        # later press takes the claim over before the settling window ends.
-        # An attach with no answer does the same (Q16c), and so does a create
-        # with no answer (audit 2026-12-22, sem-writes-2). A refused create
-        # already freed its claim, and another press can hold that alert by
-        # now, so this press does not end it.
-        unwritten = set(await _record_cases(request, case_ids))
-        no_answer = set(many.unconfirmed) | set(many.unconfirmed_creates)
-        for alert_id, case_id in many.unconfirmed.items():
-            await _hold_no_answer(request, [alert_id], title=many.title, case_id=case_id)
-        await _hold_no_answer(request, many.unconfirmed_creates, title=many.title)
+        unconfirmed_attaches, joined = len(many.unconfirmed), many.joined
         unconfirmed_creates = len(many.unconfirmed_creates)
+        waits, pair_waits = [*waits, *many.left], many.pair_waits
         case_title = many.title if unconfirmed_creates else None
-        done = unwritten | set(many.refused) | no_answer
-        await _end_press(request, [ev.es_id for ev in writable if ev.es_id not in done])
-    waited = await _settle_waiting(request, reserved.waiting)
-    already_escalated = from_flag + reserved.already_escalated + waited.landed
+    waited = await _settle_waiting(request, [*reserved.waiting, *left.waiting])
+    already_escalated = from_flag + reserved.already_escalated + waited.landed + len(left.cases)
 
-    held = [*reserved.held, *waited.held]
+    held = [*reserved.held, *left.held, *waited.held]
+    # A claim that ended with no case leaves its alert to the campaign. A new
+    # press opens no case for it, so it is not in ``retry_now``.
+    no_case = {*left.free, *left.stale, *waited.freed}
+    campaign_only = [a for a in hold.left if a in no_case]
 
     claimed = set(reserved.claimed)
     existing = await _existing_cases(
         request,
         [ev.es_id for ev in handled if ev.escalated]
+        + left.waiting
         + [ev.es_id for ev in events if ev.es_id not in claimed],
+        known=left.cases.values(),
     )
 
-    remaining = _remaining(matched, len(handled) + len(events), more=more)
+    held_titles = list(dict.fromkeys(h.title for h in held if not (h.found_case_id or h.case_id)))
+    pair_waits = [
+        h
+        for h in (*(h for claims in earlier.waits.values() for h in claims), *pair_waits)
+        if h.held_until
+    ]
+
+    remaining = _remaining(matched, len(handled) + len(events) + len(hold.left), more=more)
     await _record_settled(
-        request, body, "escalate", alerts=escalated + already_escalated, caller=caller
+        request,
+        body,
+        "escalate",
+        alerts=escalated + already_escalated,
+        written=case_ids.keys(),
+        found={ev.es_id for ev in handled if ev.escalated}
+        | set(reserved.on_case)
+        | set(left.cases),
+        caller=caller,
+        cases=case_ids,
     )
     if more:
         logging.getLogger(__name__).warning(
             "escalate-group capped at %d events for rule %r, %d left (caller=%s)",
-            _ESCALATE_CAP,
+            _escalate_cap(body),
             body.rule_name,
             remaining,
             caller,
@@ -1356,9 +2718,14 @@ async def escalate_group(
         capped=more,
         already_escalated=already_escalated,
         already_acked=already_acked,
-        unresolved=reserved.unresolved + waited.in_flight + len(waited.held),
+        unresolved=reserved.unresolved
+        + len(left.held)
+        + len(left.blind)
+        + waited.in_flight
+        + len(waited.held),
         empty_cases=empty_cases,
         unconfirmed_cases=unconfirmed,
+        unconfirmed_attaches=unconfirmed_attaches,
         unconfirmed_creates=unconfirmed_creates,
         case_title=case_title,
         held=len(held),
@@ -1366,31 +2733,69 @@ async def escalate_group(
             dict.fromkeys(h.case_id for h in held if h.case_id and not h.found_case_id)
         ),
         found_cases=list(dict.fromkeys(h.found_case_id for h in held if h.found_case_id)),
-        held_titles=list(
-            dict.fromkeys(h.title for h in held if not (h.found_case_id or h.case_id))
-        ),
+        held_titles=held_titles,
         remaining=remaining,
+        joined=sum(1 for case_id in case_ids.values() if case_id in joined),
+        joined_cases=[
+            EscalatedCase(id=case_id, url=_case_url(settings, case_id))
+            for case_id in sorted(joined)
+        ],
+        case_unread=len(unread),
+        unread_cases=list(dict.fromkeys(c for ids in earlier.unread.values() for c in ids)),
+        case_waits=len(waits),
+        case_wait_titles=list(
+            dict.fromkeys(h.title for h in pair_waits if h.title not in held_titles)
+        ),
+        case_wait_until=_next_minute([h.held_until for h in pair_waits if h.held_until]),
+        case_unsure=len(unsure),
+        unsure_cases=earlier.title_matches(held),
         cases=[
             EscalatedCase(id=case_id, url=_case_url(settings, case_id))
             for case_id in dict.fromkeys(case_ids.values())
+            if case_id not in joined
         ],
         existing_cases=[EscalatedCase(id=c, url=_case_url(settings, c)) for c in existing],
         failed_cause=cause,
-        retry_now=waited.retry_now,
+        retry_now=sum(1 for a in waited.freed if a not in hold.left),
+        campaign_held=len(campaign_only),
+        campaigns=_holding_campaigns([hold.left[a] for a in campaign_only]),
     )
 
 
-async def _existing_cases(request: Request, alert_ids: list[str]) -> list[str]:
-    """The ledger's case ids for alerts a case already exists for. Best-effort."""
-    if not alert_ids:
-        return []
+def _next_minute(times: list[datetime]) -> datetime | None:
+    """The first full minute at or after the last of ``times``. None for no time."""
+    if not times:
+        return None
+    last = max(times)
+    minute = last.replace(second=0, microsecond=0)
+    return minute if minute == last else minute + timedelta(minutes=1)
+
+
+def _holding_campaigns(links: Iterable[campaign_svc.CampaignLink]) -> list[HoldingCampaign]:
+    """Each campaign of ``links`` once, with the sentence of the action card."""
+    return [
+        HoldingCampaign(
+            id=link.id,
+            title=link.title,
+            note=action_rules.campaign_sentence(
+                link.title, action_rules.campaign_decided_sentence(link.decision, link.decided_at)
+            ),
+        )
+        for link in {link.id: link for link in links}.values()
+    ]
+
+
+async def _existing_cases(
+    request: Request, alert_ids: list[str], *, known: Iterable[str] = ()
+) -> list[str]:
+    """The case ids of ``known``, then the ledger's for ``alert_ids``. Best-effort."""
+    claims: dict[str, str | None] = {}
     try:
         async with request.app.state.db_sessionmaker() as db:
             claims = await esc_svc.cases_for_alerts(db, alert_ids)
     except Exception:
         _LOGGER.warning("existing-case lookup failed", exc_info=True)
-        return []
-    return list(dict.fromkeys(c for c in claims.values() if c))[:_EXISTING_CASES_SHOWN]
+    return list(dict.fromkeys(c for c in [*known, *claims.values()] if c))[:_EXISTING_CASES_SHOWN]
 
 
 _ES_ID = Annotated[str, Field(max_length=512)]  # ES ``_id`` values are <=512 bytes
@@ -1497,8 +2902,10 @@ async def ack_events(
     # each alert is the cost that this read saves (real grid, 2026-12-21).
     from soc_ai.webui.bulk_writes import read_acknowledged  # noqa: PLC0415 - lazy
 
+    since = time.monotonic()
+    rules: dict[str, str] = {}
     try:
-        known_acked = await read_acknowledged(request.app.state, ids, times)
+        known_acked = await read_acknowledged(request.app.state, ids, times, rules=rules)
     except (TimeoutError, TransportError) as exc:
         raise _grid_read_error(exc, analyst_query=None) from exc
     except ApiError as exc:
@@ -1510,6 +2917,8 @@ async def ack_events(
         caller=caller,
         times=times,
         known_acked=known_acked,
+        since=since,
+        rules=rules,
     )
     acked, failed = tally.acked, tally.failed
 
@@ -1550,6 +2959,8 @@ class AssignOut(BaseModel):
     rule_name: str
     owner: str | None
     state: str | None = None
+    # The person who set the state, as the row of the Alerts page names it.
+    stateBy: str | None = None
 
 
 async def _audit_assignment(
@@ -1599,7 +3010,8 @@ async def assign_alert(
       "unassigned" no-row state).
     * ``state`` set (no unassign) — move an EXISTING assignment through the
       triage flow (``owned`` → ``in_review`` → ``done``) without changing owner.
-      A 404 if the rule has no owner (state requires an owner).
+      A 404 if the rule has no owner (state requires an owner). The row keeps
+      the caller as the person who set the state.
     * otherwise — assign the caller as owner (resetting state to ``owned``). The
       owner value is a plain username when authenticated via session,
       ``token:<name>`` for a bearer token, or ``"anonymous"`` when auth is off.
@@ -1617,7 +3029,9 @@ async def assign_alert(
         # State-only transition on an existing assignment (owner unchanged).
         if body.state is not None:
             try:
-                applied = await assign_svc.set_state(db, body.rule_name, body.state)
+                applied = await assign_svc.set_state(
+                    db, body.rule_name, body.state, await identify_caller(request)
+                )
             except ValueError as exc:
                 raise HTTPException(
                     status_code=400, detail={"reason": "bad_state", "hint": str(exc)}
@@ -1631,15 +3045,21 @@ async def assign_alert(
                     },
                 )
             record = await assign_svc.assignments_for_rules(db, [body.rule_name])
-            rec = record.get(body.rule_name, {})
+            rec = record.get(body.rule_name)
+            owner_now = rec["owner"] if rec else None
             await _audit_assignment(
                 request,
                 rule_name=body.rule_name,
                 action="state",
-                owner=rec.get("owner"),
+                owner=owner_now,
                 state=body.state,
             )
-            return AssignOut(rule_name=body.rule_name, owner=rec.get("owner"), state=body.state)
+            return AssignOut(
+                rule_name=body.rule_name,
+                owner=owner_now,
+                state=body.state,
+                stateBy=rec["state_by"] if rec else None,
+            )
 
         # Plain assign: caller becomes owner, state resets to "owned".
         owner = await identify_caller(request)
@@ -1672,6 +3092,12 @@ class StrandedClaimOut(BaseModel):
     # act on (dogfood 2026-10-06). None when no investigation names the alert.
     rule_name: str | None = None
     host: str | None = None
+    # What soc-ai knows of a create or an attach that got no answer: the case
+    # number or the title of the case, and the next step
+    # (soc_ai.webui.no_answer.claim_note). The row of a lost attach said that
+    # Security Onion has not confirmed a case, and the claim held its number
+    # (panel of 1.6.2, F10). None for any other claim.
+    note: str | None = None
 
 
 class StrandedClaimsOut(BaseModel):
@@ -1698,17 +3124,14 @@ async def _stranded_in_window(
 ) -> tuple[list[Any], int]:
     """:func:`esc_svc.stranded` inside a window of the claim time (naive UTC bounds).
 
-    The same rule: an open claim older than the settle time, the oldest
-    first, at most the cap, and the count over the whole matching set.
+    The same rule (:func:`esc_svc.stranded_where`), the oldest first, at most
+    the cap, and the count over the whole matching set.
     """
     from sqlalchemy import func, select  # noqa: PLC0415 - lazy
 
     from soc_ai.store.models import AlertEscalation  # noqa: PLC0415 - lazy
 
-    where = [
-        AlertEscalation.case_id.is_(None),
-        AlertEscalation.created_at <= now - esc_svc.SETTLING,
-    ]
+    where = [esc_svc.stranded_where(now)]
     if since is not None:
         where.append(AlertEscalation.created_at >= since)
     if until is not None:
@@ -1776,6 +3199,7 @@ async def list_stranded_escalations(
                 rule_name=(run.rule_name or None) if run is not None else None,
                 # The machine the alert fired on, else the source of its flow.
                 host=(run.host_name or run.src_ip or None) if run is not None else None,
+                note=claim_note(esc_svc.open_claim_of(row, now=now), ledger=True),
             )
         )
     return StrandedClaimsOut(

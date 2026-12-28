@@ -86,7 +86,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         help=(
             "The Oracle is a cloud frontier model that reviews a local verdict. "
             "The Oracle rule mode selects which verdicts it reviews. The settings "
-            "below narrow that rule."
+            "below narrow that rule. On, soc-ai sends the redacted case of a verdict "
+            "out of this network."
         ),
     ),
     SettingSpec(
@@ -197,8 +198,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=True,
         help=(
             "On, soc-ai runs the full investigation on that alert. Off, the "
-            "first-pass verdict stands. A deep re-run and the Fast verdict setting "
-            "can still start the full investigation."
+            "first-pass verdict stands. Investigate again with the read tools and the "
+            "Fast verdict setting can still start the full investigation."
         ),
     ),
     SettingSpec(
@@ -253,7 +254,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         day1=True,
         help=(
             "The model runs every investigation. Set the gateway model name here. "
-            "A bad value fails every investigation."
+            "A bad value fails every investigation. If the gateway sends this model to "
+            "a cloud provider, the alert data leaves this network. Turn on 'Redact "
+            "internal identifiers for a cloud model' first."
         ),
     ),
     SettingSpec(
@@ -263,6 +266,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         label="Redact internal identifiers for a cloud model",
         section="Agent",
         hot=True,
+        day1=True,
         help=(
             "soc-ai replaces internal identifiers with opaque labels. These are private "
             "IP addresses, MAC addresses, names on an internal suffix, logon names and "
@@ -479,11 +483,14 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="auto_triage_max_targets",
         attr="auto_triage_max_targets",
         type="int",
-        label="Maximum alerts per Auto-Investigate run",
+        label="Maximum alerts per sweep of Auto-Investigate",
         section="Triage automation",
         hot=True,
         day1=True,
-        help=("This setting caps the alerts that one Bulk or Auto-Investigate run investigates."),
+        help=(
+            "This setting caps the alerts that one sweep investigates. The schedule or "
+            "a person starts a sweep."
+        ),
         min_value=1,
         max_value=500,
     ),
@@ -511,9 +518,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         help=(
             "This setting caps the synthesizer reasoning and report per call. "
             "soc-ai sends it as max_completion_tokens. A reasoning model can spend "
-            "the whole budget and truncate before it states a verdict. The run then "
-            "falls back to Needs more info. Raise the cap for a verbose reasoning "
-            "model."
+            "the whole budget and truncate before it states a verdict. The "
+            "investigation then falls back to Needs more info. Raise the cap for a "
+            "verbose reasoning model."
         ),
         min_value=1000,
         max_value=200_000,
@@ -539,23 +546,24 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="auto_ack_fp_enabled",
         attr="auto_ack_fp_enabled",
         type="bool",
-        label="Auto-acknowledge high-confidence false positives",
+        label="Automatic acknowledge of false positives",
         section="Triage automation",
         hot=True,
+        day1=True,
         help=(
             "soc-ai acknowledges a completed investigation in Security Onion if "
-            "its verdict is False positive at or above the threshold below. An "
-            "Auto-Investigate run also acknowledges an alert that inherits such a "
+            "its verdict is False positive at or above the threshold below. A "
+            "sweep of Auto-Investigate also acknowledges an alert that inherits such a "
             "verdict inside the inherit window. The alert must share the rule, the "
             "source and the destination. The default is off. soc-ai audits every "
-            "unattended acknowledgement. soc-ai never acknowledges a critical "
-            "severity alert, and never a malware or exploit alert. soc-ai "
-            "acknowledges an alert with the severity high only if each of these "
-            "conditions is true. The alert is a Suricata alert. The classification "
-            "is policy violation or inappropriate content. Each signature severity "
-            "of the rule is Informational. To clear a standing false-positive backlog, "
-            "run Auto-Investigate over those alerts and lower the severity floor "
-            "to medium or low. Turn this setting off to require a click for every "
+            "unattended acknowledgement. soc-ai holds these alerts for a person: a "
+            "critical or high alert, a malware or exploit alert, and a decoy alert. "
+            "One high alert is not held for its severity alone. It is a Suricata "
+            "alert of the classification policy violation or inappropriate content, "
+            "with each signature severity Informational. A standing rule decision "
+            "lifts this hold for one rule. soc-ai then acknowledges each later false "
+            "positive of that rule, also a critical, malware or exploit alert. Every "
+            "other guard stays. Turn this setting off to require a click for every "
             "acknowledgement."
         ),
     ),
@@ -563,7 +571,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="auto_ack_fp_threshold",
         attr="auto_ack_fp_threshold",
         type="float",
-        label="Auto-acknowledge confidence threshold for a false positive",
+        label="Confidence threshold of the automatic acknowledge",
         section="Triage automation",
         hot=True,
         help=(
@@ -583,7 +591,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=True,
         help=(
             "A standing rule decision lets soc-ai acknowledge each later false positive "
-            "of the rule for this number of days. Every other guard of the automatic "
+            "of the rule for this number of days. This includes a critical, malware or "
+            "exploit alert. Every other guard of the automatic "
             "acknowledge stays. The rule decision Leave open takes a rule out of Needs "
             "you for the same number of days and writes nothing. The default is 30."
         ),
@@ -600,11 +609,11 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=True,
         day1=True,
         help=(
-            "An Auto-Investigate run investigates the alerts at this severity and "
+            "A sweep investigates the alerts at this severity and "
             "above. High covers the critical alerts and the high alerts. Medium adds "
-            "the medium alerts. A run also covers an alert with no severity, "
+            "the medium alerts. A sweep also covers an alert with no severity, "
             "because the floor needs a value to compare. Turn on the schedule below "
-            "to start the runs automatically."
+            "to start the sweeps automatically."
         ),
     ),
     SettingSpec(
@@ -631,8 +640,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Triage automation",
         hot=True,
         help=(
-            "The rule prior gives a scheduled alert the verdict of its rule's latest "
-            "model run. It applies only when every safeguard holds. The rule needs "
+            "The rule prior gives a scheduled alert the verdict of the latest "
+            "investigation of its rule by the model. It applies only when every "
+            "safeguard holds. The rule needs "
             "five model false positives this week and one today. Both endpoints are "
             "internal. Neither host has an open lead or a fresh observation. The "
             "alert is not critical. Detection tuning nominates the rule. No analyst "
@@ -663,9 +673,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Triage automation",
         hot=True,
         help=(
-            "In live mode this share of covered alerts still gets a model run. A "
-            "sampled run that disagrees with the prior suspends it for the rule. "
-            "The default is 0.02. The range is 0.0 to 1.0."
+            "In live mode this share of covered alerts still gets an investigation "
+            "by the model. A sampled investigation that disagrees with the "
+            "prior suspends it for the rule. The default is 0.02. The range is 0.0 to 1.0."
         ),
         min_value=0.0,
         max_value=1.0,
@@ -680,7 +690,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         day1=True,
         help=(
             "soc-ai runs Auto-Investigate on a schedule and drains the untriaged "
-            "backlog. Each run covers every alert at or above the minimum "
+            "backlog. Each sweep covers every alert at or above the minimum "
             "severity above. The default is off, because the schedule makes "
             "continuous model calls. This setting applies live."
         ),
@@ -695,7 +705,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         day1=True,
         help=(
             "This setting is the minimum number of minutes between scheduled "
-            "Auto-Investigate runs. A lower value drains the backlog faster. A lower "
+            "sweeps. A lower value drains the backlog faster. A lower "
             "value also makes more model calls."
         ),
         min_value=1,
@@ -711,12 +721,13 @@ WHITELIST: tuple[SettingSpec, ...] = (
         day1=False,
         help=(
             "Auto-Investigate retries a failed alert this many times after a short wait. "
-            "After the last short retry, the alert runs again once each 6 hours. A run "
-            "fails when it ends in an error or a pipeline fallback. The first retry waits "
-            "15 minutes, and each next retry waits twice as long. With 0, the alert waits "
-            "6 hours after its first failed run. A verdict on the alert resets the count. "
-            "An analyst can start a run on the alert at any time. This setting applies "
-            "live."
+            "After the last short retry, soc-ai investigates the alert again once each 6 hours. "
+            "An investigation fails when it ends with an error and no verdict of the model. "
+            "The first retry waits 15 minutes, and each next retry waits twice as long. "
+            "With 0, the alert waits 6 hours after its first failed investigation. A "
+            "verdict on the alert resets the count. An analyst can start an investigation "
+            "of the alert at any time. "
+            "This setting applies live."
         ),
         min_value=0,
         max_value=10,
@@ -925,7 +936,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Triage automation",
         hot=True,
         help=(
-            "soc-ai drafts a Sigma rule from a confirmed true-positive hunt "
+            "soc-ai drafts a Sigma rule from a confirmed true positive hunt "
             "finding. It validates the schema and runs a dry run over the grid. It "
             "then exports the rule for the analyst to paste into the Security Onion "
             "Detections module. soc-ai never writes the rule to Security Onion. The "
@@ -1077,7 +1088,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="webui_alerts_query",
         attr="webui_alerts_query",
         type="str",
-        label="Web-UI alerts feed query (OQL)",
+        label="Alerts query of the console (OQL)",
         section="Queries",
         hot=True,
         day1=True,
@@ -1141,7 +1152,10 @@ WHITELIST: tuple[SettingSpec, ...] = (
         label="Web search enabled",
         section="Web research",
         hot=True,
-        help="soc-ai searches through the SearXNG instance set below.",
+        help=(
+            "soc-ai searches through the SearXNG instance set below. On, search "
+            "queries leave this network."
+        ),
     ),
     SettingSpec(
         key="allow_online_enrichment",
@@ -1152,8 +1166,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=True,
         help=(
             "The default is off, because the rest of soc-ai reads local feeds "
-            "only. On lets the agent reach a third-party reputation or asset API "
-            "over the internet. GreyNoise and Shodan are two such providers. Set "
+            "only. On, external addresses and CVE ids leave this network. The "
+            "receivers are GreyNoise and Shodan. Set "
             "the provider keys in Settings > API keys. Shodan InternetDB needs no "
             "key."
         ),
@@ -1189,7 +1203,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         hot=False,
         help=(
             "This setting is the base URL of your MISP instance, for example "
-            "https://misp.example.com. soc-ai builds the MISP client at startup, so "
+            "https://misp.example.com. With a URL set, soc-ai sends indicators and the "
+            "MISP API key to this instance. If the instance is outside this network, "
+            "they leave this network. soc-ai builds the MISP client at startup, so "
             "a change needs a restart. Set the MISP API key in Settings > API keys."
         ),
     ),
@@ -1212,7 +1228,10 @@ WHITELIST: tuple[SettingSpec, ...] = (
         label="Page read enabled",
         section="Web research",
         hot=True,
-        help="soc-ai reads a web page through the crawl4ai instance set below.",
+        help=(
+            "soc-ai reads a web page through the crawl4ai instance set below. On, "
+            "page addresses leave this network."
+        ),
     ),
     SettingSpec(
         key="crawl4ai_url",
@@ -1252,7 +1271,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "This setting is the OpenAI-compatible /v1/embeddings model id on your "
             "gateway. Empty is the default and turns the semantic tier off. Runbook "
             "search then stays local and uses FTS5. After you change the model, run "
-            "Re-embed runbooks below, because the old vectors are stale."
+            "Re-embed runbooks below, because the old vectors are stale. With a model "
+            "set, soc-ai sends runbook text and search queries to the gateway. If the "
+            "gateway sends this model to a cloud provider, that text leaves this network."
         ),
     ),
     SettingSpec(
@@ -1266,7 +1287,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "This setting is the rerank model name on the model gateway. The model "
             "orders the keyword matches and the semantic matches together. The "
             "gateway must serve a /rerank route. Empty keeps the merged order. If "
-            "the rerank fails, search still answers."
+            "the rerank fails, search still answers. With a model set, soc-ai sends "
+            "runbook text and search queries to the gateway. If the gateway sends this "
+            "model to a cloud provider, that text leaves this network."
         ),
     ),
     # ---- MEMORY: deterministic prior-outcome context for synthesis (hot) -----
@@ -1641,8 +1664,8 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Behavioural profiles",
         hot=True,
         help=(
-            "A new member that fewer hosts hold is rare on the network. Its observation has a "
-            "higher weight. The default is 3 hosts. A member must also reach this "
+            "A new value that fewer hosts hold is rare on the network. Its observation has a "
+            "higher weight. The default is 3 hosts. A value must also reach this "
             "number of hosts to be common on the network."
         ),
         min_value=1,
@@ -1656,7 +1679,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Behavioural profiles",
         hot=True,
         help=(
-            "A new member that more than this share of the profiled hosts hold is "
+            "A new value that more than this share of the profiled hosts hold is "
             "a trait of the network. It forms no observation. The default is 0.2, "
             "which is 20 % of the profiled hosts."
         ),
@@ -1954,7 +1977,9 @@ WHITELIST: tuple[SettingSpec, ...] = (
         help=(
             "This setting is the master switch for notifications. Off is the "
             "default and calls no webhook. On lets soc-ai POST a notification to "
-            "your webhook on the triggers below. Set the webhook URL separately, "
+            "your webhook on the triggers below. The notice holds the summary of the "
+            "investigation with no redaction. If the webhook is outside this network, "
+            "the notice leaves the network. Set the webhook URL separately, "
             "because it is a secret."
         ),
     ),
@@ -1984,11 +2009,11 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="notify_tp_confidence_threshold",
         attr="notify_tp_confidence_threshold",
         type="float",
-        label="True-positive notify confidence threshold",
+        label="True positive notify confidence threshold",
         section="Notifications",
         hot=True,
         help=(
-            "This setting is the confidence floor for a true-positive "
+            "This setting is the confidence floor for a true positive "
             "notification. soc-ai notifies at or above the floor. The default is "
             "0.9 and the range is 0.0 to 1.0."
         ),
@@ -1999,7 +2024,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         key="notify_on_tp",
         attr="notify_on_tp",
         type="bool",
-        label="Notify on high-confidence true-positive",
+        label="Notify on a high-confidence true positive",
         section="Notifications",
         hot=True,
         help=(

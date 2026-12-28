@@ -20,6 +20,7 @@ import {
   dismissReasonLabel,
   earlierThreat,
   heldByCampaign,
+  leadCampaignWaits,
   huntQueued,
   leadState,
   leftToYou,
@@ -76,6 +77,7 @@ import {
   leadHuntLabel,
   leadHuntSentence,
   leadPrimary,
+  openCampaignWords,
   withStop,
   leadSeenSentence,
   leadWaitSentence,
@@ -117,6 +119,7 @@ import { ToolText } from '../components/ToolText';
 import { pageFrame } from '../components/ui/PageFrame';
 import { TimeText } from '../components/TimeText';
 import { PressError } from '../components/PressError';
+import { useFormInPlace } from '../lib/useInlineConfirmFocus';
 import { useDemo } from '../lib/demo';
 
 // ---------------------------------------------------------------------------
@@ -197,6 +200,16 @@ function huntName(h: LeadHuntRow): string {
   return h.fromLead ? 'Lead hunt' : leadHuntLabel(h);
 }
 
+/** One part of the fact line of the lead, with its separator. */
+function MetaPart({ children }: { children: React.ReactNode }) {
+  return (
+    <span className="inline-flex min-w-0 max-w-full items-baseline">
+      <span className="w-4 flex-none text-center text-ghost">·</span>
+      <span className="min-w-0">{children}</span>
+    </span>
+  );
+}
+
 export function LeadDetail() {
   const { id = '' } = useParams();
   const leadId = Number(id);
@@ -213,6 +226,8 @@ export function LeadDetail() {
   // analyst came from, so the list opens at its place (hunt-x12).
   const onBack = useBackLinkClick(back === prev);
   const [dismissing, setDismissing] = useState(false);
+  // Cancel and Escape give the focus back to the button of the form.
+  const dismissForm = useFormInPlace(dismissing, () => setDismissing(false));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmAgain, setConfirmAgain] = useState(false);
@@ -447,8 +462,7 @@ export function LeadDetail() {
   });
 
   // The rail of the brief: red when the hunt of the lead holds a threat,
-  // amber when a decision of the analyst waits, grey otherwise. A hunt answer
-  // that the verdicts oppose wears no red (review 2026-12-05, hunt-1).
+  // amber when a decision of the analyst waits, grey otherwise.
   const huntKey = huntOutcome({ status: d.hunt_status, outcome: d.hunt_outcome });
   const worstOnRecord = hunted && earlierThreat(d);
   const split = !worstOnRecord && leadAnswerSplit(d);
@@ -457,9 +471,8 @@ export function LeadDetail() {
   // source. Display only: the tone does not change (review 2026-12-06,
   // hunt-w3, LEAD RULING).
   const answerOpposes = !worstOnRecord && leadAnswerOpposes(d);
-  // A confirmed threat keeps the red rail over an answer of no threat
-  // (round 3, H8). Only verdicts that found no threat leave the tone to
-  // the answer.
+  // The verdicts set the rail, over a hunt answer that states the opposite
+  // too (decision D-39).
   const answerTone = !worstOnRecord && leadAnswerSetsTone(d);
   const threat =
     (hunted || closedOnVerdicts(d)) && !answerTone && (worstOnRecord || (huntKey !== null && outcomeMeta(huntKey).tone === 'danger'));
@@ -471,7 +484,7 @@ export function LeadDetail() {
   // The one function that the Leads row and the hunt page call too
   // (lib/leadWords.ts leadPrimary, round 3, H5). The verdict question holds
   // its own primary, Close the lead.
-  const primary = leadPrimary({ state, queued, held, verdictToDecide: Boolean(ask), huntOutcome: huntKey });
+  const primary = leadPrimary({ state, queued, held, campaignWaits: leadCampaignWaits(d), verdictToDecide: Boolean(ask), huntOutcome: huntKey });
   const primaryKey: keyof typeof LEAD_ACTION_EFFECT | null =
     primary === 'hunt'
       ? 'hunt'
@@ -517,7 +530,7 @@ export function LeadDetail() {
       )}
       {state === 'fleet_condition' &&
         quietButton('hunt', ACTIONS.hunt, () => void run(startHunt))}
-      {(state === 'new' || state === 'fleet_condition') && quietButton('dismiss', ACTIONS.dismiss, openDismiss)}
+      {(state === 'new' || state === 'fleet_condition') && quietButton('dismiss', ACTIONS.dismiss, openDismiss, dismissForm.openerRef)}
       {state === 'new' && queued && (
         <Button variant="quiet" size="sm" disabled={busy} title={ACTION_HUNT_NOW} onClick={() => run(startHunt)}>
           {ACTIONS.huntNow}
@@ -546,7 +559,22 @@ export function LeadDetail() {
               >
                 {ACTIONS.huntAgain}
               </Button>
-              {quietButton('dismiss', ACTIONS.dismiss, openDismiss)}
+              {quietButton('dismiss', ACTIONS.dismiss, openDismiss, dismissForm.openerRef)}
+              {huntHref && (
+                <NavArrow to={huntHref} title={LEAD_ACTION_EFFECT.readHunt}>
+                  {ACTIONS.readHunt}
+                </NavArrow>
+              )}
+            </>
+          ) : primary === 'campaign' && d.campaign ? (
+            // The campaign that holds the lead waits on a decision, so the
+            // primary opens it (decision D-21).
+            <>
+              <ButtonLink to={`/campaigns/${d.campaign.id}`} variant="primary" size="sm">
+                {openCampaignWords(d.campaign)}
+              </ButtonLink>
+              {quietButton('dismiss', ACTIONS.dismiss, openDismiss, dismissForm.openerRef)}
+              {quietButton('huntAgain', ACTIONS.huntAgain, openHuntAgain, huntAgainRef)}
               {huntHref && (
                 <NavArrow to={huntHref} title={LEAD_ACTION_EFFECT.readHunt}>
                   {ACTIONS.readHunt}
@@ -565,7 +593,7 @@ export function LeadDetail() {
                     {ACTIONS.readHunt}
                   </NavArrow>
                 ))}
-              {quietButton('dismiss', ACTIONS.dismiss, openDismiss)}
+              {quietButton('dismiss', ACTIONS.dismiss, openDismiss, dismissForm.openerRef)}
               {quietButton('huntAgain', ACTIONS.huntAgain, openHuntAgain, huntAgainRef)}
             </>
           )}
@@ -647,7 +675,7 @@ export function LeadDetail() {
       leadId={d.id}
       reasons={d.dismiss_reasons}
       threat={dismissThreat}
-      onCancel={() => setDismissing(false)}
+      onCancel={dismissForm.cancel}
       onDone={() => {
         setDismissing(false);
         lead.refetch();
@@ -676,7 +704,7 @@ export function LeadDetail() {
     demo,
     verdictToDecide: Boolean(ask),
     closedBySocAi: closedByHunt(d) || closedOnVerdicts(d),
-    campaignTitle: held ? d.campaign?.title : null,
+    campaign: held ? d.campaign : null,
     dismissedReason: d.dismissed_reason,
     campaignReopened: Boolean(d.campaign_context?.closed_with_campaign && d.campaign_context.reopened_at),
     primary,
@@ -760,88 +788,94 @@ export function LeadDetail() {
           }
           metaTestId="lead-meta-line"
           meta={
-            <span className="inline-flex flex-wrap items-baseline gap-x-2 gap-y-0.5" data-tour="lead-weight">
-              {/* A time that dates the record reads in UTC, with the age in
-                  the hover (round 3, H2). */}
-              <span data-testid="lead-formed">
-                formed{' '}
-                <UtcTime iso={d.formed_at} className="whitespace-nowrap font-mono text-text-2" />
-              </span>
-              {facts.map((f) => (
-                <span key={f.key} className="inline-flex items-baseline gap-x-2">
-                  <span className="text-ghost">·</span>
-                  <span title={f.title}>{f.text}</span>
+            // Each part holds the separator before it, in the gap at its left.
+            // The part that starts a line has that gap outside the box, and
+            // the box clips it, so no line starts or ends with a separator
+            // (dogfood 2026-12-25, HHC-52).
+            <span className="block overflow-x-clip">
+              <span className="-ml-4 flex flex-wrap items-baseline gap-y-0.5" data-tour="lead-weight">
+                {/* A time that dates the record reads in UTC, with the age in
+                    the hover (round 3, H2). */}
+                <span data-testid="lead-formed" className="pl-4">
+                  formed{' '}
+                  <UtcTime iso={d.formed_at} className="whitespace-nowrap font-mono text-text-2" />
                 </span>
-              ))}
-              {/* A closed lead states why it was closed beside its status.
-                  The word is the strip's word. */}
-              {closedByHunt(d) || closedOnVerdicts(d) ? (
-                <>
-                  <span className="text-ghost">·</span>
-                  <span
-                    data-testid="lead-closed-reason"
-                    title={closedByHunt(d) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
-                  >
-                    closed by {HUNT_CLOSED_ACTOR}
-                  </span>
-                </>
-              ) : (
-                closed &&
-                !analystDismissed &&
-                d.dismissed_reason && (
-                  <>
-                    <span className="text-ghost">·</span>
-                    <span data-testid="lead-closed-reason" title={CHIP_DISMISS_REASON}>
-                      reason: {campaignCloseReasonWords(dismissReasonLabel(d.dismissed_reason), d.campaign_context)}
+                {facts.map((f) => (
+                  <MetaPart key={f.key}>
+                    <span title={f.title}>{f.text}</span>
+                  </MetaPart>
+                ))}
+                {/* A closed lead states why it was closed beside its status.
+                    The word is the strip's word. */}
+                {closedByHunt(d) || closedOnVerdicts(d) ? (
+                  <MetaPart>
+                    <span
+                      data-testid="lead-closed-reason"
+                      title={closedByHunt(d) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
+                    >
+                      closed by {HUNT_CLOSED_ACTOR}
                     </span>
-                  </>
-                )
-              )}
-              {/* The loop starts a hunt on every new lead but three: a shadow
-                  lead, a reopened lead and a lead with no documents. This is
-                  one of the three. */}
-              {leftToYou(d, autoHunt) && (
-                <>
-                  <span className="text-ghost">·</span>
-                  <span data-testid="lead-left-to-you" title={CHIP_LEFT_TO_YOU}>
-                    {LEFT_TO_YOU_LABEL}
-                  </span>
-                </>
-              )}
-              {/* F5: a lead that has gone quiet says so in plain view, in
-                  words. Neutral: a decayed weight is a fact about age, and it
-                  is no alarm (review 2026-12-05, hunt-8). */}
-              {weightDecayed && (
-                <>
-                  <span className="text-ghost">·</span>
-                  <span data-testid="lead-weight-decayed" title={WEIGHT_DECAYED}>
-                    {`The weight fell to ${d.weight_now.toFixed(2)}. A lead forms at ${LEAD_FORMS_AT.toFixed(2)}.`}
-                  </span>
-                </>
-              )}
-              <span className="text-ghost">·</span>
-              {/* A chevron marks the word as a control that opens a
-                  section. The bold word read as a state beside the chips
-                  (review 2026-12-06, shell-w11). */}
-              <Button
-                variant="quiet"
-                size="sm"
-                aria-expanded={scoring}
-                aria-controls="lead-scoring"
-                data-testid="lead-scoring-toggle"
-                onClick={() => setScoring((v) => !v)}
-                icon={
-                  <ChevronRight
-                    size={12}
-                    aria-hidden
-                    className={scoring ? 'rotate-90 transition-transform' : 'transition-transform'}
-                  />
-                }
-                className="-my-1 -ml-2"
-                title="Show the weights and the statistics that formed this lead."
-              >
-                {scoring ? 'Hide scoring' : 'Scoring'}
-              </Button>
+                  </MetaPart>
+                ) : (
+                  closed &&
+                  !analystDismissed &&
+                  d.dismissed_reason && (
+                    <MetaPart>
+                      <span data-testid="lead-closed-reason" title={CHIP_DISMISS_REASON}>
+                        reason: {campaignCloseReasonWords(dismissReasonLabel(d.dismissed_reason), d.campaign_context)}
+                      </span>
+                    </MetaPart>
+                  )
+                )}
+                {/* The loop starts a hunt on every new lead but three: a shadow
+                    lead, a reopened lead and a lead with no documents. This is
+                    one of the three. */}
+                {leftToYou(d, autoHunt) && (
+                  <MetaPart>
+                    <span data-testid="lead-left-to-you" title={CHIP_LEFT_TO_YOU}>
+                      {LEFT_TO_YOU_LABEL}
+                    </span>
+                  </MetaPart>
+                )}
+                {/* F5: a lead that has gone quiet says so in plain view, in
+                    words. Neutral: a decayed weight is a fact about age, and it
+                    is no alarm (review 2026-12-05, hunt-8). */}
+                {weightDecayed && (
+                  <MetaPart>
+                    <span data-testid="lead-weight-decayed" title={WEIGHT_DECAYED}>
+                      {`The weight fell to ${d.weight_now.toFixed(2)}. A lead forms at ${LEAD_FORMS_AT.toFixed(2)}.`}
+                    </span>
+                  </MetaPart>
+                )}
+                <MetaPart>
+                  {/* A chevron marks the word as a control that opens a
+                      section. The bold word read as a state beside the chips
+                      (review 2026-12-06, shell-w11). */}
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    aria-expanded={scoring}
+                    aria-controls="lead-scoring"
+                    data-testid="lead-scoring-toggle"
+                    onClick={() => setScoring((v) => !v)}
+                    icon={
+                      <ChevronRight
+                        size={12}
+                        aria-hidden
+                        className={scoring ? '-ml-1 rotate-90 transition-transform' : '-ml-1 transition-transform'}
+                      />
+                    }
+                    // The arrow of the chevron starts where the text of each
+                    // other part starts: no padding, and the icon gives back
+                    // the 4 px of its empty edge. The baseline of the button is the
+                    // foot of the icon, so 2 px bring the word to the line.
+                    className="-my-1 top-0.5 pl-0"
+                    title="Show the weights and the statistics that formed this lead."
+                  >
+                    {scoring ? 'Hide scoring' : 'Scoring'}
+                  </Button>
+                </MetaPart>
+              </span>
             </span>
           }
           chips={
@@ -1187,7 +1221,7 @@ function RelatedLeadsPanel({ related }: { related?: RelatedLeadT[] }) {
                     to={entityPath(primary[0], primary[1])}
                     className="font-mono text-accent hover:underline"
                   >
-                    {machine ? (
+                    {machine && machine !== primary[1] ? (
                       <>
                         {machine} <span className="text-dim">{primary[1]}</span>
                       </>

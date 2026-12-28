@@ -47,7 +47,7 @@ describe('the glossary', () => {
     'Follow-up queries',
     'Pivots',
     'Served by',
-    'Run by',
+    'Started by',
     'Action on the target',
     'Beyond the authorization',
     'Shadow',
@@ -65,10 +65,41 @@ describe('the glossary', () => {
     'Attack class',
     'Investigation',
     'The model',
+    // Panel of 1.6.2, U4: the words that the testers did not find.
+    'Acknowledge',
+    'Archive',
+    'Blind',
+    'Case',
+    'Confidence',
+    'Dismiss',
+    'Escalate',
+    'Fleet condition',
+    'Impact',
+    'Impact unknown',
+    'Same two machines',
+    'Untriaged',
+    'Waits',
+    'Wave',
+    'Weak guess',
   ];
 
   it.each(REQUIRED)('defines %s', (term) => {
     expect(GLOSSARY.map((e) => e.term)).toContain(term);
+  });
+
+  it('names both effects of Dismiss, and the acknowledge of Escalate', () => {
+    const of = (term: string) => GLOSSARY.find((e) => e.term === term)?.definition ?? '';
+    expect(of('Dismiss')).toMatch(/declines its waiting actions/);
+    expect(of('Dismiss')).toMatch(/notification/);
+    expect(of('Escalate')).toMatch(/acknowledged/);
+  });
+
+  // Needs you says "sweeps of Alerts added N of the M investigations", and the
+  // entry named the analytic sweep only (final review, words 1).
+  it('names the two sweeps', () => {
+    const sweep = GLOSSARY.find((e) => e.term === 'Sweep')?.definition ?? '';
+    expect(sweep).toMatch(/analytic sweep reads the grid/);
+    expect(sweep).toMatch(/A sweep of Alerts investigates alert groups/);
   });
 
   it('lists the terms once each, in the order of the alphabet', () => {

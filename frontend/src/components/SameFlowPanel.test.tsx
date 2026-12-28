@@ -53,13 +53,13 @@ describe('the same-flow block of a report', () => {
     expect(rows).toHaveLength(2);
     expect(rows[0].textContent).toContain(NTLM);
     expect(rows[0].textContent).toContain('False positive');
-    expect(rows[0].textContent).toContain('Same two hosts within 5 minutes');
+    expect(rows[0].textContent).toContain('Same two machines within 5 minutes');
     const link = within(rows[0]).getByRole('link', { name: `Open the investigation of ${NTLM}` });
     expect(link.getAttribute('href')).toBe('/investigation/inv-ntlm');
     expect(rows[1].textContent).toContain('Untriaged');
-    expect(rows[1].textContent).toContain('Same community ID within 1 hour');
+    expect(rows[1].textContent).toContain('Same connection within 1 hour');
     expect(panel.textContent).toContain(
-      'Another detection shares this flow when one of its alerts has the same community ID within 1 hour of this alert.',
+      'soc-ai counts each alert group with an alert on the same connection, within 1 hour of this alert.',
     );
     // An untriaged sibling has no report. Show is its way to the alerts.
     expect(within(rows[1]).queryByRole('link', { name: /Open the report/ })).toBeNull();
@@ -70,7 +70,7 @@ describe('the same-flow block of a report', () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue({ siblings: [sib()], siblingCount: 1, reason: null });
     renderPanel('true_positive');
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel.textContent).toContain('A false positive shares this flow.');
+    expect(panel.textContent).toContain('A false positive is between the same two machines.');
     expect(panel.getAttribute('data-tone')).toBe('warning');
   });
 
@@ -79,13 +79,13 @@ describe('the same-flow block of a report', () => {
     renderPanel('false_positive');
     const panel = await screen.findByTestId('same-flow-panel');
     expect(panel.getAttribute('data-tone')).toBe('neutral');
-    expect(panel.textContent).not.toContain('shares this flow.');
+    expect(panel.textContent).not.toContain('is between the same two machines.');
   });
 
   it('names the siblings the list leaves out', async () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue({ siblings: [sib()], siblingCount: 4, reason: null });
     renderPanel();
-    expect((await screen.findByTestId('same-flow-panel')).textContent).toContain('3 more detections share this flow.');
+    expect((await screen.findByTestId('same-flow-panel')).textContent).toContain('3 more alert groups are between the same two machines.');
   });
 
   it('Show opens the Alerts row of an untriaged sibling (V3 interaction)', async () => {
@@ -146,7 +146,7 @@ describe('the same-flow block of a report', () => {
     });
     renderPanel();
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel.textContent).toContain('At least 1 other detection shares the flow of this alert.');
+    expect(panel.textContent).toContain('At least 1 other alert group is between the two machines of this alert.');
     expect(panel.textContent).toContain('The list can be partial.');
   });
 
@@ -154,7 +154,7 @@ describe('the same-flow block of a report', () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue({ siblings: [sib()], siblingCount: 1, reason: null, partial: false });
     renderPanel();
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel.textContent).toContain('1 other detection shares the flow of this alert.');
+    expect(panel.textContent).toContain('1 other alert group is between the two machines of this alert.');
     expect(panel.textContent).not.toContain('At least');
     expect(panel.textContent).not.toContain('partial');
   });

@@ -78,6 +78,70 @@ describe('the brief of an investigation', () => {
     expect(brief.contains(screen.getByTestId('flow-strip'))).toBe(true);
   });
 
+  // Panel 1.6.2, U2: the whole summary stood above the action in the narrow
+  // drawer, so the action sat at the bottom edge of the window.
+  describe('the place of the summary', () => {
+    const long = {
+      ...base,
+      gateSummary: 'The verdict passed the evidence check.',
+      validatorNote: 'The check lowered the confidence.',
+    } as unknown as Inv;
+
+    it('stands below the action in the drawer, with the validator note', () => {
+      mount(long, 'drawer');
+      const waits = screen.getByTestId('investigation-waits');
+      expect(follows(screen.getByTestId('verdict-headline'), waits)).toBe(true);
+      const summary = screen.getByTestId('investigation-summary');
+      expect(within(summary).getByText('Summary')).toBeInTheDocument();
+      expect(within(summary).getByTestId('verdict-body')).toHaveTextContent('The server answered 200.');
+      expect(within(summary).getByTestId('validator-note')).toBeInTheDocument();
+      expect(follows(waits, summary)).toBe(true);
+      expect(follows(summary, screen.getByTestId('confidence-word'))).toBe(true);
+      expect(screen.getAllByTestId('verdict-body')).toHaveLength(1);
+    });
+
+    it('keeps the limits of the verdict above the action in the drawer', () => {
+      mount(
+        {
+          ...long,
+          citations: [{ kind: 'path', text: 'alert.x', target: 'alert.x', resolved: false }],
+        } as unknown as Inv,
+        'drawer',
+      );
+      expect(follows(screen.getByTestId('headline-unresolved'), screen.getByTestId('investigation-waits'))).toBe(true);
+    });
+
+    // NEGATIVE CONTROLS.
+    it('stays in the answer on the page', () => {
+      mount(long, 'page');
+      expect(screen.getByTestId('investigation-answer').contains(screen.getByTestId('verdict-body'))).toBe(true);
+      expect(screen.queryByTestId('investigation-summary')).toBeNull();
+    });
+
+    it('stays above the action in the drawer when the investigation has no headline', () => {
+      mount({ ...long, rationale: '', summary: [{ t: 'cite', n: 1 }, { t: 'text', v: 'x' }] } as unknown as Inv, 'drawer');
+      expect(screen.queryByTestId('verdict-headline')).toBeNull();
+      expect(screen.getByTestId('investigation-answer').contains(screen.getByTestId('verdict-body'))).toBe(true);
+    });
+  });
+
+  // Panel of 1.6.2, L15: the labels of the brief were no headings, so a
+  // screen reader could not jump to the answer.
+  it.each([
+    ['complete', ['Why soc-ai investigated', 'soc-ai verdict', 'What waits on you', 'Confidence', 'Cited evidence']],
+    ['error', ['Why soc-ai investigated', 'soc-ai verdict']],
+  ])('draws each label of the brief as a level 2 heading, status %s', (status, labels) => {
+    mount({
+      ...base,
+      status,
+      citations: [{ kind: 'id', text: 'doc-1', target: 'doc-1', resolved: true }],
+    } as unknown as Inv);
+    const brief = within(screen.getByTestId('investigation-brief'));
+    const heads = brief.getAllByRole('heading', { level: 2 }).map((h) => h.textContent);
+    for (const label of labels) expect(heads).toContain(label);
+    expect(brief.getAllByRole('heading', { level: 1 })).toHaveLength(1);
+  });
+
   it('puts the confidence and the cited evidence beside the answer', () => {
     mount({ ...base, citations: [{ kind: 'id', text: 'doc-1', target: 'doc-1', resolved: true }] } as unknown as Inv);
     const aside = screen.getByTestId('investigation-aside');
@@ -91,7 +155,7 @@ describe('the brief of an investigation', () => {
     const buttons = within(toolbar).getAllByRole('button');
     expect(buttons.map((b) => b.getAttribute('aria-label') ?? b.textContent)).toEqual([
       'Override verdict',
-      'Re-run investigation',
+      'Investigate again',
       'More actions',
     ]);
     expect(buttons.slice(0, 2).every((b) => b.getAttribute('data-variant') === 'quiet')).toBe(true);
@@ -111,7 +175,7 @@ describe('the brief of an investigation', () => {
     const waits = screen.getByTestId('investigation-waits').firstElementChild as HTMLElement;
     expect(waits.getAttribute('data-waits')).toBe('true');
     expect(waits.className).toContain('bg-warn/[0.06]');
-    expect(screen.getByTestId('investigation-waits').textContent).toContain('1 action waits for you');
+    expect(screen.getByTestId('investigation-waits').textContent).toContain('1 action waits on you');
   });
 
   // NEGATIVE CONTROL. A false positive whose one action is done waits on no
@@ -140,6 +204,7 @@ describe('the brief of an investigation', () => {
         />
       </MemoryRouter>,
     );
+    expect(screen.getByRole('heading', { level: 2, name: 'Other actions' })).toBeInTheDocument();
     const nothing = screen.getByTestId('nothing-waits');
     const other = screen.getByTestId('other-actions');
     expect(other.textContent).toBe('Other actionsOpen cases');

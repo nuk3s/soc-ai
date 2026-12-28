@@ -103,7 +103,7 @@ describe('ActionCard', () => {
     getActionScope.mockClear();
     const p = mount(esc);
     expect(screen.getByTestId('action-scope').textContent).toBe(
-      'Open one Security Onion case for this alert.',
+      'Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.',
     );
     fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -111,6 +111,50 @@ describe('ActionCard', () => {
     expect(screen.queryByTestId('action-confirm')).toBeNull();
     // An escalate needs no count from the server.
     expect(getActionScope).not.toHaveBeenCalled();
+  });
+
+  // Panel 1.6.2, M8. The case held one alert, and the other alerts of the rule
+  // on the same machines stayed in the list.
+  const PAIR = {
+    tool: 'escalate_to_case',
+    scope: 'alert',
+    count: 1,
+    hosts: null,
+    held: 0,
+    rangeLabel: '',
+    sentence: 'Open one Security Onion case and attach 4 alerts of this rule on the same machines from the last 7 days.',
+    pairAlerts: 3,
+  };
+
+  it('states the other alerts of the pair in the confirm, and the press attaches them', async () => {
+    getActionScope.mockResolvedValueOnce(PAIR);
+    const p = mount(esc);
+    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
+    const press = await screen.findByRole('button', { name: 'Open the case and attach 4 alerts' });
+    expect(screen.getByTestId('action-confirm').textContent).toContain(PAIR.sentence);
+    fireEvent.click(press);
+    expect(p.onExecute).toHaveBeenCalledWith('group', { pairAlerts: 3 });
+  });
+
+  it('states an earlier escalate of the pair with no confirmed case, and keeps the press', async () => {
+    const note = 'Security Onion did not confirm the case of an earlier escalate on the same machines.';
+    getActionScope.mockResolvedValueOnce({ ...PAIR, pairAlerts: 0, sentence: 'Open one Security Onion case for this alert.', pairNote: note });
+    const p = mount(esc);
+    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
+    expect((await screen.findByTestId('pair-note')).textContent).toBe(note);
+    expect(screen.getByTestId('action-confirm')).toContainElement(screen.getByTestId('pair-note'));
+    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+  });
+
+  it('writes the one alert that it states when the read of the others fails', async () => {
+    getActionScope.mockRejectedValueOnce(new Error('no answer'));
+    const p = mount(esc);
+    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
+    await waitFor(() => expect(getActionScope).toHaveBeenCalled());
+    expect(screen.getByTestId('action-confirm').textContent).toContain('Open one Security Onion case for this alert.');
+    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    expect(p.onExecute).toHaveBeenCalledWith('group');
   });
 
   // Review 2026-11-13, D2. A true positive on a hunt finding showed Escalate
@@ -248,7 +292,7 @@ describe('ActionCard', () => {
     expect(p.onDismiss).not.toHaveBeenCalled();
     await act(async () => answer({ leaves: ['INV-1'] }));
     expect(screen.getByTestId('dismiss-confirm').textContent).toContain(
-      'You can undo it. The investigation then leaves Needs you.',
+      'You can undo it. The investigation leaves Needs you.',
     );
     fireEvent.click(confirmDismiss());
     expect(p.onDismiss).toHaveBeenCalledTimes(1);
@@ -284,7 +328,7 @@ describe('ActionCard', () => {
     act(() => needsYouListeners.forEach((listener) => listener()));
     expect(confirmDismiss().disabled).toBe(true);
     await waitFor(() =>
-      expect(screen.getByTestId('dismiss-scope').textContent).toContain('The investigation then leaves Needs you.'),
+      expect(screen.getByTestId('dismiss-scope').textContent).toContain('The investigation leaves Needs you.'),
     );
     // A closed confirm listens no more, and the next open asks again.
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
@@ -387,8 +431,8 @@ describe('ActionCard', () => {
     { id: 'case-b', url: 'https://so.example/#/case/case-b' },
   ];
 
-  it('names and links each case the alert is already on', () => {
-    const p = mount(esc, { cases: CASES, casesComplete: true });
+  it('names and links each case the alert is already on, and offers no write', () => {
+    mount({ ...esc, waits: false }, { cases: CASES, casesComplete: true });
     const line = screen.getByTestId('action-cases');
     expect(line.textContent).toBe('The alert is already on cases case-a, case-b.');
     expect(screen.getByRole('link', { name: 'case-a' })).toHaveAttribute(
@@ -399,10 +443,22 @@ describe('ActionCard', () => {
       'href',
       'https://so.example/#/case/case-b',
     );
+    // Panel 1.6.2, M8: the escalate is done, so the card names no press.
+    expect(screen.queryByRole('button', { name: /Escalate to case|Record as done/ })).toBeNull();
+    expect(screen.queryByTestId('action-scope')).toBeNull();
+    // The action waits on no one, so the card holds no Dismiss (CI-28).
+    expect(screen.queryByRole('button', { name: /Dismiss/ })).toBeNull();
+  });
+
+  it('records an escalate that still waits as done, with no case', () => {
+    // Only the grid names the case. Needs you reads no grid, so the action
+    // waits there, and the card keeps the step that ends the wait.
+    const p = mount({ ...esc, waits: true }, { cases: CASES, casesComplete: true });
+    expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
     expect(screen.getByTestId('action-scope').textContent).toBe(
       'soc-ai opens no second case. The press records this action as done.',
     );
-    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Record as done' }));
     const confirm = screen.getByTestId('action-confirm');
     // The press writes nothing to Security Onion, so the confirm says no write.
     expect(confirm.textContent).not.toContain('This writes to Security Onion.');
@@ -431,6 +487,24 @@ describe('ActionCard', () => {
     );
   });
 
+  it('names the case of another alert of the pair, and keeps the write', () => {
+    const p = mount(esc, { pairCases: CASES.slice(0, 1) });
+    expect(screen.getByTestId('pair-cases').textContent).toBe(
+      'Another alert of this rule on the same machines is on case case-a.',
+    );
+    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
+    const confirm = screen.getByTestId('action-confirm');
+    expect(within(confirm).getByTestId('pair-cases')).toBeTruthy();
+    expect(screen.getAllByTestId('pair-cases')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
+    expect(p.onExecute).toHaveBeenCalledWith('group');
+  });
+
+  it('NEGATIVE CONTROL: the case of the alert itself comes before the case of the pair', () => {
+    mount(esc, { cases: CASES, casesComplete: true, pairCases: CASES });
+    expect(screen.queryByTestId('pair-cases')).toBeNull();
+  });
+
   it('NEGATIVE CONTROL: an ack names no case', () => {
     getActionScope.mockResolvedValueOnce(GROUP_SCOPE);
     mount(ack, { cases: CASES, casesComplete: true });
@@ -441,7 +515,7 @@ describe('ActionCard', () => {
     mount(esc);
     fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
     expect(screen.getByTestId('dismiss-confirm').textContent).toContain(
-      'Dismiss this recommended action. soc-ai records your name and the time. You can undo it.',
+      'The press dismisses this recommended action. soc-ai records your name and the time. You can undo it.',
     );
   });
 

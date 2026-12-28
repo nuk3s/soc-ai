@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { cn } from '../../lib/cn';
 import { Crosshair, EyeOff, ListFilter, Server, ShieldCheck } from 'lucide-react';
@@ -29,16 +29,21 @@ import {
 import { plural } from '../../lib/plural';
 import {
   FOLD_KEY,
+  LABEL_HEIGHT,
   LISTED_COLOR,
-  NODE_HEIGHT,
-  NODE_WIDTH,
+  MAX_LABELS,
+  NARROW_GAP,
+  NARROW_GAP_FINDINGS,
+  NARROW_LABEL_HEIGHT,
   NO_STAGE_COLOR,
   OUTSIDE_COLOR,
+  OUTSIDE_MARK_HEIGHT,
   STAGE_COLOR,
   STAGE_SEQUENCE,
   highestStage,
   layoutGraph,
   linkOutside,
+  nameParts,
   stageColor,
   type GraphLink,
   type GraphNode,
@@ -48,15 +53,15 @@ import { utcWindow } from '../../lib/timeRange';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Panel, PanelHeader } from '../Panel';
 import { TipTime } from '../TimeText';
+import { ChartScroll } from './ChartScroll';
 import { HoverTip } from './HoverTip';
 import { sameSelection, selectionKeepsAll, type CampaignSelection } from './selection';
 
 const COLUMN_TITLE = ['Actors', 'Targets', 'Beyond the first target'] as const;
-/** The most arrows that carry a count on the chart. More read as noise. */
-const MAX_LABELS = 8;
+const NONE_OUTSIDE: readonly CampaignBeyondRun[] = [];
 
 function documentsWords(n: number): string {
-  return n === 1 ? '1 document' : `${n} documents`;
+  return n === 1 ? '1 event' : `${n} events`;
 }
 
 function portsWords(ports: number[]): string {
@@ -215,8 +220,25 @@ export function StageLegend({
   );
 }
 
+/** The line above a graph that is wider than its box. */
+export const GRAPH_SCROLL_CUE = 'The graph is wider than the window. Scroll it sideways to read the rest.';
+
+/** A name or an address that can break after a dot, a hyphen or a colon. A
+ *  narrow box cut 192.0.2.161 inside a number (dogfood 1.6.3, CI-14). */
+function Breakable({ text }: { text: string }) {
+  return (
+    <>
+      {nameParts(text).map((part, i) => (
+        <Fragment key={i}>
+          {i > 0 && <wbr />}
+          {part}
+        </Fragment>
+      ))}
+    </>
+  );
+}
+
 /** The size of the count mark of the investigations beyond the authorization. */
-const OUTSIDE_MARK_HEIGHT = 18;
 const outsideMarkWidth = (text: string) => Math.max(OUTSIDE_MARK_HEIGHT, text.length * 6.6 + 11);
 
 /** The key of the marks of an authorization, on a row of its own under the
@@ -266,7 +288,7 @@ export function AttackGraph({
   selection,
   onSelect,
   authorization = null,
-  outside = [],
+  outside = NONE_OUTSIDE,
 }: {
   parties: CampaignParty[];
   edges: CampaignEdge[];
@@ -281,15 +303,25 @@ export function AttackGraph({
   /** The investigations outside the authorization. Their pairs wear the danger tone. */
   outside?: readonly CampaignBeyondRun[];
 }) {
-  const [ref, width] = useElementWidth<HTMLDivElement>(1080);
+  // The width of the room, read from the box that scrolls. `ref` is the graph
+  // itself: the pointer and the hover read its box, which moves with the scroll.
+  const [boxRef, width] = useElementWidth<HTMLDivElement>(1080);
+  const ref = useRef<HTMLDivElement>(null);
   // The host page names the campaign in its crumb, and its link goes back to
   // the campaign with the same open folds (objects-5).
   const location = useLocation();
   const fromCampaign = fromCampaignState(location.pathname, location.search);
   const [hover, setHover] = useState<{ key: string; x: number; y: number } | null>(null);
+  // An arrow with no alert event states its findings, a wider word.
+  // A count of seven digits is wider than the word under it.
+  const digits = Math.max(0, ...edges.map((e) => (e.alerts ?? 0).toLocaleString().length));
+  const narrowGap = Math.max(
+    edges.some((e) => !e.alerts) ? NARROW_GAP_FINDINGS : NARROW_GAP,
+    digits * 8 + 2,
+  );
   const layout = useMemo(
-    () => layoutGraph(parties, edges, related.sessions, width),
-    [parties, edges, related.sessions, width],
+    () => layoutGraph(parties, edges, related.sessions, width, narrowGap, partyName, outside),
+    [parties, edges, related.sessions, width, narrowGap, outside],
   );
   if (parties.length === 0) return null;
 
@@ -302,6 +334,12 @@ export function AttackGraph({
     highestStage(layout.links.filter((l) => !l.related && l.target.key === key).map((l) => l.stage));
   const anyOutside = arrows.some((l) => outsideOf(l) > 0);
   const labelled = arrows.length <= MAX_LABELS;
+  const scrolls = layout.width > width;
+  // The count label of an arrow: one line on the arrow, or two lines beside
+  // it in the narrow form.
+  const labelHeight = layout.compact ? NARROW_LABEL_HEIGHT : LABEL_HEIGHT;
+  const labelWidth = (text: string): number =>
+    layout.compact ? Math.max(...text.split(' ').map((w) => w.length)) * 7 + 5 : text.length * 6.4 + 14;
   const hoveredLink = layout.links.find((l) => l.key === hover?.key) ?? null;
   const hoveredNode = layout.nodes.find((n) => n.key === hover?.key) ?? null;
   const caption = graphOutsideCaption(outsideMachines(pairs, parties.map((p) => p.machineKey)));
@@ -368,22 +406,30 @@ export function AttackGraph({
         }
       />
       <AuthorizationLegend listed={parties.some((p) => listed.has(p.machineKey))} outside={anyOutside} />
-      <div className="overflow-x-auto px-4 pb-3 pt-2">
+      <div className="px-4 pb-3 pt-2">
+        <ChartScroll
+          boxRef={boxRef}
+          scrolls={scrolls}
+          name="Attack graph"
+          cue={GRAPH_SCROLL_CUE}
+          testId="graph"
+          boxTestId="attack-graph-scroll"
+        >
         <div
           ref={ref}
           data-testid="attack-graph"
           className="relative"
-          style={{ height: layout.height, minWidth: layout.width > width ? layout.width : undefined }}
+          style={{ height: layout.height, width: scrolls ? layout.width : undefined }}
           onPointerLeave={() => setHover(null)}
         >
           {layout.columns.map((c) => (
             <div
               key={c.column}
               className="absolute top-0 text-meta text-dim"
-              style={{ left: c.x, width: NODE_WIDTH }}
+              style={{ left: c.x, width: layout.nodeWidth }}
             >
               {COLUMN_TITLE[c.column]}
-              <span className="ml-1.5 font-mono font-normal normal-case tracking-normal text-ghost">{c.count}</span>
+              <span className="ml-1.5 font-mono font-normal normal-case tracking-normal text-faint">{c.count}</span>
             </div>
           ))}
 
@@ -451,7 +497,8 @@ export function AttackGraph({
               arrows.map((l) => {
                 const text = linkCount(members, l);
                 if (!text) return null;
-                const w = text.length * 6.4 + 14;
+                const w = labelWidth(text);
+                const lines = layout.compact ? text.split(' ') : [text];
                 return (
                   <g
                     key={`label-${l.key}`}
@@ -461,34 +508,38 @@ export function AttackGraph({
                   >
                     <rect
                       x={l.labelX - w / 2}
-                      y={l.labelY - 10}
+                      y={l.labelY - labelHeight / 2}
                       width={w}
-                      height={20}
+                      height={labelHeight}
                       rx={10}
                       fill="rgb(var(--surface-1))"
                       stroke="rgb(var(--border-strong))"
                       strokeWidth={1}
                     />
-                    <text x={l.labelX} y={l.labelY + 4} textAnchor="middle" className="fill-text-2 font-mono text-micro">
-                      {text}
+                    <text textAnchor="middle" className="fill-text-2 font-mono text-micro">
+                      {lines.map((line, i) => (
+                        <tspan key={line} x={l.labelX} y={l.labelY + 4 + (i - (lines.length - 1) / 2) * 12}>
+                          {i < lines.length - 1 ? `${line} ` : line}
+                        </tspan>
+                      ))}
                     </text>
                   </g>
                 );
               })}
             {/* The count of the investigations beyond the authorization, on
-                the arrow: beside the count label, under it, or on its place. */}
+                the arrow: beside the count label, under it, or in its place. */}
             {arrows.map((l) => {
               const n = outsideOf(l);
               if (n === 0) return null;
               const text = n.toLocaleString();
               const label = labelled ? linkCount(members, l) : null;
               const mw = outsideMarkWidth(text);
-              const beside = l.labelX + (label ? (label.length * 6.4 + 14) / 2 + 4 + mw / 2 : 0);
-              // The card of a machine draws over the mark. With no room
-              // between the two columns, the mark is under the count label.
-              const under = label !== null && beside + mw / 2 > Math.max(l.source.x, l.target.x) - 2;
+              const beside = l.labelX + (label ? labelWidth(label) / 2 + 4 + mw / 2 : 0);
+              // The narrow form has no room beside the label, so it keeps a
+              // place for the mark under it.
+              const under = label !== null && layout.compact;
               const cx = under ? l.labelX : beside;
-              const cy = under ? l.labelY + 10 + 2 + OUTSIDE_MARK_HEIGHT / 2 : l.labelY;
+              const cy = under ? l.labelY + labelHeight / 2 + 2 + OUTSIDE_MARK_HEIGHT / 2 : l.labelY;
               return (
                 <g
                   key={`outside-${l.key}`}
@@ -531,51 +582,16 @@ export function AttackGraph({
             const address = n.party?.addresses[0] ?? null;
             // How far the campaign got on this machine: the highest stage of the arrows into it.
             const reached = reachedOn(n.key);
-            return (
-              <div
-                key={n.key}
-                data-testid="graph-node"
-                data-role={n.column === 0 ? 'actor' : 'target'}
-                className={`absolute flex items-center gap-2 rounded-panel border bg-surface-2 px-2.5 transition-opacity ${
-                  selected ? 'border-accent' : 'border-border-strong'
-                } ${touched ? '' : 'opacity-30'}`}
-                style={{ left: n.x, top: n.y, width: NODE_WIDTH, height: NODE_HEIGHT }}
-                onPointerMove={(e) => point(e, n.key)}
-              >
-                <Icon size={15} className={n.column === 0 ? 'flex-none text-text-2' : 'flex-none text-dim'} />
-                <span className="min-w-0 flex-1">
-                  {/* The machine name is the link to the host page, the next
-                      step of the job. The link was a 21 px arrow at the edge
-                      of the node, and a press on the name set a filter
-                      (walk 4, objects-y5). */}
-                  {n.party ? (
-                    <Link
-                      to={machineHref(n.party.machineKey)}
-                      state={fromCampaign}
-                      aria-label={`Open the host page of ${nodeName(n)}`}
-                      title="Open the host page"
-                      onFocus={(e) => point(e, n.key)}
-                      onBlur={() => setHover(null)}
-                      className="block break-words text-body font-semibold leading-tight text-text hover:text-accent hover:underline"
-                    >
-                      {nodeName(n)}
-                    </Link>
-                  ) : (
-                    <span className="block break-words text-body font-semibold leading-tight text-text">
-                      {nodeName(n)}
-                    </span>
-                  )}
-                  {n.party && (
-                    <span className="mt-0.5 flex items-center gap-1.5 font-mono text-micro leading-tight text-faint">
-                      {address && address !== nodeName(n) && <span className="whitespace-nowrap">{address}</span>}
-                      {!n.party.hasAgent && (
-                        <span role="img" aria-label="No agent" title="This machine has no agent" className="flex-none">
-                          <EyeOff size={11} aria-hidden />
-                        </span>
-                      )}
-                    </span>
-                  )}
-                </span>
+            const name = nodeName(n);
+            const words = layout.compact ? <Breakable text={name} /> : name;
+            const icon = <Icon size={15} className={n.column === 0 ? 'flex-none text-text-2' : 'flex-none text-dim'} />;
+            const noAgent = n.party && !n.party.hasAgent && (
+              <span role="img" aria-label="No agent" title="This machine has no agent" className="flex-none">
+                <EyeOff size={11} aria-hidden />
+              </span>
+            );
+            const marks = (
+              <>
                 {n.party && listed.has(n.party.machineKey) && (
                   <span
                     role="img"
@@ -606,23 +622,85 @@ export function AttackGraph({
                     onBlur={() => setHover(null)}
                     aria-pressed={selected}
                     aria-disabled={!selected && removesNothing(nodeSelection(n)) ? true : undefined}
-                    aria-label={`${nodeName(n)}: show its alerts`}
+                    aria-label={`${name}: show its alerts`}
                     title={
                       !selected && removesNothing(nodeSelection(n))
                         ? 'Each alert and each investigation of the campaign names this machine. The filter removes no row.'
                         : 'Show the alerts of this machine.'
                     }
+                    // A filter that removes no row stays, off, with its
+                    // reason in the hover. Its tone reads 3 to 1 against the
+                    // box (dogfood 1.6.3, CI-47, decision D-10).
                     className={cn(
                       'flex-none rounded-chip p-1',
                       selected
                         ? 'bg-accent/15 text-accent'
                         : removesNothing(nodeSelection(n))
-                          ? 'cursor-default text-ghost'
+                          ? 'cursor-default text-border-input'
                           : 'text-faint hover:bg-surface-3 hover:text-accent',
                     )}
                   >
                     <ListFilter size={13} aria-hidden />
                   </button>
+                )}
+              </>
+            );
+            return (
+              <div
+                key={n.key}
+                data-testid="graph-node"
+                data-role={n.column === 0 ? 'actor' : 'target'}
+                className={cn(
+                  'absolute flex rounded-panel border bg-surface-2 transition-opacity',
+                  layout.compact ? 'flex-col justify-between gap-1 px-2 py-1.5' : 'items-center gap-2 px-2.5',
+                  selected ? 'border-accent' : 'border-border-strong',
+                  !touched && 'opacity-30',
+                )}
+                style={{ left: n.x, top: n.y, width: layout.nodeWidth, height: n.height }}
+                onPointerMove={(e) => point(e, n.key)}
+              >
+                {!layout.compact && icon}
+                <span className={layout.compact ? undefined : 'min-w-0 flex-1'}>
+                  {/* The machine name is the link to the host page, the next
+                      step of the job. The link was a 21 px arrow at the edge
+                      of the node, and a press on the name set a filter
+                      (walk 4, objects-y5). */}
+                  {n.party ? (
+                    <Link
+                      to={machineHref(n.party.machineKey)}
+                      state={fromCampaign}
+                      aria-label={`Open the host page of ${name}`}
+                      title="Open the host page"
+                      onFocus={(e) => point(e, n.key)}
+                      onBlur={() => setHover(null)}
+                      className="block break-words text-body font-semibold leading-tight text-text hover:text-accent hover:underline"
+                    >
+                      {words}
+                    </Link>
+                  ) : (
+                    <span className="block break-words text-body font-semibold leading-tight text-text">{words}</span>
+                  )}
+                  {n.party && (!layout.compact || (address && address !== name)) && (
+                    <span className="mt-0.5 flex items-center gap-1.5 font-mono text-micro leading-tight text-faint">
+                      {address && address !== name && (
+                        <span className={layout.compact ? 'min-w-0 break-words' : 'whitespace-nowrap'}>
+                          {layout.compact ? <Breakable text={address} /> : address}
+                        </span>
+                      )}
+                      {!layout.compact && noAgent}
+                    </span>
+                  )}
+                </span>
+                {/* A narrow box holds its marks on a row of their own. */}
+                {layout.compact ? (
+                  <span className="flex min-h-[21px] items-center gap-0.5 text-faint">
+                    {icon}
+                    {noAgent}
+                    <span className="flex-1" />
+                    {marks}
+                  </span>
+                ) : (
+                  marks
                 )}
               </div>
             );
@@ -650,6 +728,7 @@ export function AttackGraph({
             </HoverTip>
           )}
         </div>
+        </ChartScroll>
         {caption && (
           <p data-testid="graph-outside-caption" className="mt-2 text-meta text-dim">
             {caption}

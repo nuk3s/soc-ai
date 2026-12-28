@@ -16,7 +16,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { CONFIDENCE_TIP, Investigation, RULE_SEVERITY_TIP } from './Investigation';
 
-const inv = (conf: number): Inv =>
+const inv = (conf: number, over: Partial<Inv> = {}): Inv =>
   ({
     id: 'INV-1',
     groupId: 'ev-1',
@@ -38,12 +38,13 @@ const inv = (conf: number): Inv =>
     nodes: [],
     edges: [],
     seedChat: [],
+    ...over,
   }) as Inv;
 
-const mount = (conf: number) =>
+const mount = (conf: number, over: Partial<Inv> = {}) =>
   render(
     <MemoryRouter>
-      <Investigation inv={inv(conf)} layout="page" />
+      <Investigation inv={inv(conf, over)} layout="page" />
     </MemoryRouter>,
   );
 
@@ -54,6 +55,33 @@ describe('the confidence word', () => {
     [0.62, 'Low confidence'],
   ])('reads %s as "%s"', (conf, word) => {
     mount(conf);
+    expect(screen.getByTestId('confidence-word').textContent).toBe(word);
+  });
+
+  // Panel 1.6.2, M7: the page read "High confidence" over a verdict whose
+  // citations were in part not in the evidence. The number stays, and the
+  // lower words stay, because they are a warning too.
+  const cited = (resolved: boolean | null): Partial<Inv> => ({
+    citations: [
+      { text: 'alert.rule_name', kind: 'path', target: 'alert.rule_name', resolved: true },
+      { text: 'alert.src_ip', kind: 'path', target: 'alert.src_ip', resolved },
+    ],
+  });
+
+  it('does not say High when a citation is not in the evidence', () => {
+    mount(0.85, cited(false));
+    expect(screen.getByTestId('investigation-aside').textContent).toContain('0.85');
+    expect(screen.queryByTestId('confidence-word')).toBeNull();
+    expect(screen.getByTestId('investigation-aside').textContent).not.toContain('High');
+  });
+
+  it.each([
+    [0.75, false, 'Medium confidence'],
+    [0.62, false, 'Low confidence'],
+    [0.85, true, 'High confidence'],
+    [0.85, null, 'High confidence'],
+  ])('NEGATIVE CONTROL: %s with a citation that reads %s says "%s"', (conf, resolved, word) => {
+    mount(conf, cited(resolved));
     expect(screen.getByTestId('confidence-word').textContent).toBe(word);
   });
 

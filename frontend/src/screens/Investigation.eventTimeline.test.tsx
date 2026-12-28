@@ -109,8 +109,8 @@ describe('the Event timeline section', () => {
     const events = screen.getByText('Event timeline');
     const steps = screen.getByText('Investigation timeline');
     expect(events.compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(screen.getByText('2 documents · 2 waves · UTC')).toBeTruthy();
-    expect(screen.getByText(/the documents that soc-ai loaded for this investigation and the documents that the verdict cites/)).toBeTruthy();
+    expect(screen.getByText('2 events · 2 waves · UTC')).toBeTruthy();
+    expect(screen.getByText(/the events that soc-ai loaded for this investigation and the events that the verdict cites/)).toBeTruthy();
   });
 
   it('is absent when the run holds no event timeline', () => {

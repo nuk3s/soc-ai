@@ -197,6 +197,8 @@ class TestAnUnreadableGridIsNeverReportedAsAQuietOne:
         finally:
             state.settings = original
         assert body["reason"] == "bad_filter"
+        assert "In Settings it is Queries, then Alerts query of the console." in body["hint"]
+        assert "Config" not in body["hint"]
         assert "WEBUI_ALERTS_QUERY" in body["hint"]
         # A filter that does not parse matches nothing anywhere, so there is
         # nothing to preserve and no count to compare — but the sentence still

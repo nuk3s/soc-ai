@@ -789,6 +789,7 @@ export function Runbooks() {
                     : 'Make one call to the model. It summarizes the history of this rule into a draft. The call can take up to a minute.'
                 }
                 icon={<History size={13} />}
+                aria-label={`Draft it: ${r.rule_name}`}
               >
                 Draft it
               </Button>
@@ -947,7 +948,7 @@ export function Runbooks() {
                         Delete is in the editor of the open runbook: a red
                         Delete on every row read as the main act of the list
                         (review 2026-12-06, shell-w15). */}
-                    <Button onClick={() => openEdit(rb)} disabled={locked} className="flex-none">
+                    <Button onClick={() => openEdit(rb)} disabled={locked} aria-label={`Edit: ${rb.title}`} className="flex-none">
                       Edit
                     </Button>
                   </div>

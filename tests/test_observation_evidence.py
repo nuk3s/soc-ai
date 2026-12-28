@@ -211,7 +211,7 @@ def test_the_hunt_subject_states_the_statistic_and_the_query() -> None:
         now=datetime(2026, 9, 3, 12, tzinfo=UTC),
     )
     assert "document ids doc-1, doc-2" in block
-    assert "Statistic: 6 documents in the recent window." in block
+    assert "Statistic: 6 events in the recent window." in block
     assert f"Query: {query}" in block
     # The window reaches back past the start of the query: one day before the
     # record time, plus an hour of margin.

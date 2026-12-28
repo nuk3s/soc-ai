@@ -1163,10 +1163,36 @@ async def _audit_write_watch_loop(app: FastAPI, settings: Any) -> None:
         await asyncio.sleep(_AUDIT_WRITE_WATCH_S)
         try:
             await _watch_audit_writes(app, settings, notify)
+            await _send_waiting_audit(app, settings)
         except asyncio.CancelledError:
             raise
         except Exception:
             _LOGGER.exception("The watch of the audit writes failed. The next wake tries again.")
+
+
+async def _make_audit(settings: Any, elastic: ElasticClient, maker: Any) -> AuditLogger:
+    """The audit logger of the server.
+
+    A record that the grid does not take waits in the store. The demo writes to
+    no grid, so it keeps none.
+    """
+    from soc_ai.store.audit_outbox import AuditOutbox  # noqa: PLC0415 - lazy
+
+    if settings.soc_ai_demo:
+        return AuditLogger(settings, elastic)
+    outbox = AuditOutbox(maker)
+    audit = AuditLogger(settings, elastic, outbox=outbox)
+    audit.write_health.waiting = await outbox.waiting()
+    return audit
+
+
+async def _send_waiting_audit(app: Any, settings: Any) -> None:
+    """Send the audit records that wait in the store. The demo has no grid to send them to."""
+    from soc_ai.demo.guard import is_demo  # noqa: PLC0415 - lazy
+    from soc_ai.webui.audit_late import flush  # noqa: PLC0415 - lazy
+
+    if not is_demo(settings):
+        await flush(getattr(app.state, "audit", None))
 
 
 def _end_write_alarm(app: Any) -> None:
@@ -2500,7 +2526,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
     auth = make_auth(settings)
     elastic = ElasticClient(settings)
     misp = MispClient(settings) if settings.misp_url is not None else None
-    audit = AuditLogger(settings, elastic)
+    audit = await _make_audit(settings, elastic, db_sessionmaker)
     # The state of the feed files before the load: a file that changes during
     # the load reads as a change at the first check of the feed watch.
     from soc_ai.enrichment import feed_reload  # noqa: PLC0415

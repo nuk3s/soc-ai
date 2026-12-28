@@ -94,7 +94,7 @@ beforeEach(() => {
 });
 
 describe('a hunt of a campaign on the Hunts list', () => {
-  it('wears the campaign chip and the starter word "campaign"', async () => {
+  it('wears the campaign chip and the starter words "for a campaign"', async () => {
     renderHunts();
     await screen.findByText('checks the campaign after a change');
     const tags = screen.getByTestId('hunt-tags-H-CAMPAIGN');
@@ -104,7 +104,7 @@ describe('a hunt of a campaign on the Hunts list', () => {
     expect(row.textContent).not.toContain('campaign-hunt');
     // The words this change adds: the tags and the starter cell.
     const starter = within(row).getByTitle('Who or what started this hunt.');
-    expect(starter.textContent).toBe('campaign');
+    expect(starter.textContent).toBe('soc-ai, for a campaign');
     expect([...forbiddenWords(tags), ...forbiddenWords(starter)]).toEqual([]);
     // NEGATIVE CONTROL: a hunt of no campaign wears no chip.
     expect(within(screen.getByTestId('hunt-tags-H-MANUAL')).queryByTestId('hunt-campaign-H-MANUAL')).toBeNull();

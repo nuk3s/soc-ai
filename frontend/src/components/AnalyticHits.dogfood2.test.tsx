@@ -23,6 +23,7 @@ import {
 } from '../lib/api';
 import { ShellProvider } from '../shell/ShellContext';
 import { AnalyticHits } from './AnalyticHits';
+import { anyRow, onRow } from '../test/rowNames';
 
 const HOUR = 3_600_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -85,7 +86,7 @@ describe('W2: Show evidence lists the documents a hit counts', () => {
       counts: { all: 1, unread: 0, live: 1, shadow: 0 },
     });
     const card = await open();
-    fireEvent.click(within(card).getByRole('button', { name: 'Show evidence' }));
+    fireEvent.click(within(card).getByRole('button', { name: onRow('Show evidence') }));
     const panel = within(card).getByTestId('analytic-hit-evidence');
     for (const id of ['d1', 'd2', 'd3']) expect(within(panel).getByText(id)).toBeTruthy();
     expect(within(card).queryByText('No evidence.')).toBeNull();
@@ -98,9 +99,9 @@ describe('W2: Show evidence lists the documents a hit counts', () => {
       counts: { all: 1, unread: 0, live: 1, shadow: 0 },
     });
     const card = await open();
-    expect(within(card).queryByRole('button', { name: 'Show evidence' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: anyRow('Show evidence') })).toBeNull();
     expect(within(card).getByTestId('analytic-hit-no-ids').textContent).toBe(
-      'Open lead 7 to read the documents.',
+      'Open lead 7 to read the events.',
     );
   });
 });
@@ -125,12 +126,12 @@ describe('C7: a live hit can be marked benign, and a hit with no lead says why',
     });
     mount('/hunts?hits=live');
     const card = await screen.findByTestId('analytic-hit-41');
-    expect(within(card).getByRole('button', { name: 'Hunt this entity' })).toBeTruthy();
-    fireEvent.click(within(card).getByRole('button', { name: 'Mark benign' }));
+    expect(within(card).getByRole('button', { name: onRow('Hunt this entity') })).toBeTruthy();
+    fireEvent.click(within(card).getByRole('button', { name: onRow('Mark benign') }));
     const form = within(card).getByTestId('benign-form');
     const select = within(form).getByLabelText('Reason') as HTMLSelectElement;
     expect(select.value).toBe('');
-    const confirm = within(form).getByRole('button', { name: 'Confirm benign' }) as HTMLButtonElement;
+    const confirm = within(form).getByRole('button', { name: onRow('Confirm benign') }) as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
     fireEvent.change(select, { target: { value: 'known_change' } });
     fireEvent.change(within(form).getByPlaceholderText('Note, optional'), {
@@ -181,9 +182,9 @@ describe('C7: a live hit can be marked benign, and a hit with no lead says why',
     expect(within(card).getByTestId('analytic-hit-benign').textContent).toBe(
       'Marked benign by alice: A known change. It counts toward no lead.',
     );
-    expect(within(card).queryByRole('button', { name: 'Mark benign' })).toBeNull();
+    expect(within(card).queryByRole('button', { name: anyRow('Mark benign') })).toBeNull();
     const shadow = screen.getByTestId('analytic-hit-42');
-    expect(within(shadow).queryByRole('button', { name: 'Mark benign' })).toBeNull();
+    expect(within(shadow).queryByRole('button', { name: anyRow('Mark benign') })).toBeNull();
   });
 });
 

@@ -100,8 +100,11 @@ describe('a lead that soc-ai reopened', () => {
     expect(words.words).toMatch(/^not hunted since the reopen\. The earlier lead hunt ran 49 days ago and found a threat\. /);
   });
 
-  it('names a hunt that could not run without a claim of a result', () => {
+  it('names a hunt that stopped or could not run without a claim of a result', () => {
     expect(huntOnRecordWords(earlierHunt({ status: 'error', outcome: 'failed' }), 'earlier')).toBe(
+      'The earlier lead hunt of 49 days ago stopped before it finished',
+    );
+    expect(huntOnRecordWords(earlierHunt({ status: 'error', outcome: 'failed', steps: 0 }), 'earlier')).toBe(
       'The earlier lead hunt of 49 days ago could not run',
     );
     expect(huntOnRecordWords(earlierHunt({ started_at: null }), 'newest')).toBe(

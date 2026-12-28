@@ -30,7 +30,8 @@ interface ModalSurfaceOptions {
  * A dialog that declares the rest of the page inert has to make that true:
  * count into the shared modal stack (so keyboard layers disarm), lock body
  * scroll, move focus in, keep Tab inside, close on Escape, and hand focus back
- * on the way out. Written three times across this app before it was extracted —
+ * on the way out: to the opener, or to the nearest container around it that
+ * takes the focus when the opener is gone or disabled. Written three times across this app before it was extracted —
  * and the third copy shipped without the trap or the scroll lock, so four Tabs
  * from inside the change-password dialog landed in the sidebar nav BEHIND the
  * scrim, where a keyboard user could type a password into a field they cannot
@@ -57,6 +58,12 @@ export function useModalSurface({
     if (!open) return;
     pushModal?.();
     const opener = document.activeElement as HTMLElement | null;
+    // The containers around the opener, the nearest first. They are read now,
+    // because an opener that leaves the page has no parent at the close.
+    const containers: HTMLElement[] = [];
+    for (let el = opener?.parentElement; el; el = el.parentElement) {
+      if (el.getAttribute('tabindex') === '-1') containers.push(el);
+    }
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const t = window.setTimeout(() => {
@@ -71,6 +78,12 @@ export function useModalSurface({
       document.body.style.overflow = prevOverflow;
       popModal?.();
       (returnFocusRef?.current ?? opener)?.focus?.();
+      // A write can remove or disable its opener: "Open one case" leaves the
+      // page when the campaign has a case. The focus then fell on the body.
+      for (const el of containers) {
+        if (document.activeElement && document.activeElement !== document.body) break;
+        el.focus({ preventScroll: true });
+      }
     };
   }, [open, pushModal, popModal, containerRef, initialFocusRef, returnFocusRef]);
 
@@ -82,6 +95,10 @@ export function useModalSurface({
       // (which would discard the analyst's open report, or their half-typed
       // credential). Same shared precondition the Alerts key layer uses.
       if (e.key === 'Escape' && !paletteOpen) {
+        // Mark the key as taken. The focus moves into the dialog one task
+        // after it opens. An Escape before that has the page as its target,
+        // and the selection bar then cleared the selection too.
+        e.preventDefault();
         onClose();
         return;
       }

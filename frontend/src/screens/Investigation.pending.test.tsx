@@ -57,7 +57,7 @@ describe('recommended-actions pending count', () => {
     );
     // header meta: no count of zero, the plain sentence
     expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
-    expect(screen.queryByText(/1 action waits for you/)).toBeNull();
+    expect(screen.queryByText(/1 action waits on you/)).toBeNull();
   });
 
   // NY5 (macro review 2026-11-17, m14). The server states whether an action
@@ -81,7 +81,7 @@ describe('recommended-actions pending count', () => {
     );
     expect(screen.queryByText(/No action waits on you/)).toBeNull();
     expect(screen.queryByText('Nothing waits on you.')).toBeNull();
-    expect(screen.queryByText(/1 action waits for you/)).toBeNull();
+    expect(screen.queryByText(/1 action waits on you/)).toBeNull();
     // The write that waits on no one is no primary.
     // The two Acknowledge buttons of the card (bulk-chat round 2).
     for (const button of screen.getAllByRole('button', { name: /^Acknowledge (this alert|rule)/ })) {
@@ -105,7 +105,7 @@ describe('recommended-actions pending count', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId('actions-head').textContent).toBe('2 actions wait for you');
+    expect(screen.getByTestId('actions-head').textContent).toBe('2 actions wait on you');
     const block = screen.getByTestId('recommended-actions');
     expect(block.querySelectorAll('button[data-variant="primary"]')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Escalate to case' })).toHaveAttribute('data-variant', 'primary');
@@ -128,7 +128,7 @@ describe('recommended-actions pending count', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByText(/1 action waits for you/)).toBeTruthy();
+    expect(screen.getByText(/1 action waits on you/)).toBeTruthy();
     // The action that waits holds the one primary. The other is secondary.
     expect(screen.getByRole('button', { name: 'Escalate to case' })).toHaveAttribute('data-variant', 'primary');
     // The two Acknowledge buttons of the card (bulk-chat round 2).
@@ -146,12 +146,12 @@ describe('recommended-actions pending count', () => {
         />
       </MemoryRouter>,
     );
-    expect(screen.getByText(/1 action waits for you/)).toBeTruthy();
+    expect(screen.getByText(/1 action waits on you/)).toBeTruthy();
   });
 });
 
 describe('empty investigation chat', () => {
-  it('renders suggested starter questions when the thread is empty', () => {
+  it('renders suggested starter questions when the thread is empty', async () => {
     render(
       <MemoryRouter>
         <WithChat>
@@ -161,7 +161,8 @@ describe('empty investigation chat', () => {
     );
     // The chat is the Ask soc-ai panel. The drawer header opens it.
     fireEvent.click(screen.getAllByRole('button', { name: 'Ask soc-ai about this investigation' })[0]);
-    expect(screen.getByText('Why not a true positive?')).toBeTruthy();
+    // The questions show after the read of the thread.
+    expect(await screen.findByText('Why not a true positive?')).toBeTruthy();
     expect(screen.getByText(/Ask a follow-up about this investigation/i)).toBeTruthy();
   });
 });
@@ -204,7 +205,10 @@ describe('recommended actions of an investigation that a campaign holds', () => 
         <Investigation inv={baseInv({ verdict: 'true_positive', actions: [blocked], campaign })} layout="page" />
       </MemoryRouter>,
     );
-    expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
+    // The campaign waits, so the block names it in the place of "Nothing waits
+    // on you." (WK-05).
+    expect(screen.queryByText('Nothing waits on you.')).toBeNull();
+    expect(screen.getByTestId('decision-on-campaign')).toHaveTextContent('The decision is on campaign 7.');
     fireEvent.click(within(screen.getByTestId('locked-actions-fold')).getByRole('button'));
     const line = screen.getByTestId('action-campaign-case');
     expect(line).toHaveTextContent('Part of the campaign actor-a against web-1. Open the case on the campaign.');
@@ -222,7 +226,7 @@ describe('recommended actions of an investigation that a campaign holds', () => 
         />
       </MemoryRouter>,
     );
-    expect(screen.getByText(/1 action waits for you/)).toBeTruthy();
+    expect(screen.getByText(/1 action waits on you/)).toBeTruthy();
     expect(screen.queryByTestId('action-campaign')).toBeNull();
   });
 });

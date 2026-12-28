@@ -58,7 +58,7 @@ describe('the load states of Needs you', () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [], total: 0 });
     mount();
     expect(await screen.findByTestId('needs-you-empty-read')).toHaveTextContent(
-      /^Read at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/,
+      /^Checked at \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC\.$/,
     );
   });
 });

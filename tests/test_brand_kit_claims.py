@@ -152,7 +152,7 @@ def test_the_front_page_names_the_case_comment_and_the_acknowledges(path: str) -
     comment = "soc-ai comments on a campaign case that you opened, when that campaign grows."
     acknowledges = "acknowledges a confident false positive, and the similar alerts that share its"
     assert comment in text
-    assert text.index(comment) < text.index("If you turn on auto-acknowledge, ")
+    assert text.index(comment) < text.index("If you turn on automatic acknowledge, ")
     assert acknowledges in text
 
 

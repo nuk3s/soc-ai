@@ -19,6 +19,7 @@ import {
   heldInvestigations,
   lastActivityOf,
   leadsHuntsDetail,
+  listedChanges,
   showingNewWords,
   sinceBandWords,
 } from '../../lib/campaignWords';
@@ -28,6 +29,7 @@ import { BeyondSummary, CampaignBeyond, waitingBeyond } from './CampaignBeyond';
 import { seesAdminControls } from '../../lib/adminRead';
 import { decisionState } from '../../lib/campaignDecision';
 import { useCampaignScroll } from '../../lib/campaignScroll';
+import { isOneAlert } from '../../lib/campaignStory';
 import { CampaignChanges } from './CampaignChanges';
 import { CampaignExcluded } from './CampaignExcluded';
 import { CampaignFindings, findingRows } from './CampaignFindings';
@@ -87,14 +89,19 @@ export function openToSearch(open: Record<FoldName, boolean>): string {
   return FOLD_NAMES.filter((n) => open[n]).join(',');
 }
 
-/** One campaign, graphical first: the stage ladder, the attack graph and the
- *  timeline state the campaign. The folds under them hold the tables. The
- *  first fold lists the investigations beyond the authorization, the one
- *  alarm of an authorized campaign, and it starts open. Each other fold
- *  starts closed: the alerts, the findings, the leads and the hunts, the
- *  machines, the related candidates, the verdicts that differ, the detection record, the
- *  investigations and the changes of the campaign. A fold with nothing to
- *  show does not render.
+/** One campaign, graphical first: the timeline, the attack graph and the stage
+ *  ladder state the campaign. A campaign of one alert shows the attack graph
+ *  alone, see `isOneAlert`. The folds under them hold the tables. The first
+ *  fold lists the investigations beyond the authorization, the one alarm of an
+ *  authorized campaign, and it starts open. The alerts, the machines and the
+ *  changes follow: a reader looks for them first, and they stood at the end
+ *  of the page (panel of 1.6.2, O8). Then come the activity, the findings, the
+ *  leads and the hunts, the related candidates, the verdicts that differ, the
+ *  detection record, the investigations and the excluded investigations. The
+ *  Investigations fold starts open on a campaign that waits and on a campaign
+ *  of one alert, and the Excluded fold on a withdrawn campaign. Each other
+ *  fold starts closed. A fold with nothing to show does not render.
+ *  `FOLD_NAMES` keeps its own order, because it orders the address.
  *
  *  A machine or an arrow picked on the attack graph opens the Alerts fold. A
  *  mark picked on the timeline opens the Investigations fold. The page then
@@ -132,12 +139,14 @@ export function CampaignView({
   // that a refetch brings changed the state of the decision, and the
   // Investigations fold closed or opened under the analyst (review
   // 2026-12-06, objects-r3). The fold still starts open on a campaign that
-  // waits (review 2026-12-05, objects-8).
+  // waits (review 2026-12-05, objects-8). It also starts open on a campaign of
+  // one alert, in each state of the decision: the page then has no stage
+  // ladder, and the row holds the link to the evidence (panel of 1.6.2, O8).
   const [defaults] = useState<Record<FoldName, boolean>>(() => ({
     ...(Object.fromEntries(FOLD_NAMES.map((n) => [n, false])) as Record<FoldName, boolean>),
     beyond: true,
     excluded: campaign.status === 'withdrawn',
-    investigations: decisionState(campaign) === 'waits',
+    investigations: decisionState(campaign) === 'waits' || isOneAlert(campaign),
   }));
   const open = openFromSearch(params.get('open')) ?? defaults;
   const setOpen = (next: (o: Record<FoldName, boolean>) => Record<FoldName, boolean>) => {
@@ -157,6 +166,7 @@ export function CampaignView({
   const investigationsRef = useRef<HTMLDivElement>(null);
   const d = campaign;
   const closed = d.status === 'merged' || d.status === 'withdrawn';
+  const oneAlert = isOneAlert(d);
   // A server of an earlier release sends no events.
   const pairs = d.events?.pairs ?? [];
   const rules = distinctRules(pairs);
@@ -203,6 +213,8 @@ export function CampaignView({
   const relatedCount = needsMoreInfo.length + relatedLeads + sessions.length + named.length;
   const hasRelated = relatedCount > 0 || falsePositiveFromTargets > 0;
   const clear = () => setSelection(null);
+  // The acts of people on the investigations stand in the fold Changes too.
+  const changeCount = listedChanges(d.changes ?? []).length + (d.memberActions?.length ?? 0);
   const beyond = d.beyond ?? [];
   const excluded = d.excluded ?? [];
   // A server of an earlier release has no route for Exclude and Include: it
@@ -252,21 +264,24 @@ export function CampaignView({
           {/* The order of the page (design refresh 2026-11-22): the picture
               follows the bottom line. The timeline leads at the full width,
               then the attack graph. The stage ladder holds the proof of each
-              stage and sits under the two charts. */}
-          <div data-tour="campaign-timeline" className="empty:hidden">
-            <CampaignTimeline
-              events={d.events}
-              members={d.members}
-              parties={d.parties}
-              ladder={d.ladder}
-              changes={d.changes}
-              authorization={d.authorization}
-              selection={selection}
-              onSelect={select}
-              answer={d.answers?.[0] ?? null}
-              since={since ? { boundary: since.boundary, words: sinceBandWords(since) } : null}
-            />
-          </div>
+              stage and sits under the two charts. One alert gives one mark
+              and one step, so the graph stands alone. */}
+          {!oneAlert && (
+            <div data-tour="campaign-timeline" className="empty:hidden">
+              <CampaignTimeline
+                events={d.events}
+                members={d.members}
+                parties={d.parties}
+                ladder={d.ladder}
+                changes={d.changes}
+                authorization={d.authorization}
+                selection={selection}
+                onSelect={select}
+                answer={d.answers?.[0] ?? null}
+                since={since ? { boundary: since.boundary, words: sinceBandWords(since) } : null}
+              />
+            </div>
+          )}
           <div data-tour="campaign-graph" className="empty:hidden">
             <AttackGraph
               parties={d.parties}
@@ -280,9 +295,11 @@ export function CampaignView({
               outside={beyond}
             />
           </div>
-          <div data-tour="campaign-ladder">
-            <StageLadder ladder={d.ladder} />
-          </div>
+          {!oneAlert && (
+            <div data-tour="campaign-ladder">
+              <StageLadder ladder={d.ladder} />
+            </div>
+          )}
         </>
       )}
       {/* The folds read as one panel with dividers (review 2026-12-05,
@@ -305,7 +322,63 @@ export function CampaignView({
                 <CampaignBeyond beyond={beyond} parties={d.parties} />
               </Fold>
             )}
+            {rules > 0 && (
+              <Fold
+                title="Alerts"
+                count={null}
+                detail={alertsFoldDetail(d.events)}
+                open={open.alerts}
+                onToggle={() => toggle('alerts')}
+                testId="fold-alerts"
+                foldRef={alertsRef}
+              >
+                <CampaignAlerts
+                  pairs={pairs}
+                  parties={d.parties}
+                  selection={selection}
+                  onClearSelection={clear}
+                  period={{ from: d.firstEvent, to: lastActivityOf(d) }}
+                  readAt={d.events?.readAt}
+                  listed={Object.values(labels)}
+                />
+              </Fold>
+            )}
+            {d.parties.length > 0 && (
+              <Fold
+                title="Machines"
+                count={d.parties.length}
+                open={open.machines}
+                onToggle={() => toggle('machines')}
+                testId="fold-machines"
+              >
+                <CampaignParties
+                  parties={d.parties}
+                  embedded
+                  investigationsHref={memberRows > 0 ? `/investigations?campaign=${d.id}&range=all` : undefined}
+                />
+              </Fold>
+            )}
           </>
+        )}
+        {/* A withdrawn campaign keeps its changes as a record (range walk
+            2026-11-22, w1, Y1). A merged campaign names the campaign that
+            holds its activity. */}
+        {d.status !== 'merged' && changeCount > 0 && (
+          <Fold
+            title="Changes"
+            count={changeCount}
+            open={open.changes}
+            onToggle={() => toggle('changes')}
+            testId="fold-changes"
+          >
+            <CampaignChanges
+              changes={d.changes ?? []}
+              actions={d.memberActions ?? []}
+              labels={labels}
+              members={d.excluded !== undefined ? new Set(d.members.map((m) => m.runId)) : undefined}
+              excluded={d.excluded !== undefined ? new Set(excluded.map((e) => e.runId)) : undefined}
+            />
+          </Fold>
         )}
         {/* The labeled facts of the activity and the order of events
             (walk 2026-12-06, objects-w4). The fold starts closed: the
@@ -326,26 +399,6 @@ export function CampaignView({
         )}
         {!closed && (
           <>
-            {rules > 0 && (
-              <Fold
-                title="Alerts"
-                count={null}
-                detail={alertsFoldDetail(d.events)}
-                open={open.alerts}
-                onToggle={() => toggle('alerts')}
-                testId="fold-alerts"
-                foldRef={alertsRef}
-              >
-                <CampaignAlerts
-                  pairs={pairs}
-                  parties={d.parties}
-                  selection={selection}
-                  onClearSelection={clear}
-                  period={{ from: d.firstEvent, to: lastActivityOf(d) }}
-                  readAt={d.events?.readAt}
-                />
-              </Fold>
-            )}
             {findings > 0 && (
               <Fold
                 title="Findings"
@@ -363,7 +416,13 @@ export function CampaignView({
                 title={LEADS_HUNTS_TITLE}
                 count={null}
                 detail={leadsHuntsDetail(ownLeads, hunts.length)}
-                waits={foldOpenLeads(leads.filter((l) => !l.related && l.state === 'open').length)}
+                // A lead of the campaign waits on the decision on the campaign,
+                // so a decided campaign has no lead that waits (panel, L10).
+                waits={
+                  decisionState(d) === 'waits'
+                    ? foldOpenLeads(leads.filter((l) => !l.related && l.state === 'open').length)
+                    : null
+                }
                 open={open.leadsHunts}
                 onToggle={() => toggle('leadsHunts')}
                 testId="fold-leads-hunts"
@@ -375,21 +434,7 @@ export function CampaignView({
                   firstEvent={d.firstEvent}
                   lastEvent={lastActivityOf(d)}
                   answers={d.answers ?? []}
-                />
-              </Fold>
-            )}
-            {d.parties.length > 0 && (
-              <Fold
-                title="Machines"
-                count={d.parties.length}
-                open={open.machines}
-                onToggle={() => toggle('machines')}
-                testId="fold-machines"
-              >
-                <CampaignParties
-                  parties={d.parties}
-                  embedded
-                  investigationsHref={memberRows > 0 ? `/investigations?campaign=${d.id}&range=all` : undefined}
+                  decided={!['waits', 'unknown'].includes(decisionState(d))}
                 />
               </Fold>
             )}
@@ -414,7 +459,7 @@ export function CampaignView({
                 onToggle={() => toggle('differ')}
                 testId="fold-differ"
               >
-                <CampaignVerdictsDiffer members={d.members} embedded />
+                <CampaignVerdictsDiffer members={d.members} writes={writes} embedded />
               </Fold>
             )}
             {d.detection.length > 0 && (
@@ -454,44 +499,23 @@ export function CampaignView({
             )}
           </>
         )}
-        {/* A withdrawn campaign keeps its excluded investigations and its
-          changes as a record, with no Include (range walk 2026-11-22, w1,
-          Y1). A merged campaign names the campaign that holds its activity. */}
-        {(!closed || d.status === 'withdrawn') && (
-          <>
-            {writes && excluded.length > 0 && (
-              <Fold
-                title={EXCLUDED_TITLE}
-                count={excluded.length}
-                open={open.excluded}
-                onToggle={() => toggle('excluded')}
-                testId="fold-excluded"
-              >
-                <CampaignExcluded
-                  excluded={excluded}
-                  campaignId={d.id}
-                  onChanged={onDecided}
-                  record={d.status === 'withdrawn'}
-                />
-              </Fold>
-            )}
-            {(d.changes?.length ?? 0) > 0 && (
-              <Fold
-                title="Changes"
-                count={d.changes?.length ?? 0}
-                open={open.changes}
-                onToggle={() => toggle('changes')}
-                testId="fold-changes"
-              >
-                <CampaignChanges
-                  changes={d.changes ?? []}
-                  labels={labels}
-                  members={d.excluded !== undefined ? new Set(d.members.map((m) => m.runId)) : undefined}
-                  excluded={d.excluded !== undefined ? new Set(excluded.map((e) => e.runId)) : undefined}
-                />
-              </Fold>
-            )}
-          </>
+        {/* A withdrawn campaign keeps its excluded investigations as a
+            record, with no Include (range walk 2026-11-22, w1, Y1). */}
+        {d.status !== 'merged' && writes && excluded.length > 0 && (
+          <Fold
+            title={EXCLUDED_TITLE}
+            count={excluded.length}
+            open={open.excluded}
+            onToggle={() => toggle('excluded')}
+            testId="fold-excluded"
+          >
+            <CampaignExcluded
+              excluded={excluded}
+              campaignId={d.id}
+              onChanged={onDecided}
+              record={d.status === 'withdrawn'}
+            />
+          </Fold>
         )}
       </FoldPanel>
     </div>

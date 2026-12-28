@@ -5,6 +5,7 @@ import type { CampaignChange, CampaignHunt } from '../../lib/api';
 import { STAGE_COLOR } from '../../lib/campaignViz';
 import { forbiddenWords } from '../../test/analystWords';
 import { CAMPAIGN_HUNTED, CAMPAIGN_HUNTS, CAMPAIGN_LEADS } from '../../test/campaign';
+import { huntFindingsWords } from '../../lib/campaignHuntWords';
 import { CampaignLeadsHunts } from './CampaignLeadsHunts';
 
 function mount(over: { hunts?: CampaignHunt[]; changes?: CampaignChange[] } = {}) {
@@ -158,6 +159,34 @@ describe('CampaignLeadsHunts', () => {
     expect(rows[2]).toHaveTextContent('Lead hunt');
     // NEGATIVE CONTROL: a list under the cap states no cap.
     expect(screen.queryByTestId('campaign-hunts-cap')).toBeNull();
+  });
+
+  // F8: a hunt that ended with no answer read "1 finding, no threat finding".
+  it('states a hunt with no answer in the row, the hover and the name of the mark', () => {
+    mount({ hunts: [{ ...CAMPAIGN_HUNTS[1], findings: 1, outcome: 'no_answer' }] });
+    expect(screen.getByTestId('campaign-hunts')).toHaveTextContent('1 finding, no answer');
+    const target = within(screen.getByTestId('hunt-mark')).getByRole('button');
+    expect(target).toHaveAccessibleName(/: 1 finding, no answer\. Complete\.$/);
+    fireEvent.focus(target);
+    expect(screen.getByTestId('hunt-mark-tooltip')).toHaveTextContent('1 finding, no answer');
+    expect(document.body.textContent).not.toContain('no threat finding');
+  });
+
+  it.each([
+    [0, 0, 'no_answer', 'No finding, no answer'],
+    [0, 0, 'suspicious', 'No finding, suspicious'],
+    [2, 0, 'suspicious', '2 findings, suspicious'],
+    [1, 0, 'could_not_run', '1 finding, could not run'],
+    // NEGATIVE CONTROLS: a threat finding stays the result, a hunt that
+    // looked and found none keeps its words, the status of a stopped hunt
+    // states the stop, and an older server sends no outcome.
+    [2, 1, 'no_answer', '2 findings, 1 threat finding'],
+    [4, 0, 'no_threat', '4 findings, no threat finding'],
+    [0, 0, 'no_threat', 'No finding'],
+    [0, 0, 'could_not_run', 'No finding'],
+    [4, 0, undefined, '4 findings, no threat finding'],
+  ] as const)('reads %i findings, %i threats and the outcome %s as "%s"', (findings, threats, outcome, words) => {
+    expect(huntFindingsWords(findings, threats, outcome)).toBe(words);
   });
 
   it('states the cap when the server sends the 20 newest hunts', () => {

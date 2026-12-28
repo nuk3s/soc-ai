@@ -22,10 +22,10 @@ function toolStatus(t: ToolRow): { label: string; color: string } {
 }
 
 /**
- * Agent tools — every capability the triage & chat agent can call, with a short
+ * Agent tools: the registered tools of soc-ai, read and write, with a short
  * description and the config/resources each depends on (ES, an API key, PCAP,
  * the online-enrichment switch). Unavailable tools are greyed with their unmet
- * requirement flagged. Read-only against /config/agent-tools.
+ * requirement flagged. The model can call no write tool. Read-only against /config/agent-tools.
  */
 export function AgentToolsPanel({
   collapsed = false,
@@ -52,8 +52,8 @@ export function AgentToolsPanel({
       {!collapsed && (
       <>
       <div className="mb-3 text-body leading-[1.5] text-dim">
-        The list holds every tool the triage agent and the chat agent can call. Each row names what
-        the tool needs. A grey row is unavailable. The ○ mark names a requirement this deployment
+        The list holds tools of soc-ai. The model cannot call a tool with the Write mark. Each row
+        names what the tool needs. A grey row is unavailable. The ○ mark names a requirement this deployment
         does not meet. The ! mark names a local feed that is stale or absent.
       </div>
       <div className="overflow-hidden rounded-panel border border-border bg-surface-1">

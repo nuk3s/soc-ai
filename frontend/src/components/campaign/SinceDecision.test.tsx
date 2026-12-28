@@ -287,7 +287,17 @@ describe('the campaign page of a campaign that opened again', () => {
         since={{ boundary: SINCE.boundary, words }}
       />,
     );
-    expect(screen.getByTestId('timeline-since')).toHaveAttribute('aria-label', words);
+    const band = screen.getByTestId('timeline-since');
+    expect(band).toHaveAttribute('aria-label', words);
+    // The key names the band, in its color. The band takes no pointer, so the
+    // key carries its words (CI-13).
+    const key = screen.getByTestId('timeline-key-since');
+    expect(key).toHaveTextContent(/^Time since the earlier decision$/);
+    expect(key.title).toBe(band.querySelector('title')?.textContent);
+    expect(key.title).toContain('the activity that the earlier close does not cover.');
+    const fills = (e: Element) => [...e.querySelectorAll('rect')].map((r) => r.getAttribute('fill'));
+    expect(fills(key)).toEqual(fills(band));
+    expect(screen.queryByTestId('timeline-key-period')).toBeNull();
     unmount();
     view(
       <CampaignTimeline
@@ -300,6 +310,7 @@ describe('the campaign page of a campaign that opened again', () => {
       />,
     );
     expect(screen.queryByTestId('timeline-since')).toBeNull();
+    expect(screen.queryByTestId('timeline-key-since')).toBeNull();
   });
 });
 

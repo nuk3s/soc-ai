@@ -15,9 +15,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getHealth: vi.fn(),
+  getPreflight: vi.fn().mockRejectedValue(new Error('not read here')),
+}));
+
+// The role of the reader. Null: /me gave no answer.
+const session = vi.hoisted(() => ({ me: null as unknown }));
+vi.mock('../shell/Session', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../shell/Session')>()),
+  useSession: () => ({ status: 'ready', me: session.me, refresh: () => {} }),
 }));
 
 import { getHealth, type Health } from '../lib/api';
+import { HEALTH_POLL_MS, HEALTH_RETRY_MS } from '../lib/systemState';
 import { StatusDependenciesPanel } from './StatusDependenciesPanel';
 import { AUDIT_NOT_KNOWN } from '../lib/writeWords';
 
@@ -53,6 +62,7 @@ function row(name: string): HTMLElement {
 
 beforeEach(() => {
   vi.mocked(getHealth).mockReset().mockResolvedValue(ALL_UP);
+  session.me = null;
 });
 
 describe('StatusDependenciesPanel', () => {
@@ -166,13 +176,14 @@ describe('StatusDependenciesPanel', () => {
   // Review 2026-12-13: a case write with a 5xx or no answer can have opened
   // the case. The card says "did not confirm", and the server states the
   // record with the same verb. The reason of the row said "It did not accept a
-  // write." above that detail, so the reason now holds for both verbs.
-  it('states a reason that holds beside a case write that Security Onion did not confirm', async () => {
+  // write." above that detail, and then "A write to it failed." The server now
+  // sends a kind of its own for writes that can have landed (panel of 1.6.2, F10).
+  it('claims no failure for a write that Security Onion did not confirm', async () => {
     vi.mocked(getHealth).mockResolvedValue({
       ...ALL_UP,
       so: {
         ok: false,
-        kind: 'writes_refused',
+        kind: 'writes_unconfirmed',
         state: 'degraded',
         elapsed_ms: 3,
         detail: 'Security Onion did not confirm a case write at 2026-12-13 01:01 UTC. The API answers the health check.',
@@ -181,10 +192,30 @@ describe('StatusDependenciesPanel', () => {
     mount();
     await screen.findAllByTestId('status-dependency');
     const so = row('Security Onion');
-    expect(within(so).getByText('It answers. A write to it failed.')).toBeInTheDocument();
+    expect(within(so).getByText('It answers. It did not confirm a write.')).toBeInTheDocument();
+    expect(within(so).getByText('degraded')).toBeInTheDocument();
     expect(within(so).getByText(/did not confirm a case write/)).toBeInTheDocument();
     // NEGATIVE CONTROL: no sentence of the row claims a refusal.
-    expect(within(so).queryByText(/did not accept/)).toBeNull();
+    expect(within(so).queryByText(/did not accept|failed/)).toBeNull();
+  });
+
+  it('claims no refusal and no lost answer for a pause alone', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      so: {
+        ok: false,
+        kind: 'writes_paused',
+        state: 'degraded',
+        elapsed_ms: 3,
+        detail: 'soc-ai paused automatic acknowledge. The API answers the health check.',
+      },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const so = row('Security Onion');
+    expect(within(so).getByText('It answers. Automatic acknowledge is paused.')).toBeInTheDocument();
+    expect(within(so).getByText('degraded')).toBeInTheDocument();
+    expect(within(so).queryByText(/failed|did not confirm/)).toBeNull();
   });
 
   // Review 2026-12-12, round 3, state F: before the first write, with no
@@ -295,6 +326,61 @@ describe('StatusDependenciesPanel', () => {
     expect(within(so).getByText(/answered HTTP 401/)).toBeInTheDocument();
   });
 
+  // Dogfood 2026-12-25, SS-42: the row gave the error and no consequence.
+  it('states first what stops while the model gateway is down', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      llm: { ok: false, state: 'down', detail: 'ConnectError: All connection attempts failed' },
+      es: { ok: false, kind: 'refused', state: 'down', detail: 'refused' },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    const llm = row('Model gateway').textContent ?? '';
+    const at = [
+      'soc-ai cannot investigate, hunt or answer a question until the model gateway answers.',
+      'The health check failed.',
+      'ConnectError: All connection attempts failed',
+    ].map((t) => llm.indexOf(t));
+    expect(at[0]).toBeGreaterThanOrEqual(0);
+    expect(at).toEqual([...at].sort((a, b) => a - b));
+    // NEGATIVE CONTROL: the other rows keep their lines.
+    expect(row('Elasticsearch')).not.toHaveTextContent('cannot investigate');
+  });
+
+  it('states no stop for a model gateway that is slow', async () => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      llm: { ok: false, kind: 'slow', state: 'slow', detail: 'It answered in 4.1 s.' },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    expect(row('Model gateway')).not.toHaveTextContent('cannot investigate');
+  });
+
+  // The pill counts these two as degraded, and the row said "Down".
+  it.each(['overloaded', 'partial'])('reads a grid that is %s as degraded, as the health pill does', async (kind) => {
+    vi.mocked(getHealth).mockResolvedValue({
+      ...ALL_UP,
+      es: { ok: false, kind, state: 'down', detail: 'HTTP 429' },
+    } as unknown as Health);
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    expect(within(row('Elasticsearch')).getByText('degraded')).toBeInTheDocument();
+  });
+
+  // SS-01: only an admin can open Settings, so an analyst got a dead end.
+  it.each([
+    ['analyst', 0],
+    ['admin', 4],
+    ['demo', 4],
+    [null, 4],
+  ])('with the role %s it shows %i links to Settings', async (role, links) => {
+    session.me = role && { username: 'u', role };
+    mount();
+    await screen.findAllByTestId('status-dependency');
+    expect(screen.queryAllByRole('link')).toHaveLength(links as number);
+  });
+
   it('a leg that ran out of its budget reads down, though the wire state is slow', async () => {
     // _bounded_probe marks a timeout state "slow" with kind "timeout", and its
     // own detail says soc-ai treats it as down.
@@ -306,18 +392,6 @@ describe('StatusDependenciesPanel', () => {
     await screen.findAllByTestId('status-dependency');
     expect(within(row('Elasticsearch')).getByText('down')).toBeInTheDocument();
     expect(within(row('Elasticsearch')).getByText('It did not answer in time.')).toBeInTheDocument();
-  });
-
-  it('a failed read shows every dependency as unknown, never up', async () => {
-    vi.mocked(getHealth).mockRejectedValue(new Error('502'));
-    mount();
-    const rows = await screen.findAllByTestId('status-dependency');
-    expect(rows).toHaveLength(4);
-    for (const r of rows) {
-      expect(within(r).getByText('unknown')).toBeInTheDocument();
-      expect(within(r).queryByText('up')).toBeNull();
-      expect(within(r).getByText('soc-ai could not read the health check.')).toBeInTheDocument();
-    }
   });
 
   it('a leg an older server does not report reads unknown, not up', async () => {
@@ -343,25 +417,46 @@ describe('StatusDependenciesPanel poll', () => {
   beforeEach(() => vi.useFakeTimers());
   afterEach(() => vi.useRealTimers());
 
-  it('reads on the 5-minute tick, and a failed poll turns an up row to unknown', async () => {
-    mount();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
+  const tick = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
     });
+
+  it('a failed read shows every dependency as unknown, never up', async () => {
+    vi.mocked(getHealth).mockRejectedValue(new Error('502'));
+    mount();
+    await tick(0);
+    expect(screen.queryByText('up')).toBeNull();
+    await tick(HEALTH_RETRY_MS);
+    const rows = screen.getAllByTestId('status-dependency');
+    expect(rows).toHaveLength(4);
+    for (const r of rows) {
+      expect(within(r).getByText('unknown')).toBeInTheDocument();
+      expect(within(r).queryByText('up')).toBeNull();
+      expect(within(r).getByText('The console could not read the health check.')).toBeInTheDocument();
+    }
+    // Panel of 1.6.2, M12: the time of a failed read is no update. The panel
+    // said "updated now" over four unknown rows.
+    expect(screen.queryByText(/^updated/)).toBeNull();
+  });
+
+  it('a failed poll turns an up row to unknown, and a recovery shows in 15 s', async () => {
+    mount();
+    await tick(0);
     expect(getHealth).toHaveBeenCalledTimes(1);
     expect(within(row('Elasticsearch')).getByText('up')).toBeInTheDocument();
+    expect(screen.getByText(/^updated/)).toBeInTheDocument();
 
     vi.mocked(getHealth).mockRejectedValue(new Error('timeout'));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(299_000);
-    });
-    expect(getHealth).toHaveBeenCalledTimes(1);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1_000);
-    });
-    expect(getHealth).toHaveBeenCalledTimes(2);
+    await tick(HEALTH_POLL_MS + HEALTH_RETRY_MS);
     // The last-good "up" must not stand over a read that failed.
     expect(within(row('Elasticsearch')).getByText('unknown')).toBeInTheDocument();
     expect(screen.queryByText('up')).toBeNull();
+    expect(screen.queryByText(/^updated/)).toBeNull();
+
+    vi.mocked(getHealth).mockResolvedValue(ALL_UP);
+    await tick(15_000);
+    expect(within(row('Elasticsearch')).getByText('up')).toBeInTheDocument();
+    expect(screen.getByText(/^updated/)).toBeInTheDocument();
   });
 });

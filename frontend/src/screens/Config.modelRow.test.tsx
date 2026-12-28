@@ -92,7 +92,7 @@ describe('the model row of Settings', () => {
     expect(model.classList.contains('ml-auto')).toBe(false);
     expect(screen.getByTestId('fitness-line').classList.contains('items-start')).toBe(true);
     expect(screen.getByTestId('fitness-line').classList.contains('items-end')).toBe(false);
-    expect(screen.getByTestId('battery-actions').classList.contains('-ml-3')).toBe(true);
+    expect(screen.getByTestId('battery-actions').classList.contains('-ml-3')).toBe(false);
   });
 
   it('keeps the control of any other setting at the right of its row', async () => {

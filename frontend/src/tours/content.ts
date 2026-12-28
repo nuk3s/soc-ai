@@ -65,9 +65,8 @@ export const WELCOME_TOUR: Tour = {
       anchor: 'bell',
       title: 'Notifications',
       body:
-        'The badge counts the threat decisions that wait on you: the campaigns, the investigations and the leads. ' +
-        'The rule decisions and the alert groups with no verdict are housekeeping on the Needs you page. ' +
-        'The panel also lists events, such as a finished hunt.',
+        'The panel lists events, such as a finished hunt, and the threat decisions that wait on you. ' +
+        'A red exclamation mark on the bell states that the list holds a fault.',
     },
     {
       anchor: 'ask',
@@ -146,16 +145,7 @@ export const NEEDS_YOU_TOUR: Tour = {
       title: 'Needs you',
       body:
         'This page lists each decision that waits on you, at any age. ' +
-        'The header states the count. ' +
-        'The bell in the top bar shows the same total.',
-    },
-    {
-      anchor: 'queue-situation',
-      title: 'Situation strip',
-      body:
-        'This strip states the last 24 hours: the alert groups, the verdicts on those groups and the system state. ' +
-        'Each count opens the Alerts list with the same filter. ' +
-        'Open Status shows each system check.',
+        'The header states the count.',
     },
     {
       anchor: 'grid-gap',
@@ -163,15 +153,7 @@ export const NEEDS_YOU_TOUR: Tour = {
       body:
         'This strip names each grid gap in the last 24 hours. ' +
         GRID_GAP +
-        'The counts of the situation strip are incomplete.',
-    },
-    {
-      anchor: 'queue-timeline',
-      title: 'Timeline',
-      body:
-        'The timeline shows each item at the time of its newest event, in UTC. ' +
-        'The column Older holds the items with no event in the last 7 days. ' +
-        'Select a mark to go to the row of the item.',
+        'The alert counts of that time can be incomplete.',
     },
     {
       anchor: 'queue-list',
@@ -223,7 +205,7 @@ export const CAMPAIGN_TOUR: Tour = {
       body:
         'The graph shows the machines of the campaign and the alerts between them. ' +
         'The color of an arrow is the highest stage that soc-ai proved. ' +
-        'Select a machine or an arrow to show its alerts.',
+        'When the campaign has other alerts too, select a machine or an arrow to show only its alerts.',
     },
     {
       anchor: 'campaign-order',
@@ -256,7 +238,7 @@ export const ALERTS_TOUR: Tour = {
       anchor: 'alerts-header',
       title: 'Alerts',
       body:
-        'This page lists the alerts of Security Onion in groups, one group for each detection. ' +
+        'This page lists the alerts of Security Onion in alert groups, one alert group for each detection. ' +
         'Bulk Investigate starts investigations of the alerts of the last 24 hours at the chosen severity or higher. ' +
         'The page time filter does not change this window.',
     },
@@ -264,7 +246,8 @@ export const ALERTS_TOUR: Tour = {
       anchor: 'alerts-outcomes',
       title: 'Volume and outcomes',
       body:
-        'The chart counts the alert groups of the page window by time, by verdict and by severity. ' +
+        'This panel starts folded. ' +
+        'Open it to see the alert groups of the page window by time, by verdict and by severity. ' +
         'A press on a verdict or a severity sets the filter of the list.',
     },
     {
@@ -287,8 +270,8 @@ export const ALERTS_TOUR: Tour = {
       anchor: 'alerts-row',
       title: 'Alert group',
       body:
-        'Each row is one detection with its alerts in the page window. ' +
-        'The soc-ai verdict column shows the worst verdict among the investigations in the window. ' +
+        'Each row is one alert group: one detection with its alerts in the page window. ' +
+        'The Verdict column shows the worst verdict among the investigations in the window. ' +
         'Click the row to show its events, or press Investigate to investigate its representative event.',
     },
     {
@@ -296,16 +279,16 @@ export const ALERTS_TOUR: Tour = {
       title: 'Group selection',
       body:
         'Select the check box of a row to show the bar of group actions at the bottom of the page. ' +
-        'Acknowledge writes to Security Onion with no confirm. ' +
-        'Escalate to cases asks first and states how many cases it opens.',
+        'Acknowledge writes to Security Onion and asks first for a true positive and for more than 20 groups. ' +
+        'Escalate to cases asks first and opens one case for each pair of machines.',
     },
     {
       anchor: 'alerts-same-flow',
-      title: 'Same flow chip',
+      title: 'Same two machines chip',
       body:
-        'The Same flow chip counts the other detections on the network flow of this row. ' +
+        'The Same two machines chip counts the other alert groups between the two machines of this row. ' +
         'Click the chip to list them with their verdicts. ' +
-        'The chip shows a warning when a true positive and a false positive share the flow.',
+        'The chip shows a warning when a true positive and a false positive are between the same two machines.',
     },
   ],
 };
@@ -353,7 +336,7 @@ export const INVESTIGATIONS_TOUR: Tour = {
       title: 'Row selection',
       body:
         'Select rows with the check boxes to act on them as a group. ' +
-        'The toolbar then offers Re-investigate and Delete for the selection. ' +
+        'The toolbar then offers Investigate again and Delete for the selection. ' +
         'Delete asks first.',
     },
     {
@@ -384,18 +367,18 @@ export const INVESTIGATION_TOUR: Tour = {
     },
     {
       anchor: 'investigation-toolbar',
-      title: 'Override and re-run',
+      title: 'Override and Investigate again',
       body:
         'Press Override verdict to set your own verdict and an optional reason. ' +
-        'Press Re-run investigation to start a new investigation of the alert. ' +
-        'Re-run investigation asks first when an analyst verdict stands on the alert.',
+        'Press Investigate again to start a new investigation of the alert. ' +
+        'Investigate again asks first when an analyst verdict stands on the alert.',
     },
     {
       anchor: 'investigation-verdict',
       title: 'Verdict and confidence',
       body:
         'The card shows the verdict, the confidence and the reason for the verdict. ' +
-        'The word under the number reads high, medium or low. ' +
+        'The text under the number reads high, medium or low, or it states how many citations are not in the evidence. ' +
         'A number in brackets in the summary opens its timeline step.',
     },
     {
@@ -404,7 +387,7 @@ export const INVESTIGATION_TOUR: Tour = {
       body:
         'These chips name the documents, the alert fields and the tool results that the verdict cites. ' +
         'Click a document id to read the document. ' +
-        'A struck-through chip is a citation that the validator did not resolve.',
+        'Under "Not found in the evidence" are the citations that the citation check did not find in this investigation.',
     },
     {
       anchor: 'investigation-actions',
@@ -420,7 +403,7 @@ export const INVESTIGATION_TOUR: Tour = {
       body:
         'The timeline lists each step of the investigation, such as the context gathered, the follow-up queries and the checks. ' +
         'Click a step to show its detail. ' +
-        'When the investigation holds event times, the Event timeline above the steps lists the documents in time order.',
+        'When the investigation holds event times, the Event timeline above the steps lists the events in time order.',
     },
     {
       anchor: 'investigation-context',
@@ -428,7 +411,7 @@ export const INVESTIGATION_TOUR: Tour = {
       body:
         'This column holds the alert details. ' +
         'A Host context panel lists the other alerts on one end of the alert. ' +
-        'A Same flow panel names the other detections on the flow of this alert.',
+        'A Same two machines panel names the other alert groups between the two machines of this alert.',
       placement: 'left',
     },
   ],
@@ -575,7 +558,7 @@ export const HUNT_TOUR: Tour = {
       body:
         'Hunt again starts a new hunt with the same objective. ' +
         'The console then opens the new hunt. ' +
-        'When it is complete, the new hunt compares its findings with the last complete run.',
+        'When it is complete, the new hunt compares its findings with the last complete hunt.',
     },
     {
       anchor: 'hunt-lead-decision',
@@ -605,9 +588,9 @@ export const HUNT_TOUR: Tour = {
       anchor: 'hunt-event-timeline',
       title: 'Event timeline',
       body:
-        'The Event timeline lists the documents that the findings cite, in the order of their event time, in UTC. ' +
-        'A new wave starts after a gap of more than 30 minutes between two documents. ' +
-        'A chip such as F2 names the finding that cites the document.',
+        'The Event timeline lists the events that the findings cite, in the order of their event time, in UTC. ' +
+        'A new wave starts after a gap of more than 30 minutes between two events. ' +
+        'A chip such as F2 names the finding that cites the event.',
     },
     {
       anchor: 'hunt-timeline',
@@ -724,7 +707,7 @@ export const HOSTS_TOUR: Tour = {
       title: 'Sort and filter',
       body:
         'Click a column header to sort the list. ' +
-        'The Work header sorts by the attention order. ' +
+        'Attention order sorts by the work that waits. ' +
         'The filter icons in the Role, Agent, Events and First seen headers narrow the list.',
     },
     {
@@ -807,7 +790,7 @@ export const HOST_TOUR: Tour = {
       title: 'Behavioural profile',
       body:
         'The profile is the baseline of this host, with one row for each dimension. ' +
-        'On a measured row, a new member is a departure. ' +
+        'On a measured row, a new value is a departure. ' +
         'A learning, blind or unmeasurable row scores no departure.',
     },
   ],
@@ -826,15 +809,16 @@ export const ENTITY_TOUR: Tour = {
       title: 'Entity header',
       body:
         'This page shows an address that no machine holds, a user or a domain. ' +
-        'The header states the type of the value. ' +
-        'The lines under it count the open leads and the true-positive investigations that name it.',
+        'The chip states the type of the value. ' +
+        'The lines start with the newest observation and the newest lead that name it.',
     },
     {
       anchor: 'entity-seen',
       title: 'Record counts',
       body:
-        'This line gives the time of the first and the last soc-ai record of the value. ' +
-        'It counts the investigations, the hunt findings and the leads that name it, and the observations of the last 30 days.',
+        'This line counts the investigations, the hunt findings, the leads and the observations of the window that name the value. ' +
+        'It leaves out a count of zero and a count that the lines above state. ' +
+        'It also gives the time when soc-ai wrote the first and the last record.',
     },
     {
       anchor: 'entity-picture',
@@ -877,7 +861,7 @@ export const SETTINGS_TOUR: Tour = {
       body:
         'Settings holds the runtime configuration of soc-ai. ' +
         'Only an admin can open this page. ' +
-        'The line under the title explains the origin badges DEFAULT, ENV and DB.',
+        'Each row names the origin of its value: the code default, the environment or the console.',
     },
     {
       anchor: 'settings-search',
@@ -902,7 +886,7 @@ export const SETTINGS_TOUR: Tour = {
       title: 'Day-1 settings',
       body:
         'A section shows its day-1 settings first. ' +
-        'The Advanced fold holds the other settings of the section. ' +
+        'When a section has day-1 settings, the Advanced fold holds the others. ' +
         'Settings search also finds a setting behind the fold.',
     },
     {
@@ -929,16 +913,16 @@ export const STATUS_TOUR: Tour = {
       title: 'Status',
       body:
         'This page shows the state of the system and of the work that soc-ai runs with no operator. ' +
-        'The panels after Setup health show Auto-Investigate, the verdict quality and the enrichment posture. ' +
-        'The cards at the end of the page open the checks in Settings.',
+        'The panel Auto-Investigate shows the last sweep of the alerts. ' +
+        'An admin also sees the verdict quality, the enrichment posture and the checks in Settings.',
     },
     {
       anchor: 'status-dependencies',
       title: 'Dependencies',
       body:
-        'This panel shows Security Onion, Elasticsearch and the model gateway. ' +
-        'Each row reads up, slow, down or unknown, with the reason. ' +
-        'Connection settings opens the connection in Settings.',
+        'This panel shows Security Onion, Elasticsearch, the model gateway and the audit trail. ' +
+        'Each row reads up, slow, degraded, down or unknown, with the reason. ' +
+        'For an admin, a connection row links to the connection in Settings.',
     },
     {
       anchor: 'status-setup-health',
@@ -952,23 +936,23 @@ export const STATUS_TOUR: Tour = {
       anchor: 'status-jobs',
       title: 'Scheduled jobs',
       body:
-        'Each row shows a job that runs with no operator, such as the dossier sweep or the nightly backup. ' +
-        'The row shows the state, the last run and the last result. ' +
-        'Setting opens the setting of the job.',
+        'Each row shows a job that runs with no operator, such as the dossier sweep or the discovery scan. ' +
+        'The row shows the state, the last run and the last result, but the rows of a switch show no last run. ' +
+        'For an admin, Setting opens the setting of the job.',
     },
     {
       anchor: 'status-sweep',
       title: 'Analytic sweep',
       body:
         'This line states if the analytic sweep is on, how often it runs and when it last ran. ' +
-        'Each row below shows one analytic and its counts. ' +
+        'Open Show analytics to see one row for each analytic, with its counts. ' +
         'Select the title of a row to read the analytic.',
     },
     {
       anchor: 'status-escalations',
       title: 'Escalations awaiting an answer',
       body:
-        'This panel lists each escalation that has no case from Security Onion yet. ' +
+        'This panel lists each escalation with no case from Security Onion yet, in the window of its time filter. ' +
         'Press Check Security Onion now on a row to look for the case in Security Onion. ' +
         'The check writes nothing to Security Onion.',
     },
@@ -1109,16 +1093,9 @@ export const NOTIFICATIONS_TOUR: Tour = {
       anchor: 'notifications-dismiss-all',
       title: 'Dismiss all',
       body:
-        'Dismiss all hides every notification up to now and marks every unread shadow hit read. ' +
-        'It asks first. ' +
+        'Dismiss all hides the notifications of the window, 200 at most, and offers Undo. ' +
+        'A separate button marks the unread shadow hits read. ' +
         'Leads and the other decisions stay.',
-    },
-    {
-      anchor: 'notifications-needs-you',
-      title: 'Needs you',
-      body:
-        'This block lists each part of the count on the bell badge. ' +
-        'Each line states its scope and opens the list that holds the work.',
     },
     {
       anchor: 'notifications-filters',

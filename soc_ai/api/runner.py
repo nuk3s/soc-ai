@@ -49,6 +49,9 @@ class CancelToken:
     app/container is shutting down (every deploy). Only when the operator hits
     Cancel does the hunt manager set ``requested = True`` before cancelling the
     task; everything else is an interrupted run (→ ``error``), never ``cancelled``.
+
+    An operator cancel that comes after the final report leaves the investigation
+    complete, with its verdict (panel of 1.6.2, M19).
     """
 
     requested: bool = False
@@ -216,7 +219,8 @@ async def recorded_run(
         yield ("error", timeout_payload)
     except asyncio.CancelledError:
         # Land a clean terminal state, then let the cancellation propagate so the
-        # task actually stops. Only an EXPLICIT operator cancel is 'cancelled';
+        # task actually stops. Only an EXPLICIT operator cancel before the
+        # report is 'cancelled', and one after it is 'complete';
         # any other cancellation (SSE client disconnect, app/container shutdown)
         # is an interrupted run that never reached a verdict → 'error'. finish()
         # is idempotent, so the finally below is a no-op.
@@ -226,10 +230,17 @@ async def recorded_run(
         # itself cancelled mid-commit and the row is orphaned in ``running`` until
         # the reaper. asyncio.shield runs the finalize where the cancellation can't
         # reach it (same fix as soc_ai/demo/replay.py's replay_recorded_run).
-        if getattr(recorder, "finishing", None) == "complete":
-            # The stream ended and the finalize of the verdict is under way. The
-            # cancel came at the finish: the verdict stands, with its side
-            # effects, and no error event goes on a completed run (R16a).
+        operator_cancel = cancel_token is not None and cancel_token.requested
+        # A stand-in recorder of a test may lack the two attributes.
+        if getattr(recorder, "finishing", None) == "complete" or (
+            operator_cancel and getattr(recorder, "has_report", False)
+        ):
+            # The cancel came at the finish: the finalize of the verdict is
+            # under way (R16a), or the recorder holds the report and only the
+            # automatic acknowledge and the "done" event were left (M19). The
+            # report is the last word of the pipeline, after the last gate. The
+            # verdict stands, with its side effects, and no error event goes on
+            # a completed run.
             await asyncio.shield(recorder.finish("complete"))
             await asyncio.shield(
                 _after_complete(
@@ -237,7 +248,6 @@ async def recorded_run(
                 )
             )
             raise
-        operator_cancel = cancel_token is not None and cancel_token.requested
         if not operator_cancel:
             # NOT an operator cancel, so this lands as 'error' — record why, or the
             # row is another silent failure. This is the branch the auto-triage
@@ -375,6 +385,7 @@ async def run_recorded(
     the row. The two travel together so a run that reads a hunt can never be
     stored as a run that read an alert.
     """
+    ctx.actor = started_by
     event_gen = investigate(
         alert_id,
         ctx=ctx,

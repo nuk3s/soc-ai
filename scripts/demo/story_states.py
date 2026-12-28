@@ -191,6 +191,7 @@ def finding_run(
     opening: str,
     citations: list[str],
     evidence: list[str],
+    steps: list[tuple[str, dict[str, Any], dict[str, Any]]] | None = None,
     actions: list[dict[str, Any]] | None = None,
     report_extra: dict[str, Any] | None = None,
     questions: list[str] | None = None,
@@ -201,6 +202,9 @@ def finding_run(
     Its subject is the hunt, and it anchors on a document that the finding
     cites. It has no session: the store keeps ``community_id`` empty on a
     promoted finding.
+
+    A settled verdict needs ``steps``: the evidence gate of a live deployment
+    settles no verdict when no tool call returned data.
     """
     finding = hunt["report"]["findings"][ordinal]
     run = bs.authored_run(
@@ -212,7 +216,7 @@ def finding_run(
         confidence=confidence,
         summary=summary,
         opening=opening,
-        steps=[],
+        steps=steps or [],
         evidence=evidence,
         citations=citations,
         actions=actions or [],
@@ -230,6 +234,11 @@ def finding_run(
     if questions:
         _with_questions(run, questions)
     return run
+
+
+def _search(oql: str, total: int, summary: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """One read of the grid. ``total`` is the count of the sample data, and a test holds it."""
+    return ("t_query_events_oql", {"oql": oql}, {"total": total, "summary": summary})
 
 
 def _plan(*pairs: tuple[int, str]) -> dict[str, Any]:
@@ -1043,6 +1052,8 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             0.9,
             "The help desk opened ticket 4471 for ws-mkt-01 and started the TeamViewer session "
             "from its own account. The session ended when the ticket closed.",
+            1,
+            "one session of 38 minutes",
         ),
         (
             st.ip_of("prn-02"),
@@ -1051,10 +1062,12 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
             0.85,
             "The print jobs are the poster files of the marketing team. The new print "
             "program of the team sends its jobs to tcp/515.",
+            84,
+            "the connections of ws-mkt-01 to prn-02, 2 of them on tcp/515",
         ),
     )
     fp_runs = []
-    for n, (dst, port, dataset, conf, summary) in enumerate(fp_texts):
+    for n, (dst, port, dataset, conf, summary, total, found) in enumerate(fp_texts):
         at = ago(hours=6, minutes=55 - 5 * n)
         out.documents.append(
             _doc(FP_DOCS[n], at, dataset, ip(mkt), dst, port, {"conn": {"duration": 2280.0}})
@@ -1079,6 +1092,13 @@ def leads(out: States, observations: list[dict[str, Any]]) -> None:
                 summary=summary,
                 opening="I check the help desk record and the print queue.",
                 citations=[FP_DOCS[n]],
+                steps=[
+                    _search(
+                        f"source.ip:{ip(mkt)} AND destination.ip:{dst} AND event.dataset:zeek.conn",
+                        total,
+                        found,
+                    )
+                ],
                 evidence=["The flow matches a known task (path alert.event_dataset)"],
             )
         )
@@ -1290,12 +1310,17 @@ def _machine_keys(tables: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
     return {str(m["name"]): str(m["machine_key"]) for m in tables["host_machine"] if m.get("name")}
 
 
+# When each stored campaign formed, in hours before the story ends. The row and
+# its ``formed`` change state one time: the wait of the campaign starts there.
+FORMED_HOURS = {CAMPAIGN_JUMP: 13, CAMPAIGN_AUTHORIZED: 43, CAMPAIGN_CLOSED: 6}
+
+
 def _placeholder_campaign(cid: int, seed_run: str, title: str, stage: str) -> dict[str, Any]:
     """A withdrawn campaign row that the first rebuild revives with this id.
 
     ``plan_ids`` revives a withdrawn row whose seed run is a run of the draft,
     so the ids stay 1, 2 and 3 and the decision columns stay as stored. The
-    rebuild writes every other column again. Only the columns that may not be
+    rebuild writes every other column again except ``created_at``. Only the columns that may not be
     null hold a value here.
     """
     return {
@@ -1310,7 +1335,7 @@ def _placeholder_campaign(cid: int, seed_run: str, title: str, stage: str) -> di
         "member_count": 1,
         "detail": {},
         "built_at": iso(ago(hours=48)),
-        "created_at": iso(ago(hours=48)),
+        "created_at": iso(ago(hours=FORMED_HOURS[cid])),
     }
 
 
@@ -1347,6 +1372,11 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         confidence=0.84,
         summary="ws-ops-01 sent a SQL injection string to app01. No HTTP record shows an answer.",
         opening="I check whether app01 answered the request.",
+        extra_step=_search(
+            f"source.ip:{ops} AND destination.ip:{app} AND event.dataset:zeek.http",
+            3,
+            "the earlier requests of ws-ops-01 to the Tomcat manager of app01",
+        ),
     )
     b2 = _attack_run(
         "campaign-app01-war-upload",
@@ -1531,14 +1561,14 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
                 "campaign_id": CAMPAIGN_JUMP,
                 "type": "formed",
                 "detail": {},
-                "created_at": iso(ago(hours=13)),
+                "created_at": iso(ago(hours=FORMED_HOURS[CAMPAIGN_JUMP])),
             },
             {
                 "id": 2,
                 "campaign_id": CAMPAIGN_AUTHORIZED,
                 "type": "formed",
                 "detail": {},
-                "created_at": iso(ago(hours=43)),
+                "created_at": iso(ago(hours=FORMED_HOURS[CAMPAIGN_AUTHORIZED])),
             },
             {
                 "id": 3,
@@ -1557,7 +1587,7 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
                 "campaign_id": CAMPAIGN_CLOSED,
                 "type": "formed",
                 "detail": {},
-                "created_at": iso(ago(hours=6)),
+                "created_at": iso(ago(hours=FORMED_HOURS[CAMPAIGN_CLOSED])),
             },
             {
                 "id": 5,
@@ -1721,6 +1751,13 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
             ),
             opening="I compare the transfer with the backup schedule.",
             citations=[X_FP_DOC],
+            steps=[
+                _search(
+                    f"source.ip:{bkp} AND destination.ip:{fs} AND event.dataset:zeek.conn",
+                    81,
+                    "the reads of the backup job of bkp01, on each night",
+                )
+            ],
             evidence=["The copy goes to the backup server (path alert.event_dataset)"],
             report_extra={"ends": {"source": fs, "target": bkp}},
         )
@@ -1747,6 +1784,13 @@ def campaign_hunts(out: States, by_id: dict[str, dict[str, Any]]) -> None:
         ),
         opening="I read the WMI call and the calls after it.",
         citations=[X_TP_DOC],
+        steps=[
+            _search(
+                f"source.ip:{jump} AND destination.ip:{fs} AND event.dataset:zeek.dce_rpc",
+                4,
+                "the WMI call, and the calls that create and start the PsExec service",
+            )
+        ],
         evidence=["The WMI record holds the call ExecMethod to fs01 (path alert.event_dataset)"],
         report_extra={
             "impact": "succeeded",

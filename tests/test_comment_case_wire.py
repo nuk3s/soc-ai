@@ -24,7 +24,7 @@ from tests.test_campaign_case import (  # noqa: F401 - ``client`` is the shared 
     _so,
     client,
 )
-from tests.test_comment_case import _comment_card, _execute, _seed
+from tests.test_comment_case import RECEIPT, _comment_card, _execute, _seed
 
 
 def test_a_press_with_no_case_id_writes_to_the_case_that_the_server_binds(
@@ -36,7 +36,7 @@ def test_a_press_with_no_case_id_writes_to_the_case_that_the_server_binds(
     res = _execute(client, runs["a"])
     assert res.status_code == 200, res.text
     body = res.json()
-    assert (body["status"], body["detail"]) == ("executed", "Comment added to case case-77.")
+    assert (body["status"], body["detail"]) == ("executed", RECEIPT)
     # The model wrote CASE-EVIL. The server bound the case of the campaign.
     assert _so(client).comments == [
         {"caseId": "case-77", "description": "The upload used port 8080."}

@@ -153,12 +153,12 @@ describe('a locked card', () => {
     mount(escalate, { lockedReason: LOCKED });
     expect(screen.getByTestId('action-locked')).toHaveTextContent(LOCKED);
     expect(screen.queryByTestId('action-scope')).toBeNull();
-    expect(card()).not.toHaveTextContent('Open one Security Onion case for this alert.');
+    expect(card()).not.toHaveTextContent('Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days.');
   });
 
   it('NEGATIVE CONTROL: an open card states its scope', () => {
     mount(escalate);
-    expect(screen.getByTestId('action-scope')).toHaveTextContent('Open one Security Onion case for this alert.');
+    expect(screen.getByTestId('action-scope')).toHaveTextContent('Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.');
     expect(screen.queryByTestId('action-locked')).toBeNull();
   });
 });

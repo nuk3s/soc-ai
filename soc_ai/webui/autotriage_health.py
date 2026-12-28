@@ -126,7 +126,9 @@ WRITE_CAUSE_GRID = "grid"
 # line adds it.
 _WRITE_CAUSE_WORDS = {
     WRITE_CAUSE_AUDIT: AUDIT_FAILING.removesuffix("."),
-    WRITE_CAUSE_GRID: "Security Onion did not accept an acknowledge",
+    # A refusal and a lost answer have this one cause, so the words name both
+    # (panel of 1.6.2, F10).
+    WRITE_CAUSE_GRID: "Security Onion did not accept an acknowledge or did not answer it",
 }
 
 # The words of a connection that did not open, in the text of a model error.
@@ -233,7 +235,7 @@ def retry_rule_sentence(
     if not enabled:
         return (
             "Continuous Auto-Investigate is off. soc-ai does not investigate a failed alert "
-            "again by itself. Re-run an investigation to get a verdict."
+            "again by itself. Investigate again to get a verdict."
         )
     head = (
         "Continuous Auto-Investigate is on. A sweep starts every "
@@ -272,25 +274,25 @@ def pause_text(until: datetime, streak: int, error: str) -> str:
     """The bell title while the pause is open."""
     return (
         f"Continuous Auto-Investigate is paused until {_stamp(until)} UTC. The last "
-        f"{streak} runs failed, and no run reached a verdict. The last error is {error}. "
-        "A run that reaches a verdict ends the pause."
+        f"{streak} investigations failed, and no investigation reached a verdict. "
+        f"The last error is {error}. An investigation that reaches a verdict ends the pause."
     )
 
 
 def gateway_pause_text(streak: int, error: str) -> str:
     """The bell title while the gateway pause is open."""
     return (
-        f"Continuous Auto-Investigate is paused. The model gateway failed {streak} runs "
-        f"in a row with a connection error. The last error is {error}. soc-ai tests the "
-        "gateway before each scheduled run. A test that passes ends the pause."
+        f"Continuous Auto-Investigate is paused. The model gateway failed {streak} "
+        f"investigations in a row with a connection error. The last error is {error}. soc-ai "
+        "tests the gateway before each scheduled sweep. A test that passes ends the pause."
     )
 
 
 def alarm_text(failures: int, error: str) -> str:
     """The bell title while an alarm is open."""
     return (
-        f"{failures} Auto-Investigate runs failed with the same error: {error}. A failed "
-        "alert waits longer before each retry. A verdict on one of these alerts closes "
+        f"{failures} investigations of Auto-Investigate failed with the same error: {error}. "
+        "A failed alert waits longer before each retry. A verdict on one of these alerts closes "
         "this alarm."
     )
 

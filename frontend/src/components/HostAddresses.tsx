@@ -222,7 +222,8 @@ export interface HostAddressesProps {
    *  machine header reads the newer of it and the sweep stamp, and the
    *  primary row reads the same, so the two show one time. */
   lastActivity?: string | null;
-  /** The address the URL names (`?address=`). It opens expanded and in view. */
+  /** The address the URL names (`?address=`). It opens expanded. The page
+   *  scrolls to it only when it is not the primary address. */
   focusAddress: string | null;
   /** The field the URL names (`?field=`), highlighted in the focused facts. */
   focusField: string | null;
@@ -266,15 +267,20 @@ export function HostAddresses({
       return next;
     });
 
-  // Bring the focused address into view once per link.
+  // Open the focused address, and bring it into view once per link. A redirect
+  // adds the primary address to an ordinary link, and the page then opened
+  // below its brief (hunts-hosts-chat:obs-21). So the primary address opens
+  // in its place, and the page stays at the top.
+  const focusIsPrimary = focusAddress === machine.primary_ip;
   const scrolledFor = useRef<string | null>(null);
   useEffect(() => {
     if (!focusIsAddress || !focusAddress || scrolledFor.current === focusAddress) return;
     scrolledFor.current = focusAddress;
     setOpen((prev) => (prev.has(focusAddress) ? prev : new Set(prev).add(focusAddress)));
+    if (focusIsPrimary) return;
     const el = document.getElementById(`address-${focusAddress}`);
     (el as HTMLElement | null)?.scrollIntoView?.({ behavior: 'auto', block: 'center' });
-  }, [focusAddress, focusIsAddress]);
+  }, [focusAddress, focusIsAddress, focusIsPrimary]);
 
   const containers = machine.containers ?? [];
   return (

@@ -80,9 +80,16 @@ describe('Row', () => {
     expect(screen.getByTestId('row-rail').className).toContain('bg-accent');
   });
 
-  it('NEGATIVE CONTROL: no rail when the row is not the keyboard position', () => {
-    list(<Row {...base} />);
+  // Dogfood 2026-12-25, WK-15: Alerts drew a frame and a rail for the same state.
+  it('draws the frame of Alerts on the keyboard position, also on a selected row', () => {
+    list(<Row {...base} data-testid="row" active selected />);
+    expect(screen.getByTestId('row')).toHaveClass('ring-1', 'ring-inset', 'ring-accent');
+  });
+
+  it('NEGATIVE CONTROL: no rail and no frame when the row is not the keyboard position', () => {
+    list(<Row {...base} data-testid="row" />);
     expect(screen.queryByTestId('row-rail')).toBeNull();
+    expect(screen.getByTestId('row').className).not.toContain('ring-');
   });
 
   it('keeps a decided row in place with its receipt, and drops the state, the wait and the decision', () => {
@@ -107,6 +114,41 @@ describe('Row', () => {
     // page (review 2026-12-06, shell-r4). Nothing in the row fades.
     expect(within(row).getByTestId('row-line-2').className).not.toMatch(/opacity-/);
     expect(row.innerHTML).not.toMatch(/opacity-\d/);
+  });
+
+  // Dogfood 2026-12-25, WK-16: the focus ring follows the radius of the link.
+  it('rounds the headline link, so its focus ring is round', () => {
+    list(<Row {...base} headlineTestId="head" />);
+    expect(within(screen.getByTestId('head')).getByRole('link')).toHaveClass('rounded-chip');
+  });
+
+  // Dogfood 2026-12-25, WK-29: a headline was 1,270 px wide at 1920 px.
+  it('limits the headline to 80 characters, as the other texts of the row', () => {
+    list(<Row {...base} headlineTestId="head" />);
+    expect(screen.getByTestId('head')).toHaveClass('max-w-[80ch]');
+  });
+
+  // Dogfood 2026-12-25, NY-26: one digit of the wait changed the layout.
+  it('stacks the wait and the time at each width', () => {
+    list(<Row {...base} />);
+    const column = screen.getByText('Waits 3 days').parentElement!;
+    expect(column).toHaveClass('flex-col', 'items-start', 'md:items-end');
+    expect(column.className).not.toMatch(/flex-row|flex-wrap/);
+  });
+
+  // Dogfood 2026-12-25, NY-18 (D-26): the receipt said that the verdict stays,
+  // and the row showed no verdict.
+  it('shows the state that the caller gives for a decided row, and no wait', () => {
+    list(<Row {...base} decided decidedState={<StateChip tone="neutral">Verdict that stays</StateChip>} />);
+    expect(screen.getByText('Verdict that stays')).toBeInTheDocument();
+    expect(screen.queryByText('True positive')).toBeNull();
+    expect(screen.queryByText('Waits 3 days')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: an open row shows its state and not the state of a decided row', () => {
+    list(<Row {...base} decidedState={<StateChip tone="neutral">Verdict that stays</StateChip>} />);
+    expect(screen.getByText('True positive')).toBeInTheDocument();
+    expect(screen.queryByText('Verdict that stays')).toBeNull();
   });
 
   it('renders as a div outside a list', () => {

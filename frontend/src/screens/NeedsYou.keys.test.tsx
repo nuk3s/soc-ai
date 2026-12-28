@@ -3,7 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { NeedsYou } from './NeedsYou';
+import { NeedsYou, NEEDS_YOU_KEY_NOTE } from './NeedsYou';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api');
@@ -30,11 +30,12 @@ import { ToastProvider } from '../lib/toast';
 import { ShellProvider } from '../shell/ShellContext';
 import { ShortcutSheet } from '../shell/ShortcutSheet';
 import { flushEffects } from '../test/flushEffects';
+import { onRow } from '../test/rowNames';
 
 /** The key d on a true positive row opens the confirm of the Dismiss (review
  *  2 B5). The test confirms it. */
 async function confirmKeyDismiss() {
-  const confirm = await screen.findByRole('button', { name: 'Confirm dismiss' });
+  const confirm = await screen.findByRole('button', { name: onRow('Confirm dismiss') });
   await waitFor(() => expect(confirm).toBeEnabled());
   fireEvent.click(confirm);
 }
@@ -134,6 +135,33 @@ describe('the row keys of Needs you', () => {
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
   });
 
+  // The first press puts the Dismiss off, so a repeat took the next action of
+  // the row (final review, keys 2).
+  it('takes one action for a held key d', async () => {
+    const two = [0, 1].map((index) => ({ ...TP.actions![0], index, actionId: `a${index}` }));
+    vi.mocked(getNeedsYouItems).mockResolvedValue({
+      items: [{ ...TP, verdict: 'needs_more_info', actions: two }],
+      total: 1,
+    });
+    vi.mocked(dismissAction).mockReturnValue(new Promise(() => {}));
+    mount();
+    await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('d');
+    await waitFor(() => expect(dismissAction).toHaveBeenCalledTimes(1));
+    for (let i = 0; i < 3; i += 1) act(() => void fireEvent.keyDown(window, { key: 'd', repeat: true }));
+    await flushEffects();
+    expect(vi.mocked(dismissAction).mock.calls).toEqual([['run-tp', 0]]);
+  });
+
+  it('NEGATIVE CONTROL: a held j moves on each repeat', async () => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    act(() => void fireEvent.keyDown(window, { key: 'j', repeat: true }));
+    expect(rows[1]).toHaveAttribute('data-active', 'true');
+  });
+
   it('opens the highlighted item with Enter', async () => {
     mount();
     await screen.findAllByTestId('needs-you-item');
@@ -169,10 +197,24 @@ describe('the row keys of Needs you', () => {
     press('d');
     expect(dismissAction).not.toHaveBeenCalled();
     press('j');
-    fireEvent.click(within(rows[1]).getByRole('button', { name: 'Close with no verdict' }));
+    fireEvent.click(within(rows[1]).getByRole('button', { name: /^Close with no verdict: / }));
     const reason = within(rows[1]).getByLabelText('Reason');
     press('d', reason);
     expect(dismissAction).not.toHaveBeenCalled();
+  });
+
+  // Panel 1.6.2, M6: the test above sends the key to the field by hand. An
+  // analyst types where the focus is, and the form opened with no focus.
+  it.each(['o', 'd', 'ga', 'e', 'h'])('the letters "%s" of a reason do nothing on the page', async (keys) => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('j');
+    fireEvent.click(within(rows[1]).getByRole('button', { name: /^Close with no verdict: / }));
+    [...keys].forEach((k) => press(k, document.activeElement!));
+    expect(within(screen.getAllByTestId('needs-you-item')[1]).getByLabelText('Reason')).toHaveFocus();
+    expect(dismissAction).not.toHaveBeenCalled();
+    expect(screen.queryByText('investigation page')).toBeNull();
   });
 });
 
@@ -233,7 +275,7 @@ describe('a row key with no step, and the undo key', () => {
     press('d');
     await confirmKeyDismiss();
     const receipt = await within(rows[0]).findByTestId('needs-you-item-dismissed');
-    expect(within(receipt).getByRole('button', { name: 'Undo the dismissal' })).toHaveAttribute(
+    expect(within(receipt).getByRole('button', { name: onRow('Undo the dismissal') })).toHaveAttribute(
       'title',
       'The key u presses this undo on the highlighted item.',
     );
@@ -315,7 +357,7 @@ describe('a key on a control belongs to the control', () => {
     expect(screen.queryByText('investigation page')).toBeNull();
     // Enter on Cancel is the press of Cancel too.
     act(() => {
-      free = fireEvent.keyDown(within(confirm).getByRole('button', { name: 'Cancel' }), { key: 'Enter' });
+      free = fireEvent.keyDown(within(confirm).getByRole('button', { name: onRow('Cancel') }), { key: 'Enter' });
     });
     expect(free).toBe(true);
     expect(screen.queryByText('investigation page')).toBeNull();
@@ -580,7 +622,9 @@ describe('the key d on a true positive row', () => {
     expect(rows[0]).toHaveAttribute('data-active', 'true');
     press('d');
     const confirm = await within(rows[0]).findByTestId('waiting-action-confirm');
-    expect(confirm).toHaveTextContent('Dismiss this recommended action.');
+    expect(confirm).toHaveTextContent(
+      'This investigation is a true positive. The press dismisses this recommended action.',
+    );
     expect(dismissAction).not.toHaveBeenCalled();
     await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
@@ -589,10 +633,13 @@ describe('the key d on a true positive row', () => {
     expect(receipt).toHaveTextContent('The true positive verdict stays, and no case opens.');
   });
 
-  it('NEGATIVE CONTROL: a press of the Dismiss button writes on one press', async () => {
+  it('a press of the Dismiss button asks first too, as the key does (panel of 1.6.2, M1)', async () => {
     mount();
     const rows = await screen.findAllByTestId('needs-you-item');
-    fireEvent.click(within(rows[0]).getByRole('button', { name: 'Dismiss' }));
+    fireEvent.click(within(rows[0]).getByRole('button', { name: /^Dismiss: / }));
+    expect(await within(rows[0]).findByTestId('waiting-action-confirm')).toBeInTheDocument();
+    expect(dismissAction).not.toHaveBeenCalled();
+    await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
   });
 
@@ -612,5 +659,94 @@ describe('the key d on a true positive row', () => {
     press('d');
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-fp', 0));
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
+  });
+});
+
+// Review 1 of the row Dismiss: the note said that d writes at once on an
+// investigation, and then that d asks first on a true positive.
+it('states in the key note which investigations ask before d writes', () => {
+  expect(NEEDS_YOU_KEY_NOTE).not.toContain('h and d write at once');
+  expect(NEEDS_YOU_KEY_NOTE).toContain(
+    'On an investigation, h writes at once. On a true positive, d asks a confirm first. On each other investigation, d writes at once.',
+  );
+});
+
+// Dogfood 2026-12-25, widths-themes-keys:obs-10: d, then Escape, put the focus
+// on Dismiss, and the key o then did nothing. Enter belongs to the control. A
+// letter key acts on a control inside the highlighted row.
+describe('the key o on a control of the highlighted row', () => {
+  /** j, d and Escape on the true positive: the focus is on its Dismiss. */
+  async function onDismiss() {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('d');
+    const cancel = await within(rows[0]).findByRole('button', { name: onRow('Cancel') });
+    await waitFor(() => expect(cancel).toHaveFocus());
+    press('Escape', cancel);
+    const dismiss = within(rows[0]).getByRole('button', { name: onRow('Dismiss') });
+    await waitFor(() => expect(dismiss).toHaveFocus());
+    return { rows, dismiss };
+  }
+
+  it('opens the item with the focus on Dismiss', async () => {
+    const { dismiss } = await onDismiss();
+    press('o', dismiss);
+    expect(await screen.findByText('investigation page')).toBeInTheDocument();
+  });
+
+  it('NEGATIVE CONTROL: Enter on Dismiss stays with the button', async () => {
+    const { dismiss } = await onDismiss();
+    press('Enter', dismiss);
+    expect(screen.queryByText('investigation page')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: o on a control outside the highlighted row does nothing', async () => {
+    const { rows } = await onDismiss();
+    // The event alone: a real focus would move the highlight to that row.
+    press('o', within(rows[1]).getByRole('button', { name: onRow('Close with no verdict') }));
+    expect(screen.queryByText('investigation page')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: o inside an open confirm does not leave the page', async () => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('d');
+    const cancel = await within(rows[0]).findByRole('button', { name: onRow('Cancel') });
+    press('o', cancel);
+    expect(screen.queryByText('investigation page')).toBeNull();
+    expect(cancel).toBeInTheDocument();
+  });
+
+  it('NEGATIVE CONTROL: o inside the open form of a close keeps the reason', async () => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('j');
+    fireEvent.click(within(rows[1]).getByRole('button', { name: onRow('Close with no verdict') }));
+    const field = within(rows[1]).getByLabelText('Reason');
+    fireEvent.change(field, { target: { value: 'Old wo' } });
+    press('o', within(rows[1]).getByRole('button', { name: onRow('Cancel') }));
+    expect(screen.queryByText('investigation page')).toBeNull();
+    expect(field).toHaveValue('Old wo');
+  });
+
+  // Review 1 of the lane, finding 2: the guard looked only in the form
+  // around the focus, and the key o dropped the reason.
+  it.each([
+    ['on another control of the row', (row: HTMLElement) => within(row).getByTestId('needs-you-item-expand')],
+    ['on the row itself', (row: HTMLElement) => row],
+  ])('NEGATIVE CONTROL: o with the focus %s keeps the reason of an open form', async (_name, focus) => {
+    mount();
+    const rows = await screen.findAllByTestId('needs-you-item');
+    press('j');
+    press('j');
+    fireEvent.click(within(rows[1]).getByRole('button', { name: onRow('Close with no verdict') }));
+    const field = within(rows[1]).getByLabelText('Reason');
+    fireEvent.change(field, { target: { value: 'Old wo' } });
+    press('o', focus(rows[1]));
+    expect(screen.queryByText('investigation page')).toBeNull();
+    expect(field).toHaveValue('Old wo');
   });
 });

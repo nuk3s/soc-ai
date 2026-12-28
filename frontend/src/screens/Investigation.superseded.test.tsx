@@ -63,18 +63,21 @@ describe('a run a newer run replaced', () => {
     expect(open.getAttribute('href')).toBe('/investigation/INV-NEW');
     expect(open.getAttribute('data-variant')).toBe('primary');
     // The record offers no write and no Dismiss. The card states the reason,
-    // and the head names no wait (review 2026-12-05, triage-f2).
+    // and the block has no head line: its heading says that the page is a
+    // record (CI-29).
     expect(screen.queryByRole('button', { name: /Escalate to case/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Dismiss/ })).toBeNull();
     expect(screen.getByTestId('action-locked')).toBeInTheDocument();
-    expect(screen.getByTestId('actions-head').textContent).toBe('Nothing waits on you.');
+    expect(screen.queryByTestId('actions-head')).toBeNull();
+    expect(screen.getByRole('heading', { name: 'This page is a record' })).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('Nothing waits on you.');
     // The record lists no question, so no open questions call shows: no
-    // Investigate again, no chat link and no "Start a focused
-    // re-investigation" (review 2026-12-06, triage-x6).
+    // Investigate again, no chat link and no "Start a new
+    // investigation" (review 2026-12-06, triage-x6).
     expect(screen.queryByRole('button', { name: /Investigate again with these questions/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Resolve in chat/ })).toBeNull();
     expect(screen.queryByTestId('open-questions')).toBeNull();
-    expect(document.body.textContent).not.toContain('Start a focused re-investigation');
+    expect(document.body.textContent).not.toContain('Start a new investigation');
   });
 
   it('keeps the recorded questions of a record, with no button', () => {
@@ -94,7 +97,7 @@ describe('a run a newer run replaced', () => {
     mount(inv());
     expect(screen.queryByTestId('superseded-banner')).toBeNull();
     expect(screen.getByRole('button', { name: /Escalate to case/ })).not.toBeDisabled();
-    expect(screen.getByRole('button', { name: /Investigate again with these questions/ })).not.toBeDisabled();
+    for (const b of screen.getAllByRole('button', { name: 'Investigate again' })) expect(b).not.toBeDisabled();
   });
 
   it('says a newer run is in progress while it runs', () => {

@@ -28,6 +28,13 @@ export function saveChatDraft(invId: string, text: string): void {
   }
 }
 
+/** Put `text` in the box with the text that is there already. A second press
+ *  of the same question adds nothing. */
+export function joinDraft(there: string, text: string): string {
+  if (!there.trim()) return text;
+  return `\n${there}\n`.includes(`\n${text}\n`) ? there : `${there}\n${text}`;
+}
+
 /** Drop the saved draft for an investigation (called once the message is sent). */
 export function clearChatDraft(invId: string): void {
   saveChatDraft(invId, '');

@@ -1041,7 +1041,7 @@ async def test_the_recent_read_applies_the_same_direction_clauses_as_the_baselin
     await engine.dispose()
 
 
-async def test_a_recorded_departure_states_documents_in_the_window_it_read(
+async def test_a_recorded_departure_states_events_in_the_window_it_read(
     settings_kratos: Settings,
 ) -> None:
     from soc_ai.store.models import EntityObservation
@@ -1064,7 +1064,7 @@ async def test_a_recorded_departure_states_documents_in_the_window_it_read(
 
     # The estate sentence states how many profiled hosts hold the member.
     assert row.summary == (
-        "new served port for this host: 445. 6 documents in the last 6 h. "
+        "new served port for this host: 445. 6 events in the last 6 h. "
         "None of the 1 profiled host holds it. "
         "The baseline holds 1 value over 30 days."
     )

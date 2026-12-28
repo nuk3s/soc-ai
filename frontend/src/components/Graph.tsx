@@ -42,6 +42,7 @@ import {
   ReactFlow,
   ReactFlowProvider,
   useReactFlow,
+  useStore,
   type Edge,
   type EdgeProps,
   type Node,
@@ -63,6 +64,7 @@ import {
 } from 'react';
 import { Link } from 'react-router-dom';
 import { cn } from '../lib/cn';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import {
   LINE_METRICS,
   lineMetrics,
@@ -461,12 +463,24 @@ function useWidth(ref: RefObject<HTMLDivElement>): number {
   return width;
 }
 
-function Toolbar() {
+/** True on a device whose main pointer is a finger. It has no Ctrl key. */
+function useTouch(): boolean {
+  // useMediaQuery answers true where the window has no matchMedia.
+  return useMediaQuery('(pointer: coarse)') && typeof window.matchMedia === 'function';
+}
+
+/** The widest panel, in pixels, that gives the buttons a row of their own. */
+const NARROW_PANEL = 480;
+
+function Toolbar({ narrow }: { narrow: boolean }) {
   const rf = useReactFlow();
   const btn =
     'flex h-[26px] items-center gap-1 rounded-control border border-border-strong bg-surface-card/90 px-1.5 text-micro text-dim hover:border-accent/60 hover:text-text-2';
   return (
-    <div className="absolute right-2 top-2 z-10 flex items-center gap-1">
+    <div
+      data-testid="graph-toolbar"
+      className={cn('flex items-center gap-1', narrow ? 'justify-end px-2 py-1.5' : 'absolute right-2 top-2 z-10')}
+    >
       <button type="button" className={btn} aria-label="Zoom in" title="Zoom in" onClick={() => void rf.zoomIn({ duration: 160 })}>
         <Plus size={13} />
       </button>
@@ -489,6 +503,11 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
   const wrapRef = useRef<HTMLDivElement>(null);
   const width = useWidth(wrapRef);
   const rf = useReactFlow();
+  // The size that React Flow holds for its own fit.
+  const flowWidth = useStore((s) => s.width);
+  const flowHeight = useStore((s) => s.height);
+  const touch = useTouch();
+  const narrow = width > 0 && width <= NARROW_PANEL;
 
   // Callers rebuild the view on every render. The layout runs only when the
   // view says something new.
@@ -571,11 +590,19 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
   const h = height ?? Math.min(620, Math.max(220, Math.round(layout.height * scale) + 16));
 
   // Fit again when the panel changes size or the drawing changes.
+  // React Flow reads its size in an observer of its own, and it fits to that
+  // size. The first render has no width, so the panel starts at the height of
+  // an unscaled drawing and then takes its real height. A fit that ran
+  // between the two reads placed the drawing for the first height: on a phone
+  // half of the graph was outside the panel, until a press on Reset view
+  // (WK-04). So the fit waits until React Flow holds the size of the panel.
+  // React Flow rounds a width to whole pixels.
+  const sized = width > 0 && Math.abs(flowWidth - width) <= 1 && Math.abs(flowHeight - h) <= 1;
   useEffect(() => {
-    if (!width) return;
+    if (!sized) return;
     const id = requestAnimationFrame(() => void rf.fitView(FIT));
     return () => cancelAnimationFrame(id);
-  }, [rf, width, h, layout]);
+  }, [rf, sized, width, h, layout]);
 
   const ctx = useMemo<GraphContextValue>(
     () => ({ focusNodes, focusEdges, setHover, wrapRef }),
@@ -585,6 +612,8 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
   return (
     <GraphContext.Provider value={ctx}>
       <div className="font-sans">
+        {/* On a phone the buttons lay over two labels of the drawing (WK-04). */}
+        {narrow && <Toolbar narrow />}
         <div
           ref={wrapRef}
           data-testid="graph-canvas"
@@ -637,10 +666,7 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
           >
             <Background variant={BackgroundVariant.Dots} gap={22} size={1.1} color="#1d2531" />
           </ReactFlow>
-          <Toolbar />
-          <div className="pointer-events-none absolute bottom-1.5 left-2.5 z-10 text-micro text-ghost">
-            Drag to move. Hold Ctrl or Cmd and scroll to zoom.
-          </div>
+          {!narrow && <Toolbar narrow={false} />}
           {hover && (
             <div
               role="tooltip"
@@ -671,6 +697,11 @@ function GraphCanvas({ view, ariaLabel, height, showLegend = true, tint }: Omit<
               ))}
             </div>
           )}
+        </div>
+        {/* The hint stands under the drawing. On the drawing it lay across the
+            nodes and the lines of a small panel (WK-04). */}
+        <div className="px-3.5 pb-1.5 pt-1 text-micro text-faint">
+          {touch ? 'Drag to move. Pinch to zoom.' : 'Drag to move. Hold Ctrl or Cmd and scroll to zoom.'}
         </div>
         {showLegend && view.legend.length > 0 && <Legend items={view.legend} />}
       </div>

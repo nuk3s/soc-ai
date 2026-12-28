@@ -18,16 +18,16 @@ import {
   HUNT_MARKS_LABEL,
   LEADS_HEADING,
   LEAD_COVERED,
+  LEAD_DECIDED,
   LEAD_NOT_HUNTED,
   LEAD_OF_CAMPAIGN,
   LEAD_OF_CAMPAIGN_TITLE,
   OPEN_LEAD,
   changeSentence,
-  huntFindingsWords,
-  huntMarkWords,
   huntStarterLabel,
   huntsCapSentence,
 } from '../../lib/campaignWords';
+import { huntFindingsWords, huntMarkWords } from '../../lib/campaignHuntWords';
 import {
   TIMELINE_GUTTER,
   TIMELINE_RIGHT,
@@ -90,6 +90,7 @@ export function CampaignLeadsHunts({
   firstEvent,
   lastEvent,
   answers = [],
+  decided = false,
 }: {
   leads: readonly CampaignLead[];
   hunts: readonly CampaignHunt[];
@@ -99,6 +100,8 @@ export function CampaignLeadsHunts({
   /** The answers of the hunts with the facts of their finding: the tone of a
    *  hunt reads them (CB3). A hunt with no answer here reads its outcome. */
   answers?: readonly CampaignHuntAnswer[];
+  /** True when the campaign holds a decision in force. */
+  decided?: boolean;
 }) {
   const own = leads.filter((l) => !l.related);
   const answerOf = new Map(answers.map((a) => [a.huntId, a]));
@@ -122,8 +125,12 @@ export function CampaignLeadsHunts({
                   </span>
                   <span className="min-w-0 break-words text-text">{l.title}</span>
                   <span className="text-dim">{leadStateWord(l)}</span>
-                  {!l.hunted && (
-                    <span className="text-dim">{hunts.length > 0 ? LEAD_COVERED : LEAD_NOT_HUNTED}</span>
+                  {decided && l.state === 'open' ? (
+                    <span className="text-dim">{LEAD_DECIDED}</span>
+                  ) : (
+                    !l.hunted && (
+                      <span className="text-dim">{hunts.length > 0 ? LEAD_COVERED : LEAD_NOT_HUNTED}</span>
+                    )
                   )}
                   <Link to={`/leads/${l.id}`} className="ml-auto font-semibold text-accent hover:underline">
                     {OPEN_LEAD}
@@ -146,7 +153,7 @@ export function CampaignLeadsHunts({
                   </Link>
                   <UtcTime className="font-mono text-meta text-faint" iso={h.startedAt} seconds={false} />
                   <span className="text-text-2">{huntStatusWords(h)}</span>
-                  <span className="text-dim">{huntFindingsWords(h.findings, h.threatFindings)}</span>
+                  <span className="text-dim">{huntFindingsWords(h.findings, h.threatFindings, h.outcome)}</span>
                   {/* A hunt that read the campaign states what it found. */}
                   {h.answer && (
                     <span
@@ -442,7 +449,7 @@ function HuntsTip({ hunts }: { hunts: CampaignHunt[] }) {
             <span className="font-semibold text-text">{huntStarterLabel(h.starter)}</span>
             {`. ${huntStatusWords(h)}.`}
           </div>
-          <div className="text-dim">{huntFindingsWords(h.findings, h.threatFindings)}</div>
+          <div className="text-dim">{huntFindingsWords(h.findings, h.threatFindings, h.outcome)}</div>
           {h.answer && <div className="text-text-2">{`${huntAnswerWord('campaign', h.answer)}.`}</div>}
         </div>
       ))}

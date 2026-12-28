@@ -51,6 +51,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   deleteRunbook: deleteRunbookMock,
 }));
 
+import { onRow } from '../test/rowNames';
 import { Backtest } from './Backtest';
 import { Runbooks } from './Runbooks';
 
@@ -85,7 +86,7 @@ describe('Runbook delete confirmation (F41)', () => {
     );
     await screen.findByText('Triage an ET SCAN Nmap alert');
     // Delete is in the editor of the open runbook, not on the row (8eca5f55).
-    fireEvent.click(screen.getByRole('button', { name: 'Edit' }));
+    fireEvent.click(screen.getByRole('button', { name: onRow('Edit') }));
 
     // First click only arms the confirm — nothing is deleted.
     fireEvent.click(screen.getByRole('button', { name: 'Delete' }));

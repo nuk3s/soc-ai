@@ -1,6 +1,6 @@
 """Safe backup/restore for the soc-ai local store (``soc-ai backup`` / ``restore``).
 
-The operator's store is months of investigations, audit history, runbooks, and
+The operator's store is months of investigations, runbooks, and
 config overrides in one SQLite file — with WAL journaling, so a naive ``cp`` of
 a live database can capture a torn page set. This module snapshots it SAFELY:
 the stdlib :meth:`sqlite3.Connection.backup` API copies a consistent,
@@ -36,6 +36,8 @@ air-gapped hosts where re-downloading is not an option.
 
 Restore semantics (see :func:`restore_backup`):
 
+- Fails before any change when the archive is cut off or damaged. The restore
+  reads the archive to its end first, so the gzip checksum covers the store.
 - Refuses when the target DB (or a sidecar) already exists, unless
   ``assume_yes`` — and prints exactly what it would overwrite.
 - Refuses when the archive's migration head is UNKNOWN to this code's
@@ -54,6 +56,7 @@ same split as ``soc_ai.doctor``).
 from __future__ import annotations
 
 import contextlib
+import gzip
 import io
 import json
 import os
@@ -62,6 +65,7 @@ import sqlite3
 import tarfile
 import tempfile
 import time
+import zlib
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -296,6 +300,37 @@ def create_backup(
 # ── Restore ──────────────────────────────────────────────────────────────────
 
 
+#: What a cut or damaged ``.tar.gz`` raises. Python raises ``EOFError`` and
+#: ``zlib.error`` as they are, and neither one is a ``TarError`` or an ``OSError``.
+_ARCHIVE_ERRORS = (tarfile.TarError, OSError, EOFError, zlib.error)
+
+
+def _unreadable(archive: Path, exc: Exception) -> BackupError:
+    text = f"cannot read backup archive {archive}: {exc}"
+    if isinstance(exc, OSError) and not isinstance(exc, gzip.BadGzipFile):
+        # The access or the disk is the cause, and the exception names it.
+        return BackupError(text)
+    return BackupError(
+        f"{text.rstrip('.')}. The file is cut off or damaged. Copy the archive again."
+    )
+
+
+def _check_archive_is_whole(archive: Path) -> None:
+    """Read the gzip stream to its end, so that Python compares the checksum.
+
+    ``tarfile`` stops at the end mark of the tar and does not reach the
+    checksum. Without this read, a damaged store restores with no message.
+    """
+    if not archive.is_file():
+        raise BackupError(f"no such archive: {archive}")
+    try:
+        with gzip.open(archive, "rb") as stream:
+            while stream.read(1 << 20):
+                pass
+    except _ARCHIVE_ERRORS as exc:
+        raise _unreadable(archive, exc) from exc
+
+
 def read_manifest(archive: Path) -> Manifest:
     """Read + validate ``manifest.json`` out of a backup archive."""
     try:
@@ -310,7 +345,9 @@ def read_manifest(archive: Path) -> Manifest:
                 )
             with fobj:
                 raw = json.load(fobj)
-    except (tarfile.TarError, OSError, json.JSONDecodeError) as exc:
+    except _ARCHIVE_ERRORS as exc:
+        raise _unreadable(archive, exc) from exc
+    except ValueError as exc:  # no JSON, or bytes that are no text
         raise BackupError(f"cannot read backup archive {archive}: {exc}") from exc
     if not isinstance(raw, dict):
         raise BackupError(f"malformed manifest.json in {archive}: it is not a JSON object")
@@ -410,8 +447,8 @@ def restore_backup(
     diverge from (or clobber) the restored store.
     """
     archive = Path(archive)
-    if not archive.is_file():
-        raise BackupError(f"no such archive: {archive}")
+    # Before every other step, so that a broken archive changes nothing.
+    _check_archive_is_whole(archive)
     manifest = read_manifest(archive)
     check_archive_head(manifest.alembic_head)
 
@@ -454,7 +491,7 @@ def restore_backup(
         try:
             with tarfile.open(archive, "r:gz") as tar:
                 tar.extractall(td, filter="data")  # blocks traversal/symlinks/devices
-        except (tarfile.TarError, OSError) as exc:
+        except _ARCHIVE_ERRORS as exc:
             raise BackupError(f"cannot extract backup archive {archive}: {exc}") from exc
         extracted = Path(td)
 

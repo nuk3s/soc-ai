@@ -268,12 +268,13 @@ def test_the_texts_name_the_error() -> None:
     pause = ah.pause_text(until, 5, error)
     alarm = ah.alarm_text(7, error)
     assert pause == (
-        f"Continuous Auto-Investigate is paused until {stamp} UTC. The last 5 runs failed, "
-        "and no run reached a verdict. The last error is ModelHTTPError in "
-        "synth_first_round1. A run that reaches a verdict ends the pause."
+        f"Continuous Auto-Investigate is paused until {stamp} UTC. The last 5 "
+        "investigations failed, and no investigation reached a verdict. The last error is "
+        "ModelHTTPError in synth_first_round1. An investigation that reaches a "
+        "verdict ends the pause."
     )
     assert alarm == (
-        "7 Auto-Investigate runs failed with the same error: ModelHTTPError in "
+        "7 investigations of Auto-Investigate failed with the same error: ModelHTTPError in "
         "synth_first_round1. A failed alert waits longer before each retry. A verdict on "
         "one of these alerts closes this alarm."
     )
@@ -288,7 +289,7 @@ def test_the_texts_name_the_error() -> None:
     row = health.bell_row(at=t0 + timedelta(minutes=6))
     assert row is not None
     first_id = row[0]
-    assert row[1].startswith("5 Auto-Investigate runs failed")
+    assert row[1].startswith("5 investigations of Auto-Investigate failed")
 
     for i in range(5):
         health.record_failure(f"a{i + 1}", *SYNTH, at=t0 + timedelta(minutes=10 + i))
@@ -301,7 +302,7 @@ def test_the_texts_name_the_error() -> None:
     closed = health.bell_row(at=t0 + timedelta(minutes=17))
     assert closed is not None
     assert closed[0] == first_id
-    assert closed[1].startswith("10 Auto-Investigate runs failed")
+    assert closed[1].startswith("10 investigations of Auto-Investigate failed")
 
 
 def test_the_status_fields_name_the_pause_and_the_alarm() -> None:
@@ -622,9 +623,10 @@ def test_the_bell_and_the_status_name_the_gateway_pause() -> None:
     row = health.bell_row(at=t0 + timedelta(minutes=1))
     assert row is not None
     assert row[1] == (
-        "Continuous Auto-Investigate is paused. The model gateway failed 2 runs in a row "
-        "with a connection error. The last error is ModelHTTPError in investigation_loop. "
-        "soc-ai tests the gateway before each scheduled run. A test that passes ends the pause."
+        "Continuous Auto-Investigate is paused. The model gateway failed 2 "
+        "investigations in a row with a connection error. The last error is ModelHTTPError in "
+        "investigation_loop. "
+        "soc-ai tests the gateway before each scheduled sweep. A test that passes ends the pause."
     )
     fields = health.status_fields(at=t0 + timedelta(minutes=1))
     assert fields["gateway_paused"] is True
@@ -673,13 +675,13 @@ def test_the_bell_keeps_the_count_of_the_gateway_errors() -> None:
     assert health.gateway_paused
     row = health.bell_row(at=t0 + timedelta(minutes=1))
     assert row is not None
-    assert "failed 2 runs in a row with a connection error" in row[1]
+    assert "failed 2 investigations in a row with a connection error" in row[1]
     assert health.status_fields(at=t0 + timedelta(minutes=1))["failed_in_a_row"] == 2
     # A third gateway error during the pause counts.
     health.record_failure("a4", *LOOP, message=GATEWAY_502, at=t0)
     row = health.bell_row(at=t0 + timedelta(minutes=1))
     assert row is not None
-    assert "failed 3 runs in a row with a connection error" in row[1]
+    assert "failed 3 investigations in a row with a connection error" in row[1]
 
 
 def test_a_failure_does_not_close_the_gateway_pause() -> None:

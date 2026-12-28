@@ -53,7 +53,7 @@ describe('the group row names who is involved', () => {
     const line = await who('ET SCAN Potential SSH Scan');
     expect(line.textContent).toContain('192.0.2.26');
     expect(line.textContent).toContain('+2');
-    expect(line.textContent).toContain('· on so-sensor');
+    expect(line.textContent).toContain('on so-sensor');
   });
 
   it('names the machine of a host log, and says it has no flow', async () => {

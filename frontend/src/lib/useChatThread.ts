@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { clearChatDraft, loadChatDraft, saveChatDraft } from './chatDraft';
+import { clearChatDraft, joinDraft, loadChatDraft, saveChatDraft } from './chatDraft';
 import { ApiError, type ChatThread } from './api';
 import { demoRefusal } from './demo';
 import type { ChatMessage } from './types';
@@ -71,8 +71,10 @@ export interface ChatThreadState {
   synced: boolean;
   draft: string;
   setDraft: (text: string) => void;
+  /** Put a question in the box for a later send. Text in the box stays. */
+  addToDraft: (text: string) => void;
   /** Send the trimmed draft, or `textOverride` when given (starter chips). No-op
-   *  on empty text or while `pending`. */
+   *  on empty text or while `pending`. An override leaves the draft in the box. */
   send: (textOverride?: string) => void;
   /**
    * Re-read the thread and apply it — for a screen action that changes the
@@ -117,6 +119,21 @@ export function useChatThread({
   // Restore any draft saved before this surface last unmounted (drawer close,
   // or navigating off the Dashboard and back).
   const [draft, setDraft] = useState(() => loadChatDraft(subject));
+
+  // The order of the requests. A read can land after a request that started
+  // later: the mount read of a slow server lands after the answer to a question
+  // that the analyst sent in the meantime. It then holds an older thread, took
+  // the question off the screen, and stopped the poll for its answer.
+  const asked = useRef(0);
+  const applied = useRef(0);
+  // The question that no applied thread holds yet, and the error under it.
+  // `read` is the last thread that landed while the send worked.
+  const own = useRef<{
+    n: number;
+    working: boolean;
+    messages: ChatMessage[];
+    read?: { thread: ChatThread; n: number };
+  } | null>(null);
 
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // Polls of the in-flight turn that have failed back to back. Any thread that
@@ -170,6 +187,8 @@ export function useChatThread({
     currentSubjectRef.current = subject;
     setMessages(keep?.get(subject) ?? seed);
     earlier.current = NO_MESSAGES;
+    own.current = null;
+    applied.current = asked.current;
     setPending(false);
     setSynced(false);
     setNotice(null);
@@ -206,13 +225,14 @@ export function useChatThread({
   // AFTER the reset effect above so its result lands on the reset state, not
   // under it.
   useEffect(() => {
+    const n = ++asked.current;
     fetchRef
       .current(subject)
       .then((t) => {
         // An empty, idle thread adds nothing over the seed — applying it would
         // blank a freshly-seeded conversation. Sync only when the server has
         // messages or an in-flight turn to restore.
-        if (t.messages.length > 0 || t.pending) applyThread(t);
+        if (t.messages.length > 0 || t.pending) applyThread(t, n);
       })
       .catch(() => undefined) // the seed already rendered, so a failed sync is cosmetic
       .finally(() => {
@@ -233,16 +253,42 @@ export function useChatThread({
   // Apply a thread from the API; keep polling while the assistant works. The
   // pending assistant turn comes back with empty text — drop it and let the
   // typing indicator stand in until the real reply lands.
-  const applyThread = (thread: ChatThread) => {
+  // `n` is the place of the request in the order of the requests.
+  const applyThread = (thread: ChatThread, n: number) => {
     // This closure was created for whichever subject was current when the
     // request fired. If the screen has since moved to another one, applying it
     // would clobber that conversation — drop it.
     if (!aliveRef.current) return; // unmounted mid-flight — don't re-arm the poll
     if (currentSubjectRef.current !== subject) return;
+    if (n < applied.current) return; // a later request has answered already
+    const mine = own.current;
+    if (mine?.read && n !== mine.n && n < mine.read.n) return; // a later read has landed already
     const sent = thread.messages.filter((m) => m.text || m.role === 'user');
     const all = keep ? [...earlier.current, ...sent] : sent;
     keep?.set(subject, all);
-    setMessages(all);
+    if (mine && n !== mine.n && (mine.working || n < mine.n)) {
+      // The thread is from before the question: the question stays under it.
+      const last = all[all.length - 1];
+      const has = last?.role === 'user' && last.text === mine.messages[0].text;
+      setMessages([...all, ...mine.messages.slice(has ? 1 : 0)]);
+      // The answer to the send says how the turn goes on. A send that fails
+      // says nothing, and then this thread says it.
+      if (mine.working) {
+        mine.read = { thread, n };
+        return;
+      }
+    } else {
+      // A question that did not reach the server leaves the thread here, so it
+      // goes back in the box.
+      if (mine && !mine.working) {
+        const { text } = mine.messages[0];
+        const last = all.filter((m) => m.role === 'user').pop();
+        if (text && last?.text !== text) addToDraft(text);
+      }
+      own.current = null;
+      setMessages(all);
+    }
+    applied.current = n;
     setPending(thread.pending);
     // Live tool progress for the in-flight turn — the poll already carries it,
     // so a long turn reads as work-in-progress instead of a hung typing
@@ -259,7 +305,8 @@ export function useChatThread({
   // bubble and no further polling.
   const armPoll = () => {
     pollTimer.current = setTimeout(() => {
-      fetchRef.current(subject).then(applyThread).catch((e: unknown) => {
+      const n = ++asked.current;
+      fetchRef.current(subject).then((t) => applyThread(t, n)).catch((e: unknown) => {
         if (!aliveRef.current || currentSubjectRef.current !== subject) return;
         pollFailures.current += 1;
         if (pollFailures.current < POLL_MAX_FAILURES) {
@@ -289,12 +336,20 @@ export function useChatThread({
     if (!t || pending) return;
     setNotice(null);
     earlier.current = messages;
-    setMessages((c) => [...c, { role: 'user', text: t }]);
-    setDraft('');
-    clearChatDraft(subject); // sent — drop the persisted draft
+    const question: ChatMessage = { role: 'user', text: t };
+    const n = ++asked.current;
+    own.current = { n, working: true, messages: [question] };
+    setMessages((c) => [...c, question]);
+    // A suggested question leaves the text that the analyst typed in the box.
+    if (typeof textOverride !== 'string' || draft.trim() === t) {
+      setDraft('');
+      clearChatDraft(subject); // sent — drop the persisted draft
+    }
     setPending(true);
-    sendRef.current(subject, t).then(applyThread).catch((e: unknown) => {
+    sendRef.current(subject, t).then((thread) => applyThread(thread, n)).catch((e: unknown) => {
       if (currentSubjectRef.current !== subject) return; // screen moved on — don't clobber the new thread
+      const read = own.current?.read;
+      own.current = null;
       setPending(false);
       if (e instanceof ApiError && ((e.status >= 400 && e.status < 500) || demoRefusal(e))) {
         // The server answered and stored nothing: the question goes back in
@@ -306,25 +361,36 @@ export function useChatThread({
           const at = c.length - 1;
           return at >= 0 && c[at].role === 'user' && c[at].text === t ? c.slice(0, at) : c;
         });
-        setDraft(t);
-        saveChatDraft(subject, t);
+        setDraft((d) => joinDraft(d, t));
+        saveChatDraft(subject, joinDraft(loadChatDraft(subject), t));
         setNotice(e.message);
+        if (read) applyThread(read.thread, read.n);
         if (e.reason === 'chat_busy') {
           // Show the turn that works now, with its progress.
-          fetchRef.current(subject).then(applyThread).catch(() => undefined);
+          const again = ++asked.current;
+          fetchRef.current(subject).then((thread) => applyThread(thread, again)).catch(() => undefined);
         }
         return;
       }
-      setMessages((c) => [...c, { role: 'assistant', text: NET_ERR_TEXT }]);
+      const failed: ChatMessage = { role: 'assistant', text: NET_ERR_TEXT };
+      // The error is later than each request so far. A thread from one of them
+      // shows with the question and the error under it.
+      own.current = { n: ++asked.current, working: false, messages: [question, failed] };
+      setMessages((c) => [...c, failed]);
+      if (read) applyThread(read.thread, read.n);
     });
   };
 
-  // The server is right about a thread that the analyst cleared.
-  const refresh = () =>
-    fetchRef.current(subject).then((thread) => {
-      earlier.current = NO_MESSAGES;
-      applyThread(thread);
-    });
+  const addToDraft = (text: string) => setDraft((d) => joinDraft(d, text));
 
-  return { messages, pending, progressTools, synced, draft, setDraft, send, refresh, notice };
+  // The server is right about a thread that the analyst cleared.
+  const refresh = () => {
+    const n = ++asked.current;
+    return fetchRef.current(subject).then((thread) => {
+      earlier.current = NO_MESSAGES;
+      applyThread(thread, n);
+    });
+  };
+
+  return { messages, pending, progressTools, synced, draft, setDraft, addToDraft, send, refresh, notice };
 }

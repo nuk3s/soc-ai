@@ -22,7 +22,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from elastic_transport import ApiResponseMeta, HttpHeaders, NodeConfig, ObjectApiResponse
 from soc_ai.config import Settings
-from soc_ai.so_client.elastic import ElasticClient, GridPartialResultsError
+from soc_ai.run_meter import start_search_meter
+from soc_ai.so_client.elastic import ElasticClient, EsSearchResult, GridPartialResultsError
 
 _SHARDS_OK = {"total": 4, "successful": 4, "skipped": 0, "failed": 0}
 _HITS_EMPTY = {"total": {"value": 0, "relation": "eq"}, "hits": []}
@@ -227,3 +228,38 @@ async def test_a_shard_failure_and_a_skipped_cluster_name_both_causes(
     message = str(excinfo.value)
     assert "1 of 4 shards failed" in message
     assert "1 of 3 clusters" in message
+
+
+async def test_an_ordinary_read_carries_the_mark_of_the_skipped_cluster(
+    settings_kratos: Settings,
+) -> None:
+    """The result and the meter of the investigation name the cluster that did not answer (F4)."""
+    meter = start_search_meter()
+    result = await _search(settings_kratos, _ONE_REMOTE_SKIPPED)
+
+    assert result.incomplete == "1 of 3 clusters did not answer in full (sensor-b skipped)"
+    assert meter.partial == {result.incomplete}
+    assert result.model_dump(mode="json")["incomplete"] == result.incomplete
+
+
+async def test_an_opted_in_partial_read_carries_the_mark_too(settings_kratos: Settings) -> None:
+    settings_kratos.es_fail_on_partial_results = False
+    body = copy.deepcopy(_NO_CLUSTERS_PART)
+    body["_shards"] = {"total": 4, "successful": 3, "skipped": 0, "failed": 1}
+    meter = start_search_meter()
+    result = await _search(settings_kratos, body)
+
+    assert result.incomplete == "1 of 4 shards failed"
+    assert meter.partial == {"1 of 4 shards failed"}
+
+
+async def test_a_whole_read_has_no_mark_and_no_new_key(settings_kratos: Settings) -> None:
+    """Negative control: the payload that the model reads is the same as before."""
+    meter = start_search_meter()
+    result = await _search(settings_kratos, _ALL_CLUSTERS_ANSWERED)
+
+    assert result.incomplete is None
+    assert meter.partial == set()
+    dumped = EsSearchResult(total=1, took_ms=1).model_dump(mode="json")
+    assert "incomplete" not in dumped
+    assert dumped["total_display"] == "1"

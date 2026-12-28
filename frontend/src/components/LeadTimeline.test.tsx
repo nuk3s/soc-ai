@@ -334,7 +334,7 @@ describe('decisionSentence: soc-ai closes a lead on the verdicts of its hunt', (
         by: 'system:hunt',
         reason: 'finding_verdict',
       }),
-    ).toBe('soc-ai closed the lead. Every threat finding of the hunt that names an entity has a verdict.');
+    ).toBe('soc-ai closed the lead. Every threat finding of the hunt that names a machine, an address, a user or a domain has a verdict.');
   });
 
   // Control: an analyst's close on a finding verdict keeps the analyst.
@@ -385,11 +385,12 @@ describe('LeadTimeline: the type of an observation shows once', () => {
       expect(getEvent).toHaveBeenCalledWith('doc-1', '2026-09-02T00:54:00Z', { observation: 9 }),
     );
   });
-  it('NEGATIVE CONTROL: an id that names an analytic keeps its link and its dot', () => {
+  it('NEGATIVE CONTROL: an id that names an analytic keeps its link, and the evidence has its own line', () => {
     mount({ ...LEAD, decisions: [], promoted_findings: [], observations: [{ ...alertRow, kind: 'catalog_match', kind_label: undefined, source: 'catalog', spec_id: 'dns-rare-domain', analytic_exists: true }] });
     const row = screen.getByTestId('observation-9');
     expect(within(row).getByRole('link', { name: 'dns-rare-domain' })).toBeTruthy();
-    expect(row.textContent).toContain('· evidence');
+    expect(row.textContent).toContain('evidence');
+    expect(row.textContent).not.toContain('· evidence');
   });
 });
 

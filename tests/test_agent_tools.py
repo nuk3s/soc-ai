@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,6 +102,29 @@ def test_write_tools_flagged() -> None:
     tools = {t.name: t for t in collect_agent_tools(_settings())}
     assert tools["ack_alert"].read_only is False
     assert tools["query_events_oql"].read_only is True
+
+
+def test_a_write_row_names_each_way_that_runs_it() -> None:
+    """L2 of the 1.6.2 panel: "The analyst runs this action." was incomplete on the
+    two writes that also run with no press (SAFETY_MODEL.md)."""
+    tools = {t.name: t for t in collect_agent_tools(_settings())}
+    assert "Automatic acknowledge also runs it when it is on." in tools["ack_alert"].description
+    assert "when a campaign with a case grows" in tools["add_case_comment"].description
+    assert "soc-ai runs it before the model starts." in tools["get_alert_context"].description
+
+
+def test_no_agent_tool_is_a_write_row() -> None:
+    """The panel says that the model cannot call a tool with the Write mark."""
+    writes = {t.name for t in collect_agent_tools(_settings()) if not t.read_only}
+    assert "ack_alert" in writes
+    sources = (Path(__file__).resolve().parents[1] / "soc_ai" / "agent").rglob("*.py")
+    called = {
+        name
+        for path in sources
+        for name in re.findall(r"async def t_(\w+)", path.read_text(encoding="utf-8"))
+    }
+    assert "query_events_oql" in called
+    assert called & writes == set()
 
 
 # ---------------------------------------------------------------------------

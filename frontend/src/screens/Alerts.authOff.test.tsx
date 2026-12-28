@@ -105,6 +105,8 @@ describe('the Alerts list with authentication off', () => {
   it('shows no owner control, no Mine view and no Save view', async () => {
     vi.mocked(getMe).mockResolvedValue({ username: 'anonymous', role: 'admin', status: '', signed_in: false });
     await showGroup(GROUP);
+    fireEvent.click(screen.getByRole('button', { name: `Show the events of ${GROUP.name}` }));
+    await screen.findByTestId('alert-row-more');
     await waitFor(() => expect(screen.queryByRole('button', { name: `Assign ${GROUP.name} to me` })).toBeNull());
     expect(screen.queryByText('Owner')).toBeNull();
     expect(screen.queryByText('Mine')).toBeNull();
@@ -115,6 +117,7 @@ describe('the Alerts list with authentication off', () => {
   it('keeps them for a signed-in session (negative control)', async () => {
     vi.mocked(getMe).mockResolvedValue({ username: 'casey', role: 'analyst', status: '', signed_in: true });
     await showGroup(GROUP);
+    fireEvent.click(screen.getByRole('button', { name: `Show the events of ${GROUP.name}` }));
     expect(await screen.findByRole('button', { name: `Assign ${GROUP.name} to me` })).toBeTruthy();
     expect(screen.getByText('Mine')).toBeTruthy();
   });
@@ -130,6 +133,8 @@ describe('an owned group with authentication off', () => {
     vi.mocked(assignAlert).mockResolvedValue(undefined as never);
     await showGroup({ ...GROUP, owner: 'anonymous', state: 'owned' } as AlertGroup);
     const release = await screen.findByRole('button', { name: `Release ${GROUP.name}` });
+    // The row states the owner, with no session that can own a group.
+    expect(screen.getByTestId('alert-owner')).toHaveTextContent(/^Owner: anonymous$/);
     fireEvent.click(release);
     await waitFor(() => expect(assignAlert).toHaveBeenCalledWith(GROUP.name, true));
   });

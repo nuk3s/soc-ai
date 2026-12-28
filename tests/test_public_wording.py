@@ -211,7 +211,7 @@ def test_the_front_page_names_the_writes_with_no_press(path: Path) -> None:
     assert "None of them writes to Security Onion." in text
     assert re.search(r"Three writes (?:to an alert or a case )?can happen without a click", text)
     assert "Two writes can happen" not in text
-    assert "If you turn on auto-acknowledge, " in text
+    assert "If you turn on automatic acknowledge, " in text
     assert "a campaign case that you opened" in text
     assert "the similar alerts that share its verdict" in text
 

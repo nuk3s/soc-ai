@@ -87,7 +87,9 @@ def test_an_event_search_keeps_the_document_id_and_the_found_count() -> None:
     assert step.huntUrl == f"{SO}/#/hunt?q=source.ip%3A10.20.0.50"
 
 
-def test_a_clamped_result_states_the_count_before_the_cut() -> None:
+def test_a_clamped_result_states_the_count_that_the_grid_found() -> None:
+    """``__total_items__`` counts the page of hits before the size cut. The
+    line said "The tool found 25 records" under the title "9000 matches"."""
     result = {
         "total": 9000,
         "hits": [{"_id": "d", "_source": {"a": 1}}],
@@ -96,9 +98,38 @@ def test_a_clamped_result_states_the_count_before_the_cut() -> None:
         "__shown_items__": 1,
     }
     step = _step(_call("t_query_events_oql", {"query": "a:1"}, result))
-    assert step.rowsFound == 25
+    assert step.rowsFound == 9000
+    assert step.rowsFoundAtLeast is None
     # A marker key of the clamp is no field.
     assert all(not k.startswith("__") for r in step.rows for k in r.fields)
+
+
+def test_the_title_and_the_row_line_state_one_count() -> None:
+    """F3 of the 1.6.2 panel: 26 matches, a page of 25 and 16 rows for the model."""
+    hits = [{"_id": f"d{i}", "_source": {"a": i}} for i in range(16)]
+    result = {"total": 26, "total_display": "26", "hits": hits, "__total_items__": 25}
+    step = _step(_call("t_query_events_oql", {"query": "a:1"}, result))
+    assert step.title == "Event search: 26 matches"
+    assert (step.rowsFound, step.rowsSeen) == (26, 16)
+
+
+def test_a_result_with_no_total_keeps_the_count_before_the_cut() -> None:
+    result = {"items": [{"a": 1}], "__total_items__": 25}
+    assert _step(_call("t_query_events_oql", {"query": "a:1"}, result)).rowsFound == 25
+
+
+@pytest.mark.parametrize(
+    "total",
+    [
+        {"total": 10000, "total_is_lower_bound": True, "total_display": "\u226510000"},
+        {"total": {"value": 10000, "relation": "gte"}, "total_display": "\u226510000"},
+    ],
+)
+def test_a_count_that_the_grid_stopped_reads_at_least_in_both_places(total: dict[str, Any]) -> None:
+    result = {**total, "hits": [{"_id": "d", "_source": {"a": 1}}], "__total_items__": 25}
+    step = _step(_call("t_query_events_oql", {"query": "a:1"}, result))
+    assert step.title == "Event search: at least 10,000 matches"
+    assert (step.rowsFound, step.rowsFoundAtLeast) == (10000, True)
 
 
 def test_the_bound_cuts_the_rows_and_says_so() -> None:
@@ -117,10 +148,31 @@ def test_a_raw_event_read_is_one_row_with_a_hunt_link_on_its_id() -> None:
     assert step.huntUrl == f"{SO}/#/hunt?q=_id%3A%22abc%22"
 
 
+def test_a_raw_event_with_an_error_field_of_its_own_keeps_its_row() -> None:
+    raw = {"@timestamp": "2026-01-01T00:00:00Z", "error": "x", "a": 1}
+    step = _step(_call("t_get_event_raw", {"event_id": "abc"}, raw))
+    assert step.rows is not None
+    assert step.rows[0].fields["error"] == "x"
+    # NEGATIVE CONTROL: the error record of the tool is no row.
+    missing = {"error": "event not found", "event_id": "abc"}
+    assert _step(_call("t_get_event_raw", {"event_id": "abc"}, missing)).rows is None
+
+
 def test_a_secret_in_a_row_is_scrubbed() -> None:
     secret = "password=hunter2secret"
     step = _step(_call("t_query_zeek_logs", {"community_id": "1:x"}, [{"http": {"uri": secret}}]))
     assert "hunter2secret" not in step.rows[0].fields["http.uri"]
+
+
+def test_the_detail_of_the_citation_cap_prints_two_decimals() -> None:
+    event = SimpleNamespace(
+        kind="citation_cap",
+        sequence=1,
+        payload={"original_confidence": 0.92, "capped_confidence": 0.92 * 0.9},
+    )
+    detail = _step([event]).detail
+    assert "confidence 0.92 → 0.83 to respect citation coverage" in detail
+    assert "0.828" not in detail
 
 
 def test_no_grid_address_gives_no_link_and_keeps_the_rows() -> None:

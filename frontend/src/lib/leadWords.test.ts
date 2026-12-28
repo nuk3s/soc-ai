@@ -19,6 +19,7 @@ import {
   leadHuntLabel,
   leadHuntResult,
   leadHuntSentence,
+  leadRowSentence,
   leadPrimary,
   leadSeenSentence,
   leadStateSentence,
@@ -27,6 +28,7 @@ import {
   staleHuntSentence,
   stoppedHuntWords,
 } from './leadWords';
+import type { Lead } from './api';
 import { ago } from './timeRange';
 
 describe('entityCountWords (K6)', () => {
@@ -74,6 +76,40 @@ describe('leadSeenSentence', () => {
     expect(
       leadSeenSentence({ ...lead, entities: [['host', '192.0.2.33'], ['host', 'b'], ['user', 'u']] }),
     ).toBe('soc-ai saw 1 rate spike on 192.0.2.33 in 1 hour. The lead also names 1 host and 1 account.');
+  });
+
+  // Panel 1.6.2, L4: "in 1 hour" in the list and "in 2 days" on the page of
+  // one lead. The time that soc-ai wrote the row is no time of an event.
+  it('spans the events, and reads the record time only for an observation with no event time', () => {
+    const lead = (observations: Parameters<typeof leadSeenSentence>[0]['observations']) => ({
+      entities: [['host', '192.0.2.33']],
+      kinds: ['alert'],
+      observations,
+    });
+    const dated = { kind: 'alert', born_at: '2026-10-08T01:00:00Z', observed_at: '2026-10-06T01:00:00Z', evidence: null };
+    expect(leadSeenSentence(lead([dated]))).toContain('in 1 hour.');
+    const window = {
+      kind: 'alert',
+      born_at: '2026-10-08T01:00:00Z',
+      observed_at: '2026-10-08T00:00:00Z',
+      evidence: { first_seen: '2026-10-06T01:00:00Z', last_seen: '2026-10-06T04:00:00Z' },
+    };
+    expect(leadSeenSentence(lead([window]))).toContain('in 3 hours.');
+    // CONTROL: with no event time the record time still counts.
+    const bare = { ...dated, observed_at: null };
+    expect(leadSeenSentence(lead([dated, bare]))).toContain('in 2 days.');
+  });
+
+  it('states one span on the row of the list and on the page', () => {
+    const o = {
+      kind: 'alert',
+      born_at: '2026-10-08T01:00:00Z',
+      observed_at: null,
+      evidence: { first_seen: '2026-10-06T01:00:00Z', last_seen: '2026-10-06T06:00:00Z' },
+    };
+    const lead = { entities: [['host', '192.0.2.33']], kinds: ['alert'], observations: [o], status: 'open' } as unknown as Lead;
+    expect(leadRowSentence(lead, leadHuntResult(lead))).toBe(leadSeenSentence(lead));
+    expect(leadSeenSentence(lead)).toContain('in 5 hours.');
   });
 
   it('says what formed a lead whose observations are gone', () => {
@@ -336,7 +372,7 @@ describe('huntAgainWords', () => {
     });
     expect(HUNT_AGAIN_CLOSE).toBe(
       'soc-ai closes the lead when the new hunt finds no threat, or when every threat finding ' +
-        'of the hunt that names an entity has a verdict.',
+        'of the hunt that names a machine, an address, a user or a domain has a verdict.',
     );
   });
 
@@ -448,8 +484,9 @@ describe('leadPrimary', () => {
     expect(leadPrimary({ state: 'new' })).toBe('hunt');
     expect(leadPrimary({ state: 'new', queued: true })).toBeNull();
     expect(leadPrimary({ state: 'new', held: true })).toBeNull();
-    // A campaign holds the lead: the analyst decides on the campaign, and
-    // reads the hunt.
+    // A campaign holds the lead: the analyst decides on the campaign, so the
+    // primary opens it (D-21). With no decision to make, Read hunt stays.
+    expect(leadPrimary({ state: 'hunted', held: true, campaignWaits: true, huntOutcome: 'no_answer' })).toBe('campaign');
     expect(leadPrimary({ state: 'hunted', held: true, huntOutcome: 'no_answer' })).toBe('read-hunt');
     for (const state of ['in_progress', 'dismissed', 'promoted', 'fleet_condition']) {
       expect(leadPrimary({ state })).toBeNull();
@@ -577,6 +614,12 @@ describe('the receipt lines of a lead decision', () => {
       'casey closed lead 23 on the verdict of its investigation at 2026-12-06 13:14 UTC.',
     );
     expect(leadReopenedWords(23, 'casey', AT)).toBe('casey reopened lead 23 at 2026-12-06 13:14 UTC.');
+  });
+
+  it('state a close by the hunt of the lead with its result, and no stored code', () => {
+    expect(leadDismissedWords(23, 'hunt_clean', 'soc-ai', AT)).toBe(
+      'soc-ai closed lead 23 at 2026-12-06 13:14 UTC. Its hunt found no threat.',
+    );
   });
 
   it('NEGATIVE CONTROL: a record with no user, no time or no reason states none', () => {

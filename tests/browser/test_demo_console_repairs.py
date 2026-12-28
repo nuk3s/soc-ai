@@ -132,7 +132,7 @@ def _calls(page: Page) -> list[str]:
 
 
 def _dismiss(page: Page) -> None:
-    page.get_by_role("button", name="Dismiss", exact=True).first.click()
+    page.get_by_role("button", name="Dismiss this action").first.click()
     page.get_by_role("button", name="Confirm dismiss").click()
     expect(page.get_by_test_id("action-dismissed").first).to_be_visible()
 
@@ -263,7 +263,7 @@ def _new_action_has_its_buttons(page: Page, record: str) -> None:
         card = page.get_by_test_id("action-card-0")
         expect(card).to_contain_text("Acknowledge alert")
         expect(card.get_by_test_id("action-dismissed")).to_have_count(0)
-        expect(card.get_by_role("button", name="Dismiss", exact=True)).to_be_visible()
+        expect(card.get_by_role("button", name="Dismiss this action")).to_be_visible()
         expect(card.get_by_role("button", name=re.compile("^Acknowledge")).first).to_be_visible()
         page.reload(wait_until="networkidle")
 

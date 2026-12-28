@@ -130,7 +130,7 @@ describe('CommandPalette', () => {
   it('offers the keyboard shortcuts and the guide', async () => {
     await openPalette();
     expect(screen.getByRole('option', { name: /Keyboard shortcuts\s+Help/ })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /Open the guide\s+Help/ })).toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /Open the guide on the docs site\s+Help/ })).toBeInTheDocument();
   });
 
   it('exposes combobox/listbox semantics with aria-activedescendant tracking the highlight', async () => {

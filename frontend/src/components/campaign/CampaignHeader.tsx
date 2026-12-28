@@ -158,6 +158,9 @@ export function CampaignHeader({
   );
   const waits = state === 'waits';
   const decided = state !== 'waits' && state !== 'unknown';
+  // A server of an earlier release sends no decision for an active campaign.
+  // The part then has nothing to state, and the page does not draw it.
+  const inactive = state === 'unknown' && !isActiveCampaign(c.status);
   // A withdrawn campaign keeps its stored decision, and the decision covers
   // no investigation (lab round 2026-11-22, EX1b). The part names the stored
   // decision and does not state "None".
@@ -194,6 +197,9 @@ export function CampaignHeader({
   // campaign; amber while a write waits on the analyst; else neutral.
   const tone: BriefTone = beyond > 0 ? 'threat' : somethingWaits ? 'waits' : 'neutral';
   return (
+    // The bar of the decision changes its place after a write. The header stays,
+    // so it takes the focus of the form.
+    <div tabIndex={-1} className="outline-none">
     <Brief
       testId="campaign-header"
       tour="campaign-header"
@@ -201,12 +207,12 @@ export function CampaignHeader({
       title={c.title}
       chips={
         <>
-          {/* A campaign that waits wears the chip "Waits" beside its stage,
-              as its row on the Campaigns list does. The page showed only the
-              stage there, and the list "Waits" (review 2026-12-06, shell-f2).
-              A decided campaign states its decision chip in "Decision in
-              force", so the chip shows once. */}
-          {waits && <CampaignStateChip campaign={c} waitWord />}
+          {/* The state chip stands beside the stage in each state, as on a
+              row of the Campaigns list. The chip of a decided campaign stood
+              in "Decision in force", so one fact changed its place with the
+              state (CI-24, decision D-13 of the dogfood of 1.6.2). The chip
+              still shows once. */}
+          <CampaignStateChip campaign={c} waitWord />
           <CampaignStageChip stage={c.stage} />
         </>
       }
@@ -236,8 +242,8 @@ export function CampaignHeader({
           <TimeText text={bottomLine} />
         </p>
       )}
-      {/* The engine stores the bottom line at the build: "No activity beyond
-          the target." counts the investigations beyond the target. A grid
+      {/* The engine stores the bottom line at the build, and its last sentence
+          counts the investigations beyond the target. A grid
           read that puts alerts on a machine that is no party is a second
           fact, so it stands under the bottom line in the same tone, and the
           reader sees both facts together (review 2026-12-06, round 3, O1). */}
@@ -299,25 +305,23 @@ export function CampaignHeader({
             </ol>
           </BriefSection>
         )}
+        {(waits || decided || inactive || older.length > 0) && (
         <BriefSection label={HEADER_ROW.decision} testId="campaign-row-decision">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body text-text-2">
-            {/* The chip states a decision. A campaign with no decision has
-                none: its status is the word of the Activity part. A server
-                of an earlier release sends no decision, and a merged or a
-                withdrawn campaign has none in force: the chip then states
-                the state. A withdrawn campaign names its stored decision,
-                and that the decision covers no investigation. */}
-            {!waits && <CampaignStateChip campaign={c} />}
-            {waits && <span data-testid="campaign-no-decision">{NO_DECISION}</span>}
-            {state === 'unknown' && !isActiveCampaign(c.status) && !storedDecision && (
-              <span data-testid="campaign-no-decision">{NO_DECISION_INACTIVE}</span>
-            )}
-            {storedDecision && (
-              <span data-testid="campaign-stored-decision" className="break-words">
-                <TimeText text={decisionSentence(storedDecision)} /> {WITHDRAWN_DECISION_WORDS}
-              </span>
-            )}
-          </div>
+          {/* A decided campaign states its decision in the bar. A merged or
+              a withdrawn campaign has none in force. A withdrawn campaign
+              names its stored decision, and that the decision covers no
+              investigation. */}
+          {(waits || inactive) && (
+            <div className="text-body text-text-2">
+              {storedDecision ? (
+                <span data-testid="campaign-stored-decision" className="break-words">
+                  <TimeText text={decisionSentence(storedDecision)} /> {WITHDRAWN_DECISION_WORDS}
+                </span>
+              ) : (
+                <span data-testid="campaign-no-decision">{waits ? NO_DECISION : NO_DECISION_INACTIVE}</span>
+              )}
+            </div>
+          )}
           {decided && bar}
           {/* A campaign that opened again states the earlier decision and
               what is new since it in this part, beside "None". The lines sat
@@ -345,6 +349,7 @@ export function CampaignHeader({
             </ul>
           )}
         </BriefSection>
+        )}
       </div>
       {c.earlierCampaign && (
         <p data-testid="campaign-earlier" className="text-body text-dim">
@@ -356,5 +361,6 @@ export function CampaignHeader({
         </p>
       )}
     </Brief>
+    </div>
   );
 }

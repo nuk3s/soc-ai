@@ -182,6 +182,7 @@ export function RuleDecision() {
             )}
           </BriefSection>
         )}
+        {(d.machineThreats?.length ?? 0) > 0 && <MachineThreats d={d} />}
         {/* The decision is why the analyst opens the page: it sits in the
             brief, under the answer. */}
         {/* With no open false positive and no decision in force, the
@@ -275,6 +276,55 @@ function TruePositiveAlarm({ d }: { d: RuleDecisionDetail }) {
           </li>
         ))}
       </ul>
+    </div>
+  );
+}
+
+/** The true positives of other rules on the machines of this rule. An
+ *  acknowledge closes the false positives of a machine that a verdict calls
+ *  infected, so the warning stands above the buttons (pilot item 3). It
+ *  changes no selection. The server leaves shared servers out. */
+function MachineThreats({ d }: { d: RuleDecisionDetail }) {
+  const threats = d.machineThreats ?? [];
+  const machines = d.machineThreatMachines ?? new Set(threats.map((t) => t.machine)).size;
+  const total = d.machineThreatTotal ?? threats.length;
+  const [stands, read] =
+    total === 1
+      ? ['A true positive of another rule stands', 'Read it']
+      : ['True positives of other rules stand', 'Read them'];
+  return (
+    <div data-testid="rule-machine-threats">
+      <div className="flex items-start gap-2 text-body font-semibold text-warn">
+        <AlertTriangle size={14} aria-hidden className="mt-1 flex-none" />
+        <span className="min-w-0 break-words">
+          {`${stands} on ${machines.toLocaleString()} of these machines. ${read} before you acknowledge.`}
+        </span>
+      </div>
+      <ul className="mt-1.5 flex flex-col gap-1 pl-6">
+        {threats.map((t) => (
+          <li
+            key={`${t.machine}|${t.investigationId}`}
+            data-testid="rule-machine-threat"
+            className="flex flex-wrap items-baseline gap-x-2 text-body"
+          >
+            <span className="min-w-0 break-words text-text">
+              {t.name && <span className="font-semibold">{t.name} </span>}
+              {t.role && `(${t.role}) `}
+              {t.address && <span className="font-mono text-meta">{t.address}</span>}
+              {`: ${t.ruleName}`}
+            </span>
+            {t.eventAt && <UtcTime className="whitespace-nowrap text-meta text-dim" iso={t.eventAt} seconds={false} />}
+            <NavArrow to={`/investigation/${encodeURIComponent(t.investigationId)}`} size="body">
+              Open the investigation
+            </NavArrow>
+          </li>
+        ))}
+      </ul>
+      {total > threats.length && (
+        <p data-testid="rule-machine-threats-bound" className="mt-1.5 pl-6 text-meta text-dim">
+          {`The list shows the newest ${threats.length.toLocaleString()} of ${total.toLocaleString()}.`}
+        </p>
+      )}
     </div>
   );
 }

@@ -4,9 +4,14 @@
 // server for a preview (debounced), so each button states the count that one
 // press writes: "Acknowledge 5 rules · 1,121 alerts", "Archive 21
 // investigations". The options and the reasons sit in the bar, and no dialog
-// opens: the press is the confirm. After the press a toast states the result
-// and offers Undo, and it does not close by itself. A press that works in the
-// background shows its progress and Stop.
+// opens: the press is the confirm. A Dismiss of an investigation, a lead or a
+// campaign stays off until the operator picks a reason.
+//
+// After the press a toast states the result and offers Undo. A full result
+// closes after 10 s, and a result with a failure or a record left stays
+// (lib/toast.tsx). The fold of Needs you keeps the Undo of the last 7 days
+// (queue/BulkPressFold.tsx). A press that works in the background shows its
+// progress and Stop.
 //
 // A demo answers 403 on the preview. The bar then shows its buttons disabled
 // with the line "The demo changes no record." The demo with private copies
@@ -51,10 +56,10 @@ import {
   type Verb,
 } from '../lib/bulkApi';
 import { useDemoCopy } from '../lib/demoCopy';
-import { bulkEffectLine, bulkLabel, bulkResultLine, bulkTone } from '../lib/bulkWords';
+import { bulkEffectLine, bulkLabel, bulkResultLine, bulkTone, countNoun } from '../lib/bulkWords';
 import { useToast, type ToastTone } from '../lib/toast';
 import { SelectionSummary, type ListToolbarSelection } from './ListToolbar';
-import { SelectionBarFrame, focusPageFromBar } from './SelectionBar';
+import { SelectionBarFrame, focusPageAfterPress, focusPageFromBar } from './SelectionBar';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
 
@@ -82,9 +87,15 @@ export const POLL_FAILED_LINE = 'soc-ai cannot read the progress of the press no
 // the next line on each page. The Leads bar put "Dismiss 0 leads" beside the
 // count, and each other bar started its controls under it (recheck of round
 // 2, RC-CON-10).
-export const BAR_GUTTER = { row: 'pl-16', count: '-ml-16 min-w-16 max-sm:basis-full' } as const;
+//
+// On its own line the count starts at the indent too, so the count and the
+// controls share one left edge (visual dogfood, AL-37). The controls do not
+// move to the edge of the bar: there they lie on the column of the row boxes,
+// and a second click at the point of a tick then writes with no undo.
+export const BAR_GUTTER = { row: 'pl-16', count: 'sm:-ml-16 sm:min-w-16 max-sm:basis-full' } as const;
 
-/** The archive reasons, with the default first. */
+/** The archive reasons, with the default first. An Archive that holds a true
+ *  positive has no default. */
 export const ARCHIVE_REASONS: { value: string; label: string }[] = [
   { value: 'old_no_action', label: 'Old, no action' },
   { value: 'duplicate', label: 'Duplicate' },
@@ -92,7 +103,8 @@ export const ARCHIVE_REASONS: { value: string; label: string }[] = [
   { value: 'other', label: 'Other' },
 ];
 
-/** The dismiss reasons of a lead or a campaign when the plan names none. The
+/** The dismiss reasons when the plan names none, as for investigations. The
+ *  server stores the label (DISMISS_REASONS of bulk_handlers/investigation.py). The
  *  handler of a type can name its own in `plan.options.reasons`, as
  *  `[{value, label}]`. The bar has no default. */
 export const DISMISS_REASONS: { value: string; label: string }[] = [
@@ -144,6 +156,15 @@ export interface BulkBarProps {
    *  the selection, so the next tick opened the bar with "Confirm delete
    *  (1)" ready (review of the bar 2026-12-19, finding 4). */
   armed?: { onCancel: () => void } | null;
+  /** The page asks before some presses. True when it took the press: the page
+   *  then calls `go` to send it, or drops it. `alerts` is the count of the
+   *  button, or null when the grid did not give it. The page can hold an older
+   *  plan than the button (`onPreview` comes later), so it takes this count. */
+  askFirst?: (verb: Verb, alerts: number | null, go: () => void) => boolean;
+  /** The page wants no filled verb. Alerts sets it for a selection that holds a
+   *  true positive or a group with no verdict: an acknowledge has no undo
+   *  (visual dogfood, AL-27 and WK-36, decision D-01). */
+  noFilledVerb?: boolean;
 }
 
 /** One option of a plan, as the server sends it. */
@@ -160,6 +181,15 @@ export function optionDisabled(extra: unknown): string | null {
   if (!extra || typeof extra !== 'object') return null;
   const sentence = (extra as PlanOption).disabled;
   return typeof sentence === 'string' && sentence ? sentence : null;
+}
+
+/** The label of the option for weak evidence. `adds_alerts` counts alerts, and
+ *  the bar named them false positives: "Include 25 false positives" stood on
+ *  a page with 13 (visual dogfood, NY-03). With no answer of the grid the
+ *  count is a count of the false positives of the store. */
+function weakOptionLabel(n: number, alertsKnown: boolean): string {
+  const what = alertsKnown ? countNoun(n, 'alert', 'alerts') : countNoun(n, 'false positive', 'false positives');
+  return `Include ${what} with weak evidence`;
 }
 
 /** The label of the select of the lead reasons in a mixed Dismiss. */
@@ -222,6 +252,8 @@ export function BulkBar({
   testId = 'selection-bar',
   foot,
   armed,
+  askFirst,
+  noFilledVerb = false,
 }: BulkBarProps) {
   const { toast } = useToast();
   // The plan of the server with the selection that it answers. A plan of
@@ -248,7 +280,10 @@ export function BulkBar({
   // 2026-12-15: the line stayed on the last verb of the pointer, and stated
   // a disabled Dismiss while Archive was the one verb that worked).
   const [focus, setFocus] = useState<Verb | null>(null);
-  const [archiveReason, setArchiveReason] = useState(ARCHIVE_REASONS[0].value);
+  // Null until the operator picks one: the bar then takes the first reason,
+  // or none when the Archive holds a true positive. `withTps` says that the
+  // set held a true positive at the pick.
+  const [archiveReason, setArchiveReason] = useState<{ value: string; withTps: boolean } | null>(null);
   const [dismissReason, setDismissReason] = useState('');
   const [leadReason, setLeadReason] = useState('');
   const [note, setNote] = useState('');
@@ -265,6 +300,9 @@ export function BulkBar({
       }),
     [scope, targets, allMatching],
   );
+  // Notifications holds one type of record, and its result named "items"
+  // (visual dogfood, SS-35).
+  const resultType = scope === 'notifications' ? 'notification' : null;
   const empty = !allMatching && targets.length === 0;
   const preview = planned && planned.key === selectionKey ? planned.preview : null;
 
@@ -354,18 +392,24 @@ export function BulkBar({
   }, [running, pollFails]);
 
   const byType = preview?.by_type ?? {};
-  const hasDismissType = (byType.lead ?? 0) > 0 || (byType.campaign ?? 0) > 0;
+  const dismissPlan = preview?.plans.find((p) => p.verb === 'dismiss');
+  // The Dismiss of an investigation needs a reason, as "Close with no
+  // verdict" of its row does. One press dismissed 19 investigations with no
+  // reason, a web shell among them (panel 1.6.2, M1). The plan counts the
+  // investigations that the Dismiss takes.
+  const dismissesInvestigations = ((dismissPlan?.by_type ?? byType).investigation ?? 0) > 0;
+  const hasDismissType = (byType.lead ?? 0) > 0 || (byType.campaign ?? 0) > 0 || dismissesInvestigations;
   // A Dismiss of leads and of another type takes one reason for each: the
   // reasons of the leads come in `options.lead_reasons` of the plan.
-  const namedLead = preview?.plans.find((p) => p.verb === 'dismiss')?.options?.lead_reasons;
+  const namedLead = dismissPlan?.options?.lead_reasons;
   const leadReasons = Array.isArray(namedLead) && namedLead.length > 0 ? (namedLead as typeof DISMISS_REASONS) : null;
   // The campaigns name their own reasons in `options.reasons`, so a mix of
   // leads and campaigns shows a second select for the leads.
   const mixedDismiss = !!leadReasons && (byType.lead ?? 0) > 0 && (byType.campaign ?? 0) > 0;
-  const namedCampaign = preview?.plans.find((p) => p.verb === 'dismiss')?.options?.campaign_reasons;
+  const namedCampaign = dismissPlan?.options?.campaign_reasons;
   const campaignReasons =
     Array.isArray(namedCampaign) && namedCampaign.length > 0 ? (namedCampaign as typeof DISMISS_REASONS) : null;
-  const named = preview?.plans.find((p) => p.verb === 'dismiss')?.options?.reasons;
+  const named = dismissPlan?.options?.reasons;
   // In a mix of leads and campaigns the main select holds the reasons of the
   // campaigns, from their own key when the plan names it.
   const dismissReasons =
@@ -388,6 +432,21 @@ export function BulkBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [preview]);
 
+  // An Archive that holds a true positive starts with no reason, so one press
+  // does not take it out of the lists (visual dogfood, HHC-24, and decision
+  // D-16). A reason that came from a set with no true positive goes too.
+  const archiveTps = Number(preview?.plans.find((p) => p.verb === 'archive')?.options?.true_positives ?? 0) > 0;
+  const archivePick =
+    archiveReason && (archiveReason.withTps || !archiveTps)
+      ? archiveReason.value
+      : archiveTps
+        ? ''
+        : ARCHIVE_REASONS[0].value;
+  // The pick for one set of true positives does not count for the next set.
+  useEffect(() => {
+    if (empty) setArchiveReason((r) => (r?.withTps ? null : r));
+  }, [empty]);
+
   // The Undo of one press. A refused undo, or an undo that left records,
   // reads the press again: the server gives the undo back to the press, and
   // the toast offers Undo again (integrated review 2026-12-15).
@@ -407,21 +466,23 @@ export function BulkBar({
   function offerUndoAgain(pressId: number, message: string, tone: ToastTone) {
     getBulkPress(pressId)
       .then((first) =>
-        toast({ message, tone, duration: 0, action: first.can_undo ? undoAction(first.press_id) : undefined }),
+        toast({ message, tone, action: first.can_undo ? undoAction(first.press_id) : undefined }),
       )
-      .catch(() => toast({ message, tone, duration: 0 }));
+      .catch(() => toast({ message, tone }));
   }
 
   function finish(press: BulkPress) {
     setRunning(null);
     setPollFails(0);
     setAgain((k) => k + 1);
-    const message = bulkResultLine(press);
+    const message = bulkResultLine(press, resultType);
     const tone = bulkTone(press);
     if (press.undo_of != null && press.state !== 'done') {
       offerUndoAgain(press.undo_of, message, tone);
     } else {
-      toast({ message, tone, duration: 0, action: press.can_undo ? undoAction(press.press_id) : undefined });
+      toast({ message, tone, action: press.can_undo ? undoAction(press.press_id) : undefined });
+      // The next Tab reaches the Undo of the message, so the focus stays.
+      if (!press.can_undo) focusPageAfterPress(pressClearsSelection(press));
     }
     onDone?.(press);
     emitNeedsYouChanged();
@@ -436,7 +497,7 @@ export function BulkBar({
       verb === 'acknowledge'
         ? Object.fromEntries(Object.entries(options).filter(([key]) => !optionDisabled(plan.options?.[key])))
         : {};
-    const reason = verb === 'archive' ? archiveReason : verb === 'dismiss' && hasDismissType ? dismissPick : '';
+    const reason = verb === 'archive' ? archivePick : verb === 'dismiss' && hasDismissType ? dismissPick : '';
     const sent: Record<string, unknown> =
       verb === 'dismiss' && mixedDismiss
         ? { lead_reason: leadPick, ...(campaignReasons ? { campaign_reason: dismissPick } : {}) }
@@ -499,7 +560,10 @@ export function BulkBar({
   const buttons = verbs.map((verb) => {
     const plan = plans.get(verb);
     const count = plan ? planCount(plan, verb === 'acknowledge' ? options : {}) : null;
-    const label = plan
+    // A verb that takes nothing shows its plain name, off, with its reason in
+    // the hover. The bar read "Acknowledge 0 investigations · 0 alerts"
+    // (visual dogfood, NY-17, and decision D-27).
+    const label = plan && (count?.items ?? 0) > 0
       ? bulkLabel(
           verb,
           {
@@ -511,8 +575,13 @@ export function BulkBar({
           { byType, total, count: preview?.count },
         )
       : verb[0].toUpperCase() + verb.slice(1);
-    const needsReason = verb === 'dismiss' && ((hasDismissType && !dismissPick) || (mixedDismiss && !leadPick));
-    const off = demo || loading || !plan || (count?.items ?? 0) === 0 || needsReason;
+    const needsReason =
+      verb === 'archive'
+        ? !archivePick
+        : verb === 'dismiss' && ((hasDismissType && !dismissPick) || (mixedDismiss && !leadPick));
+    // "Other" with no words gave the line "Reason: Other." on the page.
+    const needsWords = verb === 'dismiss' && dismissesInvestigations && dismissPick === 'other' && !note.trim();
+    const off = demo || loading || !plan || (count?.items ?? 0) === 0 || needsReason || needsWords;
     const hint = demo
       ? 'The demo changes no record.'
       : !plan
@@ -522,11 +591,15 @@ export function BulkBar({
         : (count?.items ?? 0) === 0
           ? NO_ITEM_HINT[verb]
           : needsReason
-            ? mixedDismiss
-              ? 'Pick a reason for the leads and a reason for the other items.'
-              : 'Pick a reason to dismiss.'
-            : bulkEffectLine(verb, plan, byType);
-    return { verb, plan, label, off, hint };
+            ? verb === 'archive'
+              ? `Pick a reason to archive. ${bulkEffectLine(verb, plan, byType)}`
+              : mixedDismiss
+                ? 'Pick a reason for the leads and a reason for the other items.'
+                : 'Pick a reason to dismiss.'
+            : needsWords
+              ? 'Write the reason.'
+              : bulkEffectLine(verb, plan, byType);
+    return { verb, plan, label, off, needsReason, hint, alerts: plan?.alerts_known ? (count?.alerts ?? null) : null };
   });
   // The line: the verb under the pointer or with the focus, else the first
   // verb that works. A disabled verb states the reason why it is off.
@@ -534,11 +607,20 @@ export function BulkBar({
   // filled button was a disabled "Acknowledge 0 campaigns · 0 alerts" beside
   // the outline "Archive 1 campaign" (dogfood round 2, R2-BAR-08).
   const lead = buttons.find((b) => b.plan && planCount(b.plan, b.verb === 'acknowledge' ? options : {}).items > 0)?.verb ?? null;
+  // No button is filled when that verb is a Dismiss of investigations. The
+  // blue button invited the operator to clear true positives (panel 1.6.2,
+  // M1). The emphasis does not move to Archive. A page can ask for no filled
+  // verb too (decision D-01).
+  const filled = noFilledVerb || (lead === 'dismiss' && dismissesInvestigations) ? null : lead;
   const pointed = focus ? buttons.find((b) => b.verb === focus && b.plan) : undefined;
   // While the bar reads the plan again, the line keeps the sentence of the
   // first verb that applies, and the bar keeps its form.
   const shownButton =
-    pointed ?? buttons.find((b) => !b.off) ?? (loading ? buttons.find((b) => b.verb === lead) : undefined);
+    pointed ??
+    buttons.find((b) => !b.off) ??
+    (loading ? buttons.find((b) => b.verb === lead) : undefined) ??
+    // An Archive that waits for its reason states its true positives in view.
+    (demo ? undefined : buttons.find((b) => b.verb === 'archive' && b.plan && b.plan.applies > 0 && b.needsReason));
   const shownLine = shownButton?.hint ?? null;
 
   // Each reason stands beside its verb, with a label in view. The Dismiss
@@ -552,10 +634,11 @@ export function BulkBar({
       <select
         aria-label="Archive reason"
         data-testid="bulk-archive-reason"
-        value={archiveReason}
-        onChange={(e) => setArchiveReason(e.target.value)}
+        value={archivePick}
+        onChange={(e) => setArchiveReason(e.target.value ? { value: e.target.value, withTps: archiveTps } : null)}
         className={selectClass}
       >
+        {archiveTps && <option value="">Pick a reason</option>}
         {ARCHIVE_REASONS.map((r) => (
           <option key={r.value} value={r.value}>
             {r.label}
@@ -614,7 +697,7 @@ export function BulkBar({
           Count the alerts
         </Button>
       )}
-      {!empty && !waitsForPress && buttons.map(({ verb, plan, label, off, hint }) => (
+      {!empty && !waitsForPress && buttons.map(({ verb, plan, label, off, hint, alerts }) => (
         // A verb and its reason wrap as one unit. As two items of the row the
         // Dismiss reason stood beside Archive at 900 px, and the Archive
         // reason stood alone on a line at 1280 px (recheck of round 2,
@@ -630,7 +713,7 @@ export function BulkBar({
             // index.css). On a window of 390 px "Acknowledge 200 of 463
             // investigations · 200 alerts" ran past the window, and the alert
             // count of a write with no undo was cut (dogfood round 2, R2-BAR-02).
-            variant={verb === lead ? 'primary' : 'secondary'}
+            variant={verb === filled ? 'primary' : 'secondary'}
             disabled={off || !!pressing || !!running}
             loading={pressing === verb}
             title={hint}
@@ -638,7 +721,11 @@ export function BulkBar({
             onMouseLeave={() => setFocus((f) => (f === verb ? null : f))}
             onFocus={() => setFocus(verb)}
             onBlur={() => setFocus((f) => (f === verb ? null : f))}
-            onClick={() => plan && void press(verb, plan)}
+            onClick={() => {
+              if (!plan) return;
+              const go = () => void press(verb, plan);
+              if (!askFirst?.(verb, alerts, go)) go();
+            }}
           >
             {label}
           </Button>
@@ -646,7 +733,7 @@ export function BulkBar({
           {verb === 'archive' && archiveSelect}
         </span>
       ))}
-      {!empty && (archiveReason === 'other' || dismissPick === 'other' || leadPick === 'other') && (
+      {!empty && (archivePick === 'other' || dismissPick === 'other' || leadPick === 'other') && (
         <input
           aria-label="Note"
           data-testid="bulk-note"
@@ -675,7 +762,7 @@ export function BulkBar({
             />
             <span className="min-w-0">
               {key === 'include_weak'
-                ? `Include ${(extra?.adds_alerts ?? 0).toLocaleString('en-US')} false positives with weak evidence`
+                ? weakOptionLabel(extra?.adds_alerts ?? 0, ackPlan?.alerts_known ?? false)
                 : key === 'standing'
                   ? 'Keep acknowledging these rules for 30 days'
                   : key}
@@ -700,7 +787,7 @@ export function BulkBar({
     ? 'The demo changes no record.'
     : running
       ? <>
-          {bulkResultLine(running)}
+          {bulkResultLine(running, resultType)}
           {pollFails >= POLL_FAILS_SHOWN && (
             <span data-testid="bulk-poll-failed" className="text-warn">
               {` ${POLL_FAILED_LINE}`}
@@ -754,9 +841,10 @@ export function BulkBar({
   // of a row sits 39 to 57 px from the left of the page (an event of an
   // open alert group: 61 to 77 px). A verb that wrapped to the left edge of
   // the bar lay on that column, and a second click at the point of the tick
-  // wrote with no undo (review of the bar 2026-12-19, finding 1). The count
-  // hangs into the column. Each control starts 88 px or more from the left
-  // of the page, on each line and at each width.
+  // wrote with no undo (review of the bar 2026-12-19, finding 1). From
+  // 640 px the count hangs into the column. Below 640 px the count starts at
+  // the left edge of the controls. Each control starts 88 px or more from the
+  // left of the page, on each line and at each width.
   //
   // The line scrolls with the controls, and the fixed row at the bottom
   // holds Stop and Clear only. At 390 px the fixed row held a sentence of

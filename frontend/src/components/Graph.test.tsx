@@ -170,3 +170,27 @@ describe('Graph: the empty state', () => {
     expect(screen.getByTestId('graph-canvas')).toBeInTheDocument();
   });
 });
+
+// WK-04: on a phone the zoom buttons lay over the labels of the drawing.
+describe('Graph: the place of the buttons', () => {
+  const at = (width: number) =>
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, width, 220));
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([[326], [356]])('puts them in a row above the drawing in a panel of %i px', (width) => {
+    at(width);
+    mount(peerGraphView(HOST, PEERS));
+    const canvas = screen.getByTestId('graph-canvas');
+    const reset = screen.getByRole('button', { name: /reset view/i });
+    expect(canvas.contains(reset)).toBe(false);
+    expect(reset.compareDocumentPosition(canvas) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(reset);
+    expect(fitView).toHaveBeenCalledWith(expect.objectContaining({ duration: expect.any(Number) }));
+  });
+
+  it('NEGATIVE CONTROL: keeps them on the drawing in a wide panel', () => {
+    at(900);
+    mount(peerGraphView(HOST, PEERS));
+    expect(screen.getByTestId('graph-canvas').contains(screen.getByRole('button', { name: /reset view/i }))).toBe(true);
+  });
+});

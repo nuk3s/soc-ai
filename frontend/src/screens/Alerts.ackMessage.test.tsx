@@ -231,7 +231,7 @@ describe('the loose-event acknowledge button', () => {
     fireEvent.click(await screen.findByText('Acknowledge 1 event'));
     await waitFor(() => expect(ackEvents).toHaveBeenCalledWith(['ev-1'], { 'ev-1': '2026-07-30T00:00:00Z' }));
 
-    await screen.findByText('grid unavailable');
+    await screen.findByText('The result of the acknowledge of the selected events is not known. grid unavailable.');
     // The failed selection stays, so the same click retries it.
     expect(screen.getByText('Acknowledge 1 event')).toBeTruthy();
     const after = screen.getAllByRole('checkbox');
@@ -255,7 +255,7 @@ describe('the row Investigate button', () => {
     renderAlerts();
     await screen.findByText(GROUP.name);
 
-    fireEvent.click(screen.getAllByLabelText('Investigate')[0]);
+    fireEvent.click(screen.getAllByLabelText(/^Investigate: /)[0]);
     await waitFor(() => expect(startHunt).toHaveBeenCalledWith('rep'));
 
     await screen.findByText('hunt in progress');
@@ -273,7 +273,7 @@ describe('the row Investigate button', () => {
     );
     renderAlerts();
     await screen.findByText(GROUP.name);
-    fireEvent.click(screen.getAllByLabelText('Investigate')[0]);
+    fireEvent.click(screen.getAllByLabelText(/^Investigate: /)[0]);
     const line = await screen.findByTestId(`start-failed-${GROUP.id}`);
     expect(line).toHaveAttribute('role', 'alert');
     expect(line.textContent).toContain(
@@ -301,7 +301,7 @@ describe('the row Investigate button', () => {
     );
     renderAlerts();
     await screen.findByText(GROUP.name);
-    fireEvent.click(screen.getAllByLabelText('Investigate')[0]);
+    fireEvent.click(screen.getAllByLabelText(/^Investigate: /)[0]);
     await screen.findByText('An investigation of this alert is in progress.');
     expect(screen.queryByTestId(`start-failed-${GROUP.id}`)).toBeNull();
   });
@@ -311,7 +311,7 @@ describe('the row Investigate button', () => {
     renderAlerts();
     await screen.findByText(GROUP.name);
 
-    fireEvent.click(screen.getAllByLabelText('Investigate')[0]);
+    fireEvent.click(screen.getAllByLabelText(/^Investigate: /)[0]);
     await waitFor(() => expect(getRepresentative).toHaveBeenCalled());
 
     await screen.findByText('grid unavailable');

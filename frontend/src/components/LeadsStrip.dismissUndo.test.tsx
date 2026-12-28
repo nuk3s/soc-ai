@@ -23,6 +23,7 @@ import { leadCountsOf } from '../test/leadCounts';
 import type { PageWindow } from '../lib/timeRange';
 import { ToastProvider } from '../lib/toast';
 import { LEAD_ACTION, LeadsStrip } from './LeadsStrip';
+import { onRow } from '../test/rowNames';
 
 const DAY = 86_400_000;
 const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString();
@@ -77,9 +78,9 @@ beforeEach(() => {
 
 async function dismiss(reason = 'lab_host') {
   const row = await screen.findByTestId('lead-16');
-  fireEvent.click(within(row).getByRole('button', { name: LEAD_ACTION.dismiss }));
+  fireEvent.click(within(row).getByRole('button', { name: onRow(LEAD_ACTION.dismiss) }));
   fireEvent.change(within(row).getByLabelText('Reason'), { target: { value: reason } });
-  fireEvent.click(within(row).getByRole('button', { name: 'Confirm dismiss' }));
+  fireEvent.click(within(row).getByRole('button', { name: onRow('Confirm dismiss') }));
 }
 
 // Review 2026-12-05, hunt-3: the toast faded and nothing stayed on the page.
@@ -98,7 +99,7 @@ describe('the receipt after a Dismiss on the Leads list', () => {
     expect(screen.getByTestId('lead-16')).toHaveAttribute('data-decided', 'true');
     expect(screen.queryByRole('region', { name: 'Notifications' })).toBeNull();
     const reads = vi.mocked(getLeads).mock.calls.length;
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Reopen the lead' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Reopen the lead') }));
     await waitFor(() => expect(reopenLead).toHaveBeenCalledWith(16));
     // The receipt leaves, and the list reads the leads again.
     await waitFor(() => expect(screen.queryByTestId('lead-receipt-16')).toBeNull());
@@ -110,7 +111,7 @@ describe('the receipt after a Dismiss on the Leads list', () => {
     mount();
     await dismiss();
     const receipt = await screen.findByTestId('lead-receipt-16');
-    fireEvent.click(within(receipt).getByRole('button', { name: 'Reopen the lead' }));
+    fireEvent.click(within(receipt).getByRole('button', { name: onRow('Reopen the lead') }));
     await waitFor(() => expect(within(receipt).getByRole('alert')).toHaveTextContent('The lead changed. Read it again.'));
     expect(screen.getByTestId('lead-receipt-16')).toBeInTheDocument();
   });
@@ -175,7 +176,7 @@ describe('the counts of the Leads tabs under a page window', () => {
       screen.getAllByRole('button').find((b) => b.getAttribute('aria-pressed') !== null && b.textContent?.startsWith(label))!;
     expect(pill('Closed').title).toMatch(/The count reads the last 7 days\.$/);
     expect(pill('All').title).toMatch(/The count reads the last 7 days\.$/);
-    expect(pill('Needs decision').title).toMatch(/The count reads every age\.$/);
+    expect(pill('Needs decision').title).toMatch(/The count holds leads at any age\.$/);
   });
 
   it('states the closed leads at any age under an empty Closed tab', async () => {
@@ -228,7 +229,7 @@ describe('the header count after a Dismiss', () => {
     // After the undo the header reads the count of the server again.
     counts(1);
     vi.mocked(getLeads).mockResolvedValue([SECOND]);
-    fireEvent.click(within(screen.getByTestId('lead-receipt-16')).getByRole('button', { name: 'Reopen the lead' }));
+    fireEvent.click(within(screen.getByTestId('lead-receipt-16')).getByRole('button', { name: onRow('Reopen the lead') }));
     await waitFor(() => expect(screen.queryByTestId('lead-receipt-16')).toBeNull());
     await waitFor(() => expect(screen.getByTestId('leads-heading')).toHaveTextContent('1 needs a decision'));
   });

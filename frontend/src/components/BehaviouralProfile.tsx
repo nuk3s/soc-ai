@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { BLIND_NO_DATA } from '../lib/analyticRuns';
 import type { ProfileDimension } from '../lib/types';
 import { FixedWindowNote } from './FixedWindowNote';
 import { Panel, PanelHeader } from './Panel';
@@ -42,7 +43,7 @@ const COVERAGE: Record<string, { label: string; tone: StateTone; title: string }
   measured: {
     label: 'measured',
     tone: 'ok',
-    title: 'The row has a baseline. A member that is absent from it is a departure. An empty baseline means that this host never shows this activity.',
+    title: 'The row has a baseline. A value that is absent from it is a departure. An empty baseline means that this host never shows this activity.',
   },
   learning: {
     label: 'learning',
@@ -52,7 +53,7 @@ const COVERAGE: Record<string, { label: string; tone: StateTone; title: string }
   blind: {
     label: 'blind',
     tone: 'neutral',
-    title: 'No log source on this grid can measure this dimension for this host. soc-ai can score no departure here.',
+    title: `Blind: ${BLIND_NO_DATA} No log source on this grid can measure this dimension for this host. soc-ai can score no departure here.`,
   },
   behind_proxy: {
     label: 'behind proxy',
@@ -88,7 +89,7 @@ function CoverageChip({ coverage, days }: { coverage: string; days: number }) {
 export const PROFILE_LEGEND =
   'measured: the row has a baseline, and a departure from it counts. ' +
   'learning: under 7 days of history, so nothing scores yet. ' +
-  'blind: no log source on the grid can measure this row for this host. It marks a gap in coverage and raises no alarm. ' +
+  `blind: ${BLIND_NO_DATA} No log source on the grid can measure this row for this host. It marks a gap in coverage and raises no alarm. ` +
   'stale: the evidence is older than the staleness window.';
 
 /**

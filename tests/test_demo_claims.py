@@ -15,12 +15,14 @@ import re
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from itertools import pairwise
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from scripts.demo import build_history as hist
 from scripts.demo import build_story, story_states
 from scripts.demo import story as st
+from soc_ai.api.webui._timeline import _gate_summary_out
 from soc_ai.demo import fixtures as fx
 from soc_ai.demo.model import load_script, rule_of
 
@@ -647,6 +649,53 @@ def test_the_checks_fail_on_a_wrong_number(grid: Grid) -> None:
     assert not _no_start("ws-fin-02", "certutil")(grid, beacon)
     assert not _each_night("ws-fin-02", st.BACKUP_PROVIDER)(grid, beacon)
     assert not _no_record("zeek.http")(grid, grid.runs["01DEMO5F4S9F3TKV6JQNTAE8MT"])
+
+
+def _http_before(g: Grid, run: dict[str, Any]) -> list[dict[str, Any]]:
+    return g.find("zeek.http", src=run["src_ip"], dst=run["dest_ip"], until=run["created_at"])
+
+
+def _of_pair(*datasets: str) -> Callable[[Grid, dict[str, Any]], list[dict[str, Any]]]:
+    return lambda g, r: g.find(*datasets, src=r["src_ip"], dst=r["dest_ip"], until=r["created_at"])
+
+
+# The read of the grid behind the last step of each investigation that settled on it.
+READS: dict[str, Callable[[Grid, dict[str, Any]], list[dict[str, Any]]]] = {
+    story_states.B_RUNS["b1b"]: _http_before,
+    story_states.FP_INVS[0]: _of_pair("zeek.conn"),
+    story_states.FP_INVS[1]: _of_pair("zeek.conn"),
+    story_states.X_TP: _of_pair("zeek.dce_rpc"),
+    # The backup job reads the shares from the other end.
+    story_states.X_FP: lambda g, r: g.find(
+        "zeek.conn", src=r["dest_ip"], dst=r["src_ip"], until=r["created_at"]
+    ),
+}
+# A person wrote these two with one search of zero hits. The grid holds no other
+# record that supports the verdict, so the page states that no tool call
+# returned data. A live deployment ends such an investigation in Needs more info.
+NO_DATA = {story_states.ACT_FP_INV, story_states.C_RUN}
+
+
+def test_each_settled_verdict_of_the_sample_data_rests_on_a_read(grid: Grid) -> None:
+    """The evidence gate settles no verdict with no data, so the sample data shows none."""
+    without = set()
+    for run in grid.runs.values():
+        events = [SimpleNamespace(kind=e["kind"], payload=e["payload"]) for e in run["events"]]
+        words = _gate_summary_out(run["report"] or {}, events, run["verdict"]) or ""
+        if "No tool call returned data for this verdict." in words:
+            without.add(run["id"])
+    assert without == NO_DATA
+
+
+def test_each_read_of_a_settled_verdict_is_the_one_of_the_grid(grid: Grid) -> None:
+    for inv_id, read in READS.items():
+        run = grid.runs[inv_id]
+        totals = [
+            e["payload"]["result"]["total"] for e in run["events"] if e["kind"] == "tool_result"
+        ]
+        found = read(grid, run)
+        assert found, inv_id
+        assert totals and totals[-1] == len(found), (inv_id, totals, len(found))
 
 
 def test_each_total_of_an_authored_step_is_the_one_of_the_grid(grid: Grid) -> None:

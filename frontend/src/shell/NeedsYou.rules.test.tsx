@@ -70,9 +70,12 @@ function mount() {
   );
 }
 
+/** The name of the bell states the count. The bell shows no number (D-30). */
+const bellName = () => screen.getByRole('button', { name: /^Notifications/ }).getAttribute('aria-label') ?? '';
+
 /** Open the bell and wait for its decision lines. */
 async function openBell() {
-  await waitFor(() => expect(screen.getByTestId('notif-badge')).toBeTruthy());
+  await waitFor(() => expect(bellName()).toMatch(/need you/));
   act(() => screen.getByRole('button', { name: /^Notifications/ }).click());
 }
 
@@ -82,10 +85,10 @@ beforeEach(() => {
 });
 
 describe('The rule part of the one needs-you count in the shell', () => {
-  it('states the rule line in the bell, and the same sum in the badge and the sidebar', async () => {
+  it('states the rule line in the bell, and the same sum in its name and in the sidebar', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(WITH_RULES);
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('7'));
+    await waitFor(() => expect(bellName()).toContain('7 need you'));
     expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('7');
     await openBell();
     const part = await screen.findByTestId('needs-you-part-rules_waiting');
@@ -110,7 +113,7 @@ describe('The rule part of the one needs-you count in the shell', () => {
       unknown: ['rules_waiting'],
     });
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4+'));
+    await waitFor(() => expect(bellName()).toContain('4 or more need you'));
     expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('4+');
     await openBell();
     expect((await screen.findByTestId('needs-you-part-rules_waiting')).textContent).toBe(
@@ -123,7 +126,7 @@ describe('The rule part of the one needs-you count in the shell', () => {
   it('shows no rule line for an older server', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(ONE_OF_EACH);
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4'));
+    await waitFor(() => expect(bellName()).toContain('4 need you'));
     expect(screen.getByTestId('sidebar-needs-you-total').textContent).toBe('4');
     await openBell();
     await screen.findByTestId('needs-you-part-investigations_waiting');
@@ -134,7 +137,7 @@ describe('The rule part of the one needs-you count in the shell', () => {
   it('shows no rule line when no rule waits', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({ ...WITH_RULES, rules_waiting: 0, decisions: 4, total: 5 });
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('4'));
+    await waitFor(() => expect(bellName()).toContain('4 need you'));
     await openBell();
     await screen.findByTestId('needs-you-part-investigations_waiting');
     expect(screen.queryByTestId('needs-you-part-rules_waiting')).toBeNull();
@@ -151,7 +154,7 @@ describe('The group limit of the alert read in the shell', () => {
   it('marks each count that sums the alert groups as a floor', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue(LIMITED);
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('206+'));
+    await waitFor(() => expect(bellName()).toContain('206 or more need you'));
     expect(screen.getByRole('button', { name: /^Notifications/ })).toHaveAccessibleName(
       'Notifications, 206 or more need you. 1 shadow hit to review',
     );
@@ -169,7 +172,7 @@ describe('The group limit of the alert read in the shell', () => {
   it('states each count with no mark when the alert read is whole', async () => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({ ...LIMITED, alert_floor: false });
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('206'));
+    await waitFor(() => expect(bellName()).toContain('206 need you'));
     expect(screen.getByRole('button', { name: /^Notifications/ })).toHaveAccessibleName(
       'Notifications, 206 need you. 1 shadow hit to review',
     );
@@ -189,7 +192,7 @@ describe('The group limit of the alert read in the shell', () => {
       unknown: ['untriaged_groups'],
     });
     mount();
-    await waitFor(() => expect(screen.getByTestId('notif-badge').textContent).toBe('6+'));
+    await waitFor(() => expect(bellName()).toContain('6 or more need you'));
     expect(screen.getByTestId('sidebar-needs-you-alerts').textContent).toBe('?');
   });
 });

@@ -188,6 +188,10 @@ class HuntRecorder:
         final_status = status
         if status == "complete" and not report:
             final_status = "error"
+        # The reads that left out a cluster are in no event, so the report
+        # keeps them, as the report of an investigation does (panel 1.6.2, F4).
+        if report and (grid_reads := self._meter.grid_reads()) is not None:
+            report = {**report, "grid_reads": grid_reads}
         # A complete hunt with subject findings goes on to investigate them.
         # It reads "investigating" until the last investigation ends, and its
         # lead settles then (soc_ai.webui.hunt_findings).

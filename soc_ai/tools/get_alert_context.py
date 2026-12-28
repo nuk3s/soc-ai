@@ -77,8 +77,9 @@ from soc_ai.dossier.coverage import HostCoverage, coverage_window, host_coverage
 from soc_ai.enrichment.blocklists import host_indicator
 from soc_ai.enrichment.zeek_parser import TypedZeekFields, parse_typed_zeek_fields
 from soc_ai.errors import SoNotFoundError, SyntheticAnchorError
+from soc_ai.run_meter import INCOMPLETE_READ
 from soc_ai.so_client import fields, id_lookup
-from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.so_client.elastic import ElasticClient, GridPartialResultsError
 from soc_ai.so_client.models import SoAlert
 from soc_ai.tools._provenance import LIVE, provenance_must_not
 from soc_ai.tools._registry import tool
@@ -247,6 +248,11 @@ class AlertContext(BaseModel):
     # grid holds no endpoint telemetry at all in the surrounding window).
     # No ``endpoint.coverage`` entry means covered-or-unknown: an empty
     # endpoint query then means only "this particular query matched none".
+    # ``"host.alerts"`` holds the exception class of a failed read of
+    # ``host_alert_profile``, or ``incomplete_read`` when a cluster did not
+    # answer. The profile is then a minimum. ``"behavioral.summary"``,
+    # ``"endpoint.coverage_read"`` and ``"host.coverage.<end>"`` say the same
+    # for these reads. They make no claim about the coverage.
     # The OTHER pivots still return [] silently when their alert field is
     # absent.
     prefetch_gaps: dict[str, str] = Field(default_factory=dict)
@@ -400,9 +406,9 @@ async def get_alert_context(
     internal_ends = _internal_endpoints(alert, cidrs)
     (
         raw_results,
-        (host_alert_profile, host_alert_profiles),
-        behavioral_summaries,
-        endpoint_coverage_gap,
+        (host_alert_profile, host_alert_profiles, host_alerts_gap),
+        (behavioral_summaries, behavioral_gap),
+        (endpoint_coverage_gap, endpoint_coverage_read_gap),
         endpoint_coverages,
         (target_follow_on, target_follow_on_gap),
     ) = await asyncio.gather(
@@ -448,13 +454,18 @@ async def get_alert_context(
     )
 
     events_by_key: dict[str, list[SoAlert]] = {}
-    gaps: dict[str, str] = {}
-    if host_skip_reason is not None:
-        gaps["host.name"] = host_skip_reason
-    if endpoint_coverage_gap is not None:
-        gaps[ENDPOINT_COVERAGE_GAP_KEY] = endpoint_coverage_gap
-    if target_follow_on_gap is not None:
-        gaps[TARGET_FOLLOW_ON_GAP_KEY] = target_follow_on_gap
+    found_gaps = {
+        "host.name": host_skip_reason,
+        ENDPOINT_COVERAGE_GAP_KEY: endpoint_coverage_gap,
+        ENDPOINT_COVERAGE_READ_GAP_KEY: endpoint_coverage_read_gap,
+        BEHAVIORAL_SUMMARY_GAP_KEY: behavioral_gap,
+        TARGET_FOLLOW_ON_GAP_KEY: target_follow_on_gap,
+        HOST_ALERTS_GAP_KEY: host_alerts_gap,
+    }
+    gaps: dict[str, str] = {k: why for k, why in found_gaps.items() if why is not None}
+    for entry in endpoint_coverages:
+        if not entry.coverage.read_ok:
+            gaps[f"{HOST_COVERAGE_GAP_KEY}.{entry.end}"] = _coverage_gap(entry.coverage.reason)
     for (key, _value, field_name), result in zip(pivot_specs, raw_results, strict=True):
         if isinstance(result, BaseException):
             gaps[field_name] = type(result).__name__
@@ -898,6 +909,12 @@ _ENDPOINT_MODULES: frozenset[str] = frozenset(
 # byte-identically for a real uncovered host and a planted one — no
 # evaluation tell.
 ENDPOINT_COVERAGE_GAP_KEY = "endpoint.coverage"
+# A failed read of the coverage has a key of its own. The prompt block and the
+# evidence line read ``endpoint.coverage`` only, so a failed read claims nothing.
+ENDPOINT_COVERAGE_READ_GAP_KEY = "endpoint.coverage_read"
+# One key for each end of the alert: ``host.coverage.source``.
+HOST_COVERAGE_GAP_KEY = "host.coverage"
+BEHAVIORAL_SUMMARY_GAP_KEY = "behavioral.summary"
 ENDPOINT_COVERAGE_HOST_UNCOVERED = "no_endpoint_documents_for_host"
 ENDPOINT_COVERAGE_DATASET_ABSENT = "no_endpoint_dataset_on_grid"
 
@@ -906,6 +923,17 @@ ENDPOINT_COVERAGE_DATASET_ABSENT = "no_endpoint_dataset_on_grid"
 # discovery window: an endpoint agent that covered this host would have
 # shipped SOMETHING within half a day of the alert.
 ENDPOINT_COVERAGE_WINDOW_MINUTES = 1440
+
+
+def _read_gap(exc: Exception) -> str:
+    """The gap of a read that raised: ``INCOMPLETE_READ`` when a part of the grid answered."""
+    return INCOMPLETE_READ if isinstance(exc, GridPartialResultsError) else type(exc).__name__
+
+
+def _coverage_gap(reason: str | None) -> str:
+    """The same split for a host coverage read, which keeps the class in its reason only."""
+    partial = GridPartialResultsError.__name__ in (reason or "")
+    return INCOMPLETE_READ if partial else "coverage_read_failed"
 
 
 def _alert_is_endpoint_document(alert: SoAlert) -> bool:
@@ -922,10 +950,12 @@ async def _endpoint_coverage(
     settings: Settings,
     *,
     include_synth: SynthScope = False,
-) -> str | None:
+) -> tuple[str | None, str | None]:
     """Does the alert's host ship endpoint telemetry at all? One bounded lookup.
 
-    Returns a ``prefetch_gaps`` reason token, or ``None`` for covered/unknown:
+    Returns ``(token, read_gap)``. ``read_gap`` names why the read failed, or is
+    ``None``. ``token`` is a ``prefetch_gaps`` reason token, or ``None`` for
+    covered/unknown:
 
     - :data:`ENDPOINT_COVERAGE_HOST_UNCOVERED` — the grid holds endpoint
       documents in the window, but none matching ANY of this alert's host
@@ -951,9 +981,9 @@ async def _endpoint_coverage(
     spends nothing from the investigation's tool budget.
     """
     if alert.timestamp is None:
-        return None
+        return None, None
     if _alert_is_endpoint_document(alert):
-        return None
+        return None, None
 
     ips = [ip for ip in (alert.source_ip, alert.destination_ip) if ip]
     host_clauses: list[dict[str, Any]] = [
@@ -962,7 +992,7 @@ async def _endpoint_coverage(
     if alert.host_name and _host_pivot_skip_reason(alert) is None:
         host_clauses.append({"term": {"host.name": alert.host_name}})
     if not host_clauses:
-        return None
+        return None, None
 
     delta = timedelta(minutes=ENDPOINT_COVERAGE_WINDOW_MINUTES / 2)
     gte = (alert.timestamp - delta).isoformat()
@@ -1012,16 +1042,16 @@ async def _endpoint_coverage(
             alert.id,
             type(exc).__name__,
         )
-        return None
+        return None, _read_gap(exc)
 
     if result.total == 0:
-        return ENDPOINT_COVERAGE_DATASET_ABSENT
+        return ENDPOINT_COVERAGE_DATASET_ABSENT, None
     host_docs = (result.aggregations or {}).get("host_docs") or {}
     count = host_docs.get("doc_count")
     if isinstance(count, int) and count == 0:
-        return ENDPOINT_COVERAGE_HOST_UNCOVERED
+        return ENDPOINT_COVERAGE_HOST_UNCOVERED, None
     # Covered — or a malformed agg response, which reads as unknown, not as a claim.
-    return None
+    return None, None
 
 
 def _is_internal(ip: str, cidrs: Sequence[Any]) -> bool:
@@ -1240,7 +1270,7 @@ async def _behavioral_summary_pivot(
     max_results: int,
     *,
     include_synth: SynthScope = False,
-) -> list[SoAlert]:
+) -> tuple[list[SoAlert], str | None]:
     """Fetch derived BEHAVIORAL-SUMMARY docs for the alert's endpoint IPs.
 
     The five tight pivots key on ``community_id`` / ``host.name`` / ``user.name``;
@@ -1254,10 +1284,13 @@ async def _behavioral_summary_pivot(
     profile objects (``exists`` on the candidate paths). The profile object is
     rare — only summary docs have it — so this stays naturally low-volume without
     a dataset-name whitelist. Best-effort: any failure returns ``[]`` rather than
-    poisoning the prefetch."""
+    poisoning the prefetch.
+
+    Returns ``(events, gap)``. ``gap`` names why the read failed. A document that
+    does not parse is no failed read, because the grid answered."""
     ips = [ip for ip in (alert.source_ip, alert.destination_ip) if ip]
     if not ips or alert.timestamp is None:
-        return []
+        return [], None
 
     delta = timedelta(seconds=window_seconds)
     gte = (alert.timestamp - delta).isoformat()
@@ -1299,17 +1332,23 @@ async def _behavioral_summary_pivot(
             size=min(max_results, 8),
             sort=[{"@timestamp": {"order": "asc"}}],
         )
+    except Exception as exc:  # best-effort: never poison the prefetch (BLE001 ok)
+        _LOGGER.warning(
+            "behavioral-summary pivot for alert %s failed: %s", alert.id, type(exc).__name__
+        )
+        return [], _read_gap(exc)
+    try:
         # Materialize inside the try: a single schema-drifted summary doc (a
         # list/dict where SoAlert expects a scalar) would otherwise raise
         # pydantic.ValidationError here and, because the outer gather is NOT
         # return_exceptions=True, abort the ENTIRE prefetch. Best-effort means
         # a bad hit costs this pivot's evidence, not the whole investigation.
-        return [SoAlert.from_es_hit(h) for h in result.hits]
+        return [SoAlert.from_es_hit(h) for h in result.hits], None
     except Exception as exc:  # best-effort: never poison the prefetch (BLE001 ok)
         _LOGGER.warning(
             "behavioral-summary pivot for alert %s failed: %s", alert.id, type(exc).__name__
         )
-        return []
+        return [], None
 
 
 # ---------------------------------------------------------------------------
@@ -1637,6 +1676,11 @@ async def _follow_on_prior_days(
     return out
 
 
+# The ``prefetch_gaps`` key of the alerts of the hosts (:func:`_host_risk`). The
+# value is an exception class, or ``INCOMPLETE_READ`` when a cluster did not answer.
+HOST_ALERTS_GAP_KEY = "host.alerts"
+
+
 def _end_key(side: str, ip: str) -> str:
     return f"{side}|{ip}"
 
@@ -1648,10 +1692,10 @@ async def _host_risk(
     window_hours: int,
     *,
     include_synth: SynthScope = False,
-) -> tuple[dict[str, int], list[HostAlertProfile]]:
+) -> tuple[dict[str, int], list[HostAlertProfile], str | None]:
     """Aggregate the recent alert histogram for the alert's endpoint IPs.
 
-    Returns ``({rule_name: count}, per_end)``. The first value pools every
+    Returns ``({rule_name: count}, per_end, gap)``. The first value pools every
     Suricata alert touching the alert's source OR destination IP within
     ±``window_hours`` (the focus alert and, by default, synthetic-eval docs
     excluded). This is the wide host-risk signal the 5 tight pivots miss: they
@@ -1665,9 +1709,11 @@ async def _host_risk(
     reader that names one host reads its entry, never the pooled histogram
     (dogfood 2026-10-01 RL3).
 
-    Best-effort: any failure (field-mapping, timeout) returns ``({}, [])``
-    rather than poisoning the prefetch — host-risk is additive context, never a
-    hard gate.
+    Best-effort: a failure (field-mapping, timeout) never stops the prefetch,
+    because this is additive context and no hard gate. ``gap`` then holds the
+    exception class, or ``INCOMPLETE_READ`` when a cluster did not answer. The
+    page said "No other alerts on this host in the window." for the second and
+    showed no panel for the first (panel 1.6.2, F4).
     """
     ends: list[tuple[str, str]] = []
     if alert.source_ip:
@@ -1676,7 +1722,7 @@ async def _host_risk(
         ends.append(("destination", alert.destination_ip))
     ips = [ip for _end, ip in ends]
     if not ips or alert.timestamp is None or window_hours <= 0:
-        return {}, []
+        return {}, [], None
 
     delta = timedelta(hours=window_hours)
     gte = (alert.timestamp - delta).isoformat()
@@ -1722,7 +1768,7 @@ async def _host_risk(
         )
     except Exception as exc:
         _LOGGER.warning("host-risk aggregation failed for alert %s: %s", alert.id, exc)
-        return {}, []
+        return {}, [], type(exc).__name__
 
     aggregations = result.aggregations or {}
     profile = _rule_buckets(aggregations.get("rules"))
@@ -1739,7 +1785,7 @@ async def _host_risk(
         )
         for end, ip in ends
     ]
-    return profile, per_end
+    return profile, per_end, INCOMPLETE_READ if result.incomplete else None
 
 
 def _rule_buckets(agg: Any) -> dict[str, int]:
@@ -1761,6 +1807,7 @@ __all__ = [
     "ENDPOINT_COVERAGE_GAP_KEY",
     "ENDPOINT_COVERAGE_HOST_UNCOVERED",
     "ENDPOINT_COVERAGE_WINDOW_MINUTES",
+    "HOST_ALERTS_GAP_KEY",
     "TARGET_FOLLOW_ON_GAP_KEY",
     "TARGET_FOLLOW_ON_LOOKBACK_DAYS",
     "AlertContext",

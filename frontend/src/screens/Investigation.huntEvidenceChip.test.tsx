@@ -1,5 +1,5 @@
 // Final review F18: the investigation of a hunt finding with no tool call of
-// its own showed the chip "heuristic · no tools", with a hover that says to
+// its own showed the chip "No tool call", with a hover that says to
 // turn off Fast verdict. Fast verdict does not apply to a hunt finding, and
 // the verdict rests on the evidence of the hunt. The chip now says so and
 // links the hunt.
@@ -53,16 +53,32 @@ const mount = (i: Inv) =>
 describe('the chip of a verdict with no tool call', () => {
   it('names the evidence of the hunt for a hunt finding, and links the hunt', () => {
     mount(base({ kind: 'hunt', huntId: '01DEMOBGTHASR5P1N2MK4Z89AY' }));
-    expect(screen.queryByText('heuristic · no tools')).toBeNull();
+    expect(screen.queryByText('No tool call')).toBeNull();
     const chip = screen.getByTestId('hunt-evidence-chip');
     expect(chip).toHaveTextContent('verdict from the evidence of the hunt');
     expect(chip.getAttribute('href')).toBe('/hunts/01DEMOBGTHASR5P1N2MK4Z89AY');
     expect(chip.getAttribute('title') ?? '').not.toContain('Fast verdict');
   });
 
-  it('NEGATIVE CONTROL: an alert investigation keeps the heuristic chip', () => {
+  it('NEGATIVE CONTROL: an alert investigation keeps the chip of no tool call', () => {
     mount(base({}));
-    expect(screen.getByText('heuristic · no tools')).toBeInTheDocument();
+    expect(screen.getByText('No tool call')).toBeInTheDocument();
+    expect(screen.queryByTestId('hunt-evidence-chip')).toBeNull();
+  });
+
+  // Panel 1.6.2, L4: the chip says "The model wrote this verdict" in its hover.
+  it.each([
+    ['an alert', {}],
+    ['a hunt finding', { kind: 'hunt', huntId: '01DEMOBGTHASR5P1N2MK4Z89AY' }],
+  ])('shows on no verdict that an analyst set, for %s', (_name, over) => {
+    mount(
+      base({
+        ...over,
+        resolution: { resolved_via: 'manual', resolved_by: 'analyst', resolved_at: '2026-12-01T00:00:00Z' },
+      } as unknown as Partial<Inv>),
+    );
+    expect(screen.getByTestId('verdict-source')).toHaveTextContent('Analyst verdict');
+    expect(screen.queryByText('No tool call')).toBeNull();
     expect(screen.queryByTestId('hunt-evidence-chip')).toBeNull();
   });
 });

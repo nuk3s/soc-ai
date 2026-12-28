@@ -326,7 +326,7 @@ def _status_title(record: Mapping[str, Any], params: BaseModel) -> str:
     return titled(
         str(record.get("title") or record.get("name") or record.get("id") or ""),
         f"status {words_of(getattr(params, 'status', ''))}",
-        f"daily limit {limit}" if limit is not None else "",
+        f"daily hit limit {limit}" if limit is not None else "",
         f"reason {why}" if why else "",
     )
 

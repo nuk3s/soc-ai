@@ -512,6 +512,33 @@ def test_keep_open_records_the_answer_once_and_keeps_the_status(client: TestClie
     assert kept[0]["investigation_id"] == "01INVFINDING000000000000F2"
 
 
+def test_keep_open_names_the_colleague_who_closed_the_lead(client: TestClient) -> None:
+    # The page of one analyst still asks, and a colleague closed the lead on
+    # the verdict. The refusal named no person (dogfood of 1.6.2, NY-06).
+    from soc_ai.store import leads as leads_store
+
+    lead_id, _hunt = _hunted_lead_with_promoted_finding(client)
+    answer = {"investigation_id": "01INVFINDING000000000000F2"}
+
+    async def close() -> None:
+        async with client.app.state.db_sessionmaker() as db:
+            await leads_store.mark_promoted(
+                db, lead_id, by="avery", reason=leads_store.PROMOTED_FINDING_REASON, **answer
+            )
+
+    asyncio.run(close())
+    closed = f"avery closed lead {lead_id} on the verdict of its investigation."
+    for path, rest in (
+        ("keep-open", "Only an open lead can stay open."),
+        ("hunt", "Reopen it before you hunt it."),
+    ):
+        res = client.post(f"/api/v1/hunts/leads/{lead_id}/{path}", json=answer)
+        assert res.status_code == 409
+        detail = res.json()["detail"]
+        assert detail["reason"] == "lead_is_closed"
+        assert detail["hint"] == f"{closed} {rest}"
+
+
 async def _hold(client: TestClient, lead_id: int, hunt_id: str) -> None:
     from soc_ai.store.leads import record_decision
 

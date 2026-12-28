@@ -274,8 +274,8 @@ export interface HostKpisProps {
   state: ActivityState;
   /** The window of the page (lib/hostWindow.ts). */
   win: HostWindow;
-  /** The alert verdicts the observations of the page window hold for this
-   *  host. The grid count and the verdicts are two systems: the tile read "0,
+  /** The true positive alerts and the alerts that need more information that
+   *  the observations of the page window hold for this host. The grid count and the verdicts are two systems: the tile read "0,
    *  nothing fired" over six verdicts (dogfood 2026-10-06, S3). */
   alertVerdicts?: number;
   /** The recorded grid gaps in the window. The rate leaves out their hours. */
@@ -316,7 +316,7 @@ export function HostKpis({
     state === 'down'
       ? 'the grid could not be read'
       : state === 'stale'
-        ? 'could not refresh · last good read'
+        ? 'could not refresh · last read'
         : state === 'loading'
           ? 'reading the grid'
           : null;
@@ -463,18 +463,19 @@ export function HostKpis({
               {liveSub ??
                 (alertCount != null && alertCount > 0
                   ? alertCount === 1
-                    ? 'detection naming this host'
-                    : 'detections naming this host'
+                    ? 'alert that names this host'
+                    : 'alerts that name this host'
                   : 'nothing fired')}
             </div>
             {alertVerdicts > 0 && (
               <div
                 data-testid="kpi-alert-verdicts"
                 className="font-semibold text-text-2"
-                title={`Triage verdicts on alerts that name this host, from the observations of the ${win.label}. The panel below lists them.`}
+                title={`Alerts that name this host with the verdict True positive or Needs more info, from the observations of the ${win.label}. The count leaves out false positives. The panel below lists the alerts.`}
               >
-                {alertVerdicts.toLocaleString()} alert verdict{alertVerdicts === 1 ? '' : 's'} on this
-                host
+                {alertVerdicts === 1
+                  ? '1 alert with the verdict True positive or Needs more info'
+                  : `${alertVerdicts.toLocaleString()} alerts with the verdict True positive or Needs more info`}
               </div>
             )}
             {fixedWeek && win.key !== '7d' && (
@@ -487,7 +488,7 @@ export function HostKpis({
             {activity != null && (
               <Link
                 to={alertsHref(ip, alertWin)}
-                title={`This link opens the alerts console for this host over the same window, the ${alertWin.label}. It includes acknowledged detections. Detections from the agent on this machine carry no address the filter can match.`}
+                title={`This link opens the alerts console for this host over the same window, the ${alertWin.label}. It includes acknowledged alerts. Alerts from the agent on this machine carry no address the filter can match.`}
                 className="mt-0.5 inline-block underline decoration-dim/50 underline-offset-2 hover:text-text hover:decoration-dim"
               >
                 alerts for this host · {alertWin.range === 'custom' ? 'this window' : alertWin.range}

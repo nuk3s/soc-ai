@@ -2,7 +2,7 @@
 // an admin has opted in — a manual "check for updates" button that reaches
 // GitHub. When the check is off the panel says so and shows no button (no
 // outbound call is possible), which is the privacy-preserving default.
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { AboutInfo } from '../lib/types';
@@ -28,9 +28,11 @@ vi.mock('../lib/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../lib/api')>()),
   getAbout: vi.fn(() => Promise.resolve(STATE.about)),
   checkForUpdates: vi.fn(() => Promise.resolve(STATE.update)),
+  getMe: vi.fn(),
 }));
 
-import { checkForUpdates } from '../lib/api';
+import { ApiError, checkForUpdates, getMe } from '../lib/api';
+import { SessionProvider } from '../shell/Session';
 import { AboutPanel } from './AboutPanel';
 
 describe('AboutPanel', () => {
@@ -149,5 +151,73 @@ describe('AboutPanel', () => {
     fireEvent.click(btn);
     expect(checkForUpdates).toHaveBeenCalled();
     expect(await screen.findByText(/update available: 9\.9\.9/)).toBeTruthy();
+  });
+});
+
+// Item O11 of the panel on 1.6.2: an analyst can read About, and the server
+// takes the update check from an admin only.
+describe('AboutPanel for a role', () => {
+  const about = (update_check_enabled: boolean): AboutInfo => ({
+    version: '1.2.5',
+    repo_url: 'https://github.com/nuk3s/soc-ai',
+    license: 'Apache-2.0',
+    update_check_enabled,
+  });
+  const mount = () =>
+    render(
+      <MemoryRouter>
+        <SessionProvider>
+          <AboutPanel />
+        </SessionProvider>
+      </MemoryRouter>,
+    );
+  // The panel and the session read apart, so each test waits for both.
+  const settle = async () => {
+    await screen.findByText(/1\.2\.5/);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0));
+    });
+  };
+
+  it('shows no update check to an analyst', async () => {
+    STATE.about = about(true);
+    vi.mocked(getMe).mockResolvedValue({ username: 'casey', role: 'analyst' } as never);
+    mount();
+    await settle();
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Check for updates' })).toBeNull());
+    expect(screen.getByRole('link', { name: /Releases/ })).toBeTruthy();
+  });
+
+  it('gives an analyst no link to a Settings section when the check is off', async () => {
+    STATE.about = about(false);
+    vi.mocked(getMe).mockResolvedValue({ username: 'casey', role: 'analyst' } as never);
+    mount();
+    await settle();
+    expect(await screen.findByText('Update checks are off. soc-ai makes no call to GitHub.')).toBeTruthy();
+    expect(screen.queryByRole('link', { name: /Settings/ })).toBeNull();
+  });
+
+  it.each(['admin', 'demo'])('NEGATIVE CONTROL: keeps the button for the role %s', async (role) => {
+    STATE.about = about(true);
+    vi.mocked(getMe).mockResolvedValue({ username: 'casey', role } as never);
+    mount();
+    await settle();
+    expect(screen.getByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: keeps the button when the /me read fails', async () => {
+    STATE.about = about(true);
+    vi.mocked(getMe).mockRejectedValue(new ApiError('The server failed.', 500));
+    mount();
+    await settle();
+    expect(screen.getByRole('button', { name: 'Check for updates' })).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: keeps the link to the Updates section for an admin', async () => {
+    STATE.about = about(false);
+    vi.mocked(getMe).mockResolvedValue({ username: 'casey', role: 'admin' } as never);
+    mount();
+    await settle();
+    expect(screen.getByRole('link', { name: 'Settings > Updates' })).toBeTruthy();
   });
 });

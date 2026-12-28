@@ -1201,7 +1201,11 @@ def test_the_row_carries_the_case_its_alert_is_on(client: TestClient) -> None:
     rows = _get(client, grid)
 
     assert rows["ET TOR Known Tor Exit Node Traffic"]["cases"] == [
-        {"id": "case-tor-1", "url": "https://so.example.com/#/case/case-tor-1"}
+        {
+            "id": "case-tor-1",
+            "url": "https://so.example.com/#/case/case-tor-1",
+            "escalatedBy": "tester",
+        }
     ]
     # The ledger answered for every alert, so the grid was not asked.
     assert "cases" not in grid.calls

@@ -97,6 +97,36 @@ describe('the lead timeline counts findings (R3-D4)', () => {
   });
 });
 
+// Review 1, HHC-20. After a new investigation of F1 the header read "2
+// investigated findings", and the step line read "1 of 1 finding".
+describe('the lead timeline counts a finding one time', () => {
+  const FAILED = {
+    ...RUN,
+    investigation_id: '01M59W451530W107Q50PPAPA6P',
+    promoted_at: '2026-10-19T12:00:00Z',
+    status: 'error',
+    verdict: null,
+    confidence: null,
+  };
+
+  it('counts two investigations of one finding as one, and keeps both rows', () => {
+    mount({ ...LEAD, promoted_findings: [FAILED, RUN] });
+    expect(screen.getByText('0 observations · 1 decision · 1 investigated finding')).toBeTruthy();
+    expect(screen.getAllByTestId('lead-promoted-finding')).toHaveLength(2);
+  });
+
+  it('counts a shared finding one time when a newer investigation covers it too', () => {
+    mount({ ...LEAD, promoted_findings: [{ ...FAILED, finding_ordinal: 1 }, { ...RUN, shared_with: [1] }] });
+    expect(screen.getByText('0 observations · 1 decision · 2 investigated findings')).toBeTruthy();
+  });
+
+  // Control: the same number in another hunt is another finding.
+  it('counts F1 of two hunts as two findings', () => {
+    mount({ ...LEAD, promoted_findings: [{ ...FAILED, hunt_id: 'H-6' }, RUN] });
+    expect(screen.getByText('0 observations · 1 decision · 2 investigated findings')).toBeTruthy();
+  });
+});
+
 describe('the close on the verdicts of a hunt (V1-H2, V1-H3)', () => {
   it('wears the chip closed', () => {
     mount();
@@ -121,7 +151,7 @@ describe('the close on the verdicts of a hunt (V1-H2, V1-H3)', () => {
 
   it('states the rule the code closes by', () => {
     expect(decisionSentence(CLOSE)).toBe(
-      'soc-ai closed the lead. Every threat finding of the hunt that names an entity has a verdict.',
+      'soc-ai closed the lead. Every threat finding of the hunt that names a machine, an address, a user or a domain has a verdict.',
     );
   });
 });

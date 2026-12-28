@@ -137,3 +137,25 @@ describe('useListSelection', () => {
     expect(result.current.ids).toEqual(['c', 'a']);
   });
 });
+
+// A group leaves the selection after its acknowledge (visual dogfood, WK-06).
+describe('remove', () => {
+  it('drops the named ids and keeps the others, on the page and off it', () => {
+    const { result, rerender } = renderHook(({ ids }) => useListSelection(ids), {
+      initialProps: { ids: ['a', 'b', 'c'] },
+    });
+    act(() => result.current.toggleAll());
+    rerender({ ids: ['a', 'b'] });
+    act(() => result.current.remove(['b', 'not-selected']));
+    expect(result.current.ids).toEqual(['a', 'c']);
+    expect(result.current.offPageCount).toBe(1);
+  });
+
+  it('ends "all that match", because the selection names rows again', () => {
+    const { result } = renderHook(() => useListSelection(['a', 'b']));
+    act(() => result.current.selectMatching());
+    act(() => result.current.remove(['a']));
+    expect(result.current.matching).toBe(false);
+    expect(result.current.ids).toEqual(['b']);
+  });
+});

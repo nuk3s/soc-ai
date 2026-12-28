@@ -104,6 +104,21 @@ describe('the colors of an authorization', () => {
   });
 });
 
+// D-15 (dogfood 1.6.3, WK-10): the darkest stage read 2.4 to 1 on the panel.
+describe('the contrast of the stage colors', () => {
+  // The panel, the page and the inner surface of the console.
+  const GROUNDS = ['#0b0e13', '#080a0e', '#0c1016'];
+  it('is 3 to 1 or more on each ground', () => {
+    for (const ground of GROUNDS)
+      for (const stage of STAGE_SEQUENCE) expect(contrast(STAGE_COLOR[stage], ground)).toBeGreaterThanOrEqual(3);
+  });
+
+  it('keeps 1.3 to 1 between two stages that follow each other', () => {
+    for (let i = 1; i < STAGE_SEQUENCE.length; i++)
+      expect(contrast(STAGE_COLOR[STAGE_SEQUENCE[i]], STAGE_COLOR[STAGE_SEQUENCE[i - 1]])).toBeGreaterThanOrEqual(1.3);
+  });
+});
+
 describe('linkOutside', () => {
   const actor = party({ machineKey: 'agent:a', role: 'actor' });
   const web = party({ machineKey: 'net:192.0.2.20' });
@@ -245,10 +260,88 @@ describe('layoutGraph', () => {
     expect(layout.links[0].related).toBe(true);
   });
 
+  // The least and the most height of a path while it is between two places.
+  const heightsOver = (path: string, from: number, to: number): number[] => {
+    const out: number[] = [];
+    let at: number[] = [0, 0];
+    for (const [, letter, rest] of path.matchAll(/([MLC])([^MLC]*)/g)) {
+      const n = rest.trim().split(/[ ,]+/).map(Number);
+      const p = letter === 'C' ? [at, n.slice(0, 2), n.slice(2, 4), n.slice(4)] : [at, at, n, n];
+      for (let i = 0; letter !== 'M' && i <= 400; i += 1) {
+        const [t, u] = [i / 400, 1 - i / 400];
+        const mix = (k: number) => u ** 3 * p[0][k] + 3 * u * u * t * p[1][k] + 3 * u * t * t * p[2][k] + t ** 3 * p[3][k];
+        if (mix(0) >= from && mix(0) <= to) out.push(mix(1));
+      }
+      at = n.slice(-2);
+    }
+    return out;
+  };
+
+  const actors = ['a0', 'a1'].map((n) => party({ machineKey: `net:${n}`, name: n, role: 'actor' }));
+  const targets = ['t0', 't1'].map((n) => party({ machineKey: `net:${n}`, name: n }));
+  const further = ['f0', 'f1'].map((n) => party({ machineKey: `net:${n}`, name: n, beyond: true }));
+  const PASSING = [
+    ['the shape of the review', [['a0', 't0'], ['a1', 't0'], ['t1', 'a0'], ['a0', 'f0'], ['t0', 't1']]],
+    ['an arrow back', [['a0', 't0'], ['f0', 'a1'], ['t0', 't1']]],
+    ['two arrows from one actor', [['a0', 't0'], ['a0', 'f0'], ['a0', 'f1'], ['t0', 'f0']]],
+    ['each actor to each further host', [['a0', 't0'], ['a0', 'f0'], ['a0', 'f1'], ['a1', 'f0'], ['a1', 'f1'], ['t1', 't0']]],
+  ] as const;
+  it.each(PASSING.flatMap(([name, pairs]) => [308, 960].map((width) => [name, width, pairs] as const)))(
+    'takes an arrow past the middle column at a free height: %s, room %i',
+    (_name, width, pairs) => {
+      const all = [...actors, ...targets, ...further].filter((p) => pairs.some((q) => q.some((k) => `net:${k}` === p.machineKey)));
+      const edges = pairs.map(([a, b], i) => edge(`net:${a}`, `net:${b}`, { alerts: 2 + i }));
+      const sessions = [session(actors[0], further[0], 22)];
+      const layout = layoutGraph(all, edges, sessions, width);
+      const middle = layout.nodes.filter((n) => n.column === 1);
+      const [from, to] = [middle[0].x, middle[0].x + layout.nodeWidth];
+      const passing = layout.links.filter((l) => Math.abs(l.source.column - l.target.column) === 2);
+      expect(passing.length).toBeGreaterThan(0);
+      const spans = passing.map((l) => {
+        const y = heightsOver(l.path, from, to);
+        expect(Math.max(...y) - Math.min(...y)).toBeLessThan(0.01);
+        return { pair: `${l.source.key}|${l.target.key}`, y: y[0], half: l.width / 2 };
+      });
+      // Each line meets its boxes off their round corners.
+      for (const l of passing) {
+        const ends = l.path.match(/^M [\d.-]+ ([\d.-]+) .* ([\d.-]+)$/) as RegExpMatchArray;
+        [l.source, l.target].forEach((n, i) => {
+          const y = Number(ends[i + 1]);
+          expect(y - l.width / 2).toBeGreaterThanOrEqual(n.y + 5);
+          expect(y + l.width / 2).toBeLessThanOrEqual(n.y + n.height - 5);
+        });
+      }
+      for (const { y, half } of spans) {
+        // Inside the graph, under the column titles, and off each box.
+        expect(y - half).toBeGreaterThanOrEqual(layout.compact ? 48 : 34);
+        expect(y + half).toBeLessThan(layout.height);
+        for (const n of middle) expect(y + half < n.y || y - half > n.y + n.height, `${y} at ${n.key}`).toBe(true);
+      }
+      // No two of them share a height.
+      spans.forEach((a, i) =>
+        spans.slice(i + 1).forEach((b) => expect(Math.abs(a.y - b.y)).toBeGreaterThan(a.half + b.half)),
+      );
+    },
+  );
+
+  it('draws a level arrow when the middle column has no machine', () => {
+    const layout = layoutGraph([actors[0], further[0]], [edge('net:a0', 'net:f0', { alerts: 2 })], [], 960);
+    const heights = heightsOver(layout.links[0].path, 0, layout.width);
+    expect(Math.max(...heights) - Math.min(...heights)).toBeLessThan(0.01);
+    expect(heights[0]).toBeGreaterThan(34);
+  });
+
+  it('keeps the height of a graph with no arrow past the middle column', () => {
+    // NEGATIVE CONTROL.
+    const edges = [edge('net:a0', 'net:t0', { alerts: 2 }), edge('net:t0', 'net:f0', { alerts: 3 })];
+    const layout = layoutGraph([actors[0], targets[0], further[0]], edges, [], 960);
+    expect(layout.height).toBe(34 + 46 + 14);
+  });
+
   it('gives every link a path and every run link a head', () => {
     const layout = layoutGraph(PARTIES, CAMPAIGN.graph.edges, [session(ACTOR, TARGET, 22)], 960);
     expect(layout.links.length).toBe(2);
-    for (const l of layout.links) expect(l.path).toMatch(/^M [\d.-]+ [\d.-]+ C /);
+    for (const l of layout.links) expect(l.path).toMatch(/^M [\d.-]+ [\d.-]+ L [\d.-]+ [\d.-]+ C /);
     const run = layout.links.find((l) => !l.related);
     expect(run?.head.split(' ')).toHaveLength(3);
     // NEGATIVE CONTROL: a related line has no head.

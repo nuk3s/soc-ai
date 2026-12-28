@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import gc
 import shutil
+import time
 from collections.abc import AsyncIterator, Iterator
 from contextlib import nullcontext
 from datetime import datetime
@@ -195,9 +196,13 @@ def _state(client: TestClient, ref: dict[str, Any]) -> str:
 
 
 def test_a_press_in_one_store_holds_no_card_of_a_twin(
-    two_apps: tuple[TestClient, TestClient],
+    two_apps: tuple[TestClient, TestClient], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ours, theirs = two_apps
+    # The id of a card starts at the second of the clock (soc_ai.store.ids). The
+    # twins need one id, so both cards read one second.
+    now = time.time()
+    monkeypatch.setattr("soc_ai.store.ids.time", SimpleNamespace(time=lambda: now))
     mine, other = _claimed(ours), _claimed(theirs)
     assert mine["id"] == other["id"]
     key = (str(ours.app.state.db_engine.url), mine["id"])  # type: ignore[attr-defined]

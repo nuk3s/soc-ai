@@ -57,7 +57,8 @@ ENTRY_ORDER: tuple[str, ...] = (
 )
 
 _SCHEDULER_ACTOR = "auto-triage:scheduler"
-_SWEEP_PREFIX = "auto-triage:"
+# The start of the actor of each sweep. The user name or "scheduler" follows it.
+SWEEP_PREFIX = "auto-triage:"
 _BACKTEST_ACTOR = "backtest"
 _EVAL_ACTORS = frozenset({"journey-eval"})
 _AUTO_HUNT_ACTOR = "auto-hunt"
@@ -200,7 +201,7 @@ def investigation_entry(inv: Investigation, *, earlier_run: bool) -> str:
         return "Promotion"
     if started_by == _SCHEDULER_ACTOR:
         return "Auto-triage, scheduler"
-    if started_by.startswith(_SWEEP_PREFIX):
+    if started_by.startswith(SWEEP_PREFIX):
         return "Auto-triage, analyst sweep"
     if inv.run_class == "deep":
         return "Analyst deep re-run"

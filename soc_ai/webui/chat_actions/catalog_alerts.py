@@ -15,6 +15,8 @@ states it.
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -23,6 +25,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 from soc_ai.webui.chat_actions.catalog_common import (
+    SAMPLE_SIZE,
     NoParams,
     Params,
     ReadFailed,
@@ -48,7 +51,13 @@ from soc_ai.webui.chat_actions.catalog_common import (
     words_of,
 )
 from soc_ai.webui.chat_actions.grounding import normalize, word_hits
-from soc_ai.webui.chat_actions.registry import FrozenAction, Resolved, TargetSpec
+from soc_ai.webui.chat_actions.registry import (
+    FrozenAction,
+    Reread,
+    Resolved,
+    TargetRefusal,
+    TargetSpec,
+)
 
 GroupKind = Literal["suricata", "sigma", "notice", "alert", "unnamed"]
 Severity = Literal["critical", "high", "medium", "low", "unknown"]
@@ -92,6 +101,13 @@ GROUP_WINDOW_MAX = timedelta(days=366)
 # The most alerts of POST /alerts/ack-events and of an auto-triage selection.
 ACK_EVENTS_MAX = 199
 TRIAGE_IDS_MAX = 50
+
+# The span of the first search for an alert with no known time. An operator
+# names an alert of a recent page, and a search with no window opens each
+# index of the grid. An alert outside the span takes that search last.
+_RECENT = timedelta(days=30)
+# The most unknown ids that one refusal names.
+_UNKNOWN_NAMED_MAX = 5
 
 _NO_SO = "Writes nothing to Security Onion."
 _DEFAULT_WINDOW = (
@@ -447,6 +463,280 @@ def _group_target() -> TargetSpec:
     return TargetSpec("alert_group", "", "ids", 1, resolve=resolve)
 
 
+def _inside(address: str | None, settings: Any) -> bool:
+    """Whether an address is internal: private, or in a network of the settings."""
+    from soc_ai.store.relay import is_internal  # noqa: PLC0415 - lazy
+
+    if is_internal(address):
+        return True
+    try:
+        found = ipaddress.ip_address(str(address or ""))
+    except ValueError:
+        return False
+    return any(found in net for net in getattr(settings, "internal_cidrs", None) or [])
+
+
+def _flow_ends(src: str | None, dst: str | None) -> list[str]:
+    """The addresses of the flow that can name a machine. A loopback address names none."""
+    ends = []
+    for address in (src, dst):
+        try:
+            found = ipaddress.ip_address(str(address or ""))
+        except ValueError:
+            continue
+        if not (found.is_loopback or found.is_unspecified):
+            ends.append(str(address))
+    return ends
+
+
+def _host_is_sensor(source: Mapping[str, Any], event: Any, ends: Sequence[str]) -> bool:
+    """Whether the ``host`` of an alert is the sensor that saw the flow, and no end of it.
+
+    The type of the alert does not tell it: a Sigma rule also reads network
+    data, and its alert then holds the sensor in ``host.name``. The dataset,
+    the module and the observer stand on the alert or on the record in its
+    envelope, so both are asked. The flow stays out of the documents, as in
+    ``_source_label`` of the timeline: an alert with no sign of a sensor keeps
+    its host name.
+    """
+    from soc_ai.so_client.fields import (  # noqa: PLC0415 - lazy
+        envelope,
+        get_dotted,
+        names_the_shipper,
+        unwrapped,
+    )
+
+    env = envelope(source)
+    name = event.subject_host
+    own_ip = unwrapped(source, env, "host.ip")
+    if not name and not own_ip:
+        # The address is the one of the log shipper, and nothing says that the
+        # alert is about that machine.
+        return event.host_ip not in ends
+    if len(ends) == 1 and ends[0] not in listed(own_ip):
+        # A logon record holds only the address of the remote client. The own
+        # addresses of the host then say nothing about a sensor.
+        own_ip = None
+    network = event.kind in ("suricata", "notice")
+    docs = [
+        {
+            "host": {"ip": own_ip},
+            "event": {
+                "dataset": get_dotted(layer, "event.dataset"),
+                "module": "suricata" if network else get_dotted(layer, "event.module"),
+            },
+            "observer": {"name": get_dotted(layer, "observer.name")},
+        }
+        for layer in (source, env)
+    ]
+    return all(any(names_the_shipper(doc, name or "", end) for doc in docs) for end in ends)
+
+
+def _host_of(source: Mapping[str, Any], event: Any, settings: Any) -> str | None:
+    """The host of an alert for a card: the machine that it names, or an end of its flow.
+
+    An alert on network data can name its sensor, so the internal end of the
+    flow is then the host. The source is the host when both ends are internal.
+    """
+    own: str | None = event.subject_host or event.host_ip
+    ends = _flow_ends(event.src_ip, event.dst_ip)
+    if not ends or (own and not _host_is_sensor(source, event, ends)):
+        return own
+    return internal_end(event.src_ip, event.dst_ip, settings)
+
+
+def internal_end(src: str | None, dst: str | None, settings: Any) -> str | None:
+    """The end of a flow that is the host: the internal end, the source first."""
+    ends = _flow_ends(src, dst)
+    return next((a for a in ends if _inside(a, settings)), ends[0] if ends else None)
+
+
+async def _feed_alerts(ctx: Any, ids: list[str]) -> dict[str, Mapping[str, Any]]:
+    """The documents of ``ids`` that the alert feed holds, by id.
+
+    One bounded read that asks for a complete answer: a part of an answer
+    could read as an id with no alert. An alert that an investigation judged
+    has a known time. Each other id is searched in :data:`_RECENT` first, and
+    with no window last.
+    """
+    from soc_ai.so_client import id_lookup  # noqa: PLC0415 - lazy
+    from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - lazy
+    from soc_ai.webui import alerts_query as aq  # noqa: PLC0415 - lazy
+
+    settings = ctx.state.settings
+    known = await inv_svc.lookup_times(ctx.state.db_sessionmaker, ids)
+    now = datetime.now(UTC)
+    hinted = [i for i in ids if i not in known]
+    times: dict[str, id_lookup.Time] = {
+        **known,
+        **dict.fromkeys(hinted, id_lookup.Span(now - _RECENT, now)),
+    }
+    try:
+        async with asyncio.timeout(float(settings.webui_grid_timeout_s)):
+            found = await id_lookup.find_ids(
+                ctx.state.elastic,
+                settings.events_index_pattern,
+                ids,
+                times=times,
+                query=lambda batch: aq.feed_ids_query(settings, batch),
+                settle=True,
+                hint=hinted,
+                require_complete=True,
+            )
+    except Exception as exc:
+        raise ReadFailed("the grid did not answer for the alerts of the request") from exc
+    return {str(hit.get("_id")): hit for hit in found.hits}
+
+
+async def _verdicts_of(
+    state: Any, ids: Sequence[str], facts: Mapping[str, Mapping[str, Any]]
+) -> dict[str, str]:
+    """The verdict that stands on each alert of ``ids``, by id.
+
+    ``facts`` holds the rule and the subject of each alert (:func:`_facts_of`).
+
+    The verdict of a person comes first, then the newest verdict of the alert.
+    An alert with none takes the verdict of its rule and its flow or machine,
+    as its row on the Alerts page does: the card said "no verdict" for an
+    alert that the page shows as a true positive.
+    """
+    from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - lazy
+
+    async with state.db_sessionmaker() as db:
+        own = await inv_svc.complete_verdicts_for_alerts(db, ids)
+        analyst = await inv_svc.analyst_verdicts_for_alerts(db, ids)
+        keys = {
+            i: inv_svc.pair_key(f.get("rule"), f.get("src"), f.get("dst"), f.get("machine"))
+            for i, f in facts.items()
+            if i not in own and i not in analyst
+        }
+        pairs = await inv_svc.latest_for_pairs(
+            db,
+            list(set(keys.values())),
+            window_days=state.settings.webui_inherit_window_days,
+        )
+    return {
+        **{i: pairs[key].verdict or "" for i, key in keys.items() if key in pairs},
+        **{i: rows[0][1] for i, rows in own.items() if rows},
+        **{i: a.verdict for i, a in analyst.items()},
+    }
+
+
+def _facts_of(rule: str | None, event: Any, host: str | None) -> dict[str, Any]:
+    """What the row keeps of an alert, so that a later read needs no grid."""
+    return {
+        "rule": rule,
+        "src": event.src_ip,
+        "dst": event.dst_ip,
+        "machine": event.subject_host,
+        "host": host,
+    }
+
+
+def _alert_title(alert_id: str, facts: Mapping[str, Any], verdict: str | None) -> str:
+    host = facts.get("host")
+    return titled(
+        str(facts.get("rule") or alert_id),
+        f"host {host}" if host else "",
+        f"verdict {words_of(verdict)}" if verdict else "no verdict",
+    )
+
+
+async def _reread_verdicts(
+    state: Any,
+    targets: Sequence[Mapping[str, Any]],
+    sample: Sequence[Mapping[str, Any]],
+    facts: Mapping[str, Any],
+) -> Reread:
+    """The verdicts of the frozen alerts of an open card, as the store holds them now.
+
+    A card lives 15 minutes, and a sweep can judge its alert in that time. The
+    card kept "no verdict", and the press closed the true positive with no
+    undo (review 3 of the lane). The row of an older server holds no facts:
+    its sample stays, and each true positive counts as new.
+    """
+    ids = [str(t.get("id")) for t in targets]
+    alerts = facts.get("alerts") or {}
+    counted = set(facts.get("true_positives") or [])
+    verdicts = await _verdicts_of(state, ids, alerts)
+    now = {i for i in ids if verdicts.get(i) == "true_positive"}
+    rows = []
+    for row in sample:
+        alert_id = str(row.get("id"))
+        known = alerts.get(alert_id)
+        title = _alert_title(alert_id, known, verdicts.get(alert_id)) if known else row.get("title")
+        rows.append({**row, "title": title})
+    return Reread(
+        sample=tuple(rows), true_positives=len(now), new_true_positives=len(now - counted)
+    )
+
+
+def _unknown_alerts(ids: list[str]) -> TargetRefusal:
+    if len(ids) == 1:
+        say = f"No alert has the id {ids[0]}."
+    elif len(ids) <= _UNKNOWN_NAMED_MAX:
+        say = f"No alert has these ids: {', '.join(ids)}."
+    else:
+        first = ", ".join(ids[:_UNKNOWN_NAMED_MAX])
+        say = f"{len(ids)} ids of the request have no alert. The first ids are: {first}."
+    hint = f"{say} Tell the operator this. Do not propose another id."
+    return TargetRefusal("alert_not_found", say=say, hint=hint)
+
+
+def _events_target() -> TargetSpec:
+    """The alerts that the request names by id, read from the alert feed.
+
+    The card named an alert by its document id only, and it offered a press
+    for an id that the grid does not hold (visual dogfood, HHC-26). The
+    write has no undo, so the card names the rule, the host and the verdict
+    of each alert. One unknown id gives no card.
+    """
+
+    async def resolve(
+        ctx: Any, params: BaseModel, window: tuple[datetime | None, datetime | None]
+    ) -> Resolved | TargetRefusal:
+        from soc_ai.so_client.fields import detection_name_of_source  # noqa: PLC0415 - lazy
+        from soc_ai.webui import alerts_query as aq  # noqa: PLC0415 - lazy
+
+        ids = listed(getattr(params, "alert_ids", None))
+        if not ids:
+            return Resolved()
+        settings = ctx.state.settings
+        hits = await _feed_alerts(ctx, ids)
+        unknown = [i for i in ids if i not in hits]
+        if unknown:
+            return _unknown_alerts(unknown)
+        events = {i: aq.event_of_hit(hits[i]) for i in ids}
+        by_note = getattr(settings, "webui_extra_detections", True)
+        rules = {
+            i: detection_name_of_source(hits[i].get("_source") or {}, notices_by_note=by_note)
+            for i in ids
+        }
+        facts = {
+            i: _facts_of(rules[i], e, _host_of(hits[i].get("_source") or {}, e, settings))
+            for i, e in events.items()
+        }
+        verdicts = await _verdicts_of(ctx.state, ids, facts)
+        true_positives = [i for i in ids if verdicts.get(i) == "true_positive"]
+        sample = [
+            {
+                **sample_row("alert", i, _alert_title(i, facts[i], verdicts.get(i))),
+                "event_at": events[i].timestamp or None,
+            }
+            for i in ids[:SAMPLE_SIZE]
+        ]
+        return Resolved(
+            ids=tuple(ids),
+            count=len(ids),
+            sample=tuple(sample),
+            high_alerts=sum(1 for e in events.values() if e.severity in ("critical", "high")),
+            true_positives=len(true_positives),
+            facts={"alerts": facts, "true_positives": true_positives},
+        )
+
+    return TargetSpec("alert", "", "ids", ACK_EVENTS_MAX, resolve=resolve, reread=_reread_verdicts)
+
+
 _GROUP = _group_target()
 _RULE = echo_target("rule", _rule_ids, lambda p, i: i)
 
@@ -472,7 +762,10 @@ act(
     "POST",
     "/api/v1/alerts/escalate-group",
     label="Escalate the alerts of the rule to a case",
-    note=f"This writes a case to Security Onion. No undo exists. {_DEFAULT_WINDOW}",
+    note=(
+        "This opens one Security Onion case for each pair of machines and attaches the "
+        f"alerts of the rule. No undo exists. {_DEFAULT_WINDOW}"
+    ),
     params=GroupParams,
     target=_GROUP,
     build=per_target("POST", "/api/v1/alerts/escalate-group", body=_group_body),
@@ -485,15 +778,10 @@ act(
     "alerts.acknowledge_events",
     "POST",
     "/api/v1/alerts/ack-events",
-    label="Acknowledge the alerts by id",
+    label="Acknowledge {items}",
     note="This writes the acknowledge to Security Onion for each named alert. No undo exists.",
     params=AckEventsParams,
-    target=echo_target(
-        "alert",
-        lambda ctx, p: listed(getattr(p, "alert_ids", None)),
-        lambda p, i: i,
-        max_targets=ACK_EVENTS_MAX,
-    ),
+    target=_events_target(),
     build=all_at_once("POST", "/api/v1/alerts/ack-events", body=lambda f, ids: {"es_ids": ids}),
     stakes="grid_write",
     verbs=("acknowledge",),

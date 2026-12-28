@@ -22,6 +22,7 @@ from soc_ai.api.webui._errors import api_error
 from soc_ai.api.webui._shared import router
 from soc_ai.config import Settings
 from soc_ai.so_client.elastic import ElasticClient
+from soc_ai.tools.write_exec import grid_write_record
 from soc_ai.webui import escalation_check as check_svc
 from soc_ai.webui.case_links import case_url
 
@@ -122,6 +123,10 @@ async def check_escalation_claim(
     finally:
         running.discard(alert_id)
 
+    if outcome.settled:
+        # The result of the escalate is known, so the Security Onion row of the
+        # Status page does not count it as unconfirmed.
+        grid_write_record(request.app.state).settle("escalate_to_case", alert_id)
     if outcome.result in (check_svc.RESULT_CASE_FOUND, check_svc.RESULT_NO_CASE):
         await _audit(
             request,

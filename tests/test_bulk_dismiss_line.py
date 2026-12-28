@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from soc_ai.api.webui.routes_chat_actions import _reasons_of
 from soc_ai.config import Settings
 from soc_ai.webui import bulk_verbs
 from soc_ai.webui.bulk_verbs import Plan
@@ -133,3 +134,62 @@ def test_control_a_rule_line_with_no_term_states_the_term_of_the_decision() -> N
         "Takes 1 rule and its later false positives out of Needs you for the term of the "
         "decision. Writes nothing to Security Onion."
     )
+
+
+@pytest.mark.parametrize(
+    ("n", "true_positives", "sentence"),
+    [
+        (
+            19,
+            13,
+            "Takes 19 investigations out of Needs you, 13 of them true positives, and declines "
+            "their waiting actions.",
+        ),
+        (
+            19,
+            1,
+            "Takes 19 investigations out of Needs you, 1 of them a true positive, and declines "
+            "their waiting actions.",
+        ),
+        (
+            3,
+            3,
+            "Takes 3 investigations, all true positives, out of Needs you and declines their "
+            "waiting actions.",
+        ),
+        (
+            1,
+            1,
+            "Takes 1 investigation, a true positive, out of Needs you and declines its waiting "
+            "actions.",
+        ),
+        # NEGATIVE CONTROL: with no true positive the line names none.
+        (2, 0, "Takes 2 investigations out of Needs you and declines their waiting actions."),
+    ],
+)
+def test_the_chat_line_names_the_true_positives(n: int, true_positives: int, sentence: str) -> None:
+    """Panel 1.6.2, M1. ``bulkWords.test.ts`` holds the same five lines."""
+    options = {"true_positives": true_positives} if true_positives else {}
+    plan = _plan(n, {"investigation": n}, **options)
+    assert catalog_bulk.effect_line("dismiss", plan, n) == (
+        f"{sentence} Writes nothing to Security Onion."
+    )
+
+
+def test_the_chat_card_of_investigations_needs_a_reason() -> None:
+    """Panel 1.6.2, M1: the card asks for the reason that the bulk bar asks for."""
+    plan = _plan(2, {"investigation": 2})
+    reasons, needs, leads = _reasons_of("dismiss", plan, {"investigation": 2, "rule": 1})
+    assert needs is True
+    assert [value for value, _label in reasons] == ["benign", "expected", "duplicate", "other"]
+    assert leads == []
+
+
+def test_control_a_card_with_no_investigation_to_dismiss_needs_no_reason() -> None:
+    # The Dismiss of rules takes no reason.
+    assert _reasons_of("dismiss", _plan(3, {"rule": 3}), {"rule": 3}) == ([], False, [])
+    # The Dismiss leaves the one investigation of the selection.
+    mixed = _plan(3, {"rule": 3})
+    assert _reasons_of("dismiss", mixed, {"rule": 3, "investigation": 1}) == ([], False, [])
+    # An Archive keeps its default reason.
+    assert _reasons_of("archive", _plan(2, {"investigation": 2}), {"investigation": 2})[1] is False

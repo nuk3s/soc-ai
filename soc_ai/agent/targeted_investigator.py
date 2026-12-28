@@ -164,6 +164,24 @@ def _dispatch_table() -> dict[str, Callable[..., Any]]:
     }
 
 
+def _with_event_id(
+    tool_name: str, tool_args: dict[str, Any], result: dict[str, Any]
+) -> dict[str, Any]:
+    """The result, with the id of the document that ``t_get_event_raw`` fetched.
+
+    The ``_source`` holds no id of its own, so a citation of the document
+    resolved against nothing. The rule is that of the interactive tool
+    (toolset.py). The id comes last, so no field of the document replaces it.
+    """
+    from soc_ai.tools.get_event_raw import NOT_FOUND  # noqa: PLC0415 - as _dispatch_table
+
+    event_id = tool_args.get("event_id")
+    missed = not result or result == {"error": NOT_FOUND, "event_id": event_id}
+    if tool_name != "t_get_event_raw" or missed:
+        return result
+    return {**result, "_id": event_id}
+
+
 async def _dispatch_named_tool(
     tool_name: str,
     tool_args: dict[str, Any],
@@ -297,7 +315,7 @@ async def _dispatch_named_tool(
         result = {"result": raw}
     # Clamp to the per-tool budget, exactly as the interactive wrappers do,
     # before this result is embedded verbatim in the round-2 synth prompt.
-    return _clamp_tool_result(result)
+    return _clamp_tool_result(_with_event_id(tool_name, tool_args, result))
 
 
 __all__ = [

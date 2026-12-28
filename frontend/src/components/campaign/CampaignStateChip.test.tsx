@@ -26,7 +26,7 @@ describe('CampaignStateChip', () => {
     expect(chip.textContent).toBe('Closed');
     expect(chip).toHaveAttribute(
       'title',
-      'An analyst closed this campaign, and it ended. This campaign has no investigation event and no alert of a confirmed rule in the last 207 hours. New activity starts a new campaign.',
+      'An analyst closed this campaign, and it ended. This campaign has no investigation event and no alert of a confirmed rule in the last 8.6 days. New activity starts a new campaign.',
     );
   });
 
@@ -42,7 +42,7 @@ describe('CampaignStateChip', () => {
     // The hover text states the end rule: a later alert of a confirmed rule is activity.
     expect(chip).toHaveAttribute(
       'title',
-      'This campaign has an investigation event or an alert of a confirmed rule in the last 207 hours, and it waits on your decision.',
+      'This campaign has an investigation event or an alert of a confirmed rule in the last 8.6 days, and it waits on your decision.',
     );
   });
 
@@ -52,7 +52,7 @@ describe('CampaignStateChip', () => {
     expect(chip.textContent).toBe('Ended');
     expect(chip).toHaveAttribute(
       'title',
-      'This campaign has no investigation event and no alert of a confirmed rule in the last 207 hours, and it waits on your decision.',
+      'This campaign has no investigation event and no alert of a confirmed rule in the last 8.6 days, and it waits on your decision.',
     );
   });
 

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { TOAST_RESERVE_GAP_PX, ToastProvider, ToastReserve, useToast } from './toast';
 
@@ -273,5 +273,81 @@ describe('a toast that does not close by itself keeps clear of the page (walk 20
     render(<Shell opts={{ message: 'The write did not return in 90 s.', tone: 'info', duration: 0 }} />);
     fireEvent.click(screen.getByText('go'));
     expect(screen.getByTestId('toast-reserve')).toHaveAttribute('data-reserved');
+  });
+});
+
+// Panel 1.6.2, O12: the message of a bulk press stayed for minutes and followed
+// the analyst to other pages. A toast with an action now has 10 s, a warning
+// stays, and the clock waits while a hand is on the toast.
+describe('the time of a toast (panel 1.6.2, O12)', () => {
+  const undo = { label: 'Undo', onClick: () => {} };
+  const pass = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+  const show = (...all: Parameters<ReturnType<typeof useToast>['toast']>[0][]) => {
+    render(
+      <ToastProvider>
+        {all.map((opts) => (
+          <Trigger key={opts.message} opts={opts} />
+        ))}
+      </ToastProvider>,
+    );
+    return screen.getAllByText('go');
+  };
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  it('gives a toast with an action 10 s', () => {
+    fireEvent.click(show({ message: 'Archived 2 items.', tone: 'success', action: undo })[0]);
+    pass(9_000);
+    expect(screen.queryByRole('status')).not.toBeNull();
+    pass(1_000);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('keeps a warning until a person closes it', () => {
+    fireEvent.click(show({ message: 'Archived 1 item. 1 item failed.', tone: 'warn', action: undo })[0]);
+    pass(60_000);
+    expect(screen.queryByRole('status')).not.toBeNull();
+  });
+
+  it('holds the clock while the pointer is on the toast', () => {
+    fireEvent.click(show({ message: 'Archived 2 items.', tone: 'success', action: undo })[0]);
+    pass(9_000);
+    fireEvent.pointerEnter(screen.getByRole('status'));
+    pass(60_000);
+    expect(screen.queryByRole('status')).not.toBeNull();
+    // The leave starts the clock again, with its full time.
+    fireEvent.pointerLeave(screen.getByRole('status'));
+    pass(9_000);
+    expect(screen.queryByRole('status')).not.toBeNull();
+    pass(1_000);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('holds the clock while the focus is on the toast, also when the pointer leaves', () => {
+    fireEvent.click(show({ message: 'Archived 2 items.', tone: 'success', action: undo })[0]);
+    const button = screen.getByRole('button', { name: 'Undo' });
+    act(() => button.focus());
+    fireEvent.pointerEnter(screen.getByRole('status'));
+    fireEvent.pointerLeave(screen.getByRole('status'));
+    pass(60_000);
+    expect(screen.queryByRole('status')).not.toBeNull();
+    act(() => button.blur());
+    pass(10_000);
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
+  it('NEGATIVE CONTROL: a toast closed under the pointer does not hold the next one', () => {
+    const [first, second] = show(
+      { message: 'Archived 2 items.', tone: 'success', action: undo },
+      { message: 'Hunt started.', tone: 'info' },
+    );
+    fireEvent.click(first);
+    fireEvent.pointerEnter(screen.getByRole('status'));
+    fireEvent.click(screen.getByLabelText('Dismiss notification'));
+    fireEvent.click(second);
+    expect(screen.queryByText('Hunt started.')).not.toBeNull();
+    pass(6_000);
+    expect(screen.queryByText('Hunt started.')).toBeNull();
   });
 });

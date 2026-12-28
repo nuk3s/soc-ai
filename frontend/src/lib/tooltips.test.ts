@@ -56,7 +56,7 @@ describe('the lead pills', () => {
       'Dismissed: an analyst closed this lead with a reason. Reopen puts it back in the queue.',
     );
     expect(PILL_PROMOTED).toBe(
-      'Promoted: an analyst opened an investigation from this lead. The lead is closed.',
+      'Promoted: an analyst closed this lead with an investigation.',
     );
   });
 });
@@ -82,7 +82,7 @@ describe('the analytic and hit chips', () => {
   });
 
   it('states the lead chips and the hit chips', () => {
-    expect(CHIP_ANALYTIC_MATCH).toBe('An analytic matched documents on this entity.');
+    expect(CHIP_ANALYTIC_MATCH).toBe('An analytic matched events on this entity.');
     expect(CHIP_ONE_SIGNAL_REPEATED).toBe(
       'One type of observation repeated until its weight reached the single-signal threshold.',
     );
@@ -90,7 +90,7 @@ describe('the analytic and hit chips', () => {
       'No benign population produces this. One observation is a finding on its own.',
     );
     expect(CHIP_NO_LEAD).toBe('This hit formed no lead and joined none.');
-    expect(CHIP_CATALOG_RUN).toBe('A row the analytic sweep wrote for an analytic hit. No agent ran.');
+    expect(CHIP_CATALOG_RUN).toBe('The analytic sweep recorded this for an analytic hit. The model took no step.');
     expect(CHIP_DISMISS_REASON).toBe('The dismissal reason the analyst chose.');
     expect(CHIP_WINDOW).toBe('The window the hunt searched.');
   });
@@ -127,12 +127,12 @@ describe('the filters and the statuses', () => {
   });
 
   it('states each hunt type', () => {
-    expect(TYPE_ALL).toBe('Every hunt in the window. The catalog runs are included.');
+    expect(TYPE_ALL).toBe('Every hunt in the window. The sweeps of the analytics are included.');
     expect(TYPE_MANUAL).toBe('Hunts an analyst started from an objective.');
     expect(TYPE_SCHEDULE).toBe('Hunts a schedule started.');
     expect(TYPE_LEAD).toBe('Hunts started from a lead.');
     expect(TYPE_CATALOG).toBe(
-      'Runs the analytic sweep recorded. The sweep records a run when an analytic cannot read its data.',
+      'Analytic sweeps on record. soc-ai records a sweep when an analytic cannot read its data.',
     );
   });
 
@@ -165,7 +165,7 @@ describe('tooltips', () => {
       'Dismissed: an analyst closed this lead with a reason. Reopen puts it back in the queue.',
     );
     expect(TIP.PILL_PROMOTED).toBe(
-      'Promoted: an analyst opened an investigation from this lead. The lead is closed.',
+      'Promoted: an analyst closed this lead with an investigation.',
     );
   });
 
@@ -182,10 +182,10 @@ describe('tooltips', () => {
     );
     expect(TIP.CHIP_LOCAL).toBe('Local: a row in this deployment, written or drafted here.');
     expect(TIP.CHIP_SHIPPED).toBe('Shipped: a file in the soc-ai release.');
-    expect(TIP.CHIP_ANALYTIC_MATCH).toBe('An analytic matched documents on this entity.');
+    expect(TIP.CHIP_ANALYTIC_MATCH).toBe('An analytic matched events on this entity.');
     expect(TIP.CHIP_NO_LEAD).toBe('This hit formed no lead and joined none.');
     expect(TIP.CHIP_CATALOG_RUN).toBe(
-      'A row the analytic sweep wrote for an analytic hit. No agent ran.',
+      'The analytic sweep recorded this for an analytic hit. The model took no step.',
     );
     expect(TIP.CHIP_DISMISS_REASON).toBe('The dismissal reason the analyst chose.');
     expect(TIP.UNREAD_DOT).toBe('Unread. Open the evidence or act on the hit to mark it read.');

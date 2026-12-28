@@ -1,7 +1,7 @@
 // Round 3, Q1 and Q2: the counts of Needs you split during an undo. 300 ms
 // after the key u restored a dismissal, the sidebar, the bell and the type
 // filter read 12, while the page header read 11 and the group heading read
-// "3 wait · 1 decided on this page". After "Put back" in the fold "Decided in
+// "3 wait · 1 decided". After "Put back" in the fold "Decided in
 // this session" the fold row vanished at once, and nothing confirmed the
 // undo until the row came back about 3 s later.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
@@ -37,11 +37,12 @@ import {
 import { readReceipts, writeReceipts, type StoredReceipt } from '../lib/sessionReceipts';
 import { ToastProvider } from '../lib/toast';
 import { ShellProvider } from '../shell/ShellContext';
+import { onRow } from '../test/rowNames';
 
 /** The key d on a true positive row opens the confirm of the Dismiss (review
  *  2 B5). The test confirms it. */
 async function confirmKeyDismiss() {
-  const confirm = await screen.findByRole('button', { name: 'Confirm dismiss' });
+  const confirm = await screen.findByRole('button', { name: onRow('Confirm dismiss') });
   await waitFor(() => expect(confirm).toBeEnabled());
   fireEvent.click(confirm);
 }
@@ -85,7 +86,7 @@ const OTHER: NeedsYouItem = {
   actions: [{ ...ESCALATE, investigationId: 'run-two', target: 'ET POLICY Example Download' }],
 };
 
-/** Two investigations wait, and one rule: the header shows its part counts. */
+/** Two investigations wait, and one rule. */
 const TWO: NeedsYouCount = {
   leads_needing_decision: 0,
   campaigns: 0,
@@ -140,19 +141,15 @@ const press = (key: string) => act(() => void fireEvent.keyDown(window, { key })
 function counts() {
   return {
     total: screen.getByTestId('needs-you-total').textContent,
-    threat: screen.getByTestId('needs-you-count-threat').textContent,
     filter: screen.getByTestId('needs-you-filter-investigation').textContent,
     heading: screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent),
-    timeline: screen.getByTestId('queue-timeline-older').firstElementChild?.textContent,
   };
 }
 
 const WAITS_TWO = {
   total: '2 decisions wait on you.',
-  threat: '2Threat decisions',
   filter: 'Investigations2',
   heading: ['True positive investigations'],
-  timeline: 'Older · 2',
 };
 
 beforeEach(() => {
@@ -184,7 +181,7 @@ afterEach(() => {
 });
 
 describe('every count moves in the frame of an undo by the key u (Q1)', () => {
-  it('puts the item back on the header, the group heading, the type filter and the part count at once', async () => {
+  it('puts the item back on the header, the group heading and the type filter at once', async () => {
     const phase = { now: 'start' };
     const countAfterUndo = deferred<NeedsYouCount>();
     vi.mocked(getNeedsYouCount).mockImplementation(
@@ -219,10 +216,8 @@ describe('every count moves in the frame of an undo by the key u (Q1)', () => {
     await waitFor(() =>
       expect(counts()).toEqual({
         total: '1 decision waits on you.',
-        threat: '1Threat decisions',
         filter: 'Investigations1',
-        heading: ['True positive investigations · 1 waits · 1 decided on this page'],
-        timeline: 'Older · 1',
+        heading: ['True positive investigations · 1 waits · 1 decided'],
       }),
     );
     press('u');
@@ -231,7 +226,7 @@ describe('every count moves in the frame of an undo by the key u (Q1)', () => {
     // count of the page and of the shell holds the item again.
     await waitFor(() => expect(counts()).toEqual(WAITS_TWO));
     // The row keeps its receipt with the busy Undo until the list read lands.
-    expect(within(row).getByRole('button', { name: 'Undo the dismissal' })).toHaveAttribute('aria-busy', 'true');
+    expect(within(row).getByRole('button', { name: onRow('Undo the dismissal') })).toHaveAttribute('aria-busy', 'true');
     // The reads land with the item in them: no count adds it a second time.
     phase.now = 'landed';
     await act(async () => countAfterUndo.resolve(TWO));
@@ -265,7 +260,7 @@ const STORED: StoredReceipt = {
   },
 };
 
-describe('a put back from the fold "Decided in this session" (Q1, Q2)', () => {
+describe('a put back from the fold "Decided from this list" (Q1, Q2)', () => {
   it('keeps one status line in place of the fold row, and every count takes the item back at the press', async () => {
     writeReceipts([STORED]);
     const phase = { now: 'start' };
@@ -289,15 +284,13 @@ describe('a put back from the fold "Decided in this session" (Q1, Q2)', () => {
     await waitFor(() =>
       expect(counts()).toEqual({
         total: '1 decision waits on you.',
-        threat: '1Threat decisions',
         filter: 'Investigations1',
         heading: ['True positive investigations'],
-        timeline: 'Older · 1',
       }),
     );
     expect(within(fold).queryByRole('status')).toBeNull();
-    fireEvent.click(within(fold).getByText('Decided in this session · 1'));
-    fireEvent.click(within(fold).getByRole('button', { name: 'Put back in Needs you' }));
+    fireEvent.click(within(fold).getByText('Decided from this list · 1'));
+    fireEvent.click(within(fold).getByRole('button', { name: onRow('Put back in Needs you') }));
     await waitFor(() => expect(undoHandled).toHaveBeenCalledWith('run-tp'));
     // The fold stays with one status line at the place of the row.
     const line = await within(fold).findByRole('status');

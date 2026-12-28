@@ -256,7 +256,8 @@ async def test_the_timeline_reports_a_real_miss_and_a_real_hit(settings_kratos: 
     miss = await enrich_ip(TIME_SERVER, settings=settings_kratos, blocklist=_malware_db("feodo"))
     assert _tool_outcome(miss.model_dump(mode="json")) == "no blocklist/MISP match"
     hit = await enrich_ip(TOR_EXIT, settings=settings_kratos, blocklist=_production_db())
-    assert _tool_outcome(hit.model_dump(mode="json")).startswith("flagged malicious")
+    # The Tor exit list is an anonymity list, so a match names no threat.
+    assert _tool_outcome(hit.model_dump(mode="json")) == "on the Tor exit list"
 
 
 # ---------------------------------------------------------------------------

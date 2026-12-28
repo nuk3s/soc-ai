@@ -16,6 +16,8 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getChatThread: vi.fn().mockResolvedValue({ messages: [], pending: false }),
   getMe: vi.fn().mockResolvedValue({ username: 'analyst' }),
   getActionScope: vi.fn().mockResolvedValue(null),
+  // The read of the count of the settled bar.
+  getAckGroupScope: vi.fn().mockResolvedValue({ scope: 'group', count: 2, sentence: 'S.' }),
 }));
 
 import { Investigation } from './Investigation';
@@ -152,9 +154,9 @@ describe('the order of the investigation page', () => {
   // group acknowledge, which writes for every alert of the rule, the alerts
   // of a true positive of the same rule too. The disagreement line of the
   // block stands before that button. The block keeps its place.
-  it.each(['page', 'drawer'] as const)('states a differing verdict before the first write button in the %s', (layout) => {
+  it.each(['page', 'drawer'] as const)('states a differing verdict before the first write button in the %s', async (layout) => {
     mount(fpBesideTp, layout);
-    const ack = screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' });
+    const ack = await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' });
     const warning = screen.getByTestId('related-verdicts-warning');
     expect(warning).toHaveTextContent('The verdicts on this activity differ: true positive, false positive.');
     expect(follows(warning, ack)).toBe(true);
@@ -173,7 +175,7 @@ describe('the order of the investigation page', () => {
 
   // NEGATIVE CONTROL. Verdicts that agree give no line before the decision,
   // and the block keeps its neutral tone.
-  it.each(['page', 'drawer'] as const)('states nothing before the decision when the verdicts agree in the %s', (layout) => {
+  it.each(['page', 'drawer'] as const)('states nothing before the decision when the verdicts agree in the %s', async (layout) => {
     const agree = {
       ...fpBesideTp,
       related: {
@@ -185,7 +187,7 @@ describe('the order of the investigation page', () => {
       },
     } as unknown as Inv;
     mount(agree, layout);
-    expect(screen.getByRole('button', { name: 'Acknowledge rule · alert count not known' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' })).toBeInTheDocument();
     expect(screen.queryByTestId('related-verdicts-warning')).toBeNull();
     expect(screen.getByTestId('related-verdicts')).toHaveAttribute('data-tone', 'neutral');
   });
@@ -194,7 +196,7 @@ describe('the order of the investigation page', () => {
   // the block itself follows the verdict card.
   it('states nothing before an empty decision', () => {
     mount({ ...fpBesideTp, verdict: 'needs_more_info', openQuestions: [] } as unknown as Inv);
-    expect(screen.queryByRole('button', { name: 'Acknowledge rule · alert count not known' })).toBeNull();
+    expect(screen.queryByTestId('settled-ack')).toBeNull();
     expect(screen.queryByTestId('related-verdicts-warning')).toBeNull();
     expect(screen.getByTestId('related-verdicts-differ')).toBeInTheDocument();
   });
@@ -228,21 +230,21 @@ describe('the order of the investigation page', () => {
   // Review of the design refresh, R35. The investigation of a hunt finding
   // has Re-run in the place of Investigate again. On a true positive the
   // block is secondary, and its Re-run kept the filled amber style.
-  it.each(['page', 'drawer'] as const)('gives the Re-run of a finding no filled style in the secondary block in the %s', (layout) => {
+  it.each(['page', 'drawer'] as const)('gives the Investigate again of a finding no filled style in the secondary block in the %s', (layout) => {
     mount(findingTp, layout);
     const questions = screen.getByTestId('open-questions');
     expect(questions).toHaveAttribute('data-secondary', 'true');
-    const rerun = within(questions).getByRole('button', { name: 'Re-run investigation' });
+    const rerun = within(questions).getByRole('button', { name: 'Investigate again' });
     expect(rerun).toHaveAttribute('data-variant', 'secondary');
   });
 
   // NEGATIVE CONTROL. On a finding that needs more info, Re-run is the next
   // step and keeps the filled style.
-  it('keeps the Re-run of a finding filled on a verdict that needs more info', () => {
+  it('keeps the Investigate again of a finding filled on a verdict that needs more info', () => {
     mount({ ...findingTp, verdict: 'needs_more_info', actions: [] } as unknown as Inv);
     const questions = screen.getByTestId('open-questions');
     expect(questions).toHaveAttribute('data-secondary', 'false');
-    const rerun = within(questions).getByRole('button', { name: 'Re-run investigation' });
+    const rerun = within(questions).getByRole('button', { name: 'Investigate again' });
     expect(rerun).toHaveAttribute('data-variant', 'primary');
   });
 });

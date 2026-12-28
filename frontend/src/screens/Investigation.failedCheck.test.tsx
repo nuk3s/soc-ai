@@ -59,10 +59,74 @@ describe('a failed tool call', () => {
     expect(screen.getByText('Event search: 4 events')).toBeTruthy();
   });
 
+  // Panel 1.6.2, U2: a failed step had the icon and the colour of the others.
+  it('marks a failed step and a refused step, and leaves a good step calm', () => {
+    render(
+      <MemoryRouter>
+        <Investigation
+          inv={{
+            ...inv,
+            timeline: [
+              // The server drops the prefix "failed" from such a title.
+              { id: 'a', group: 'Tool calls', title: 'Zeek logs: could not parse the filter', time: '', detail: 'x', failed: true },
+              { id: 'b', group: 'Validators', title: 'Citations resolve', time: '', detail: '' },
+              { id: 'c', group: 'Tool calls', title: 'Zeek logs: refused', time: '', detail: 'refused: bad', refused: true },
+              { id: 'd', group: 'Validators', title: 'Evidence check', time: '', detail: '' },
+              { id: 'e', group: 'Tool calls', title: 'Event search: 4 events', time: '', detail: '' },
+            ],
+          } as unknown as Inv}
+          layout="page"
+        />
+      </MemoryRouter>,
+    );
+    const checks = screen.getAllByTestId('failed-check');
+    expect(checks.map((c) => c.textContent)).toEqual([
+      'A follow-up check could not run',
+      'soc-ai refused a follow-up check',
+    ]);
+    for (const check of checks) {
+      expect(check.className).toContain('text-warn');
+      expect(check.closest('button')!.querySelector('.lucide-triangle-alert')).not.toBeNull();
+    }
+    const good = screen.getByText('Event search: 4 events').closest('button')!;
+    expect(good.querySelector('.lucide-triangle-alert')).toBeNull();
+  });
+
+  it('counts the checks that could not run on the closed row of queries', () => {
+    const query = (id: string, over: object = {}) => ({ id, group: 'Tool calls', title: `Event search: ${id}`, time: '', detail: '', ...over });
+    const mountWith = (timeline: object[]) =>
+      render(
+        <MemoryRouter>
+          <Investigation inv={{ ...inv, timeline } as unknown as Inv} layout="page" />
+        </MemoryRouter>,
+      );
+    const { unmount } = mountWith([
+      query('q1'),
+      query('q2', { failed: true }),
+      query('q3', { refused: true }),
+      { id: 'f', group: 'Tool calls', title: 'Follow-up check: Which hosts?', time: '', detail: '', failed: true },
+    ]);
+    const row = screen.getByTestId('timeline-queries');
+    expect(row).toHaveTextContent('4 follow-up queries · 3 could not run');
+    expect(screen.getByTestId('timeline-queries-failed').className).toContain('text-warn');
+    unmount();
+    // NEGATIVE CONTROL: a fold of good queries states no failure.
+    mountWith([query('q1'), query('q2'), query('q3')]);
+    expect(screen.getByTestId('timeline-queries')).toHaveTextContent('3 follow-up queries');
+    expect(screen.queryByTestId('timeline-queries-failed')).toBeNull();
+  });
+
   it('reads only a failed tool call as failed', () => {
-    expect(failedToolStep({ group: 'Tool calls', title: RAW })).toEqual({ tool: 'Event search' });
+    // A refused write stands under Decision, and it is no follow-up check.
+    expect(failedToolStep({ group: 'Decision', title: 'Acknowledge: refused', refused: true })).toBeNull();
+    expect(failedToolStep({ group: 'Tool calls', title: 'Zeek logs: refused' })).toEqual({ tool: 'Zeek logs', refused: true });
+    expect(failedToolStep({ group: 'Tool calls', title: RAW })).toEqual({ tool: 'Event search', refused: false });
     expect(failedToolStep({ group: 'Tool calls', title: 'Prevalence: rare' })).toBeNull();
     expect(failedToolStep({ group: 'Validators', title: 'Citations: failed: 1' })).toBeNull();
+    // The server marks a step whose title does not say it (panel 1.6.2, F4).
+    const check = { group: 'Tool calls' as const, title: 'Follow-up check: Which hosts did it reach?' };
+    expect(failedToolStep({ ...check, failed: true })).toEqual({ tool: 'Follow-up check', refused: false });
+    expect(failedToolStep(check)).toBeNull();
   });
 });
 

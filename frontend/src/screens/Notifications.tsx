@@ -1,6 +1,6 @@
 import { usePageScroll } from '../lib/pageScroll';
 import { Bell, X } from 'lucide-react';
-import { CampaignNoticeMark } from '../components/campaign/shared';
+import { CampaignNoticeMark } from '../components/campaign/CampaignNoticeMark';
 import { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { SyntheticEvalBadge } from '../components/Badges';
@@ -11,20 +11,22 @@ import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import { HuntOutcomeChip } from '../components/HuntOutcomeChip';
 import { ListToolbar } from '../components/ListToolbar';
 import { MultiSelect } from '../components/MultiSelect';
-import { NeedsYouBlock } from '../components/NeedsYouBlock';
 import { PageHeader } from '../components/ui/PageHeader';
 import { Button } from '../components/ui/Button';
 import { ErrorState, Freshness, LoadingState, PendingCount, SkeletonRows, StaleNotice } from '../components/States';
 import { getNotifications } from '../lib/api';
+import { rowName } from '../lib/rowName';
 import { utcStamp } from '../lib/timeRange';
 import { useListSelection } from '../lib/useListSelection';
 import { usePageWindow } from '../lib/usePageWindow';
 import { useNeedsYouCount } from '../lib/needsYou';
+import { useWholeWindow } from '../lib/useWholeWindow';
 import {
   NOTIFICATIONS_CAP,
   NOTIFICATIONS_DISMISSED_EVENT,
   NOTIFICATION_KINDS,
   NO_NOTIFICATIONS,
+  canLoadMore,
   describeNotifications,
   dismissNotification,
   notificationTitleWords,
@@ -37,6 +39,9 @@ import {
   nextNotificationLimit,
   notificationKind,
   visibleNotifications,
+  windowCut,
+  windowTotal,
+  windowTotalText,
   type NotificationKind,
 } from '../lib/notifications';
 import {
@@ -49,6 +54,7 @@ import { actionsClosed, useDemo } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import type { Notification } from '../lib/types';
 import { useAsync } from '../lib/useAsync';
+import { needsAdmin, useSettingsLinks } from '../shell/settingsLinks';
 import { useChatActionRefresh } from '../lib/chatActions';
 import { TimeText } from '../components/TimeText';
 import { UtcTime } from '../components/UtcTime';
@@ -91,13 +97,13 @@ const GROUP_TITLE: Partial<Record<NotificationKind, string>> = {
 };
 
 /**
- * Notifications: the Needs-you block, then the events under the same list
- * toolbar its neighbours wear.
+ * Notifications: the events under the same list toolbar its neighbours wear.
  *
- * The Needs-you block states every part of the count the bell badge shows,
- * with its scope, as the bell panel does. The events are the rows the API
- * returns with `events_only`: the leads and the shadow hits are in the block,
- * so one unit never shows twice. "Show more" loads 20 more rows, and "Dismiss
+ * The events are the rows the API returns with `events_only`. The leads and
+ * the shadow hits are counts of Needs you: the menu, the bell panel and the
+ * Needs you page state them. The page had the block of the bell panel too, and
+ * no line of it obeyed the time filter of the page (dogfood 2026-12-25, SS-05,
+ * decision D-31). "Show more" loads 20 more rows, and "Dismiss
  * all" is the bell's own (lib/notifications.ts::dismissAll).
  *
  * The list round gave Alerts, Investigations, Hunts and Hosts one shared
@@ -125,6 +131,7 @@ const GROUP_TITLE: Partial<Record<NotificationKind, string>> = {
  * two-row toolbar its siblings do.
  */
 export function Notifications() {
+  const settingsLinks = useSettingsLinks();
   // The rows the screen asks for. "Show more" adds 20, up to the API maximum.
   const [limit, setLimit] = useState(NOTIFICATIONS_CAP);
   // The time filter of the page: 24 hours by default, then 7 days, 30 days
@@ -138,7 +145,10 @@ export function Notifications() {
   // `after` is read at each call, so the poll sends the moment of the last
   // Dismiss all, and hidden rows take no place in the limit.
   const { data, loading, error, lastUpdated, failCount, refetch } = useAsync(
-    () => getNotifications({ limit, eventsOnly: true, after: getClearedAt() }, page.query()),
+    () =>
+      getNotifications({ limit, eventsOnly: true, after: getClearedAt() }, page.query()).then((list) =>
+        Object.assign(list, { limit }),
+      ),
     [limit, page.window.key],
     { refetchInterval: 15000 },
   );
@@ -152,12 +162,16 @@ export function Notifications() {
   const [dismissTick, setDismissTick] = useState(0);
   void dismissTick;
   // A dismiss from another view (the Topbar bell) also fires this event; re-read
-  // so the pane never diverges from the bell between refetches.
+  // so the pane never diverges from the bell between refetches. A press
+  // on a cut window hides no row itself, so the list is read again.
   useEffect(() => {
-    const bump = () => setDismissTick((t) => t + 1);
+    const bump = (e: Event) => {
+      setDismissTick((t) => t + 1);
+      if ((e as CustomEvent<{ reread?: boolean } | null>).detail?.reread) refetch();
+    };
     window.addEventListener(NOTIFICATIONS_DISMISSED_EVENT, bump);
     return () => window.removeEventListener(NOTIFICATIONS_DISMISSED_EVENT, bump);
-  }, []);
+  }, [refetch]);
   // The type and the urgency filters live in the address, so a reload and
   // Back keep them (walk 3 2026-12-06, decide-x12). A change replaces the
   // history entry: a filter is no new page.
@@ -182,13 +196,21 @@ export function Notifications() {
 
   // Every event the analyst has not hidden. The header count and "Dismiss all"
   // read THIS: a filter narrows what is shown, never what is active. The leads
-  // and the shadow hits are in the Needs-you block, so an older server that
-  // sends them anyway does not show one unit twice.
+  // and the shadow hits are counts of Needs you, so an older server that sends
+  // them anyway puts none of them in the list.
   // The server reads the window of the page (GET /notifications?since&until).
   const items = visibleNotifications(data ?? []).filter((n) => !isNeedsYouRow(n));
   // A full answer can have more rows behind it, and so can an answer that a
-  // cap of one source cut (R2C-01).
-  const more = hasMoreNotifications(data?.length ?? 0, limit, data?.more === true);
+  // cap of one source cut (R2C-01). The limit is the one of the answer: with
+  // the limit of an open read, the page said that it cannot load more.
+  const behind = hasMoreNotifications(data?.length ?? 0, data?.limit ?? limit, data?.more === true);
+
+  // The total of the window. The tab "All" and the header state it beside the
+  // loaded rows. The button of Dismiss all states the rows that it takes.
+  const [windowCount, setWindowCount] = useState<number | null>(null);
+  const whole = useWholeWindow(behind, page.window.key, page.query);
+  const total = windowTotal(items, { more: behind, cut: data?.more === true }, whole, windowCount);
+  const more = canLoadMore(items, behind, whole, total);
 
   const matchesUrgency = (n: Notification) => urgency.length === 0 || urgency.includes(n.tone);
 
@@ -279,7 +301,11 @@ export function Notifications() {
     {
       id: 'all',
       label: 'All',
-      count: items.filter(matchesUrgency).length,
+      // Under an Urgency filter the tab promises the loaded rows that match.
+      count:
+        total !== null && urgency.length === 0
+          ? `${items.length} of ${windowTotalText(total)}`
+          : items.filter(matchesUrgency).length,
       active: kind === 'all',
     },
     ...NOTIFICATION_KINDS.filter((k) => (byKind.get(k.id)?.ever ?? 0) > 0 || kind === k.id).map(
@@ -295,7 +321,10 @@ export function Notifications() {
   // No row is clickable as a whole. The title is the link when the row has a
   // destination, so the address can be read, copied and opened in a tab. The
   // row itself is a row.
-  const row = (nt: Notification) => (
+  const row = (nt: Notification) => {
+    // Two notices can have one title, so the time stands in the name.
+    const name = rowName(notificationTitleWords(nt.title, nt.outcome), nt.at ? utcStamp(nt.at, { seconds: true }) : nt.when);
+    return (
     <div
       key={nt.id}
       data-testid="notification-row"
@@ -304,7 +333,7 @@ export function Notifications() {
       {nt.dismissible !== false ? (
         <Checkbox
           checked={sel.isSelected(nt.id)}
-          aria-label="Select this notification"
+          aria-label={`Select ${name}`}
           onChange={() => sel.toggle(nt.id)}
         />
       ) : (
@@ -319,7 +348,7 @@ export function Notifications() {
       <div className="min-w-0 flex-1">
         <div data-testid="notification-title" className="flex max-w-[80ch] flex-wrap items-center gap-1.5 text-body">
           {isCampaignRow(nt) && <CampaignNoticeMark stage={nt.stage} />}
-          {nt.href ? (
+          {nt.href && (settingsLinks || !needsAdmin(nt.href)) ? (
             // The title is neutral, and the accent shows on hover. A list of
             // titles all in accent read as noise (review 2026-12-05, B6).
             <Link to={nt.href} className="text-text hover:text-accent hover:underline">
@@ -359,14 +388,15 @@ export function Notifications() {
         <Button
           variant="quiet"
           onClick={() => dismiss(nt.id)}
-          aria-label="Dismiss"
+          aria-label={`Dismiss: ${name}`}
           title="Take this notification off the list. It does not change the work it names."
           icon={<X size={15} />}
           className="flex-none"
         />
       )}
     </div>
-  );
+    );
+  };
 
   // The place of the page on Back (lib/pageScroll.ts).
   const pageScrollRef = usePageScroll(!!data);
@@ -383,9 +413,8 @@ export function Notifications() {
         sentence={
           <>
             {/* The count stays UNFILTERED, like the sibling screens' header
-                counts — it is what the bell badge shows, and the two disagreeing
-                is the phantom-badge bug all over again. When a filter is on, say
-                how much of it is on screen instead of quietly restating it. */}
+                counts, and the bell panel states the same count. When a
+                filter is on, say how much of it is on screen. */}
             {/* No count while the first read is in flight: a dim bar of
                 fixed width holds its place (review 2026-12-06, triage-w5). */}
             {loading && !data ? (
@@ -400,7 +429,7 @@ export function Notifications() {
                 {filtered && `${visible.length} of ${items.length} shown. `}
                 {/* Names only the row types on the list, the loaded count, and
                     whether more exist (D3). */}
-                {describeNotifications(items, more, `the ${page.window.label}`)}
+                {describeNotifications(items, more, `the ${page.window.label}`, total)}
               </>
             )}
           </>
@@ -415,22 +444,18 @@ export function Notifications() {
             className="flex min-w-0 max-w-[460px] flex-col items-end gap-1 max-sm:items-start"
           >
             <TimeRangeFilter {...page.filterProps} />
-            <NotificationDismissControls rows={items} window={page.window} needsYou={needsYou} onDone={refetch} />
+            <NotificationDismissControls
+              rows={items}
+              window={page.window}
+              needsYou={needsYou}
+              onDone={refetch}
+              onCount={setWindowCount}
+              cut={windowCut(behind, whole, total, windowCount)}
+            />
           </div>
         }
       />
       {failCount >= 2 && <StaleNotice since={lastUpdated} onRefresh={refetch} className="mb-3" />}
-
-      {/* Every part of the count the bell badge shows, with its scope. The
-          wrapper holds the anchor of the page tour: the block is shared with
-          the bell and takes no attribute. */}
-      <div data-tour="notifications-needs-you">
-        <NeedsYouBlock
-          state={needsYou}
-          showTotal={false}
-          className="mb-4 rounded-panel border border-border bg-surface-1 px-4 py-3"
-        />
-      </div>
 
       {/* The shared list toolbar, in its sibling placement: directly above the
           list, chip row over facet row, so the four screens in this nav group
@@ -497,7 +522,7 @@ export function Notifications() {
                 the read, as the empty Needs you list does (decide-y8). */}
             <span data-testid="notifications-empty-read">
               <TimeText
-                text={lastUpdated ? `Read at ${utcStamp(new Date(lastUpdated).toISOString())}.` : NO_NOTIFICATIONS}
+                text={lastUpdated ? `Checked at ${utcStamp(new Date(lastUpdated).toISOString())}.` : NO_NOTIFICATIONS}
               />
             </span>
           </div>
@@ -533,7 +558,7 @@ export function Notifications() {
       {/* The API cut the list at the limit. A full answer can have more
           behind it, so the control loads 20 more rows. */}
       {more && !error && (
-        <Button onClick={() => setLimit((l) => nextNotificationLimit(l))} className="mt-3">
+        <Button onClick={() => setLimit((l) => nextNotificationLimit(l, items, whole))} className="mt-3">
           Show more
         </Button>
       )}

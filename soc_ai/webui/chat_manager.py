@@ -32,6 +32,7 @@ from soc_ai.agent.chat_agent import (
 )
 from soc_ai.agent.chat_store_tools import STORE_TOOLS
 from soc_ai.agent.context import InvestigationContext
+from soc_ai.agent.model_answer import lowered_answer
 from soc_ai.agent.orchestrator import dossier_hosts_for_alert
 from soc_ai.agent.proposal_validation import Proposal, validate_proposal
 from soc_ai.api.deps import ctx_from_state
@@ -266,6 +267,7 @@ def _investigation_spec(
             rationale=inv.rationale,
             summary=inv.summary,
             investigation_id=inv.id,
+            lowered=lowered_answer(inv.report, rationale=inv.rationale, summary=inv.summary),
         ) + await host_dossier_prompt_block(
             dossier_hosts_for_alert(alert_context, settings), ctx=ctx
         )

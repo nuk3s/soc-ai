@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -23,13 +24,14 @@ from typing import Any
 from elasticsearch import ApiError
 
 from soc_ai.agent import rule_prior
+from soc_ai.agent._gateway_retry import GATEWAY_USER_AGENT
 from soc_ai.api.deps import ctx_from_state
 from soc_ai.api.runner import run_recorded
 from soc_ai.errors import OqlValidationError
 from soc_ai.oracle import retry as oracle_retry
 from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import GridQueryRejectedError
-from soc_ai.so_client.fields import get_dotted
+from soc_ai.so_client.fields import detection_name_of_source, get_dotted
 from soc_ai.store import investigations as inv_svc
 from soc_ai.store import rule_prior as rule_prior_store
 from soc_ai.triage_models import is_pipeline_fallback
@@ -103,6 +105,12 @@ class AutoTriageStatus:
     skipped: int = 0
     failed: int = 0
     finished_at: str | None = None
+    # The batch that the counts and ``finished_at`` belong to. reset() sets a new
+    # id, and claim() keeps the old one, because the counts stay until the plan
+    # is ready. The console compares it, so the counts of a later batch are never
+    # the result of the batch that an analyst started (panel 1.6.2, M3). It is
+    # random, because a number would start again with the process.
+    batch_id: str | None = None
     # The finish of the batch before this one. reset() moves ``finished_at``
     # here before it clears it, so a batch in progress still states when the
     # last batch finished. Status read "running · never" during each batch
@@ -183,6 +191,7 @@ class AutoTriageStatus:
         skipped: int,
         severities: tuple[str, ...] = _DEFAULT_SEVERITIES,
     ) -> None:
+        self.batch_id = uuid.uuid4().hex
         self.active = active
         self.total = total
         self.hunted = 0
@@ -858,10 +867,11 @@ async def plan_targets_for_ids(
 
 
 async def _resolve_rule_names(state: Any, ids: list[str]) -> tuple[dict[str, str], bool]:
-    """Batch-resolve ``alert_es_id -> rule.name`` for a selection in one ES query.
+    """Batch-resolve ``alert_es_id -> name`` for a selection in one ES query.
 
-    Falls back to ``event.dataset`` / ``event.category`` for non-Suricata
-    detections (no ``rule.name``). Never raises — on any ES error returns an empty
+    The name is the name of the row on the Alerts page
+    (:func:`soc_ai.so_client.fields.detection_name_of_source`): the rule, the
+    note of a Zeek ATTACK notice, else the dataset. Never raises — on any ES error returns an empty
     map so callers degrade to stream-backfill rather than failing the sweep.
 
     Returns ``(names, the grid answered)``. The flag is not about the names: an
@@ -884,14 +894,12 @@ async def _resolve_rule_names(state: Any, ids: list[str]) -> tuple[dict[str, str
     resolved: dict[str, str] = {}
     for hit in lookup.hits:
         aid = hit.get("_id", "")
-        source = hit.get("_source", {})
-        name = (
-            get_dotted(source, "rule.name")
-            or get_dotted(source, "event.dataset")
-            or get_dotted(source, "event.category")
+        name = detection_name_of_source(
+            hit.get("_source", {}),
+            notices_by_note=getattr(state.settings, "webui_extra_detections", True),
         )
         if aid and name:
-            resolved[aid] = str(name)
+            resolved[aid] = name
     return resolved, True
 
 
@@ -1422,9 +1430,9 @@ async def _ack_inherited_fps(  # noqa: PLR0912, PLR0915 - one ordered chain of g
     already-acked events are skipped (idempotent across sweeps — the feed the
     planner reads does not hide acked events), and the same high-stakes guard
     as a direct auto-ack applies per event (a critical/high or malware/exploit
-    class alert is never auto-acked, even off an inherited verdict). The write
-    goes through :func:`execute_write_tool` so it is audited like every other
-    unattended ack.
+    class alert is never auto-acked, even off an inherited verdict, unless a
+    standing rule decision is in force for the rule). The write goes through
+    :func:`execute_write_tool` so it is audited like every other unattended ack.
 
     The evidence bar the direct path got on 2026-09-05 applies here too, and
     this is where it matters most. Measured on the deployed instance: 110,693
@@ -2329,7 +2337,7 @@ async def probe_gateway(settings: Any) -> GatewayProbe:
         ) as client:
             response = await client.post(
                 str(settings.litellm_base_url).rstrip("/") + "/v1/chat/completions",
-                headers={"Authorization": f"Bearer {key}"},
+                headers={"Authorization": f"Bearer {key}", "User-Agent": GATEWAY_USER_AGENT},
                 json={
                     "model": settings.analyst_model,
                     "messages": [{"role": "user", "content": "ping"}],

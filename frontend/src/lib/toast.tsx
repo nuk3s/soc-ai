@@ -17,7 +17,9 @@ export interface ToastOptions {
   links?: Array<{ label: string; href: string }>;
   /**
    * ms before auto-dismiss; 0 = persist until dismissed. Defaults: success/info
-   * 6s (glanceable), danger 0 (an error should not vanish before it's read).
+   * 6s (glanceable), 10s with an action such as Undo, danger and warn 0 (a
+   * failure or a record left should not vanish before it's read). The clock
+   * waits while the pointer or the focus is on the toast.
    */
   duration?: number;
 }
@@ -92,6 +94,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const [barHeight, setBarHeight] = useState(0);
   // The height of the toast on screen, as the Toaster measures it.
   const [toastHeight, setToastHeight] = useState(0);
+  // The id of the toast under the pointer, and of the toast with the focus. A
+  // toast that closes there sends no leave event, so a flag would hold the
+  // clock of the next toast too.
+  const [pointerOn, setPointerOn] = useState(0);
+  const [focusOn, setFocusOn] = useState(0);
   const idRef = useRef(0);
   const durations = useRef(new Map<number, number>());
 
@@ -107,13 +114,14 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   // A toast starts its clock when it comes on screen, so a held toast gets
   // its full time after the danger toast closes.
   const shownId = queue.shown?.id;
+  const hold = shownId === pointerOn || shownId === focusOn;
   useEffect(() => {
-    if (shownId === undefined) return;
+    if (shownId === undefined || hold) return;
     const duration = durations.current.get(shownId) ?? 0;
     if (duration <= 0) return;
     const timer = setTimeout(() => dismiss(shownId), duration);
     return () => clearTimeout(timer);
-  }, [shownId, dismiss]);
+  }, [shownId, hold, dismiss]);
 
   const toast = useCallback((opts: ToastOptions) => {
     // A refusal of the demo is no fault of the visitor. It stays until it closes,
@@ -121,7 +129,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const refused = opts.tone === 'danger' && demoCopy().mode !== 'closed' && isDemoSentence(opts.message);
     const tone = refused ? 'info' : (opts.tone ?? 'info');
     const id = (idRef.current += 1);
-    durations.current.set(id, opts.duration ?? (tone === 'danger' || refused ? 0 : 6000));
+    durations.current.set(id, opts.duration ?? (tone === 'danger' || tone === 'warn' || refused ? 0 : opts.action ? 10_000 : 6000));
     const duration = durations.current.get(id) ?? 0;
     const next: Toast = {
       id,
@@ -162,6 +170,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           askOpen={askOpen}
           barHeight={barHeight}
           onDismiss={dismiss}
+          onPointer={setPointerOn}
+          onFocus={setFocusOn}
           onHeight={setToastHeight}
         />
       </ReserveCtx.Provider>
@@ -188,6 +198,11 @@ export function ToastReserve() {
   );
 }
 
+/** The height of that band in px, or 0. The page is shorter by this height. */
+export function useToastBandHeight(): number {
+  return useContext(ReserveCtx) ?? 0;
+}
+
 /**
  * Returns the toast API. Outside a ToastProvider (e.g. a component rendered in
  * isolation by a unit test) it's a no-op so callers never crash.
@@ -212,6 +227,8 @@ function Toaster({
   askOpen,
   barHeight,
   onDismiss,
+  onPointer,
+  onFocus,
   onHeight,
 }: {
   toast: Toast | null;
@@ -219,6 +236,9 @@ function Toaster({
   /** The height of the bulk bar at the bottom of the window, or 0. */
   barHeight: number;
   onDismiss: (id: number) => void;
+  /** The id of the toast that the pointer or the focus enters, 0 when it leaves. */
+  onPointer: (id: number) => void;
+  onFocus: (id: number) => void;
   /** The height of the region on screen, for the band of ToastReserve. */
   onHeight: (px: number) => void;
 }) {
@@ -272,6 +292,10 @@ function Toaster({
             key={t.id}
             role="status"
             data-tone={t.tone}
+            onPointerEnter={() => onPointer(t.id)}
+            onPointerLeave={() => onPointer(0)}
+            onFocus={() => onFocus(t.id)}
+            onBlur={() => onFocus(0)}
             className="pointer-events-auto flex animate-fadeUp items-start gap-2.5 rounded-panel border border-border-strong bg-surface-card px-3 py-2 shadow-dropdown"
           >
             <span className={`mt-0.5 flex-none ${meta.tint}`}>

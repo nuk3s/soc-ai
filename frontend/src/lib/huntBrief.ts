@@ -26,6 +26,7 @@ import {
   huntStopLabel,
   outcomeLabel,
   threatCountSentence,
+  verdictLabel,
 } from './labels';
 import {
   ASSESSMENT_LABEL,
@@ -33,10 +34,10 @@ import {
   assessmentOfText,
   eventWindow,
   leadSeenSentence,
-  answerSetsTone,
   opposesVerdicts,
   type DatedObservation,
 } from './leadWords';
+import { actorWords } from './personWords';
 import { plural } from './plural';
 import { firstSentence, objectiveHeadline } from './text';
 import { utcStamp, utcWindow } from './timeRange';
@@ -56,14 +57,10 @@ export const CATALOG_ACTOR = 'hunt-catalog';
 /** The actor of a hunt that soc-ai started on a change of a campaign. */
 export const CAMPAIGN_ACTOR = 'campaign-hunt';
 
-/** The hand that started a hunt, in screen words. The meta strip printed the
- *  raw actor "hunt-catalog". A system actor reads as soc-ai. */
+/** The hand that started a hunt, in screen words. The type of the hunt names
+ *  the schedule and the catalog, so each machine actor reads as soc-ai. */
 export function starterWords(startedBy: string): string {
-  if (startedBy === CATALOG_ACTOR) return 'the catalog sweep';
-  if (startedBy === CAMPAIGN_ACTOR) return 'soc-ai';
-  if (startedBy === 'scheduler') return 'the scheduler';
-  if (startedBy.startsWith('system:')) return 'soc-ai';
-  return startedBy;
+  return actorWords(startedBy);
 }
 
 // ── The type of a hunt ──────────────────────────────────────────────────────
@@ -240,6 +237,9 @@ export const TESTED: ReadonlySet<HuntOutcomeKey> = new Set<HuntOutcomeKey>([
   'not_confirmed',
 ]);
 
+/** The words beside the confidence ring. The number belongs to the conclusion
+ *  of the hunt, and the chip states the verdicts (HHC-09). */
+export const HUNT_CONFIDENCE_LABEL = 'confidence of the hunt';
 /** The hover text of the confidence beside the outcome chip. */
 export const HUNT_CONFIDENCE_TITLE = 'The confidence of the model in the conclusion of this hunt, from 0 to 1.';
 
@@ -334,11 +334,10 @@ export function supportLine(data: CountFacts): string {
 // brief read "1 threat finding confirmed" in red over the answer "No
 // malicious indication" (review 2026-12-05, finding hunt-1). The brief then
 // stated the answer on a grey chip, and the Hunts row showed a confirmed
-// threat as no threat (round 3, H8). Now a confirmed threat keeps the chip
-// of the verdicts in the threat tone, and the brief names the answer of the
-// hunt as its source: "Hunt answer: No malicious indication: ...". Verdicts
-// that found no threat under an answer of "Malicious" leave the chip to the
-// answer. The outcome code does not change.
+// threat as no threat (round 3, H8). Now the verdicts keep the chip in both
+// directions (decision D-39), and the brief names the answer of the hunt as
+// its source: "Hunt answer: No malicious indication: ...". The outcome code
+// does not change.
 
 /** The assessment that the hunt states: the field of the report, else the
  *  opening words of its narrative, else null. */
@@ -346,27 +345,19 @@ export function statedAssessment(data: Pick<HuntDetailData, 'assessment' | 'narr
   return data.assessment ?? assessmentOfText(narrativePlain(data.narrative));
 }
 
-/** The answer of a hunt whose verdicts claim another assessment. */
+/** The answer of a hunt whose verdicts claim the opposite assessment. */
 export interface AnswerSplit {
   /** The assessment that the hunt states. */
   assessment: HuntAssessment;
-  /** The label of the chip: the answer of the hunt. */
-  chip: string;
-  /** The sentence of the verdicts, for the support line. */
-  verdicts: string;
-  /** True when the answer sets the chip and the rail (leadWords
-   *  answerSetsTone). False when a verdict confirmed a threat: the chip of
-   *  the verdicts stays, and the narrative reads as the hunt answer. */
-  answerLeads: boolean;
   /** The confirmed verdict that the brief states in the answer size, above
-   *  the hunt answer. Set when a verdict confirmed a threat that the answer
-   *  denies (answerLeads false), else null (seam X2). */
-  confirmed: ConfirmedVerdict | null;
+   *  the hunt answer (seam X2). Null when the verdicts found no threat. */
+  confirmed: StatedVerdict | null;
 }
 
-/** The verdict that an investigation of a threat finding confirmed. */
-export interface ConfirmedVerdict {
-  /** "The investigation of finding F1 confirmed a threat." */
+/** The verdicts of the investigations as the large sentence of the brief. */
+export interface StatedVerdict {
+  /** "The investigation of finding F1 confirmed a threat.", or "The verdict
+   *  of finding F1 is true positive." for a verdict of a person. */
   sentence: string;
   /** The investigation to link, when one investigation holds the verdict. */
   investigationId: string | null;
@@ -376,37 +367,14 @@ export interface ConfirmedVerdict {
 
 const SEVERITY_RANK: Record<string, number> = { critical: 4, high: 3, medium: 2, low: 1, info: 0 };
 
-/** The verdicts of the investigations of the threat findings, in words: "The
- *  investigation of F1 confirmed a threat. Severity low." */
-export function verdictSentence(
-  outcome: HuntOutcomeKey,
-  findings: readonly FlowFinding[],
-  confirmed?: number | null,
-): string {
-  if (outcome === 'no_threat_confirmed') return 'The investigations of the threat findings found no threat.';
-  if (outcome === 'not_confirmed') return 'The investigations of the threat findings did not confirm a threat.';
-  const tp = findings
-    .map((f, i) => ({ f, i, inv: findingInvestigation(f) }))
-    .filter(({ f, inv }) => isSubject(f) && inv?.verdict === 'true_positive');
-  if (tp.length === 0) {
-    const n = Math.max(1, confirmed ?? 1);
-    return `An investigation confirmed ${plural(n, 'threat finding')}.`;
-  }
-  const subject = `${tp.length === 1 ? 'The investigation' : 'The investigations'} of ${findingNames(tp.map(({ i }) => i))}`;
-  const top = tp
-    .map(({ f }) => (f.severity ?? '').toLowerCase())
-    .filter((s) => s in SEVERITY_RANK)
-    .sort((a, b) => SEVERITY_RANK[b] - SEVERITY_RANK[a])[0];
-  const severity = top ? (tp.length === 1 ? ` Severity ${top}.` : ` The highest severity is ${top}.`) : '';
-  return `${subject} confirmed a threat.${severity}`;
-}
-
 /** The confirmed verdict of a hunt whose answer denies a threat: one
  *  sentence for the answer size, the investigation to link, and the severity
  *  for the support line. The Lead 22 hunt showed a red chip over "Hunt
  *  answer: No malicious indication", and only the dim support line said that
- *  an investigation confirmed a threat (seam X2). */
-export function confirmedVerdict(findings: readonly FlowFinding[], confirmed?: number | null): ConfirmedVerdict {
+ *  an investigation confirmed a threat (seam X2). A verdict that a person set
+ *  is no result of the investigation, so the sentence then states the verdict
+ *  alone (HHC-09). */
+export function confirmedVerdict(findings: readonly FlowFinding[], confirmed?: number | null): StatedVerdict {
   const tp = findings
     .map((f, i) => ({ f, i, inv: findingInvestigation(f) }))
     .filter(({ f, inv }) => isSubject(f) && inv?.verdict === 'true_positive');
@@ -416,17 +384,104 @@ export function confirmedVerdict(findings: readonly FlowFinding[], confirmed?: n
   }
   const ids = [...new Set(tp.map(({ inv }) => inv?.id).filter((id): id is string => Boolean(id)))];
   const one = tp.length === 1;
-  const subject = `${ids.length > 1 ? 'The investigations' : 'The investigation'} of ${findingsPhrase(tp.map(({ i }) => i))}`;
+  const names = findingsPhrase(tp.map(({ i }) => i));
+  const sentence = tp.some(({ f }) => f.verdictBy)
+    ? `The ${one ? 'verdict' : 'verdicts'} of ${names} ${one ? 'is' : 'are'} true positive.`
+    : ids.length > 1
+      ? `The investigations of ${names} confirmed threats.`
+      : `The investigation of ${names} confirmed a threat.`;
   const top = tp
     .map(({ f }) => (f.severity ?? '').toLowerCase())
     .filter((s) => s in SEVERITY_RANK)
     .sort((a, b) => SEVERITY_RANK[b] - SEVERITY_RANK[a])[0];
   const severity = top ? (one ? `The threat has severity ${top}.` : `The highest severity is ${top}.`) : '';
   return {
-    sentence: `${subject} ${ids.length > 1 ? 'confirmed threats' : 'confirmed a threat'}.`,
+    sentence,
     investigationId: ids.length === 1 ? ids[0] : null,
     severity,
   };
+}
+
+/** The verdicts of a hunt that did not confirm a threat, as one statement:
+ *  "The investigation of finding F1 needs more info." The brief printed the
+ *  replaced text of the hunt, "Malicious: ...", in its largest size under the
+ *  chip "Did not confirm a threat" (dogfood 2026-12-25, HHC-03). */
+export function notConfirmedVerdict(findings: readonly FlowFinding[]): StatedVerdict {
+  const open = findings
+    .map((f, i) => ({ f, i, inv: findingInvestigation(f) }))
+    .filter(({ f, inv }) => isSubject(f) && !(inv?.status === 'complete' && inv.verdict && SETTLED.has(inv.verdict)));
+  const judged = open.filter(({ inv }) => inv?.status === 'complete' && inv.verdict);
+  const rest = open.filter((o) => !judged.includes(o));
+  const ids = [...new Set(judged.map(({ inv }) => inv?.id).filter((id): id is string => Boolean(id)))];
+  const parts: string[] = [];
+  if (judged.length > 0) {
+    const names = findingsPhrase(judged.map(({ i }) => i));
+    parts.push(
+      ids.length > 1 ? `The investigations of ${names} need more info.` : `The investigation of ${names} needs more info.`,
+    );
+  }
+  if (rest.length > 0) {
+    const names = findingsPhrase(rest.map(({ i }) => i));
+    parts.push(`${sentenceCase(names)} ${rest.length === 1 ? 'has' : 'have'} no verdict yet.`);
+  }
+  return {
+    sentence: parts.join(' ') || 'The investigations of the threat findings did not confirm a threat.',
+    investigationId: ids.length === 1 ? ids[0] : null,
+    severity: '',
+  };
+}
+
+/** The dim line of a hunt that stated a threat and whose verdicts are all
+ *  false positives: "The hunt stated malicious. The investigation found a
+ *  false positive." A person can replace the verdict of an investigation that
+ *  found something else. The line then states the verdict and names no
+ *  investigation: "The verdict of the finding is false positive." (HHC-09). */
+export function clearedSentence(stated: 'malicious' | 'suspicious', findings: readonly FlowFinding[]): string {
+  const subjects = findings.filter(isSubject);
+  if (subjects.some((f) => f.verdictBy)) {
+    const verdicts = subjects.length > 1 ? 'verdicts of the findings are' : 'verdict of the finding is';
+    return `The hunt stated ${stated}. The ${verdicts} false positive.`;
+  }
+  const ids = new Set(subjects.map((f) => findingInvestigation(f)?.id).filter(Boolean));
+  const found = subjects.length > 1 ? 'found false positives' : 'found a false positive';
+  return `The hunt stated ${stated}. The ${ids.size > 1 ? 'investigations' : 'investigation'} ${found}.`;
+}
+
+/** clearedSentence of a hunt, or null when its verdicts replaced no threat. */
+export function clearedLine(
+  data: Pick<HuntDetailData, 'assessment' | 'narrative' | 'findings'>,
+  outcome: HuntOutcomeKey | null,
+): string | null {
+  if (outcome !== 'no_threat_confirmed') return null;
+  const stated = statedAssessment(data);
+  return stated === 'malicious' || stated === 'suspicious'
+    ? clearedSentence(stated, data.findings as FlowFinding[])
+    : null;
+}
+
+/** One line for each verdict that a person set by hand: "avery set the
+ *  verdict of finding F1 to true positive at 2026-12-25 21:40 UTC." Findings
+ *  that share one investigation share its line (HHC-09). */
+export function personVerdictLines(findings: readonly HuntFinding[]): string[] {
+  const acts = new Map<string, { by: string; verdict: string; at: string | null; ordinals: number[] }>();
+  findings.forEach((f, i) => {
+    const inv = findingInvestigation(f as FlowFinding);
+    if (!inv?.verdict || !f.verdictBy) return;
+    const act = acts.get(inv.id) ?? { by: f.verdictBy, verdict: inv.verdict, at: f.verdictAt ?? null, ordinals: [] };
+    act.ordinals.push(i);
+    acts.set(inv.id, act);
+  });
+  return [...acts.values()].map(
+    ({ by, verdict, at, ordinals }) =>
+      `${askerWords(by)} set the verdict of ${findingsPhrase(ordinals)} to ${verdictLabel(verdict).toLowerCase()}` +
+      `${at ? ` at ${utcStamp(at)}` : ''}.`,
+  );
+}
+
+/** True when a person set the verdict of a threat finding. The confidence of
+ *  the hunt then says nothing about the result, so its ring does not show. */
+export function personDecided(findings: readonly HuntFinding[]): boolean {
+  return personVerdictLines(findings.filter((f) => isSubject(f as FlowFinding))).length > 0;
 }
 
 /** The answer split of a hunt: the verdicts decide its outcome, and the hunt
@@ -439,38 +494,70 @@ export function answerSplit(
   if (!outcome) return null;
   const stated = statedAssessment(data);
   if (!stated || !opposesVerdicts(outcome, stated)) return null;
-  const answerLeads = answerSetsTone(outcome, stated);
   return {
     assessment: stated,
-    chip: ASSESSMENT_LABEL[stated],
-    verdicts: verdictSentence(outcome, data.findings as FlowFinding[], data.findingsConfirmed),
-    answerLeads,
-    confirmed: answerLeads ? null : confirmedVerdict(data.findings as FlowFinding[], data.findingsConfirmed),
+    confirmed:
+      outcome === 'threats_confirmed'
+        ? confirmedVerdict(data.findings as FlowFinding[], data.findingsConfirmed)
+        : null,
   };
 }
 
-/** The support line of a hunt with an answer split: the findings by type,
- *  then the sentence of the verdicts. */
-export function splitSupportLine(data: Pick<HuntDetailData, 'findings'>, split: AnswerSplit): string {
-  // A hunt whose every finding is a threat finding states the verdicts alone,
-  // as supportLine does.
+/** The support line of a hunt whose brief states the verdicts above it: the
+ *  findings by type, then the severity. The verdicts show once (seam X2). A
+ *  hunt whose every finding is a threat finding needs no count by type. */
+export function splitSupportLine(
+  data: Pick<HuntDetailData, 'findings'>,
+  split: { confirmed: Pick<StatedVerdict, 'severity'> | null },
+): string {
   const allThreats =
     data.findings.length > 0 &&
     data.findings.every((f) => (f.category ?? 'threat') === 'threat' && !isRunFailure(f));
-  // A confirmed threat states its verdict in the answer size above the hunt
-  // answer. The support line keeps the findings and the severity, so the
-  // verdict shows once (seam X2).
-  const verdicts = split.confirmed ? split.confirmed.severity : split.verdicts;
-  return (allThreats ? verdicts : `${findingsByType(data.findings)} ${verdicts}`).trim();
+  const severity = split.confirmed?.severity ?? '';
+  return (allThreats ? severity : `${findingsByType(data.findings)} ${severity}`).trim();
 }
 
 // ── The narrative ───────────────────────────────────────────────────────────
 
-/** The narrative as plain text. The narrative of a model hunt is Markdown,
- *  and a mark such as "**" or "#" is no word. */
+/** The label that the gate writes at the start of its window line
+ *  (_WINDOW_LINE_MARK of soc_ai/hunting/outcome.py). */
+const WINDOW_LINE_MARK = '**Confirmed activity in the window.**';
+const WINDOW_LINE =
+  /^soc-ai holds (\d+ true positive verdicts?) from the window of this hunt that this report does not name: ([\s\S]+)\. Read the report below against them\.$/;
+
+/** The paragraph of the window line as it is stored. Empty with no line. */
+export function windowParagraph(narrative: string | null | undefined): string {
+  return (narrative ?? '').split('\n\n').find((p) => p.startsWith(WINDOW_LINE_MARK)) ?? '';
+}
+
+/** The window line of the gate and the answer of the model. The gate puts one
+ *  paragraph before the text of a model that names no true positive of the
+ *  window (soc_ai/hunting/earlier.py all_clear_line). The brief took that
+ *  paragraph as the answer of the hunt, and the answer was not in the block
+ *  (dogfood 2026-12-25, HHC-02). A hunt that read nothing has its banner before
+ *  the line, and the banner stays in the answer. The stored narrative does not
+ *  change. */
+export function splitWindowLine(narrative: string | null | undefined): { window: string | null; answer: string } {
+  const text = narrative ?? '';
+  const paragraph = windowParagraph(text);
+  if (!paragraph) return { window: null, answer: text };
+  const line = paragraph.slice(WINDOW_LINE_MARK.length).trim();
+  const m = line.match(WINDOW_LINE);
+  const words = m ? `${m[1]}. ${m[2]}.` : line.replace(/\s*Read the report below against them\.$/, '');
+  return {
+    window: words ? `Also in this time range: ${words}` : null,
+    answer: text
+      .split('\n\n')
+      .filter((p) => p !== paragraph)
+      .join('\n\n'),
+  };
+}
+
+/** The answer of the model as plain text, with no window line. The narrative
+ *  of a model hunt is Markdown, and a mark such as "**" or "#" is no word. */
 function narrativePlain(narrative: string | null | undefined): string {
-  return (narrative ?? '')
-    .replace(/^\s*#{1,6}\s+.*$/gm, '')
+  return splitWindowLine(narrative)
+    .answer.replace(/^\s*#{1,6}\s+.*$/gm, '')
     .replace(/^\s*(?:[-*+]|\d+\.|>)\s+/gm, '')
     .replace(/\*\*|__|`/g, '')
     .replace(/\s+/g, ' ')
@@ -504,7 +591,7 @@ export function narrativeHasMore(narrative: string | null | undefined): boolean 
 export function stopSentence(status: HuntStatus | undefined, narrative?: string | null): string {
   if (status === 'cancelled') return 'A cancel request stopped this hunt before it finished.';
   if (status === 'interrupted') return 'A service restart stopped this hunt before it finished.';
-  return narrative?.trim() || 'The hunt ended in an error. The server recorded no reason.';
+  return splitWindowLine(narrative).answer.trim() || 'The hunt ended in an error. The server recorded no reason.';
 }
 
 // ── Why soc-ai hunted ───────────────────────────────────────────────────────
@@ -527,6 +614,9 @@ function catalogWindow(since: string, until: string): string {
   const m = since.trim().match(RELATIVE);
   if (m && until.trim() === 'now') {
     const minutes = Number(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as 'm' | 'h' | 'd'];
+    // One unit reads with no count: "the last hour" (HHC-52).
+    if (minutes === 60) return 'the last hour';
+    if (minutes === 1) return 'the last minute';
     if (minutes % 1440 === 0 && minutes > 1440) return `the last ${minutes / 1440} days`;
     if (minutes % 60 === 0) return `the last ${minutes / 60} h`;
     return `the last ${minutes} min`;
@@ -762,6 +852,8 @@ export type NextLine =
   | { key: 'soc-ai'; text: string }
   /** The hunt has no answer, and the analyst hunts again. */
   | { key: 'hunt-again'; text: string }
+  /** The lead has a newer hunt, and the analyst reads it. */
+  | { key: 'newer-hunt'; text: string; huntId: string }
   /** The state of the lead when nothing waits on it. */
   | { key: 'lead-state'; text: string }
   | { key: 'nothing'; text: string };
@@ -831,18 +923,24 @@ export function newestHuntBarLine(
  *  investigation on a hunt with no threat finding and no investigation
  *  (review 2026-12-05, hunt-f3). */
 export const LEAD_BAR_THREAT = 'Read each finding and the verdict of its investigation. Dismiss the lead if it is noise.';
-export const LEAD_BAR_NO_ANSWER = 'The hunt could not see the data. Hunt again after the gap closes, or dismiss the lead.';
+export const LEAD_BAR_NO_ANSWER = 'The hunt has no answer. Hunt again, or dismiss the lead.';
 export const LEAD_BAR_GAP =
-  'The hunt found no threat. It could not see all of the data. Hunt again after the gap closes, or dismiss the lead.';
+  'The hunt found no threat. It could not see all of the data. Hunt again, or dismiss the lead.';
 export const LEAD_BAR_NO_THREAT = 'The hunt found no threat. Dismiss the lead if it is noise.';
 export const LEAD_BAR_SUSPICIOUS =
   'The hunt states a suspicion. No finding claims a threat. Read the narrative, then hunt again or dismiss the lead.';
 export const LEAD_BAR_COULD_NOT_RUN = 'The hunt could not run. Hunt again, or dismiss the lead.';
 
-export function leadBarSentence(outcome: HuntOutcomeKey | null): string {
+/** `gaps` holds the 0-based ordinals of the findings that name a visibility
+ *  gap. The outcome "no_answer" says only that the hunt did not decide, so the
+ *  line names a gap only when a finding of the hunt holds one (panel, M9). */
+export function leadBarSentence(outcome: HuntOutcomeKey | null, gaps: readonly number[] = []): string {
   switch (outcome) {
     case 'no_answer':
-      return LEAD_BAR_NO_ANSWER;
+      if (gaps.length === 0) return LEAD_BAR_NO_ANSWER;
+      return gaps.length === 1
+        ? `The hunt has no answer. Finding ${findingNames(gaps)} names the gap. Hunt again after the gap closes, or dismiss the lead.`
+        : `The hunt has no answer. Findings ${findingNames(gaps)} name the gaps. Hunt again after the gaps close, or dismiss the lead.`;
     case 'no_threat_gap':
       return LEAD_BAR_GAP;
     case 'no_threat':
@@ -866,11 +964,17 @@ function findingsPhrase(ordinals: readonly number[]): string {
   return `${ordinals.length === 1 ? 'finding' : 'findings'} ${findingNames(ordinals)}`;
 }
 
+function sentenceCase(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function isSubject(f: FlowFinding): boolean {
   return (f.category ?? 'threat') === 'threat';
 }
 
 const SETTLED = new Set(['true_positive', 'false_positive']);
+/** Whether a verdict answers for its finding, so that nothing waits on it. */
+export const verdictSettles = (verdict: string): boolean => SETTLED.has(verdict);
 
 /** The lines of "What waits on you", in order, each only when true. The
  *  lines read the flow strip (lib/flowSteps.ts huntFlow), so the brief and
@@ -885,8 +989,11 @@ export function nextLines(facts: {
   /** The outcome of the hunt. A suspicious hunt names the decision. */
   outcome?: HuntOutcomeKey | null;
   /** The lead of the hunt is closed or dismissed. The aside states the close
-   *  first, and a finding with no verdict waits on nothing (hunt-y3). */
+   *  first, and a finding with no verdict waits on nothing (hunt-y3). A
+   *  verdict to set and an action do wait, and read before the close. */
   leadClosed?: boolean;
+  /** The newest hunt of the lead, when this hunt is an older one. */
+  newerHunt?: { id: string; leadId: number } | null;
 }): NextLine[] {
   const { status, findings, flow } = facts;
   if (status === 'running') return [{ key: 'soc-ai', text: RUNNING_NEXT }];
@@ -951,8 +1058,10 @@ export function nextLines(facts: {
       const count = run.pending === 1 ? '1 action waits' : `${run.pending} actions wait`;
       lines.push({
         key: 'actions',
-        text: `${count} for you on ${findingsPhrase(run.ordinals)}.`,
-        hint: `Press ${next.control ?? 'Acknowledge or Escalate to case'} on the investigation page.`,
+        text: `${count} on you for ${findingsPhrase(run.ordinals)}.`,
+        // The page of a finding investigation holds no Acknowledge, because a
+        // hunt finding has no alert. The hint names no control (HHC-08).
+        hint: 'Open the investigation and decide.',
         investigationId: id,
       });
     }
@@ -986,7 +1095,24 @@ export function nextLines(facts: {
   ) {
     lines.push({ key: 'hunt-again', text: HUNT_AGAIN_NEXT });
   }
+  // An older hunt of a lead does not ask for a hunt that exists. The next
+  // step read "Hunt again" beside the link to the newer hunt (HHC-06). The
+  // lead decision links the newest hunt itself.
+  const again = lines.findIndex((l) => l.key === 'hunt-again');
+  if (facts.newerHunt && again >= 0) {
+    const { id, leadId } = facts.newerHunt;
+    if (facts.leadDecision) lines.splice(again, 1);
+    else lines[again] = { key: 'newer-hunt', text: `Lead ${leadId} has a newer hunt.`, huntId: id };
+  }
   if (!quiet && facts.leadState && !facts.leadDecision) lines.push({ key: 'lead-state', text: facts.leadState });
+  // A verdict to set or an action of the hunt waits after the close of the
+  // lead. It reads first, and the close makes no claim about waits: the box
+  // read "It waits on nothing" over work that waits (HHC-05).
+  if (lines[0]?.key === 'lead-state' && lines.some((l) => l.key === 'set-verdict' || l.key === 'actions')) {
+    const text = lines[0].text.replace(/ It waits on nothing\.$/, '');
+    lines.push({ key: 'lead-state', text });
+    lines.shift();
+  }
   if (lines.length === 0) lines.push({ key: 'nothing', text: NOTHING_WAITS });
   return lines;
 }

@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import needs_you_facts as ny_facts
 from soc_ai.api.webui import routes_actions, routes_alerts, routes_analytics
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 
 from tests.test_campaign_facts import (
     LEASED,
@@ -159,7 +160,7 @@ def test_a_dismissed_action_and_an_item_with_no_action_carry_none(client: TestCl
         return dismissed, nmi
 
     dismissed, nmi = _do(client, work)
-    body = _items(client, groups=(4, False))
+    body = _items(client, groups=UntriagedGroups(4))
     items = _by_id(body)
     assert [a["type"] for a in items[dismissed]["actions"]] == ["escalate"]
     assert items[nmi]["actions"] == []
@@ -238,7 +239,7 @@ def test_each_item_states_its_part_and_its_age_and_this_week_comes_first(
         }
 
     runs = _do(client, work)
-    body = _items(client, groups=(5, False))
+    body = _items(client, groups=UntriagedGroups(5))
     order = [(i["id"], i["part"], i["ageGroup"]) for i in body["items"]]
     assert order == [
         (runs["new_tp"], "threat", "week"),
@@ -298,7 +299,7 @@ def test_the_two_part_counts_add_up_to_the_decisions(client: TestClient) -> None
         await seed_run(db, "alert-c2", src=OUTSIDE, dst=OUTSIDE, verdict="needs_more_info")
 
     _do(client, work)
-    with patch(_GROUPS, AsyncMock(return_value=(3, False))):
+    with patch(_GROUPS, AsyncMock(return_value=UntriagedGroups(3))):
         body = client.get("/api/v1/needs-you").json()
     assert (body["threat_decisions"], body["housekeeping_decisions"]) == (2, 3)
     assert body["threat_decisions"] + body["housekeeping_decisions"] == body["decisions"]

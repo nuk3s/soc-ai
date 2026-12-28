@@ -74,7 +74,7 @@ export function DataSourcesPanel({
       {!collapsed && (
       <>
       <div className="mb-3 text-body leading-[1.5] text-dim">
-        The first row is the grid. soc-ai reads every alert and event from it. The agent uses
+        The first row is the grid. soc-ai reads every alert and event from it. soc-ai uses
         two types of source for enrichment. A local feed sends nothing out of this network. An
         online lookup is opt-in.{' '}
         <HelpText text="Set the provider keys in Settings > API keys. Turn on the online lookups in Settings > Online enrichment." />

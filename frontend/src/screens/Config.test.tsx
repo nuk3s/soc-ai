@@ -166,3 +166,85 @@ describe('Data & Enrichment panel placement (dogfood #2)', () => {
     expect(at('Detection tuning')).toBeGreaterThan(at('API keys'));
   });
 });
+
+// F13 of the 1.6.2 panel: the note said that auto-acknowledge never acts on a
+// critical alert. A standing rule decision lifts that hold for its rule.
+describe('the note under auto-acknowledge (F13)', () => {
+  it('names the standing rule decision and does not say never', async () => {
+    const row = (key: string, type: string, value: unknown) => ({
+      key, label: key, help: '', source: 'db', apply: 'hot-apply', type, value, day1: true,
+    });
+    vi.mocked(getConfig).mockResolvedValueOnce({
+      groups: [
+        {
+          title: 'Triage automation',
+          items: [
+            row('auto_ack_fp_enabled', 'toggle', true),
+            row('auto_triage_schedule_enabled', 'toggle', true),
+            row('auto_triage_min_severity', 'text', 'high'),
+          ],
+        },
+      ],
+      tokens: [],
+      users: [],
+      dangerHost: '',
+    } as never);
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/config', hash: '#triage-automation' }]}>
+        <Config />
+      </MemoryRouter>,
+    );
+    const note = await screen.findByTestId('auto-ack-note');
+    expect(note.textContent).toContain('A standing rule decision lifts this hold for one rule.');
+    expect(note.textContent).not.toContain('never acts');
+    // SS-13: the switch has one name on each page.
+    expect(note.textContent).toContain(
+      'The automatic acknowledge acts only on a false positive that soc-ai investigates.',
+    );
+    expect(note.textContent).not.toContain('Auto-acknowledge');
+    // Control of SS-33: the note keeps the advice about a backlog.
+    expect(note.textContent).toContain('Run Auto-Investigate to clear a backlog.');
+  });
+});
+
+// SS-13: with the switch off, which is the default, the note above does not
+// show. The threshold row then has its own line, and it kept the old name.
+describe('the threshold row with the automatic acknowledge off (SS-13)', () => {
+  it('names the switch as its label does, and has no line when the switch is on', async () => {
+    const row = (key: string, label: string, over: Record<string, unknown>) => ({
+      key, label, help: '', source: 'default', apply: 'hot-apply', ...over,
+    });
+    vi.mocked(getConfig).mockResolvedValueOnce({
+      groups: [
+        {
+          title: 'Triage automation',
+          items: [
+            row('auto_ack_fp_enabled', 'Automatic acknowledge of false positives', {
+              type: 'toggle', value: false, day1: true,
+            }),
+            row('auto_ack_fp_threshold', 'Confidence threshold of the automatic acknowledge', {
+              type: 'number', value: 0.7, day1: false,
+            }),
+          ],
+        },
+      ],
+      tokens: [],
+      users: [],
+      dangerHost: '',
+    } as never);
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/config', hash: '#triage-automation' }]}>
+        <Config />
+      </MemoryRouter>,
+    );
+    fireEvent.click(await screen.findByRole('button', { name: /Advanced/ }));
+    const threshold = await screen.findByTestId('control-auto_ack_fp_threshold');
+    const section = document.getElementById('triage-automation')!;
+    expect(section).toContainElement(threshold);
+    expect(section.textContent).not.toMatch(/auto-?\s?ack(nowledge)?\b/i);
+    expect(threshold).toHaveTextContent('This value applies if the automatic acknowledge is on.');
+
+    fireEvent.click(screen.getByRole('switch', { name: 'Automatic acknowledge of false positives' }));
+    expect(threshold).not.toHaveTextContent('This value applies');
+  });
+});

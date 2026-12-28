@@ -33,8 +33,9 @@ export interface GroupOutcome {
  * keeps its standing verdict, the verdict of the newest run of the rule, and
  * that verdict is inherited. An untriaged group stays untriaged.
  *
- * A pipeline fallback with no window verdict counts under no verdict. Its
- * stored needs_more_info is not a verdict the pipeline reached.
+ * A pipeline fallback with no window verdict has the outcome null. Its
+ * stored needs_more_info is not a verdict the pipeline reached. Each count and
+ * the Untriaged filter hold it as untriaged work.
  *
  * An older server sends no `windowVerdict` key. The group then counts under
  * the worst verdict when that is worse than the standing verdict.
@@ -72,23 +73,33 @@ export function isInheritedOutcome(g: AlertGroup): boolean {
   return outcomeOf(g).inherited;
 }
 
+/** The window of a group ack that names no range: the default of the server
+ *  (alerts_query.DEFAULT_RANGE). */
+const ACK_WINDOW_MS = 24 * 3_600_000;
+
 /**
  * Optimistic hide for drawer-initiated group acks. The ES aggregation behind
  * the alerts feed takes seconds-to-minutes to reflect a fresh ack, so a group
  * the analyst just acknowledged would otherwise sit in the queue looking
  * un-acked after a successful "Executed ✓" (dogfood 2026-07-15). `ackedAt`
- * maps rule name → epoch-ms of the session-local ack; a group whose latest
+ * maps `kind:name` → epoch-ms of the session-local ack; a group whose latest
  * event is NEWER than the ack re-surfaces (new events → new decision).
+ *
+ * The ack writes the last 24 hours. `read` is the window and the state of the
+ * read that gave the rows. Rows of a longer window, and rows of a read that
+ * left out a cluster, can hold open alerts that the ack did not reach, so none
+ * of them hides.
  */
 export function hideOptimisticallyAcked(
   groups: AlertGroup[],
   ackedAt: Record<string, number>,
   hideAcked: boolean,
+  read: { from: number; incomplete: boolean },
 ): AlertGroup[] {
-  if (!hideAcked) return groups;
+  if (!hideAcked || read.incomplete) return groups;
   return groups.filter((g) => {
-    const at = ackedAt[g.name];
-    if (!at) return true;
+    const at = ackedAt[`${g.kind}:${g.name}`];
+    if (!at || !(read.from >= at - ACK_WINDOW_MS)) return true;
     const latest = g.latestTs ? Date.parse(g.latestTs) : Number.NaN;
     return Number.isFinite(latest) && latest > at;
   });

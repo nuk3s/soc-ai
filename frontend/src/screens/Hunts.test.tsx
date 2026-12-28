@@ -665,7 +665,7 @@ describe('Hunts list — kind filter chips', () => {
     renderHunts();
     await screen.findByText('typed by an analyst');
     fireEvent.click(chip('Schedule'));
-    expect(await screen.findByText(/No scheduled runs in this window/)).toBeTruthy();
+    expect(await screen.findByText(/No hunts from a schedule in this window/)).toBeTruthy();
     expect(screen.queryByText('typed by an analyst')).toBeNull();
   });
 });
@@ -911,7 +911,7 @@ describe('Hunts empty state under a kind chip', () => {
     getHuntSchedulesMock.mockResolvedValue({ schedules: [], masterSwitchEnabled: true });
   });
 
-  it('says runs, not hunts, under Scheduled, so it cannot contradict the schedules panel', async () => {
+  it('names the hunts of a schedule under Schedule, so it cannot contradict the schedules panel', async () => {
     getHuntSchedulesMock.mockResolvedValue({
       schedules: [SCHEDULE],
       masterSwitchEnabled: true,
@@ -923,7 +923,7 @@ describe('Hunts empty state under a kind chip', () => {
     await screen.findByText('Nightly beacon sweep');
 
     fireEvent.click(chip('Schedule'));
-    expect(await screen.findByText(/No scheduled runs in this window/)).toBeTruthy();
+    expect(await screen.findByText(/No hunts from a schedule in this window/)).toBeTruthy();
     expect(screen.queryByText(/No scheduled hunts/)).toBeNull();
   });
 
@@ -1186,6 +1186,70 @@ describe('Hunts list lead rows', () => {
     expect(link.getAttribute('title')).toBe(LEAD_OBJECTIVE);
   });
 
+  // O9: two lead hunts on one host read "Lead 3 hunt: 10.1.10.21" and "No
+  // answer". The reason of the hunt was only in the hover of the link.
+  describe('the observation that started the hunt', () => {
+    const objective = (...observations: string[]) =>
+      '[lead 3] Investigate 10.1.10.21. The lead formed from a triaged alert.\nObservations:\n' +
+      observations.map((o) => `- ${o}\n`).join('') +
+      'Related leads at the start of this hunt:\n- lead 9 on 10.1.10.22: the same rule\n' +
+      'Decide whether these observations together describe malicious activity on this entity.\n\n' +
+      'Evidence documents, by observation:\n- first: no document ids recorded';
+    const reason = async (...observations: string[]) => {
+      await show([{ ...LEAD_ROW, objective: objective(...observations) }]);
+      return (await screen.findByTestId('hunt-row-reason')).textContent;
+    };
+
+    it('separates two hunts of two leads on one host, with no frozen verdict', async () => {
+      await show([
+        { ...LEAD_ROW, id: 'H-A', objective: objective('ET SCAN Nmap: true positive at 0.92') },
+        { ...LEAD_ROW, id: 'H-B', leadId: 4, objective: objective('ET INFO: Odd agent: needs more info') },
+      ]);
+      const lines = (await screen.findAllByTestId('hunt-row-reason')).map((e) => e.textContent);
+      expect(lines).toEqual(['Hunted on: ET SCAN Nmap', 'Hunted on: ET INFO: Odd agent']);
+    });
+
+    it('states an observation that is no alert as it is', async () => {
+      expect(await reason('first connection to 140.82.121.4')).toBe('Hunted on: first connection to 140.82.121.4');
+    });
+
+    // The objective holds no times. A demo objective lists the oldest
+    // observation first, so the line must claim no order.
+    it('states one of several observations and claims no order', async () => {
+      const line = await reason(
+        'ETPRO TROJAN Win32/Emotet CnC Activity (POST): true positive at 0.75',
+        'ws-sales-04 made 30 connections to 203.0.113.246 on tcp/443 in an hour. Its baseline is 7.',
+        'ET HUNTING Periodic Outbound HTTPS Connection Possible Beacon: true positive at 0.86',
+      );
+      expect(line).toBe('One of 3 observations: ETPRO TROJAN Win32/Emotet CnC Activity (POST)');
+      expect(line).not.toMatch(/newest|oldest|latest/i);
+    });
+
+    // The objective holds at most 12 observations, so 12 is no total.
+    it('states no total when the objective holds the most observations it can', async () => {
+      expect(await reason(...Array.from({ length: 12 }, (_, i) => `observation ${i + 1}`))).toBe(
+        'One of the observations: observation 1',
+      );
+    });
+
+    it('NEGATIVE CONTROL: a manual hunt and an objective with no observations show no such line', async () => {
+      await show([
+        { ...LEAD_ROW, id: 'H-A', objective: '[lead 3] Investigate 10.1.10.21. The lead formed.' },
+        {
+          ...LEAD_ROW,
+          id: 'H-B',
+          kind: 'chat',
+          starter: 'analyst',
+          leadId: null,
+          title: 'Beacons on the guest network',
+          objective: 'Beacons on the guest network\nObservations:\n- one',
+        },
+      ]);
+      await screen.findByText('Beacons on the guest network');
+      expect(screen.queryByTestId('hunt-row-reason')).toBeNull();
+    });
+  });
+
   it('titles a truncated objective on every other row', async () => {
     const objective =
       'Hunt for internal hosts that beacon to rare external IPs in the last 24 h and name the cadence.';
@@ -1282,7 +1346,7 @@ describe('Hunts list status word', () => {
     // The status is the state chip of the Leads tab: a wash, not coloured text.
     expect(status.className).toContain('rounded-chip');
     // Hunt again shows on each row from the xl width (hunt-x7).
-    expect(within(row).getByRole('button', { name: 'Hunt again' }).className).toContain('xl:opacity-100');
+    expect(within(row).getByRole('button', { name: /^Hunt again: / }).className).toContain('xl:opacity-100');
     expect(findings.getAttribute('title')).toContain('The grid did not accept a connection.');
   });
 

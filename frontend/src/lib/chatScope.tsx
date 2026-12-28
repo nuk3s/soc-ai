@@ -10,6 +10,7 @@ import {
   useState,
 } from 'react';
 import { getAbout } from './api';
+import { joinDraft, loadChatDraft, saveChatDraft } from './chatDraft';
 import { isEditableTarget } from './triageKeys';
 import type { ChatMessage, Investigation } from './types';
 import { useOptionalShell } from '../shell/ShellContext';
@@ -125,7 +126,8 @@ export interface ChatState {
   showGeneral: () => void;
   /** Show the page's own thread again. */
   showPage: () => void;
-  pendingAsk: PendingAsk | null;
+  /** The questions that wait, the oldest first. */
+  pendingAsks: PendingAsk[];
   consumeAsk: (n: number) => void;
   register: (reg: Omit<ChatRegistration, 'token'>) => number;
   unregister: (token: number) => void;
@@ -159,7 +161,7 @@ export function ChatProvider({
   const [open, setOpen] = useState(false);
   const [regs, setRegs] = useState<ChatRegistration[]>([]);
   const [onGeneral, setOnGeneral] = useState(false);
-  const [pendingAsk, setPendingAsk] = useState<PendingAsk | null>(null);
+  const [pendingAsks, setPendingAsks] = useState<PendingAsk[]>([]);
   const [aboutFlag, setAboutFlag] = useState<boolean | null>(null);
   const tokenRef = useRef(0);
   const askRef = useRef(0);
@@ -226,7 +228,12 @@ export function ChatProvider({
       setOpen(true);
       if (opts?.ask) {
         askRef.current += 1;
-        setPendingAsk({ text: opts.ask, key: scopeKey(target), n: askRef.current });
+        const next = { text: opts.ask, key: scopeKey(target), n: askRef.current };
+        // A second question waits behind the first. A second press of the same
+        // question adds nothing.
+        setPendingAsks((all) =>
+          all.some((a) => a.key === next.key && a.text === next.text) ? all : [...all, next],
+        );
       }
     },
     [pageScope, available],
@@ -234,7 +241,10 @@ export function ChatProvider({
 
   const closeChat = useCallback(() => {
     setOpen(false);
-    setPendingAsk(null);
+    // A question that still waits for the read goes in the box of its scope,
+    // and the next open shows it.
+    for (const a of pendingAsks) saveChatDraft(a.key, joinDraft(loadChatDraft(a.key), a.text));
+    setPendingAsks([]);
     const back = returnFocusRef.current;
     returnFocusRef.current = null;
     if (back && back.isConnected) {
@@ -243,14 +253,14 @@ export function ChatProvider({
     }
     const buttons = document.querySelectorAll<HTMLElement>(`[${ASK_BUTTON_ATTR}]`);
     buttons[buttons.length - 1]?.focus();
-  }, []);
+  }, [pendingAsks]);
 
   const showGeneral = useCallback(() => {
     if (generalEnabled) setOnGeneral(true);
   }, [generalEnabled]);
   const showPage = useCallback(() => setOnGeneral(false), []);
   const consumeAsk = useCallback(
-    (n: number) => setPendingAsk((p) => (p && p.n === n ? null : p)),
+    (n: number) => setPendingAsks((all) => all.filter((a) => a.n !== n)),
     [],
   );
 
@@ -294,7 +304,7 @@ export function ChatProvider({
       closeChat,
       showGeneral,
       showPage,
-      pendingAsk,
+      pendingAsks,
       consumeAsk,
       register,
       unregister,
@@ -311,7 +321,7 @@ export function ChatProvider({
       closeChat,
       showGeneral,
       showPage,
-      pendingAsk,
+      pendingAsks,
       consumeAsk,
       register,
       unregister,

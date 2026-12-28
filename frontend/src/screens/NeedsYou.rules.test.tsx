@@ -3,7 +3,7 @@
 // acknowledge. The row of the rule states the facts of one decision for the
 // whole rule: the verdict, the count of each group, the severity, the
 // machines, the span of the events, why it waits and what the action writes.
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NeedsYou } from './NeedsYou';
@@ -13,6 +13,7 @@ vi.mock('../lib/api', async () => {
   return { ...actual, getNeedsYouItems: vi.fn(), getNeedsYouCount: vi.fn() };
 });
 import { getNeedsYouCount, getNeedsYouItems, type NeedsYouCount, type NeedsYouItem } from '../lib/api';
+import { waitAge } from '../lib/needsYouItems';
 import { forbiddenWords } from '../test/analystWords';
 
 const NOW = new Date('2026-11-14T12:00:00Z');
@@ -108,6 +109,19 @@ describe('Needs you: the rules with open false positives', () => {
     expect(screen.getByTestId('needs-you-scope')).toHaveTextContent(
       'other investigations, rules with open false positives, then alert groups.',
     );
+  });
+
+  // M10: the wait starts when the item appears. The span starts at the oldest event.
+  it('states the span from the oldest event and the wait from its own start', async () => {
+    const item: NeedsYouItem = { ...RULE, since: '2026-11-14T08:00:00Z', oldestEventAt: '2026-10-01T00:00:00Z' };
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [item], total: 1 });
+    mount();
+    const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'rule')!;
+    expect(within(row).getByTestId('needs-you-rule-span')).toHaveTextContent(
+      'Events from 2026-10-01 00:00 UTC to 2026-11-14 09:00 UTC',
+    );
+    expect(row).toHaveTextContent(waitAge(item.since)!.text);
+    expect(row).not.toHaveTextContent(waitAge('2026-10-01T00:00:00Z')!.text);
   });
 
   it('prepares the row of a rule with the facts of the decision', async () => {
@@ -206,7 +220,8 @@ describe('Needs you: the rules with open false positives', () => {
     expect(chip).toHaveAttribute('href', '/needs-you?type=rule');
     expect(chip).toHaveAttribute('aria-current', 'page');
     expect(await screen.findByText('1', { selector: '[data-testid="needs-you-filter-rule"] span' })).toBeTruthy();
-    const rows = screen.getAllByTestId('needs-you-item');
+    // The chip takes the count of the top bar, which can land before the list.
+    const rows = await screen.findAllByTestId('needs-you-item');
     expect(rows.map((r) => r.dataset.type)).toEqual(['rule']);
   });
 
@@ -222,5 +237,158 @@ describe('Needs you: the rules with open false positives', () => {
     expect(container.querySelector('.truncate, [class*="line-clamp"], .text-ellipsis')).toBeNull();
     expect(forbiddenWords(container)).toEqual([]);
     expect(container.textContent).not.toMatch(/\bkinds?\b/i);
+  });
+});
+
+// The box "Rules with open false positives" stood above the threats, and the
+// list held a group with the same title and a second button "Show the rules"
+// (panel of 1.6.2, O4). The summary now stands once, at the head of
+// Housekeeping, before the age sections: its counts hold rules of every age.
+describe('Needs you: the summary of the rules', () => {
+  const TITLE = 'Rules with open false positives';
+  const FACTS = {
+    rules: 2,
+    false_positives: 474,
+    top_rules: 2,
+    top_share: 100,
+    reasons: { high_stakes: 471, weak: 3 },
+    auto_ack_failed: null,
+  };
+  const WEEK_RULE: NeedsYouItem = { ...RULE, part: 'housekeeping', ageGroup: 'week' };
+  const OLD_RULE: NeedsYouItem = {
+    ...RULE,
+    id: 'rule-old',
+    title: 'ET INFO Example agent',
+    href: '/needs-you/rule/rule-old',
+    part: 'housekeeping',
+    ageGroup: 'older',
+    count: 3,
+    confident: 0,
+    weak: 3,
+  };
+  const serve = (items: NeedsYouItem[], facts: Partial<typeof FACTS> = {}) =>
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items, total: items.length, unknown: [], rule_facts: { ...FACTS, ...facts } });
+  /** The elements of a title that no hidden part holds. */
+  const shown = (els: HTMLElement[]) => els.filter((el) => !el.closest('[hidden]'));
+  const titles = () => shown(screen.queryAllByRole('heading', { name: TITLE, hidden: true }));
+  const buttons = () => shown(screen.queryAllByRole('button', { name: /^(Show|Hide) the rules$/, hidden: true }));
+  const ruleRows = () => screen.getAllByTestId('needs-you-item').filter((r) => r.dataset.type === 'rule');
+
+  it('states the title and the button once, after the threats and outside both age sections', async () => {
+    serve([OTHER, WEEK_RULE, ALERTS, OLD_RULE]);
+    mount();
+    await screen.findAllByTestId('needs-you-item');
+    expect(titles()).toHaveLength(1);
+    expect(buttons()).toHaveLength(1);
+    const summary = screen.getByTestId('needs-you-rule-summary');
+    expect(summary.textContent).toBe('2 rules, 474 open false positives.');
+    expect(summary.closest('section[data-age]')).toBeNull();
+    expect(summary.closest('section[data-part]')).toHaveAttribute('data-part', 'housekeeping');
+    const threat = screen.getAllByTestId('needs-you-item').find((r) => r.dataset.type === 'investigation')!;
+    expect(threat.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // An age section that holds closed rules only does not show. Its rows stay
+    // in the page, so a jump finds them.
+    expect(ruleRows()).toHaveLength(2);
+    const housekeeping = screen.getByRole('region', { name: 'Housekeeping' });
+    expect(within(housekeeping).queryByRole('region', { name: 'Older' })).toBeNull();
+    // NEGATIVE CONTROL: the age section with the alert groups shows.
+    const week = within(housekeeping).getByRole('region', { name: 'This week' });
+    // The heading counts what it shows: the 9 alert groups, then the rule too.
+    await waitFor(() => expect(within(week).getByTestId('needs-you-age-heading').textContent).toBe('This week · 9'));
+    fireEvent.click(buttons()[0]);
+    expect(within(week).getByTestId('needs-you-age-heading').textContent).toBe('This week · 10');
+  });
+
+  it('shows and hides the rules of both ages with the one button', async () => {
+    serve([OTHER, WEEK_RULE, ALERTS, OLD_RULE]);
+    mount();
+    const button = await screen.findByTestId('needs-you-rules-show');
+    expect(button).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(button);
+    expect(button).toHaveTextContent('Hide the rules');
+    expect(button).toHaveAttribute('aria-expanded', 'true');
+    expect(shown(ruleRows())).toHaveLength(2);
+    expect(buttons()).toHaveLength(1);
+    fireEvent.click(button);
+    expect(button).toHaveTextContent('Show the rules');
+    expect(shown(ruleRows())).toHaveLength(0);
+  });
+
+  // The open rules showed the title a second time, 100 px under the first
+  // (visual dogfood 2026-12-25, NY-07).
+  it('shows the title once with the rules open, and the check box keeps its name', async () => {
+    serve([OTHER, WEEK_RULE, ALERTS, OLD_RULE]);
+    mount();
+    fireEvent.click(await screen.findByTestId('needs-you-rules-show'));
+    const inView = titles().filter((t) => !t.closest('.sr-only'));
+    expect(inView.map((t) => t.tagName)).toEqual(['H3']);
+    const boxes = screen.getAllByRole('checkbox', { name: /^Select every row of the group: Rules with open false positives/ });
+    expect(boxes).toHaveLength(2);
+    // A short label stands beside each box.
+    for (const box of boxes) expect(box.closest('div')).toHaveTextContent(/Select the rules$/);
+    // NEGATIVE CONTROL: the other groups keep their heading in view.
+    expect(screen.getByRole('heading', { name: 'Alert groups with no verdict' }).closest('.sr-only')).toBeNull();
+  });
+
+  // Panel of 1.6.2, L5: the button opened the rows about 3,250 px down, and
+  // the page did not move.
+  it('goes to the first rule at the press, and the row takes the focus', async () => {
+    const proto = Element.prototype as unknown as { scrollIntoView: () => void };
+    const before = proto.scrollIntoView;
+    const scrolled: string[] = [];
+    proto.scrollIntoView = function (this: HTMLElement) {
+      scrolled.push(this.id);
+    };
+    try {
+      serve([OTHER, WEEK_RULE, ALERTS, OLD_RULE]);
+      mount();
+      const button = await screen.findByTestId('needs-you-rules-show');
+      fireEvent.click(button);
+      const [first] = ruleRows();
+      await waitFor(() => expect(document.activeElement).toBe(first));
+      expect(first.closest('[hidden]')).toBeNull();
+      expect(scrolled).toEqual([first.id]);
+      // NEGATIVE CONTROL: the press that hides the rules moves nothing.
+      fireEvent.click(button);
+      await waitFor(() => expect(shown(ruleRows())).toHaveLength(0));
+      expect(scrolled).toEqual([first.id]);
+    } finally {
+      proto.scrollIntoView = before;
+    }
+  });
+
+  it('shows no button where the rules are always open', async () => {
+    serve([OTHER, WEEK_RULE]);
+    mount('/needs-you?type=rule');
+    await screen.findByTestId('needs-you-rule-summary');
+    expect(buttons()).toHaveLength(0);
+    expect(shown(ruleRows())).toHaveLength(1);
+  });
+
+  it('states the summary once after the list when the list holds no rule', async () => {
+    serve([OTHER, ALERTS]);
+    mount();
+    const summary = await screen.findByTestId('needs-you-rule-summary');
+    expect(titles()).toHaveLength(1);
+    expect(buttons()).toHaveLength(0);
+    const rows = screen.getAllByTestId('needs-you-item');
+    expect(rows[rows.length - 1].compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('keeps the chip of a reason with no item, so a press clears it', async () => {
+    serve([], { rules: 0, false_positives: 0, reasons: { high_stakes: 0, weak: 0 } });
+    mount('/needs-you?reason=weak');
+    const chip = await screen.findByTestId('needs-you-reason-weak');
+    fireEvent.click(chip);
+    await waitFor(() => expect(screen.queryByTestId('needs-you-reason-weak')).toBeNull());
+  });
+
+  it('NEGATIVE CONTROL: a server with no facts keeps the heading and the button of the group', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [OTHER, WEEK_RULE, ALERTS], total: 3 });
+    mount();
+    fireEvent.click(await screen.findByTestId('needs-you-rules-show'));
+    expect(titles()).toHaveLength(1);
+    expect(shown(ruleRows())).toHaveLength(1);
+    expect(screen.queryByTestId('needs-you-rule-summary')).toBeNull();
   });
 });

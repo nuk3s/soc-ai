@@ -28,8 +28,10 @@ import {
   type NeedsYouItemType,
 } from './api';
 import type { BulkTarget, Verb } from './bulkApi';
+import { closeSigns } from './headline';
 import { kindLabel } from './kinds';
 import { EVIDENCE_WEAK } from './tooltips';
+import { rowName } from './rowName';
 import { utcStamp } from './timeRange';
 
 /** The most items the server sends. */
@@ -101,7 +103,23 @@ export const NEEDS_YOU_SCOPE_STEPS: readonly string[] = [
     'leads, other investigations, rules with open false positives, then alert groups.',
   'Each group sorts by impact, severity and newest event. The rules sort by the count with checked ' +
     'evidence, the largest first, and then by newest event.',
+  'Three or more other investigations with the same result stand in one line, at the place of the first one. ' +
+    'An investigation beyond its authorization keeps its own row, and so does an investigation ' +
+    'with a differing verdict on its activity.',
 ];
+/** Why a campaign stands above a true positive with a high confidence. The
+ *  fold stated the order and no reason, and it stands below the list (panel
+ *  1.6.2, M10). */
+export const CAMPAIGN_FIRST_REASON =
+  'In each age group, a campaign comes first because one decision covers its investigations.';
+/** The first age group of the list that holds a campaign and another item: the
+ *  reason stands under its heading "Campaigns", one time. It was the first line
+ *  of the list, above the first item (visual dogfood, NY-13). */
+export function campaignLeads<T extends { items: readonly Pick<NeedsYouItem, 'type'>[] }>(ages: readonly T[]): T | undefined {
+  return ages.find(
+    ({ items }) => items.some((i) => i.type === 'campaign') && items.some((i) => i.type !== 'campaign'),
+  );
+}
 /** The order of the list in one text. */
 export const NEEDS_YOU_SCOPE = NEEDS_YOU_SCOPE_STEPS.join(' ');
 
@@ -158,6 +176,16 @@ export function needsYouHeaderWords(
   return words[0].toUpperCase() + words.slice(1);
 }
 
+/** "51 housekeeping decisions wait on you. No threat decision waits." The menu
+ *  counts the threat decisions only, so the total alone read as a contradiction
+ *  (visual dogfood, NY-21, and decision D-28). `threatsRead` is false when
+ *  soc-ai could not read a threat type: the second sentence is then unknown. */
+export function needsYouHousekeepingWords(n: number, floor: boolean, threatsRead: boolean): string {
+  const count = `${floor ? 'At least ' : ''}${n.toLocaleString()}`;
+  const words = `${count} housekeeping ${n === 1 ? 'decision waits' : 'decisions wait'} on you.`;
+  return threatsRead ? `${words} No threat decision waits.` : words;
+}
+
 const UNREAD_WORDS: Record<NeedsYouItemType, string> = {
   campaign: 'the campaigns',
   investigation: 'the investigations',
@@ -204,6 +232,19 @@ export function waitAge(since: string | null, now = Date.now()): { text: string;
   return { text: `Waits for ${unit(days, 'day')}`, old: days > OLD_DAYS };
 }
 
+/** "Longest wait: 14 minutes", for the line of the investigations with the
+ *  same result, and the start of that wait. Null when no row holds a time. */
+export function longestWait(
+  items: readonly Pick<NeedsYouItem, 'since'>[],
+  now = Date.now(),
+): { text: string; old: boolean; since: string } | null {
+  const oldest = items
+    .flatMap(({ since }) => (since && !Number.isNaN(Date.parse(since)) ? [since] : []))
+    .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
+  const age = oldest ? waitAge(oldest, now) : null;
+  return age && { text: age.text.replace(/^Waits (?:for )?/, 'Longest wait: '), old: age.old, since: oldest };
+}
+
 /** The hover text of a machine chip: the name and the address, or what soc-ai
  *  does not hold of them. */
 export function machineTitle(m: { name: string | null; address: string | null }): string {
@@ -233,19 +274,27 @@ export function needsYouGroupOf(item: Pick<NeedsYouItem, 'type' | 'verdict'>): N
 }
 
 /** "True positive investigations · 13". No count when it is not known. A
- *  floor reads "200+". `held` counts the rows that the page holds after a
- *  close or a Dismiss of this page: "Other investigations · 0 wait · 1
- *  decided on this page". The heading read "· 0" over the held row (second
- *  walk on the range 2026-11-23, K6). */
+ *  floor reads "200+". `held` counts the decided rows that the page holds:
+ *  "Other investigations · 0 wait · 1 decided". A colleague can have decided
+ *  such a row, so the words name no page (visual dogfood, NY-05). The heading
+ *  read "· 0" over the held row (second walk on the range 2026-11-23, K6). */
 export function needsYouGroupHeading(group: NeedsYouGroup, n: number | null, floor = false, held = 0): string {
   const label = NEEDS_YOU_GROUP_LABEL[group];
   if (held > 0) {
-    const decided = `${held.toLocaleString()} decided on this page`;
+    const decided = `${held.toLocaleString()} decided`;
     if (n === null) return `${label} · ${decided}`;
     const verb = n === 1 && !floor ? 'waits' : 'wait';
     return `${label} · ${n.toLocaleString()}${floor ? '+' : ''} ${verb} · ${decided}`;
   }
   return n === null ? label : `${label} · ${n.toLocaleString()}${floor ? '+' : ''}`;
+}
+
+/** The short label beside the check box of the open rules: the strip above it
+ *  holds the title. It also states the decided rows that the page holds. */
+export function rulesSelectWords(selectable: boolean, decided: number): string {
+  return [selectable && 'Select the rules', decided > 0 && `${decided.toLocaleString()} decided`]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 /** The items in their groups, the order of the server kept. */
@@ -260,6 +309,94 @@ export function needsYouGroups<T extends Pick<NeedsYouItem, 'type' | 'verdict'>>
     else out.push({ group, items: [item] });
   }
   return out;
+}
+
+// ── The rows with one sentence (panel of 1.6.2, O5) ─────────────────────────
+
+/** The fewest equal sentences that make a fold. */
+const FOLD_MIN = 3;
+
+/** The general sentence of a verdict that a check lowered. The server writes it
+ *  (_NOT_SUPPORTED in soc_ai/agent/gates.py), and
+ *  tests/test_p162_verdict_text_close.py holds the two equal. */
+const LOWERED_LINE = 'The evidence does not support the answer of the model';
+
+/** One place of a group: a row, or a fold of rows that state one sentence. */
+export type NeedsYouEntry<T> = { fold: false; item: T } | { fold: true; key: string; line: string; items: T[] };
+
+/** The rows of a group, with the rows that state one sentence in one fold.
+ *  After a sweep about 20 rows of "Other investigations" led with the same
+ *  sentence, and the page was 5 to 7 windows tall (panel of 1.6.2, O5). The
+ *  fold stands at the place of its first row, and the order of the server
+ *  stays inside it.
+ *
+ *  A true positive, a campaign, a lead and a rule keep a row of their own, and
+ *  so does an investigation beyond its authorization: a closed fold must not
+ *  hide it. A row with no line from `lineOf` keeps its own row too. The
+ *  verdict is a part of the key, so a fold holds one result. The general
+ *  sentence of a lowered verdict states nothing of the alert, so the rule is a
+ *  part of the key there: one checkbox held unrelated rules (NY-01). */
+export function foldEqualLines<T extends Pick<NeedsYouItem, 'type' | 'title' | 'verdict' | 'authorization'>>(
+  items: readonly T[],
+  lineOf: (item: T) => string,
+): NeedsYouEntry<T>[] {
+  const keys = items.map((item) => {
+    const line = needsYouGroupOf(item) === 'other' && !item.authorization?.beyond ? lineOf(item) : '';
+    if (!line) return null;
+    const rule = line.includes(LOWERED_LINE) ? `|${item.title}` : '';
+    return `${item.verdict ?? ''}|${line}${rule}`;
+  });
+  const out: NeedsYouEntry<T>[] = [];
+  const folded = new Set<string>();
+  items.forEach((item, i) => {
+    const key = keys[i];
+    const equal = key === null ? [] : items.filter((_, j) => keys[j] === key);
+    if (key === null || equal.length < FOLD_MIN) return void out.push({ fold: false, item });
+    if (folded.has(key)) return;
+    folded.add(key);
+    out.push({ fold: true, key, line: lineOf(item), items: equal });
+  });
+  return out;
+}
+
+/** "20 investigations with the same result". `decided` counts the
+ *  decided rows that the page holds. */
+export function foldHeadline(n: number, decided = 0): string {
+  const label = `${n.toLocaleString('en-US')} investigations with the same result`;
+  return decided > 0 ? `${label} · ${decided.toLocaleString('en-US')} decided` : label;
+}
+
+/** "Rules: ET SCAN Nmap (4), ET POLICY curl (3), and 6 more rules". The two
+ *  rules with the most rows show whole. */
+export function foldRuleWords(items: readonly Pick<NeedsYouItem, 'title'>[]): string {
+  const counts = new Map<string, number>();
+  for (const { title } of items) counts.set(title, (counts.get(title) ?? 0) + 1);
+  const names = [...counts].sort((a, b) => b[1] - a[1]).map(([title, n]) => `${title} (${n.toLocaleString('en-US')})`);
+  if (names.length === 1) return `Rule: ${names[0]}`;
+  const more = names.length - 2;
+  if (more === 0) return `Rules: ${names[0]} and ${names[1]}`;
+  return `Rules: ${names[0]}, ${names[1]}, and ${more.toLocaleString('en-US')} more ${more === 1 ? 'rule' : 'rules'}`;
+}
+
+const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
+
+/** The highest severity of the rows, or null when no row holds one. */
+export function foldSeverity(items: readonly Pick<NeedsYouItem, 'severity'>[]): (typeof SEVERITIES)[number] | null {
+  return SEVERITIES.find((sev) => items.some((item) => item.severity === sev)) ?? null;
+}
+
+/** What the sweeps added to the investigations that wait. The count of the page
+ *  rose while an analyst worked, and nothing named the cause (panel of 1.6.2,
+ *  O5). `waiting` is the count of the investigations that wait, or null when it
+ *  is not known: "these investigations" pointed at no noun (visual dogfood,
+ *  NY-22). Null when no sweep added one. */
+export function sweepAddedWords(n: number, waiting: number | null, floor = false): string | null {
+  if (n <= 0) return null;
+  const count = `${floor ? 'at least ' : ''}${n.toLocaleString('en-US')}`;
+  const of = (total: number) => (total === 1 ? 'investigation that waits' : 'investigations that wait');
+  const added =
+    waiting === null ? `${count} ${of(n)}` : waiting === 1 ? `the 1 ${of(1)}` : `${count} of the ${waiting.toLocaleString('en-US')} ${of(waiting)}`;
+  return `In the last 24 hours, sweeps of Alerts added ${added}.`;
 }
 
 // ── The two parts and the two age groups (QU2) ──────────────────────────────
@@ -413,10 +550,13 @@ export function needsYouSections<T extends SectionItem>(
   }).filter((section) => section.ages.length > 0);
 }
 
+/** The label of the time of an event, on an investigation row and in the hover. */
+export const EVENT_TIME_LABEL = 'Event';
+
 /** The time of the event that the order reads: "Event 2026-11-14 09:00 UTC".
  *  An item with no event time says so. */
 export function needsYouEventWords(eventAt: string | null | undefined): string {
-  return eventAt ? `Event ${utcStamp(eventAt)}` : 'Event time unknown';
+  return eventAt ? `${EVENT_TIME_LABEL} ${utcStamp(eventAt)}` : 'Event time unknown';
 }
 
 /** The label of the time of a campaign row: the last activity of the
@@ -431,10 +571,39 @@ export const CAMPAIGN_TIME_LABEL = 'Last activity';
  *  30 days" read "Waits for 7 minutes" (dogfood 2026-12-16). */
 export const LEAD_TIME_LABEL = 'Newest observation';
 
+/** The label of the time of a rule row: the newest open event of the rule. */
+export const RULE_TIME_LABEL = 'Newest event';
+
+/** The label of the time of a row, on the row and in its hover. A waiting
+ *  investigation and a waiting rule showed "Waits under 1 minute" above a bare
+ *  time of hours before, and the two times read as a contradiction (visual
+ *  dogfood, NY-08, and decision D-29). */
+export function needsYouTimeLabel(type: string): string {
+  if (type === 'campaign') return CAMPAIGN_TIME_LABEL;
+  if (type === 'lead') return LEAD_TIME_LABEL;
+  return type === 'rule' ? RULE_TIME_LABEL : EVENT_TIME_LABEL;
+}
+
+/** What tells an investigation from another one of the same rule: its first
+ *  machine and the time of its event. The other types name themselves. */
+export function needsYouRowWhich(item: Pick<NeedsYouItem, 'type' | 'machines' | 'eventAt'>): string | null {
+  if (item.type !== 'investigation') return null;
+  const machine = item.machines?.[0];
+  return (
+    rowName(
+      machine?.name || machine?.address,
+      item.eventAt && `event ${utcStamp(item.eventAt, { seconds: true })}`,
+    ) || null
+  );
+}
+
+/** The name of a row for its controls (lib/rowName.ts). */
+export function needsYouRowName(item: Pick<NeedsYouItem, 'type' | 'title' | 'machines' | 'eventAt'>): string {
+  return rowName(item.title, needsYouRowWhich(item));
+}
+
 export function needsYouTimeWords(item: { type: string; eventAt?: string | null }): string {
-  if (item.type === 'campaign' && item.eventAt) return `${CAMPAIGN_TIME_LABEL} ${utcStamp(item.eventAt)}`;
-  if (item.type === 'lead' && item.eventAt) return `${LEAD_TIME_LABEL} ${utcStamp(item.eventAt)}`;
-  return needsYouEventWords(item.eventAt);
+  return item.eventAt ? `${needsYouTimeLabel(item.type)} ${utcStamp(item.eventAt)}` : needsYouEventWords(null);
 }
 
 /** The impact mark applies to a true positive: one chip, "Impact unknown"
@@ -462,11 +631,11 @@ export function ruleCountWords(item: Pick<NeedsYouItem, 'count' | 'confident' | 
 
 /** The span of the open events of a rule: "Events from {oldest} to
  *  {newest}". One time when both are the same. Null with no time. */
-export function ruleSpanWords(since: string | null, eventAt: string | null | undefined): string | null {
+export function ruleSpanWords(oldest: string | null, eventAt: string | null | undefined): string | null {
   // One event: the right column of the row states its time. The row printed
   // "Event <time>" twice (finding queue-20).
-  if (!since || !eventAt || since === eventAt) return null;
-  return `Events from ${utcStamp(since)} to ${utcStamp(eventAt)}`;
+  if (!oldest || !eventAt || oldest === eventAt) return null;
+  return `Events from ${utcStamp(oldest)} to ${utcStamp(eventAt)}`;
 }
 
 // ── The headline of a row (finding queue-9) ─────────────────────────────────
@@ -482,8 +651,15 @@ export function isDocumentId(token: string): boolean {
   return /^[A-Za-z0-9_-]{20}$/.test(t) && (t.match(/[a-z](?=[A-Z])/g) ?? []).length >= 3;
 }
 
-/** A bare context key of the model, such as `host_alert_profile`. */
-const CONTEXT_KEY = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/;
+/** An id in a list that the text names as citations. An id can turn from lower
+ *  to upper case twice only ("4d6cTp8BwxVkvmc70vqw"), and the word before the
+ *  list says what it is, so mixed case and a digit are enough. */
+const isCitedId = (t: string) => /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{20}$/.test(t);
+
+/** A bare context key of the model, such as `host_alert_profile`. It has three
+ *  words or more, as in plainHeadline. A name such as svc_backup has two, and
+ *  stays. */
+const CONTEXT_KEY = /^[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}$/;
 
 /** The person of a verdict that an analyst set, and the verdict text
  *  without the prefix of the stored form "Verdict set by <name>: <text>".
@@ -497,28 +673,79 @@ export function verdictSetBy(text: string): { by: string | null; text: string } 
   return { by: m[1].trim(), text: rest.charAt(0).toUpperCase() + rest.slice(1) };
 }
 
-/** The headline of a row with no document id and no context key. Row titles
- *  printed the output of the model: "(cites sQlrbKABrLbNECWiIyA5, ...)",
- *  "Payload wJnSaKABrLbNECWi6VwJ confirms" and "(host_alert_profile)". The
- *  ids are the cited evidence of the expanded row and of the investigation
- *  page. A parenthesis that holds another word stays whole. */
-export function needsYouHeadline(text: string): string {
-  const out = text
-    .replace(/\s*\(([^()]*)\)/g, (whole, inner: string) => {
-      const items = inner
-        .replace(/^\s*cites?:?\s+/i, '')
-        .split(/[,;]\s*|\s+and\s+/)
-        .map((x) => x.trim())
-        .filter(Boolean);
-      return items.length > 0 && items.every((x) => isDocumentId(x) || CONTEXT_KEY.test(x)) ? '' : whole;
-    })
-    .split(/(\s+)/)
-    .map((part) => {
+/** The text less each parenthesis that holds only document ids, with "cites",
+ *  "citations" or "ids" in front of them. `also` names more words that can
+ *  leave. A parenthesis that holds another word stays whole. */
+function dropIdLists(text: string, also: (word: string, named: boolean) => boolean = () => false): string {
+  return text.replace(/\s*\(([^()]*)\)/g, (whole, inner: string) => {
+    const list = inner.replace(/^\s*(?:cites?|citations?|ids?):?\s+/i, '');
+    const cited = list !== inner;
+    const named = /^\s*ids?\b/i.test(inner);
+    const items = list
+      .split(/[,;]\s*|\s+and\s+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    return items.length > 0 && items.every((x) => isDocumentId(x) || (cited && isCitedId(x)) || also(x, named)) ? '' : whole;
+  });
+}
+
+const tidy = (text: string) => closeSigns(text.replace(/\s{2,}/g, ' ')).trim();
+
+/** The text of the open evidence with no list of document ids: the chips under
+ *  it hold the ids. The text keeps each other word, because the headline rule
+ *  took the account names of "(svc_backup, svc_web)" out of the evidence of a
+ *  true positive (visual dogfood, NY-10). */
+export function evidenceText(text: string): string {
+  return tidy(dropIdLists(text));
+}
+
+/** A word that needs the id after it: "See ids X", "X and Y", "is in X". */
+const NEEDS_OBJECT = /^(?:ids?|and|or|of|in|on|at|to|by|from|for|with|see|the)$/i;
+
+/** A noun that says nothing without its id, after a preposition or "as": "is in
+ *  event X", "as event X shows" (visual dogfood, NY-10). "Payload X confirms"
+ *  can lose its id. */
+const ID_NOUN = /^(?:event|document|payload)$/i;
+const LEADS_NOUN = /^(?:as|of|in|on|at|to|by|from|for|with|see)$/i;
+
+/** The text less each bare document id that its sentence can lose, such as
+ *  "Payload wJnSaKABrLbNECWi6VwJ confirms". An id of a list, an id that starts
+ *  the text, an id after a preposition and an id after "in event" stay: the
+ *  sentence is broken without them. */
+function dropBareIds(text: string): string {
+  const parts = text.split(/(\s+)/);
+  return parts
+    .map((part, i) => {
       const bare = part.replace(/[.,;:]+$/, '');
-      return isDocumentId(bare) ? part.slice(bare.length) : part;
+      if (!isDocumentId(bare)) return part;
+      const before = parts[i - 2] ?? '';
+      const after = parts[i + 2] ?? '';
+      const stays =
+        !/^[\w'-]+$/.test(before) ||
+        NEEDS_OBJECT.test(before) ||
+        (ID_NOUN.test(before) && LEADS_NOUN.test(parts[i - 4] ?? '')) ||
+        part.slice(bare.length).startsWith(',') || /^(?:and|or)$/i.test(after);
+      return stays ? part : part.slice(bare.length);
     })
     .join('');
-  return out.replace(/\s{2,}/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
+}
+
+/** The headline of a row with no document id and no context key. Row titles
+ *  printed the output of the model: "(cites sQlrbKABrLbNECWiIyA5, ...)",
+ *  "(citations: 4d6cTp8BwxVkvmc70vqw, ...)", "(id 9d6cTp8BwxVkvmc70vru)",
+ *  "Payload wJnSaKABrLbNECWi6VwJ confirms" and "(host_alert_profile)". The
+ *  ids are the cited evidence of the expanded row and of the investigation
+ *  page. */
+export function needsYouHeadline(text: string): string {
+  // "(id svc_sql_prod)" can name an account, so a context key after "id" stays.
+  return tidy(dropBareIds(dropIdLists(text, (x, named) => !named && CONTEXT_KEY.test(x))));
+}
+
+/** True when a sentence of the summary says what the line of the row says.
+ *  Only document ids can differ. A line that lost another word is no copy, so
+ *  the open evidence then shows the whole sentence. */
+export function repeatsRowLine(sentence: string, line: string): boolean {
+  return tidy(dropBareIds(dropIdLists(sentence))) === tidy(line);
 }
 
 /** The sentence of what formed a lead, from its observations: "Formed from 1
@@ -586,11 +813,18 @@ export function needsYouCountKey(type: NeedsYouItemType): NeedsYouCountKey {
 /** The reason chips of the rule section, in their order. `weak` is the group
  *  of weak evidence. */
 export const RULE_REASON_CHIPS: ReadonlyArray<{ value: string; label: string; title?: string }> = [
-  { value: 'high_stakes', label: 'High or critical' },
+  // The reason also holds each malware and exploit alert (HOLD_LABELS of
+  // rule_decisions.py). "High or critical" listed rules of Low severity
+  // (visual dogfood, NY-02).
+  { value: 'high_stakes', label: 'High, critical, malware or exploit' },
   { value: 'auto_ack_failed', label: 'Automatic acknowledge failed' },
   { value: 'weak', label: 'Weak evidence', title: EVIDENCE_WEAK },
-  { value: 'auto_ack_off', label: 'Automatic acknowledge off' },
+  // A fact of the time when the investigation ended, not the setting of now.
+  { value: 'auto_ack_off', label: 'Automatic acknowledge was off' },
 ];
+
+/** The unit of the counts of the reason chips, one time before them. */
+export const RULE_REASON_UNIT = 'Open false positives by hold reason';
 
 /** The words of a reason chip value, for the header sentence. */
 export function ruleReasonLabel(value: string): string {
@@ -672,8 +906,8 @@ export function olderLineWords(
 }
 
 /** The summary row of the closed rule section: "106 rules, 1,993 open false
- *  positives. 5 rules hold 56%." The second sentence stands only when more
- *  rules than the top ones wait. */
+ *  positives. 5 rules hold 56% of the open false positives." The second
+ *  sentence stands only when more rules than the top ones wait. */
 export function ruleSummaryWords(facts: NeedsYouRuleFacts): string {
   const held = facts.held_alerts ?? 0;
   const parts = [
@@ -684,7 +918,7 @@ export function ruleSummaryWords(facts: NeedsYouRuleFacts): string {
   ].filter(Boolean);
   const head = `${nn(facts.rules, 'rule', 'rules')}, ${parts.join(' and ')}.`;
   if (facts.rules <= facts.top_rules || facts.top_rules === 0) return head;
-  return `${head} ${nn(facts.top_rules, 'rule holds', 'rules hold')} ${facts.top_share}%.`;
+  return `${head} ${nn(facts.top_rules, 'rule holds', 'rules hold')} ${facts.top_share}% of the open false positives.`;
 }
 
 function day(iso: string | null): string {
@@ -721,9 +955,11 @@ export function ruleAckCount(item: Pick<NeedsYouItem, 'confident' | 'count' | 'a
   return typeof sent === 'number' ? sent : (item.confident ?? item.count ?? 0);
 }
 
-/** The line of a row button whose plan takes a count other than its label. */
+/** The line of a press that wrote nothing, because its plan takes a count
+ *  that the label did not state. The line said "One press acknowledges" and
+ *  asked for a second one (visual dogfood, NY-04). */
 export function ruleCountChangedWords(alerts: number): string {
-  return `One press acknowledges ${nn(alerts, 'alert', 'alerts')} in Security Onion. Press again to acknowledge ${alerts === 1 ? 'it' : 'them'}.`;
+  return `soc-ai wrote nothing. The rule has ${nn(alerts, 'alert', 'alerts')} to acknowledge. Press again to acknowledge ${alerts === 1 ? 'it' : 'them'} in Security Onion.`;
 }
 
 /** The line under the bulk bar when the selection holds a rule. */

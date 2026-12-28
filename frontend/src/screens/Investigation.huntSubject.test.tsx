@@ -78,9 +78,9 @@ describe('the subject panel of a hunt investigation', () => {
     // panel is folded. It carries the sentence the list chip carries.
     expect(screen.getByText('Subject: hunt').getAttribute('title')).toBe(CHIP_SUBJECT_HUNT);
     const panel = screen.getByTestId('investigation-subject');
-    const objective = within(panel).getByText(
-      'Sweep for directory replication by a non-machine account',
-    );
+    // The link of the hunt has the same words (HHC-14).
+    const objective = within(panel).getByTestId('subject-objective-lead');
+    expect(objective.textContent).toBe('Sweep for directory replication by a non-machine account');
     expect(objective.getAttribute('title')).toBe(SUBJECT_OBJECTIVE);
   });
 
@@ -114,10 +114,10 @@ describe('the subject panel of a hunt investigation', () => {
     expect(items.map((li) => li.textContent)).toEqual(['Finding 2', 'Finding 4']);
   });
 
-  it('links the hunt and the lead, and counts the documents', () => {
+  it('links the hunt and the lead, and counts the events', () => {
     mount({ subject: SUBJECT });
     const panel = screen.getByTestId('investigation-subject');
-    expect(within(panel).getByRole('link', { name: '01HUNTABC000000000000000000' })).toHaveAttribute(
+    expect(within(panel).getByRole('link', { name: SUBJECT.objective })).toHaveAttribute(
       'href',
       '/hunts/01HUNTABC000000000000000000',
     );
@@ -125,7 +125,7 @@ describe('the subject panel of a hunt investigation', () => {
     expect(lead).toHaveAttribute('href', '/leads/12');
     expect(lead.getAttribute('title')).toBe(SUBJECT_LEAD);
     const docs = within(panel).getByTestId('subject-documents');
-    expect(docs.textContent).toBe('3 documents');
+    expect(docs.textContent).toBe('3 events');
     expect(docs.getAttribute('title')).toBe(SUBJECT_DOCUMENTS);
   });
 
@@ -136,7 +136,7 @@ describe('the subject panel of a hunt investigation', () => {
     const { objective, hunt_id, lead_id } = SUBJECT;
     mount({ subject: { type: 'hunt', hunt_id, objective, lead_id } });
     const panel = screen.getByTestId('investigation-subject');
-    expect(within(panel).getByRole('link', { name: hunt_id })).toBeInTheDocument();
+    expect(within(panel).getByRole('link', { name: objective })).toBeInTheDocument();
     expect(screen.queryByTestId('subject-findings')).toBeNull();
     expect(screen.queryByTestId('subject-documents')).toBeNull();
   });

@@ -311,11 +311,15 @@ def test_a_cited_uid_resolves_through_an_oql_hit() -> None:
     assert alert and alert[0].cited is False
 
 
+@pytest.mark.parametrize("own_error", [False, True])
 @pytest.mark.parametrize("form", ["dict", "json", "targeted"])
-def test_a_get_event_raw_result_resolves_by_its_call_argument(form: str) -> None:
+def test_a_get_event_raw_result_resolves_by_its_call_argument(form: str, own_error: bool) -> None:
     base = _base()
     at = base + timedelta(hours=3, seconds=7)
     source = {"@timestamp": _z(at), "event": {"dataset": "zeek.dns"}, "dns": {"query_name": "x"}}
+    if own_error:
+        # A field of the grid document, and no failed read.
+        source["error"] = {"message": "x"}
     if form == "targeted":
         tool_events = [
             _ev(

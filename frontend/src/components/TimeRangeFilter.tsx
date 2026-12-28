@@ -149,7 +149,8 @@ export function menuOffset(box: { left: number; width: number } | undefined, vie
 /** One segment of the time range group: 30 px inside a frame of 32 px, the
  *  height of every control of a filter row (walk 3, 2026-12-06, shell-x3).
  *  Meta, weight 500. A focused segment rises over its neighbours, so the ring
- *  shows on all four sides. A label keeps one line: "older than 30d" wrapped
+ *  shows on all four sides. The ring follows the radius of the segment, so the
+ *  inner corners take the chip radius with the keyboard focus only (WK-16). A label keeps one line: "older than 30d" wrapped
  *  at 390 px and its second line met the border (final review F17). On a phone
  *  the padding is 6 px, so the group stays inside a window of 390 px. */
 const SEGMENT =
@@ -243,7 +244,7 @@ export function TimeRangeFilter({
             type="button"
             aria-pressed={value === t}
             onClick={() => onChange(t)}
-            className={`${SEGMENT} border-r border-border-2 first:rounded-l-control ${
+            className={`${SEGMENT} border-r border-border-2 first:rounded-l-control focus-visible:rounded-r-chip [&:not(:first-child)]:focus-visible:rounded-l-chip ${
               value === t ? 'bg-surface-3 text-text' : 'text-dim hover:text-text'
             }`}
           >
@@ -266,9 +267,9 @@ export function TimeRangeFilter({
           // On a phone the custom window takes a line of its own under the
           // presets, and its text may wrap. In one line with the presets it
           // ended up to 224 px past the right edge of the window.
-          className={`${SEGMENT} flex items-center gap-1.5 rounded-r-control ${
+          className={`${SEGMENT} flex items-center gap-1.5 rounded-r-control focus-visible:rounded-l-chip ${
             isCustom && custom
-              ? 'max-sm:w-full max-sm:whitespace-normal max-sm:rounded-b-control max-sm:rounded-tr-none max-sm:border-t max-sm:border-border-2 max-sm:py-1 max-sm:text-left '
+              ? 'max-sm:w-full max-sm:whitespace-normal max-sm:rounded-b-control max-sm:rounded-tr-none max-sm:focus-visible:rounded-tr-chip max-sm:focus-visible:rounded-bl-control max-sm:border-t max-sm:border-border-2 max-sm:py-1 max-sm:text-left '
               : ''
           }${isCustom || open ? 'bg-surface-3 text-text' : 'text-dim hover:text-text'}`}
         >

@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from elastic_transport import ConnectionError as EsConnectionError
 from fastapi.testclient import TestClient
+from soc_ai.api.webui.needs_you_facts import UntriagedGroups
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.webui.alerts_query import AlertGroup, GroupPage
@@ -207,7 +208,7 @@ def test_one_request_runs_the_pending_action_scan_once(client: TestClient) -> No
     with (
         patch(
             "soc_ai.api.webui.routes_alerts.untriaged_group_count",
-            AsyncMock(return_value=(1, False)),
+            AsyncMock(return_value=UntriagedGroups(1)),
         ),
         patch.object(routes_meta, "needs_you_runs", counted),
     ):

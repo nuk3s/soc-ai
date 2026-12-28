@@ -82,6 +82,8 @@ class PayloadFacts(BaseModel):
     entropy_bits_per_byte: float = 0.0
     printable_ratio: float = 0.0
     # Printable-escaped rendering of the first bytes (non-printables => '.').
+    # CR and LF stay: the credential mask of the cloud path and of the audit
+    # records finds a header at the start of a line only.
     preview: str = ""
     strings: list[str] = Field(default_factory=list)
     domains: list[str] = Field(default_factory=list)
@@ -257,7 +259,9 @@ async def decode_payload(data: str, encoding: str = "auto") -> PayloadFacts:
         decoded_bytes=len(raw),
         entropy_bits_per_byte=round(entropy, 3),
         printable_ratio=round(printable_ratio, 3),
-        preview="".join(chr(b) if 0x20 <= b <= 0x7E else "." for b in raw[:_PREVIEW_BYTES]),
+        preview="".join(
+            chr(b) if 0x20 <= b <= 0x7E or b in b"\r\n" else "." for b in raw[:_PREVIEW_BYTES]
+        ),
         strings=runs[:_MAX_STRINGS],
         domains=domains,
         urls=urls,

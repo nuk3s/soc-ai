@@ -57,6 +57,13 @@ def test_the_mark_of_a_capped_acknowledge_stays_inside_its_cell(
     page.locator("[data-testid^=alert-row-]").first.wait_for(timeout=_WAIT_MS)
     page.keyboard.press("j")
     page.keyboard.press("a")
+    # The first group holds a true positive, so the key asks first (F1). The
+    # focus is on Cancel, and nothing is written before the press.
+    ask = page.get_by_test_id("ack-confirm")
+    expect(ask).to_contain_text("The alert group has a true positive verdict.", timeout=_WAIT_MS)
+    expect(ask.get_by_role("button", name="Cancel")).to_be_focused()
+    expect(page.get_by_test_id("group-ack-mark")).to_have_count(0)
+    ask.get_by_role("button", name="Acknowledge", exact=True).click()
     mark = page.get_by_test_id("group-ack-mark").first
     expect(mark).to_have_text("Acknowledged 199. 1,204 left.", timeout=_WAIT_MS)
     inside = mark.evaluate(

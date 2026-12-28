@@ -9,7 +9,7 @@
 // A `?? 0` on the way in would turn that null straight back into the lie. These
 // tests hold the three renderings apart: a number, nothing, and a chip that
 // says the question has no answer here.
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '../lib/toast';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +54,7 @@ import {
   getWorkspaces,
   listSavedViews,
 } from '../lib/api';
-import { Alerts } from './Alerts';
+import { Alerts, GroupPeek } from './Alerts';
 import { ShellProvider } from '../shell/ShellContext';
 import { queueOf } from '../test/alertQueue';
 
@@ -110,13 +110,13 @@ async function showGroup(group: AlertGroup) {
 describe('the handled-count chips', () => {
   it('shows the number when the grid can count', async () => {
     await showGroup({ ...GROUP, ackedCount: 3, escalatedCount: 1 });
-    expect(screen.getByTitle('3 acknowledged')).toBeTruthy();
+    expect(screen.getByTitle(/^3 acknowledged\. soc-ai has no record of a person for them\./)).toBeTruthy();
     expect(screen.getByTitle('1 alert is on a case')).toBeTruthy();
   });
 
   it('shows nothing when the grid counted zero', async () => {
     await showGroup({ ...GROUP, ackedCount: 0, escalatedCount: 0 });
-    expect(screen.queryByTitle(/^\d+ acknowledged$/)).toBeNull();
+    expect(screen.queryByTitle(/^\d+ acknowledged/)).toBeNull();
     expect(screen.queryByTestId('counts-unknown')).toBeNull();
   });
 
@@ -153,4 +153,83 @@ describe('the campaign chip of a group', () => {
     await showGroup({ ...GROUP, campaign: null });
     expect(screen.queryByTestId('alert-campaign-es-1')).toBeNull();
   });
+});
+
+// Panel 1.6.2, F6: the row counted the acknowledged alerts and named no person,
+// and a deleted investigation left "Untriaged" with no word of the delete.
+describe('the people behind the state of a row', () => {
+  const tags = () => screen.getByTestId('alert-tags-es-1').textContent;
+  const caseOf = (id: string, escalatedBy?: string | null) => ({ id, url: `https://so.example.test/#/case/${id}`, escalatedBy });
+
+  it('names the person of the last press, and claims no more of the count', async () => {
+    await showGroup({ ...GROUP, ackedCount: 3, escalatedCount: 0, ackedBy: 'admin' });
+    expect(tags()).toContain('3 acknowledged, last press in soc-ai by admin');
+    // The words wrap in the column. A long name breaks and is never cut.
+    expect(screen.getByText('3 acknowledged, last press in soc-ai by admin').className).not.toContain('whitespace-nowrap');
+    // An automatic acknowledge adds to the count and names nobody.
+    expect(screen.getByTitle(/The count also holds the automatic acknowledges/)).toBeTruthy();
+  });
+
+  it('names who opened the case, and the link names it too', async () => {
+    await showGroup({
+      ...GROUP,
+      ackedCount: 0,
+      escalatedCount: 2,
+      cases: [caseOf('case-7', 'token:ci'), caseOf('case-8', 'token:ci')],
+      casesComplete: true,
+    });
+    const link = screen.getByRole('link', { name: /Open case case-7 in Security Onion/ });
+    expect(link.textContent).toBe('2 on a case, opened by API token ci');
+    expect(link).toHaveAccessibleName(/API token ci opened cases case-7, case-8\./);
+  });
+
+  it('names each person when two opened the cases', async () => {
+    await showGroup({
+      ...GROUP,
+      ackedCount: 0,
+      escalatedCount: 2,
+      cases: [caseOf('case-7', 'analyst1'), caseOf('case-8', 'analyst2')],
+      casesComplete: true,
+    });
+    expect(tags()).toContain('2 on a case, opened by analyst1, analyst2');
+  });
+
+  it('NEGATIVE CONTROL: names nobody on the row when a case has no record or the list is partial', async () => {
+    await showGroup({
+      ...GROUP,
+      ackedCount: 3,
+      escalatedCount: 5,
+      ackedBy: null,
+      cases: [caseOf('case-7', 'analyst1')],
+      casesComplete: false,
+    });
+    expect(tags()).toContain('3 acknowledged');
+    expect(tags()).not.toMatch(/ by /);
+    // The hover still says what is on record.
+    expect(screen.getByRole('link', { name: /analyst1 opened case case-7\./ })).toBeTruthy();
+  });
+
+  it('says who deleted the investigation, beside Untriaged', async () => {
+    await showGroup({ ...GROUP, deletedBy: 'admin' });
+    const row = screen.getByTestId('alert-row-es-1');
+    expect(row.textContent).toContain('Untriaged');
+    expect(within(row).getByTestId('alert-deleted-es-1')).toHaveTextContent('admin deleted the investigation');
+  });
+
+  it('says it in the drawer too, where "has not investigated" was false', async () => {
+    render(
+      <MemoryRouter>
+        <GroupPeek g={{ ...GROUP, deletedBy: 'admin' }} pending={false} onInvestigate={vi.fn()} />
+      </MemoryRouter>,
+    );
+    expect(screen.getByTestId('group-peek-answer').textContent).toBe('admin deleted the investigation of this alert group.');
+  });
+
+  it.each([{ invId: 'inv-2', verdict: 'false_positive' as const }, { triaging: true }])(
+    'NEGATIVE CONTROL: a new investigation ends the mark: %o',
+    async (over) => {
+      await showGroup({ ...GROUP, deletedBy: 'admin', ...over });
+      expect(screen.queryByTestId('alert-deleted-es-1')).toBeNull();
+    },
+  );
 });

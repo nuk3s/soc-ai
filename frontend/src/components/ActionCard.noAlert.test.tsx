@@ -66,12 +66,12 @@ describe('the card of a write with no Security Onion alert', () => {
   it('NEGATIVE CONTROL: a write blocked for another reason keeps its scope', () => {
     const reason = 'An analyst set the verdict to false positive.';
     mount({ ...esc, blockedReason: reason, blockedCode: 'analyst_verdict' });
-    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case for this alert.');
+    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days.');
     expect(screen.getByTestId('action-blocked').textContent).toBe(reason);
   });
 
   it('NEGATIVE CONTROL: the open escalate of an alert keeps its scope', () => {
     mount(esc);
-    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case for this alert.');
+    expect(screen.getByTestId('action-scope').textContent).toBe('Open one Security Onion case. soc-ai attaches the alerts of this rule on the same machines from the last 7 days. The next step states the count.');
   });
 });

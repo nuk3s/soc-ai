@@ -12,7 +12,8 @@ The test fixes the time of the page at 12:00 UTC on Thursday 2026-11-19. The
 second clock of Pacific/Chatham then reads "Fri 01:45 GMT+13:45", the longest
 form of a second clock. The browser zone is America/Chicago, so the tooltips
 of "Off" state CST. The needs-you answer holds 9999 decisions and a part that
-the server could not read, so the badge reads "9999+".
+the server could not read. The bell shows no number (D-30), and its name says
+"9999 or more need you".
 
 Set ``WIDTH_SHOTS_DIR`` to a directory to keep a screenshot of the top bar.
 
@@ -208,7 +209,9 @@ def test_the_top_bar_holds_both_clocks_whole_at_1100(
                 "Investigations", timeout=_WAIT_MS
             )
             expect(page.get_by_test_id("topbar-crumb2")).to_have_count(0)
-        expect(page.get_by_test_id("notif-badge")).to_have_text("9999+", timeout=_WAIT_MS)
+        expect(page.locator("[data-tour='bell']")).to_have_accessible_name(
+            re.compile("9999 or more need you"), timeout=_WAIT_MS
+        )
         # The stored choice holds on each new page. UTC comes first.
         clocks = page.get_by_test_id("topbar-clock-button")
         expect(clocks).to_have_text(f"12:00 UTC{_SECOND}")

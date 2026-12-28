@@ -90,7 +90,7 @@ const mount = (i: Inv, onReHunt = vi.fn()) =>
   );
 
 const toolbar = () => screen.getByTestId('verdict-toolbar');
-const toolbarReRun = () => within(toolbar()).getByRole('button', { name: 'Re-run investigation' });
+const toolbarReRun = () => within(toolbar()).getByRole('button', { name: 'Investigate again' });
 
 beforeEach(() => {
   promoteFinding.mockReset();
@@ -99,19 +99,19 @@ beforeEach(() => {
   requestMoreInfo.mockReset();
 });
 
-describe('Re-run on a finding run', () => {
-  it('shows Re-run on a finished finding run, without Deep re-run or Request more info', () => {
+describe('Investigate again on a finding run', () => {
+  it('shows Investigate again on a finished finding run, without the start with the read tools or Request more info', () => {
     mount(findingRun());
     expect(toolbarReRun()).not.toBeDisabled();
     // The run made no tool call. An alert run offers Deep re-run then. The
     // promote route has no deep variant, so a finding run does not.
-    expect(screen.queryByRole('button', { name: /Deep re-run/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /Investigate again with the read tools/ })).toBeNull();
     expect(screen.queryByRole('button', { name: /Request more info/i })).toBeNull();
   });
 
-  it('hides Re-run while the run is running', () => {
+  it('hides Investigate again while the run is running', () => {
     mount(findingRun({ status: 'investigating', verdict: 'untriaged' }));
-    expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Investigate again$/ })).toBeNull();
   });
 
   it('starts the new run through the promote route with rerun true', async () => {
@@ -180,7 +180,7 @@ describe('Re-run on a finding run', () => {
     mount(findingRun());
     fireEvent.click(toolbarReRun());
     const strip = await screen.findByRole('alert');
-    expect(strip.textContent).toContain('The API refused Re-run investigation.');
+    expect(strip.textContent).toContain('The API refused "Investigate again".');
     expect(strip.textContent).toContain('The hunt is still running.');
   });
 
@@ -189,49 +189,49 @@ describe('Re-run on a finding run', () => {
     mount(findingRun());
     fireEvent.click(toolbarReRun());
     const strip = await screen.findByRole('alert');
-    expect(strip.textContent).toContain('The API gave no answer to Re-run investigation.');
+    expect(strip.textContent).toContain('The API gave no answer to "Investigate again".');
     expect(strip.textContent).toContain('a newer investigation of this finding');
   });
 
-  it('says Re-run in the open-questions block of a finding run', () => {
+  it('says Investigate again in the open-questions block of a finding run', () => {
     const { container } = mount(findingRun());
     expect(container.textContent).toContain(
-      'Re-run the investigation of this finding to refine it. You can also ask a follow-up in Ask soc-ai.',
+      'Investigate again to refine the verdict of this finding. You can also ask a follow-up in Ask soc-ai.',
     );
-    expect(container.textContent).not.toContain('This screen cannot re-run the investigation of a finding');
+    expect(container.textContent).not.toContain('This page cannot start a new investigation of the finding');
   });
 
-  it('offers Re-run in the failure panel of a failed finding run', async () => {
+  it('offers Investigate again in the failure panel of a failed finding run', async () => {
     const onReHunt = vi.fn();
     const { container } = mount(
       findingRun({ status: 'error', verdict: 'untriaged', openQuestions: [] }),
       onReHunt,
     );
-    expect(container.textContent).toContain('soc-ai recorded no cause. Re-run it to try again.');
+    expect(container.textContent).toContain('soc-ai recorded no cause. Investigate again to get a verdict.');
     expect(container.textContent).not.toContain('Open an investigation on it again from its hunt.');
-    const buttons = screen.getAllByRole('button', { name: 'Re-run investigation' });
+    const buttons = screen.getAllByRole('button', { name: 'Investigate again' });
     expect(buttons.length).toBe(2);
     fireEvent.click(buttons[1]);
     await waitFor(() => expect(promoteFinding).toHaveBeenCalledWith(HUNT, 1, { rerun: true }));
     await waitFor(() => expect(onReHunt).toHaveBeenCalledWith('INV-NEW'));
   });
 
-  it('offers Re-run in the pipeline-error panel of a finding run', () => {
+  it('offers Investigate again in the pipeline-error panel of a finding run', () => {
     const { container } = mount(
       findingRun({ fallback: { provenance: 'pipeline_fallback' } }),
     );
     expect(container.textContent).toContain(
-      'soc-ai recorded the verdict Needs more info as a placeholder. Re-run it to get a real verdict.',
+      'soc-ai recorded the verdict Needs more info as a placeholder. Investigate again to get a verdict.',
     );
-    expect(screen.getAllByRole('button', { name: 'Re-run investigation' }).length).toBe(2);
+    expect(screen.getAllByRole('button', { name: 'Investigate again' }).length).toBe(2);
     expect(screen.getByRole('button', { name: /Dismiss/i })).toBeTruthy();
   });
 
-  it('offers no Re-run when the hunt of the finding is gone', () => {
+  it('offers no Investigate again when the hunt of the finding is gone', () => {
     // The promote route answers 404 for a deleted hunt. The page names the
     // finding from the stored subject, and keeps the button off.
     mount(findingRun({ huntObjective: null }));
-    expect(screen.queryByRole('button', { name: /Re-run investigation/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^Investigate again$/ })).toBeNull();
   });
 });
 
@@ -244,7 +244,7 @@ describe('newRunConfirmText for a finding', () => {
     );
     expect(lines).toEqual([
       'alice set the verdict of this finding to true positive.',
-      'Re-run investigation starts a new investigation of the finding. The verdict of the new investigation then replaces the analyst verdict on the hunt page.',
+      '"Investigate again" starts a new investigation of the finding. The verdict of the new investigation then replaces the analyst verdict on the hunt page.',
       'The investigation with the analyst verdict stays as a record.',
     ]);
   });
@@ -267,7 +267,7 @@ describe('an older run of a finding', () => {
     supersededRun: { id: 'INV-NEWER', status: 'complete', verdict: 'true_positive', conf: 0.9 },
   };
 
-  it('locks Re-run and Override, and names the newer run of the finding', () => {
+  it('locks Investigate again and Override, and names the newer run of the finding', () => {
     mount(findingRun(replaced));
     expect(screen.getByTestId('superseded-banner').textContent).toContain(
       'A newer investigation on this finding reached true positive (0.90).',
@@ -277,7 +277,7 @@ describe('an older run of a finding', () => {
     expect(reRun).toHaveAttribute('title', SUPERSEDED_LOCK);
     expect(within(toolbar()).getByRole('button', { name: /Override verdict/i })).toBeDisabled();
     // The Re-run of the open-questions block is off too.
-    for (const button of screen.getAllByRole('button', { name: 'Re-run investigation' })) {
+    for (const button of screen.getAllByRole('button', { name: 'Investigate again' })) {
       expect(button).toBeDisabled();
     }
     fireEvent.click(reRun);
@@ -294,7 +294,7 @@ describe('an older run of a finding', () => {
   });
 });
 
-describe('Re-run on a stuck finding run', () => {
+describe('Investigate again on a stuck finding run', () => {
   afterEach(() => {
     vi.useRealTimers();
   });

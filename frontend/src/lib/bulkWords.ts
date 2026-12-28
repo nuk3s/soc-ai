@@ -113,10 +113,16 @@ export function bulkLabel(verb: Verb, plan: BulkPlan, ctx: BulkLabelContext = {}
   return `${head} · ${count} ${unit}`;
 }
 
-/** The sentence of the cap of an Acknowledge of rules. The plan counts the
- *  own alerts of each rule in the store. A press can also write the alerts
- *  that inherit the verdict of a rule, up to the cap of the press. */
-export const RULE_ACK_CAP_LINE = 'The alerts that inherit the verdict of a rule count to the cap of 2,000 alerts.';
+/** The sentence of the inherited alerts of an Acknowledge of rules. A row
+ *  counts the investigations of a rule, and the button counts the alerts that
+ *  the press writes. The rows add up to less (panel 1.6.2, L17). */
+export const RULE_ACK_CAP_LINE =
+  'The count includes the alerts that inherit the verdict of a rule, up to 2,000 alerts.';
+
+/** The same fact when the grid did not answer: the count is then the count of
+ *  the store, and it holds no inherited alert. */
+export const RULE_ACK_CAP_UNKNOWN_LINE =
+  'The press also takes the alerts that inherit the verdict of a rule, up to 2,000 alerts.';
 
 /** The sentence of the false positives that an Acknowledge of rules leaves
  *  out because they are on the machines of a true positive. The rule page
@@ -181,13 +187,33 @@ function closesOnly(plan: BulkPlan, byType?: Partial<Record<ItemType, number>> |
   );
 }
 
+/** The rules that a Dismiss leaves out, for each reason: one rule, and more.
+ *  The words follow `_SKIP_SENTENCES` of catalog_bulk.py. */
+const LEFT_OUT_RULES: Record<string, [string, string]> = {
+  rule_has_true_positive: [
+    'that holds a true positive verdict that stands',
+    'that hold a true positive verdict that stands',
+  ],
+  rule_left_open: ['that is left open already', 'that are left open already'],
+};
+
+/** One sentence for each reason of a rule that the Dismiss leaves out. The
+ *  bar read "Dismiss 9 rules" beside 11 selected rules, with no reason
+ *  (visual dogfood, NY-29). */
+function leftOutRules(plan: BulkPlan): string {
+  return (plan.skips ?? [])
+    .filter((s) => s.count > 0 && s.reason in LEFT_OUT_RULES)
+    .map((s) => ` This button leaves out ${countNoun(s.count, 'rule', 'rules')} ${LEFT_OUT_RULES[s.reason][s.count === 1 ? 0 : 1]}.`)
+    .join('');
+}
+
 function verbEffect(verb: Verb, plan: BulkPlan, byType?: Partial<Record<ItemType, number>> | null): string {
   const n = plan.applies;
   switch (verb) {
     case 'acknowledge': {
       const head = 'This writes the acknowledge to Security Onion. No undo exists.';
       if (closesOnly(plan, byType)) return `${noWriteLine(plan)} No undo exists.`;
-      const rules = (byType?.rule ?? 0) > 0 ? ` ${RULE_ACK_CAP_LINE}` : '';
+      const rules = (byType?.rule ?? 0) > 0 ? ` ${plan.alerts_known ? RULE_ACK_CAP_LINE : RULE_ACK_CAP_UNKNOWN_LINE}` : '';
       const held = plan.on_true_positive ?? 0;
       const listed = plan.held_feed ?? 0;
       const tp =
@@ -197,11 +223,23 @@ function verbEffect(verb: Verb, plan: BulkPlan, byType?: Partial<Record<ItemType
         : `${head} The grid did not answer. The alert count is not known.${rules}${tp}`;
     }
     case 'dismiss':
-      return `${dismissEffects(plan, byType)} Writes nothing to Security Onion.`;
-    case 'archive':
+      return `${dismissEffects(plan, byType)} Writes nothing to Security Onion.${leftOutRules(plan)}`;
+    case 'archive': {
+      // The line names the true positives, as the line of a Dismiss does
+      // (visual dogfood, HHC-24).
+      const rawTps = plan.options?.true_positives;
+      const tps = typeof rawTps === 'number' ? Math.min(rawTps, n) : 0;
+      if (tps > 0) {
+        const what = bulkNoun(n, plan.by_type ?? byType);
+        const out = 'out of Needs you and out of the lists';
+        const words = tps === 1 ? 'a true positive' : 'true positives';
+        const line = tps < n ? `${what} ${out}, ${bulkCount(tps)} of them ${words}` : `${what}, ${n === 1 ? words : `all ${words}`}, ${out}`;
+        return `Takes ${line}. Writes nothing to Security Onion.`;
+      }
       return outsideNeedsYou(byType)
         ? `Takes ${countNoun(n, 'item', 'items')} out of the lists. Writes nothing to Security Onion.`
         : `Takes ${countNoun(n, 'item', 'items')} out of Needs you and out of the lists. Writes nothing to Security Onion.`;
+    }
     case 'restore':
       return outsideNeedsYou(byType)
         ? `Puts ${countNoun(n, 'item', 'items')} back in the lists. Writes nothing to Security Onion.`
@@ -220,11 +258,20 @@ function dismissSentence(
   days: number | null,
   fps: number | null,
   waiting: number,
+  truePositives: number,
 ): string | null {
   const its = n === 1 ? 'its' : 'their';
   switch (type) {
-    case 'investigation':
-      return `Takes ${countNoun(n, 'investigation', 'investigations')} out of Needs you and declines ${its} waiting actions.`;
+    case 'investigation': {
+      const what = countNoun(n, 'investigation', 'investigations');
+      // The line names the true positives (panel 1.6.2, M1).
+      if (truePositives > 0 && truePositives < n) {
+        const tps = truePositives === 1 ? 'a true positive' : 'true positives';
+        return `Takes ${what} out of Needs you, ${bulkCount(truePositives)} of them ${tps}, and declines ${its} waiting actions.`;
+      }
+      const all = truePositives < n ? '' : n === 1 ? ', a true positive,' : ', all true positives,';
+      return `Takes ${what}${all} out of Needs you and declines ${its} waiting actions.`;
+    }
     case 'rule': {
       const term = days ? `${bulkCount(days)} days` : 'the term of the decision';
       // The decision takes the whole rule out of Needs you, so the line
@@ -277,8 +324,10 @@ export function dismissEffects(plan: BulkPlan, byType?: Partial<Record<ItemType,
   const fps = typeof rawFps === 'number' && rawFps >= 0 ? rawFps : null;
   const rawHeld = plan.options?.held_alerts;
   const waiting = typeof rawHeld === 'number' && rawHeld > 0 ? rawHeld : 0;
+  const rawTps = plan.options?.true_positives;
+  const tps = typeof rawTps === 'number' ? rawTps : 0;
   const sentences = DISMISS_ORDER.filter((t) => (counts[t] ?? 0) > 0)
-    .map((t) => dismissSentence(t, counts[t] ?? 0, days, fps, waiting))
+    .map((t) => dismissSentence(t, counts[t] ?? 0, days, fps, waiting, tps))
     .filter((s): s is string => s !== null);
   if (sentences.length === 0) return `Declines what soc-ai asks for on ${countNoun(plan.applies, 'item', 'items')}.`;
   return sentences.join(' ');
@@ -310,7 +359,7 @@ function knownCause(cause: string | null, answered = false): string | null {
     // An HTTP 502 is an answer. The toast said "did not answer" for it.
     return answered ? ' Security Onion did not accept the write.' : ' Security Onion did not answer.';
   }
-  if (cause === 'audit' || cause === 'audit_stopped') return ' The audit trail did not take the record.';
+  if (cause === 'audit' || cause === 'audit_stopped') return ' soc-ai cannot write the audit trail.';
   if (cause === 'stopped') return ' The press stopped.';
   if (cause === 'restart') return ' soc-ai restarted before the end of the press.';
   if (cause === 'inner_call_cap') return ' The press reached its cap of writes. Press again for the rest.';
@@ -359,7 +408,11 @@ export function bulkTone(press: BulkPress): 'danger' | 'warn' | 'success' | 'inf
   if (press.not_counted) return 'warn';
   // A press that found no open alert wrote nothing: no success (final
   // review F8). The row press of a group says the same in the info tone.
-  return noOpenAlerts(press) ? 'info' : 'success';
+  if (noOpenAlerts(press)) return 'info';
+  // A record that the press left still waits, and a success closes by itself
+  // (panel 1.6.2, O12). A record with no open alert was handled before.
+  const left = press.skipped.some((s) => s.reason !== NO_OPEN_ALERTS);
+  return left || press.held_feed ? 'warn' : 'success';
 }
 
 /** The skip reason of a group or a campaign with no open alert. */

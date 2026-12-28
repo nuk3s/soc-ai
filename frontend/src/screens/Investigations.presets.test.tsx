@@ -196,8 +196,9 @@ describe('the preset views', () => {
 
   it('links the Needs you view to the Needs you page with the total of the top bar', async () => {
     mount('/investigations?view=needs_you&range=30d');
+    // The note stands before its count lands.
     const note = await screen.findByTestId('needs-you-page-note');
-    expect(note.textContent).toBe('This view lists the investigations that wait on you. The Needs you page lists all 3 decisions.');
+    await waitFor(() => expect(note.textContent).toBe('This view lists the investigations that wait on you. The Needs you page lists all 3 decisions.'));
     expect(within(note).getByRole('link', { name: 'Needs you page' }).getAttribute('href')).toBe('/needs-you');
   });
 
@@ -207,8 +208,10 @@ describe('the preset views', () => {
     getNeedsYouCount.mockResolvedValue({ ...COUNT, untriaged_groups: 200, decisions: 203, total: 203, alert_floor: true });
     mount('/investigations?view=needs_you&range=30d');
     const note = await screen.findByTestId('needs-you-page-note');
-    expect(note.textContent).toBe(
-      'This view lists the investigations that wait on you. The Needs you page lists at least 203 decisions.',
+    await waitFor(() =>
+      expect(note.textContent).toBe(
+        'This view lists the investigations that wait on you. The Needs you page lists at least 203 decisions.',
+      ),
     );
   });
 
@@ -216,8 +219,10 @@ describe('the preset views', () => {
     getNeedsYouCount.mockResolvedValue({ ...COUNT, leads_needing_decision: null, unknown: ['leads_needing_decision'] });
     mount('/investigations?view=needs_you&range=30d');
     const note = await screen.findByTestId('needs-you-page-note');
-    expect(note.textContent).toBe(
-      'This view lists the investigations that wait on you. The Needs you page lists at least 3 decisions.',
+    await waitFor(() =>
+      expect(note.textContent).toBe(
+        'This view lists the investigations that wait on you. The Needs you page lists at least 3 decisions.',
+      ),
     );
   });
 
@@ -266,10 +271,10 @@ describe('the preset views', () => {
     expect(order).toEqual(['inv-name-INV-OWNED', 'inv-name-INV-ATTEMPT', 'inv-name-INV-NEW']);
     // One line: the head reads "Impact", and the title holds the full words
     // (triage-x15).
-    const head = screen.getByRole('button', { name: 'Sort by When' });
+    const head = screen.getByRole('button', { name: 'Sort by Impact, descending' });
     expect(head.textContent).toContain('Impact');
-    expect(head.textContent).not.toContain('then when');
-    expect(head.getAttribute('title')).toMatch(/^Impact, then when\./);
+    expect(head.textContent).not.toContain('then event');
+    expect(head.getAttribute('title')).toMatch(/^Impact, then event time\./);
     expect(head.className).toContain('whitespace-nowrap');
   });
 
@@ -288,7 +293,8 @@ describe('the preset views', () => {
     const order = screen.getAllByTestId(/^inv-name-/).map((el) => el.getAttribute('data-testid'));
     expect(order).toEqual(['inv-name-INV-NEW', 'inv-name-INV-OWNED']);
     expect(lastQuery().sort).toBeUndefined();
-    expect(screen.getByRole('button', { name: 'Sort by When' }).textContent).not.toContain('Impact');
+    // The column holds the time of the event. "When" named no time (panel 1.6.2, L4).
+    expect(screen.getByRole('button', { name: 'Sort by Event, descending' })).toHaveTextContent(/^Event/);
   });
 
   // Review 2026-12-06, triage-y4: the Failed view moved the window to 30d,

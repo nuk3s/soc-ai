@@ -1,10 +1,12 @@
 import {
+  HUNT_CLEAN_REASON,
   labelTail,
   LEAD_OUTCOME_WORDS,
   leadAnswerSetsTone,
   REASON_LABEL,
 } from "./leadWords";
 import { type InvestigationCampaign } from "./api";
+import { stateWaits } from "./campaignDecision";
 import { huntOutcome, outcomeLabel } from "./labels";
 import { CLOSE_RULE } from "./tooltips";
 import { plural } from "./plural";
@@ -37,10 +39,12 @@ export function heldByCampaign(lead: {
   );
 }
 
-/** The reason the server writes when the settle rule closes a lead after a
- *  clean hunt. It is not in REASON_LABEL: the form never offers it, and the
- *  pill reads the sentence below instead of a reason. */
-export const HUNT_CLEAN_REASON = "hunt_clean";
+/** True when a campaign holds the open lead and waits on a decision. */
+export function leadCampaignWaits(lead: Parameters<typeof heldByCampaign>[0]): boolean {
+  return heldByCampaign(lead) && stateWaits(lead.campaign!);
+}
+
+export { HUNT_CLEAN_REASON };
 
 /** The pill names whose conclusion it states: the lead hunt. A pill read
  *  "Closed. No threat confirmed." above a true positive of another
@@ -209,7 +213,7 @@ export function earlierThreat(lead: {
 export const EARLIER_THREAT_SHORT = "Earlier threat";
 
 /** The short words of a hunt outcome on the compact pill of a lead row. The
- *  row has a state column of 96 px, and the whole words read in the hover. */
+ *  row has a state column of 128 px, and the whole words read in the hover. */
 export const SHORT_OUTCOME: Readonly<Record<string, string>> = {
   threat_found: "Threat found",
   threats_confirmed: "Threat confirmed",
@@ -218,7 +222,9 @@ export const SHORT_OUTCOME: Readonly<Record<string, string>> = {
   not_confirmed: "Not confirmed",
   no_answer: "No answer",
   suspicious: "Suspicious",
-  could_not_run: "Hunt failed",
+  // The words hold for an error, a cancel, a restart and a hunt with no step.
+  // The row sentence states which one (decision D-22).
+  could_not_run: "Hunt stopped",
 };
 
 /** The outcome of a lead that soc-ai closed, in one or two words: "No

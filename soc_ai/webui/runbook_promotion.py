@@ -38,11 +38,12 @@ from pydantic_ai import Agent
 from sqlalchemy import select
 
 from soc_ai.agent.egress_guard import EgressGuard
+from soc_ai.agent.model_answer import lowered_answer
 from soc_ai.agent.models import build_synthesizer_model
 from soc_ai.oracle.identifiers import effective_internal_identifiers
 from soc_ai.store import chat_memory
 from soc_ai.store import runbooks as runbooks_svc
-from soc_ai.store.investigations import _digest_rationale, override_counts_by_rule
+from soc_ai.store.investigations import override_counts_by_rule, rationale_digest
 from soc_ai.store.models import Investigation, Runbook
 from soc_ai.store.runbooks import _rule_link_match
 from soc_ai.triage_models import is_pipeline_fallback
@@ -251,7 +252,8 @@ def _investigation_lines(invs: list[Investigation]) -> list[str]:
         flow = ""
         if inv.src_ip or inv.dest_ip:
             flow = f" [{inv.src_ip or '?'} → {inv.dest_ip or '?'}]"
-        digest = _digest_rationale(inv.rationale) or "(no rationale recorded)"
+        lowered = lowered_answer(inv.report, rationale=inv.rationale, summary=inv.summary)
+        digest = rationale_digest(inv.rationale, lowered) or "(no rationale recorded)"
         lines.append(f"- {when} {inv.verdict}{conf}{flow}: {digest}")
     return lines
 

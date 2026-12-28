@@ -101,22 +101,28 @@ function Situation({ lines }: { lines: SituationLine[] }) {
   // A chip column and a text column: a line that wraps puts its second line
   // under its own text, not under the chip (review 2026-12-06, round 3, O5).
   // The rows share one grid, so the text of each line starts at one edge.
-  // With no threat line the list has one column and no indent.
+  // With no threat line the list has one column and no indent. Under 480 px
+  // the chip column took a third of the line, so the chip stands above its
+  // text. The gap between two lines is then wider than the gap under a chip,
+  // so a line with no chip does not read as a part of the line above (WK-24).
   const chips = lines.some((line) => line.tone === 'alarm');
   return (
     <ul
       data-testid="host-situation"
       data-columns={chips ? 2 : 1}
       className={cn(
-        'grid max-w-[80ch] gap-y-1 text-body',
-        chips ? 'grid-cols-[max-content_minmax(0,1fr)] gap-x-2' : 'grid-cols-1',
+        'grid max-w-[80ch] grid-cols-1 gap-y-2 text-body min-[480px]:gap-y-1',
+        chips && 'min-[480px]:grid-cols-[max-content_minmax(0,1fr)] min-[480px]:gap-x-2',
       )}
     >
       {lines.map((line) => (
         <li
           key={line.text}
           data-tone={line.tone}
-          className={cn('grid items-baseline font-medium text-text', chips ? 'col-span-2 grid-cols-subgrid' : 'grid-cols-1')}
+          className={cn(
+            'grid grid-cols-1 items-baseline gap-y-0.5 font-medium text-text',
+            chips && 'min-[480px]:col-span-2 min-[480px]:grid-cols-subgrid',
+          )}
         >
           {/* A threat line keeps its sentence in the text color, with a red
               chip in front. Every line was red inside the amber wait frame,
@@ -127,7 +133,7 @@ function Situation({ lines }: { lines: SituationLine[] }) {
               {line.to?.startsWith('/leads/') ? 'Threat found' : 'True positive'}
             </StateChip>
           )}
-          <span data-testid="situation-text" className={cn('min-w-0 break-words', chips && 'col-start-2')}>
+          <span data-testid="situation-text" className={cn('min-w-0 break-words', chips && 'min-[480px]:col-start-2')}>
             {line.text}
             {/* The scope, as words on screen. The time filter does not
                 change these lines, and a hover title is not a label. */}

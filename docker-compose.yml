@@ -18,7 +18,9 @@
 #   2. Generate a self-signed (or CA-signed) cert pair:
 #        mkdir -p ./certs
 #        openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
-#          -subj "/CN=soc-ai" -keyout ./certs/key.pem -out ./certs/cert.pem
+#          -subj "/CN=soc-ai" \
+#          -addext "subjectAltName=DNS:soc-ai.local,IP:<your-host-ip>" \
+#          -keyout ./certs/key.pem -out ./certs/cert.pem
 #   3. (Optional) Run `soc-ai blocklists refresh` once to seed enrichment data.
 
 services:
@@ -76,7 +78,9 @@ services:
     volumes:
       # TLS certificate — read-only; generate once, mount permanently.
       # Generate with: openssl req -x509 -newkey rsa:2048 -nodes -days 365 \
-      #   -subj "/CN=soc-ai" -keyout ./certs/key.pem -out ./certs/cert.pem
+      #   -subj "/CN=soc-ai" \
+      #   -addext "subjectAltName=DNS:soc-ai.local,IP:<your-host-ip>" \
+      #   -keyout ./certs/key.pem -out ./certs/cert.pem
       - ./certs/cert.pem:/etc/soc-ai/cert.pem:ro,Z
 
       # TLS private key — read-only; readable by uid 1000 (see note above).

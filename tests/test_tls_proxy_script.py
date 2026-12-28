@@ -283,6 +283,8 @@ def test_enable_refuses_when_the_direct_pair_is_missing(tmp_path: Path) -> None:
     r = run(tmp_path, workdir, "enable", DOMAIN, "internal")
     assert r.proc.returncode != 0
     assert "certs/key.pem" in r.proc.stderr
+    # The command makes a certificate with a name, or each client refuses it.
+    assert '-addext "subjectAltName=DNS:soc-ai.local,IP:<your-host-ip>"' in r.proc.stderr
     assert not _backups(workdir)
 
 
@@ -438,6 +440,19 @@ def test_enable_acme_writes_the_import_line_and_copies_the_root(tmp_path: Path) 
     out = r.proc.stdout
     assert f"acme ({ACME_URL})" in out
     assert "Chain check" in out
+
+
+@pytest.mark.parametrize("source", ["acme", "files"])
+def test_enable_accepts_the_files_that_it_copied(tmp_path: Path, source: str) -> None:
+    """A second setup.sh names the copies in certs/. cp refuses to copy a file onto itself."""
+    workdir = make_workdir(tmp_path, network_exists=True)
+    names = ["acme-ca-root.pem"] if source == "acme" else ["proxy-cert.pem", "proxy-key.pem"]
+    for name in names:
+        (workdir / "certs" / name).write_text(ROOT_PEM)
+    head = ["acme", ACME_URL] if source == "acme" else []
+    r = run(tmp_path, workdir, "enable", DOMAIN, *head, *(f"certs/{n}" for n in names))
+    assert r.proc.returncode == 0, r.proc.stderr + r.proc.stdout
+    assert [(workdir / "certs" / n).read_text() for n in names] == [ROOT_PEM] * len(names)
 
 
 def test_enable_acme_status_names_the_directory(tmp_path: Path) -> None:

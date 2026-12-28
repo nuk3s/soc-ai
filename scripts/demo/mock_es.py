@@ -127,6 +127,11 @@ the same port, so ``SO_HOST`` and ``ES_HOSTS`` name the same address:
     GET  /                   → for a browser, a page that shows the case of the
                                fragment ``#/case/<id>``. The console links to it.
 
+    POST /__arrivals         → adds the ``documents`` of the body, each with
+                               ``_index``, ``_id`` and ``_source``, as the
+                               records of a sensor. /__writes does not list
+                               them, a reset keeps them, and no fault stops them.
+    GET  /__arrivals         → {"count": N}
     GET  /__writes           → {"count": N, "writes": [...]}, oldest first. Each
                                write has n, time, route, type, ids, body and
                                answer. The body is the whole request body.
@@ -161,13 +166,16 @@ The mode adds two fault states:
 from __future__ import annotations
 
 import argparse
+import base64
 import calendar
 import contextlib
 import copy
 import dataclasses
 import fnmatch
 import functools
+import hashlib
 import ipaddress
+import itertools
 import json
 import operator
 import os
@@ -568,13 +576,19 @@ def shift_times(value: Any, delta: timedelta) -> Any:
     return value
 
 
-def load_fixture(path: Path, *, now: datetime | None = None) -> FixtureGrid:
+def load_fixture(
+    path: Path, *, now: datetime | None = None, whole_hours: bool = False
+) -> FixtureGrid:
     """Read a fixture file into a :class:`FixtureGrid`. Fail-soft to an empty grid.
 
     Version 2: the grid holds ``alerts`` and ``documents``, and the traffic
     model. Every time moves once by ``now - anchor``, cut to whole seconds, so
     that two forms of one instant stay equal. Version 1: the grid holds the
     ``alerts`` as written, and each search moves the newest one to now.
+
+    ``whole_hours`` cuts the move of a version 2 file to whole hours. Each record
+    then keeps its minute, so an hourly count is equal at each start. The records
+    end up to one hour before now.
 
     A missing or unparseable file must not stop the mock. The demo then
     serves an empty grid with no invented data. The app seeds its own
@@ -602,6 +616,8 @@ def load_fixture(path: Path, *, now: datetime | None = None) -> FixtureGrid:
         anchor_ms = max((s for s in stamps if s is not None), default=None)
     now_ms = _dt_ms(now or datetime.now(UTC))
     delta = timedelta(seconds=(now_ms - anchor_ms) // 1000 if anchor_ms is not None else 0)
+    if whole_hours:
+        delta = timedelta(hours=delta // timedelta(hours=1))
     return FixtureGrid(
         docs=shift_times(docs, delta),
         traffic=shift_times(traffic, delta),
@@ -2736,8 +2752,15 @@ def _now_text() -> str:
     return _ms_text(_dt_ms(datetime.now(UTC)))
 
 
+# A counter with --fixed-ids. The ids of two grids are then equal, in the order of the writes.
+FIXED_IDS: Iterator[int] | None = None
+
+
 def _new_id() -> str:
-    return secrets.token_urlsafe(15)
+    if FIXED_IDS is None:
+        return secrets.token_urlsafe(15)
+    digest = hashlib.sha256(f"testbed:{next(FIXED_IDS)}".encode()).digest()
+    return base64.urlsafe_b64encode(digest[:15]).decode()
 
 
 def _index_parts(expression: str) -> list[str]:
@@ -3227,6 +3250,30 @@ class WriteMemory(GridMemory):
     def __init__(self, grid: FixtureGrid) -> None:
         super().__init__(grid)
         self._writes: list[dict] = []
+        # The records of the sensors after the start, as (index, id, source).
+        self._arrived: dict[tuple[str, str], dict] = {}
+
+    def arrive(self, documents: Any) -> None:
+        """Add records that a sensor writes. They are no write of soc-ai, so no list names them."""
+        try:
+            found = {(d["_index"], d["_id"]): d["_source"] for d in documents}
+            good = all(isinstance(part, str) and part for key in found for part in key) and all(
+                isinstance(source, dict) for source in found.values()
+            )
+        except (KeyError, TypeError):
+            good = False
+        if not good:
+            raise Refused(400, "documents must be a list, each with _index, _id and _source")
+        with self._lock:
+            for (index, doc_id), source in found.items():
+                # A second try of the same record must not undo an acknowledge.
+                if (index, doc_id) not in self._arrived:
+                    self._arrived[(index, doc_id)] = source
+                    self._store(index, {doc_id: source})
+
+    def arrivals(self) -> dict:
+        with self._lock:
+            return {"count": len(self._arrived)}
 
     def _note(self, route: str, kind: str, ids: dict[str, Any], body: dict) -> None:
         self._writes.append(
@@ -3253,6 +3300,8 @@ class WriteMemory(GridMemory):
             self._docs.clear()
             self._indices.clear()
             self._writes.clear()
+            for (index, doc_id), source in self._arrived.items():
+                self._store(index, {doc_id: source})
 
     def _seen(self, docs: list[dict]) -> list[dict]:
         if degrade_state() != "remote-skipped":
@@ -3590,6 +3639,16 @@ class TestbedHandler(MemoryHandler):
             else:
                 self._send({"error": "use GET /__writes or POST /__writes/reset"}, status=405)
             return
+        if path == "/__arrivals":
+            # Before the faults: a grid that answers no search still gets its records.
+            body = self._body()
+            try:
+                if self.command == "POST":
+                    memory.arrive(body.get("documents") if isinstance(body, dict) else None)
+                self._send(memory.arrivals())
+            except Refused as refused:
+                self._send_refused(refused)
+            return
         if path == "/__degrade" or path.startswith(("/__degrade/", "/v1/")):
             super()._route()
             return
@@ -3618,7 +3677,11 @@ class TestbedHandler(MemoryHandler):
 
 def demo_flag_on() -> bool:
     """Whether this process belongs to the public demo."""
-    return os.environ.get("SOC_AI_DEMO", "").strip().lower() in _TRUE_WORDS
+    # The settings of the app ignore the case of a name, so this check does too.
+    return any(
+        name.lower() == "soc_ai_demo" and value.strip().lower() in _TRUE_WORDS
+        for name, value in os.environ.items()
+    )
 
 
 def main() -> None:
@@ -3664,6 +3727,19 @@ def main() -> None:
         "mounts /__degrade. OFF BY DEFAULT and never passed by the public demo container.",
     )
     parser.add_argument(
+        "--whole-hours",
+        action="store_true",
+        help="move the times of a version 2 fixture file by whole hours only. Two starts of "
+        "the testbed with one seed then hold equal hourly counts. OFF BY DEFAULT and never "
+        "passed by the public demo container.",
+    )
+    parser.add_argument(
+        "--fixed-ids",
+        action="store_true",
+        help="give the cases and their parts the same ids at each start. Needs --testbed. OFF BY "
+        "DEFAULT and never passed by the public demo container.",
+    )
+    parser.add_argument(
         "--bind",
         default=LOOPBACK,
         metavar="ADDRESS",
@@ -3676,6 +3752,8 @@ def main() -> None:
         for flag, given in (
             ("--testbed", args.testbed),
             ("--degraded-control", args.degraded_control),
+            ("--whole-hours", args.whole_hours),
+            ("--fixed-ids", args.fixed_ids),
         ):
             if given:
                 parser.error(f"{flag} is refused, because SOC_AI_DEMO is on.")
@@ -3686,7 +3764,7 @@ def main() -> None:
         port = args.port
     if args.fixtures is not None:
         global FIXTURE  # noqa: PLW0603 (one-shot CLI wiring before serve_forever)
-        FIXTURE = load_fixture(args.fixtures)
+        FIXTURE = load_fixture(args.fixtures, whole_hours=args.whole_hours)
         print(
             f"mock ES: fixtures mode. Version {FIXTURE.version}, "
             f"{len(FIXTURE.docs)} doc(s) from {args.fixtures}"
@@ -3695,6 +3773,9 @@ def main() -> None:
     if args.testbed:
         global MEMORY  # noqa: PLW0603 (one-shot CLI wiring before serve_forever)
         MEMORY = WriteMemory(testbed_grid(FIXTURE))
+        if args.fixed_ids:
+            global FIXED_IDS  # noqa: PLW0603 (one-shot CLI wiring before serve_forever)
+            FIXED_IDS = itertools.count()
         handler = TestbedHandler
         print(f"mock ES: testbed ON. {len(MEMORY.grid.docs)} doc(s). Writes at GET /__writes.")
     if args.degraded_control or args.testbed:

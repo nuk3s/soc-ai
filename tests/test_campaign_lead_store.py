@@ -47,7 +47,7 @@ async def test_the_head_is_0079_and_both_tables_hold_an_indexed_campaign_id(
         lead_ix = await conn.run_sync(_indexes, "leads")
         hunt_ix = await conn.run_sync(_indexes, "hunts")
     await engine.dispose()
-    assert head == "0082"
+    assert head == "0085"
     assert leads["campaign_id"] is True
     assert hunts["campaign_id"] is True
     assert lead_ix["ix_leads_campaign_id"] == ["campaign_id"]

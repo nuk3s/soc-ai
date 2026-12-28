@@ -61,8 +61,8 @@ from soc_ai.hunting.weight import live_weight
 from soc_ai.hunting.wording import reword_legacy_summary
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store import analytics as analytics_store
+from soc_ai.store import document_spans, host_machines
 from soc_ai.store import grid_gaps as gap_store
-from soc_ai.store import host_machines
 from soc_ai.store.models import EntityObservation, HuntSpecSweep, PriorSpecRun
 
 if TYPE_CHECKING:
@@ -1031,7 +1031,7 @@ async def set_analytic_status(
         raise api_error(
             422,
             "daily_limit_needs_approval",
-            "A daily limit is set with an approval to live. Select Approve to set it.",
+            "A daily hit limit is set with an approval to live. Select Approve to set it.",
         )
     if not reason_is_readable(body.why):
         unreadable = api_error(
@@ -1130,14 +1130,15 @@ def _check_daily_limit(limit: int, spec: HuntSpec) -> None:
         raise api_error(
             422,
             "daily_limit_not_declared",
-            "The file of this analytic declares no daily limit. soc-ai does not move "
-            "this analytic to shadow for its count.",
+            "The definition of this analytic declares no daily hit limit. "
+            "soc-ai does not move this analytic to shadow for its count.",
         )
     if limit < file_limit:
         raise api_error(
             422,
             "daily_limit_below_file",
-            f"The daily limit of the file is {file_limit}. Type {file_limit} or more.",
+            f"The definition of the analytic sets a daily hit limit of {file_limit}. "
+            f"Type {file_limit} or more.",
         )
 
 
@@ -1355,7 +1356,9 @@ async def list_shadow_hits(
                 first_seen_at=_iso(observation.first_seen_at),
                 occurrences=int(observation.occurrences or 1),
                 summary=reword_legacy_summary(
-                    observation.summary, observed_at=observation.observed_at
+                    observation.summary,
+                    observed_at=observation.observed_at,
+                    source=observation.source,
                 ),
                 state=state,
                 missing=missing,
@@ -1667,7 +1670,11 @@ def _hit_row(
         born_at=_iso(observation.born_at),
         first_seen_at=_iso(observation.first_seen_at),
         occurrences=int(observation.occurrences or 1),
-        summary=reword_legacy_summary(observation.summary, observed_at=observation.observed_at),
+        summary=reword_legacy_summary(
+            observation.summary,
+            observed_at=observation.observed_at,
+            source=observation.source,
+        ),
         state=state,
         missing=missing,
         receipts=receipts,
@@ -2137,6 +2144,13 @@ class EntityObservationOut(BaseModel):
     # the verdicts of the last seven days in its first sentence. None for any
     # other source.
     verdict: str | None = None
+    # The first and the last time of the events that the row describes. A
+    # catalog hit states its first and its last matching document, and a rate
+    # departure its hours. Any other row states its newest event in both. None
+    # when the row names no time. ``born_at`` is the time of the sweep, and the host
+    # page marked a departure there, hours after its events (HHC-43).
+    event_start: str | None = None
+    event_end: str | None = None
 
 
 class EntityObservationsOut(BaseModel):
@@ -2231,7 +2245,9 @@ async def list_observations(
                 source=observation_source(observation.source),
                 shadow=bool(observation.shadow),
                 summary=reword_legacy_summary(
-                    observation.summary, observed_at=observation.observed_at
+                    observation.summary,
+                    observed_at=observation.observed_at,
+                    source=observation.source,
                 ),
                 weight_now=round(
                     live_weight(
@@ -2252,10 +2268,29 @@ async def list_observations(
                 statistic_value=observation.statistic_value,
                 baseline_value=observation.baseline_value,
                 verdict=_alert_verdict(observation),
+                event_start=event_start,
+                event_end=event_end,
             )
             for observation in rows
+            for event_start, event_end in (_event_times(observation),)
         ],
     )
+
+
+def _event_times(observation: EntityObservation) -> tuple[str | None, str | None]:
+    """The start and the end of the events of an observation, in UTC.
+
+    A catalog hit stores its first and its last matching document. The window
+    of the self-healing hold does not read them, so they are read first. The
+    query goes to the second read only: the query of most departures names the
+    whole sweep, which is no event time.
+    """
+    span = document_spans.event_window(observation.evidence_json, None) or event_window(
+        observation.observed_at, observation.evidence_json, observation.rerun_query
+    )
+    if span is None:
+        return None, None
+    return _iso(span[0].astimezone(UTC)), _iso(span[1].astimezone(UTC))
 
 
 def _alert_verdict(observation: EntityObservation) -> str | None:

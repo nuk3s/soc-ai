@@ -49,10 +49,12 @@ def _calm(page: Page, sentence: str) -> None:
         assert sentence not in box.inner_text()
 
 
-def test_re_run_of_an_alert_with_no_recording(desk: Page, demo_mode_stack: dict) -> None:
+def test_investigate_again_on_an_alert_with_no_recording(desk: Page, demo_mode_stack: dict) -> None:
     desk.goto(f"{demo_mode_stack['base_url']}/app/investigation/{WEB_SHELL}")
-    desk.get_by_role("button", name="Re-run investigation").first.click()
-    confirm = desk.get_by_role("dialog").get_by_role("button", name=re.compile("Re-run"))
+    desk.get_by_role("button", name="Investigate again", exact=True).first.click()
+    confirm = desk.get_by_role("dialog").get_by_role(
+        "button", name=re.compile("Replace the analyst verdict|Start a live investigation")
+    )
     if confirm.count():
         confirm.first.click()
     _calm(desk, NO_RECORDING)
@@ -60,7 +62,7 @@ def test_re_run_of_an_alert_with_no_recording(desk: Page, demo_mode_stack: dict)
 
 def test_investigate_again_with_the_open_questions(desk: Page, demo_mode_stack: dict) -> None:
     desk.goto(f"{demo_mode_stack['base_url']}/app/investigation/{OPEN_QUESTIONS}")
-    desk.get_by_role("button", name=re.compile("Investigate again")).first.click()
+    desk.get_by_role("button", name="Investigate again with these questions").first.click()
     _calm(desk, READ_ONLY)
 
 
@@ -178,7 +180,7 @@ def test_load_starter_pack(desk: Page, demo_mode_stack: dict) -> None:
 def test_the_editor_of_a_runbook(desk: Page, demo_mode_stack: dict, press: str) -> None:
     desk.goto(f"{demo_mode_stack['base_url']}/app/runbooks")
     # The first runbook of the seed is a draft, so its editor offers Approve.
-    desk.get_by_role("button", name="Edit", exact=True).first.click()
+    desk.get_by_role("button", name="Edit: ").first.click()
     desk.get_by_label("Title").fill("IP lookup services, changed")
     desk.get_by_role("button", name=press, exact=True).click()
     _calm(desk, READ_ONLY)
@@ -272,7 +274,8 @@ def test_undo_the_decision_of_a_campaign(
 @pytest.mark.parametrize("press", ["Mark read", "Mark 2 read"])
 def test_mark_the_hits_of_an_analytic_read(desk: Page, demo_mode_stack: dict, press: str) -> None:
     desk.goto(f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics&range=30d")
-    desk.get_by_role("button", name=press, exact=True).first.click()
+    # The name of the button ends with the analytic or the hit.
+    desk.get_by_role("button", name=f"{press}: ").first.click()
     _calm(desk, READ_ONLY)
     _no_red(desk)
     assert "Try again" not in desk.locator("body").inner_text()

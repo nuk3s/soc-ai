@@ -144,6 +144,11 @@ def _make_async_client(settings: Settings) -> httpx.AsyncClient:
     )
 
 
+def _error_text(e: Exception) -> str:
+    """The text of *e*, or its type when it has none, as a ``ReadError`` often does."""
+    return str(e).strip() or type(e).__name__
+
+
 class _FlowEndpointMissing(SoAuthError):
     """The grid serves no Kratos login flow at that path (HTTP 404 or 405)."""
 
@@ -266,7 +271,7 @@ class KratosAuth:
                 follow_redirects=False,
             )
         except httpx.HTTPError as e:
-            raise SoAuthError(f"Kratos login flow init failed: {e}") from e
+            raise SoAuthError(f"Kratos login flow init failed: {_error_text(e)}") from e
 
         if init.status_code in (
             httpx.codes.MOVED_PERMANENTLY,
@@ -305,7 +310,7 @@ class KratosAuth:
                 headers=_BROWSER_HEADERS,
             )
         except httpx.HTTPError as e:
-            raise SoAuthError(f"Kratos login flow init failed: {e}") from e
+            raise SoAuthError(f"Kratos login flow init failed: {_error_text(e)}") from e
         if resp.status_code != httpx.codes.OK:
             raise self._throttled_error(resp.status_code)
         return self._parse_flow(resp)
@@ -373,7 +378,7 @@ class KratosAuth:
                 follow_redirects=False,
             )
         except httpx.HTTPError as e:
-            raise SoAuthError(f"Kratos credential submit failed: {e}") from e
+            raise SoAuthError(f"Kratos credential submit failed: {_error_text(e)}") from e
 
         if resp.status_code == httpx.codes.BAD_REQUEST:
             raise SoAuthError("Kratos rejected credentials (HTTP 400)")
@@ -399,7 +404,7 @@ class KratosAuth:
                 headers=_BROWSER_HEADERS,
             )
         except httpx.HTTPError as e:
-            raise SoAuthError(f"Kratos credential submit failed: {e}") from e
+            raise SoAuthError(f"Kratos credential submit failed: {_error_text(e)}") from e
 
         if resp.status_code == httpx.codes.BAD_REQUEST:
             raise SoAuthError("Kratos rejected credentials (HTTP 400)")
@@ -745,7 +750,7 @@ class ConnectAuth:
                 resp.raise_for_status()
                 payload = resp.json()
             except (httpx.HTTPError, ValueError) as e:
-                raise SoAuthError(f"OAuth token request failed: {e}") from e
+                raise SoAuthError(f"OAuth token request failed: {_error_text(e)}") from e
 
             try:
                 token = payload["access_token"]
