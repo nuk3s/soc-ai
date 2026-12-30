@@ -136,7 +136,7 @@ describe('an owned group with authentication off', () => {
     // The row states the owner, with no session that can own a group.
     expect(screen.getByTestId('alert-owner')).toHaveTextContent(/^Owner: anonymous$/);
     fireEvent.click(release);
-    await waitFor(() => expect(assignAlert).toHaveBeenCalledWith(GROUP.name, true));
+    await waitFor(() => expect(assignAlert).toHaveBeenCalledWith(GROUP.name, true, undefined, 'anonymous'));
   });
 
   it('shows no bulk Assign to me with a group selected', async () => {

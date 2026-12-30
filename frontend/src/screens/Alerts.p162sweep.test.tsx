@@ -96,7 +96,7 @@ describe('the band of a sweep (AL-11)', () => {
 
   it('names no severity for a selection', async () => {
     const { head, all } = await band({ ...FLOOR, severities: [] }, 'selection');
-    expect(head).toBe('A sweep of Alerts is in progress.');
+    expect(head).toBe('soc-ai investigates the selected alerts.');
     expect(all).toContain('0 of 1 alert investigated');
   });
 

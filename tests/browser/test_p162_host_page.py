@@ -12,7 +12,10 @@ from __future__ import annotations
 from itertools import pairwise
 
 import pytest
-from playwright.sync_api import Locator, Page, expect
+from playwright.sync_api import Page, expect
+
+from tests.browser.quiet_page import open_page
+from tests.browser.still_page import HOST_READS, boxes, wait_until_still
 
 pytestmark = pytest.mark.browser
 
@@ -21,13 +24,7 @@ _WAIT_MS = 15000
 
 def _open(page: Page, stack: dict, path: str, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{stack['base_url']}/app{path}", wait_until="networkidle")
-
-
-def _box(locator: Locator) -> dict[str, float]:
-    box = locator.bounding_box()
-    assert box
-    return dict(box)
+    open_page(page, f"{stack['base_url']}/app{path}")
 
 
 def _machine_with_a_threat_line(page: Page, stack: dict) -> str:
@@ -46,21 +43,20 @@ def test_the_work_lines_use_the_width_of_the_box(
     work = page.get_by_test_id("host-situation")
     chip = work.get_by_test_id("situation-threat").first
     expect(chip).to_be_visible(timeout=_WAIT_MS)
-    whole, mark = _box(work), _box(chip)
-    text = _box(
-        work.locator("li", has=page.get_by_test_id("situation-threat")).first.get_by_test_id(
-            "situation-text"
-        )
-    )
+    wait_until_still(page, *HOST_READS)
+    line = work.locator("li", has=page.get_by_test_id("situation-threat")).first
+    texts = work.get_by_test_id("situation-text").all()
+    items = work.get_by_role("listitem").all()
+    found = boxes(work, chip, line.get_by_test_id("situation-text"), *texts, *items)
+    whole, mark, text = found[:3]
     if width < 480:
         assert mark["y"] + mark["height"] <= text["y"] + 1, (mark, text)
         # Each line, with a chip or with none, starts at the edge of the list.
-        for line in work.get_by_test_id("situation-text").all():
-            assert abs(_box(line)["x"] - whole["x"]) <= 1, (_box(line), whole)
+        for start in found[3 : 3 + len(texts)]:
+            assert abs(start["x"] - whole["x"]) <= 1, (start, whole)
         # The lines stand further apart than a chip from its own text.
-        items = [_box(i) for i in work.get_by_role("listitem").all()]
         inner = text["y"] - (mark["y"] + mark["height"])
-        for above, below in pairwise(items):
+        for above, below in pairwise(found[3 + len(texts) :]):
             assert below["y"] - (above["y"] + above["height"]) > inner + 2, (above, below, inner)
     else:
         # NEGATIVE CONTROL: with room, the chip and the text stand in two columns.
@@ -76,7 +72,7 @@ def test_the_work_of_a_machine_is_in_view_on_the_hosts_list(
     panel = page.get_by_test_id("hosts-table-scroll")
     work = panel.locator("[data-testid^='machine-findings-']")
     expect(work.first).to_be_visible(timeout=_WAIT_MS)
-    edge = _box(panel)
+    [edge] = boxes(panel)
     for cell in work.all():
         right = cell.evaluate(
             """e => { const r = document.createRange(); r.selectNodeContents(e);

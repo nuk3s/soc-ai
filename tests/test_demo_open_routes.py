@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ from soc_ai.demo.open_routes import DEMO_ROUTES, SAFE_METHODS, DemoRoute, find_r
 from soc_ai.main import SpaStaticFiles, create_app
 from starlette.routing import Mount
 
-from tests.test_demo_mode import _app_client, _demo_app_settings
+from tests.test_demo_mode import _app_client, _demo_app_settings, _long_app_client, _one_test
 
 # The route of the demo itself. The app has it only when interactive() is true.
 RESET = ("POST", "/api/v1/demo/reset")
@@ -45,6 +46,12 @@ REPLAY_DEMO_REFUSAL = {
         "hint": "The demo is read-only. It replays stored investigations. This action is off.",
     }
 }
+
+
+@pytest.fixture(scope="module")
+def long_demo(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
+    with _long_app_client(tmp_path_factory.mktemp("replay-demo")) as client:
+        yield client
 
 
 def _write_routes(app: FastAPI) -> set[tuple[str, str]]:
@@ -197,9 +204,11 @@ def test_the_demo_with_no_copies_refuses_the_same_routes_with_the_same_words() -
         "hunts/x/cancel",
     ],
 )
-def test_an_encoded_question_mark_opens_no_closed_route_with_no_copies(path: str) -> None:
+def test_an_encoded_question_mark_opens_no_closed_route_with_no_copies(
+    path: str, long_demo: TestClient
+) -> None:
     """The URL ends at the decoded mark and reads as an open chat route."""
-    with _app_client(_demo_app_settings()) as client:
+    with _one_test(long_demo) as client:
         answer = client.post(f"/api/v1/{path}", json={})
     assert (answer.status_code, answer.json()) == (403, REPLAY_DEMO_REFUSAL)
 

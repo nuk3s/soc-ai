@@ -14,6 +14,9 @@ import re
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.alerts_view import set_density
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -89,11 +92,11 @@ def _open(page: Page, base: str, width: int) -> None:
 
     page.route(re.compile(r"/api/v1/alerts\?"), full)
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{base}/app/alerts?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d")
     expect(page.get_by_test_id("alert-name").filter(has_text=_LONG)).to_be_visible(timeout=_WAIT_MS)
 
 
-@pytest.mark.parametrize("width", [360, 390, 640, 700, 719, 720])
+@pytest.mark.parametrize("width", [360, 390, 640, 700, 819, 820])
 def test_a_row_fits_a_narrow_window(page: Page, demo_mode_stack: dict, width: int) -> None:
     _open(page, demo_mode_stack["base_url"], width)
     table = page.get_by_test_id("alerts-table")
@@ -107,7 +110,7 @@ def test_a_row_fits_a_narrow_window(page: Page, demo_mode_stack: dict, width: in
 def test_the_compact_row_of_a_phone_wraps(page: Page, demo_mode_stack: dict, width: int) -> None:
     """The compact row kept its flow and its tags on one line, so they overlapped."""
     _open(page, demo_mode_stack["base_url"], width)
-    page.get_by_role("button", name="Compact density").click()
+    set_density(page, "Compact density")
     table = page.get_by_test_id("alerts-table")
     expect(table.get_by_test_id("alert-reason")).to_have_count(0)
     assert table.evaluate(_PAST_TABLE) == [], width
@@ -194,7 +197,7 @@ def test_a_finger_can_press_each_control_of_a_row(
     assert page.get_by_role("button", name="Open it").count() >= 1
     assert page.evaluate(_SMALL_TARGETS, [cells, None]) == [], width
     # The same chips stand on the Investigations list. Its fold "1 earlier" is no chip.
-    page.goto(f"{base}/app/investigations?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigations?range=30d")
     tags = "[data-testid^=inv-tags-]"
     expect(page.locator(tags).first).to_be_visible(timeout=_WAIT_MS)
     assert page.locator(f"{tags} a").count() >= 1

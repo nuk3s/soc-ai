@@ -38,6 +38,22 @@ export interface DoctorFix {
   panel: { id: string; label: string } | null;
 }
 
+// The product names and the short forms in a check name. The rest of the names
+// are plain words.
+const CHECK_NAMES: Record<string, string> = {
+  'security onion': 'Security Onion',
+  tls: 'TLS',
+  'pcap key': 'PCAP key',
+  'store fts5': 'Store FTS5',
+};
+
+/** The name of a check as a page shows it: "Security Onion", "Audit writes".
+ *  The name of the server stays the key, because `soc-ai doctor` and the rules
+ *  here read it (dogfood 2, SS2-14). */
+export function checkName(name: string): string {
+  return CHECK_NAMES[name] ?? name.charAt(0).toUpperCase() + name.slice(1);
+}
+
 /** The Settings panel that shows the state of a check, by check name. */
 const DOCTOR_PANELS: Record<string, { id: string; label: string }> = {
   backups: { id: 'maintenance', label: 'Feed files and backups' },
@@ -57,6 +73,18 @@ export function hintCommands(hint: string): string[] {
     if (COMMAND_START.test(span)) out.push(span);
   }
   return out;
+}
+
+/** The hint above the command chip: "Run the command below from a nightly host
+ *  cron job." The hint repeated the long command that the chip shows with its
+ *  Copy button (dogfood 2, SS-19). A sentence that names a command without
+ *  "run" tells what the command does, so it keeps the name. */
+export function hintBesideCommand(hint: string, command: string | null): string {
+  if (!command) return hint;
+  return ['Run', 'run'].reduce(
+    (text, verb) => text.split(`${verb} \`${command}\``).join(`${verb} the command below`),
+    hint,
+  );
 }
 
 // An environment name of a setting: ABUSE_CH_AUTH_KEY, ES_PASSWORD. The

@@ -29,8 +29,8 @@ The rules:
   boundary. The time of the investigation does not count: an old event that
   soc-ai investigated later is not new.
 - The stage before is the stage of the basis, else the ``from`` of the first
-  ``stage`` change after the decision. A rebuild writes a ``stage`` change
-  for each higher stage, so with neither the stage did not change. The new
+  ``stage`` or ``stage_lowered`` change after the decision. A rebuild writes
+  one for each new stage, so with neither the stage did not change. The new
   machines are the parties that the basis does not hold, else the names of
   the ``party`` changes after the decision.
 
@@ -77,6 +77,7 @@ _READ = (
     decisions.CHANGE_CASE,
     decisions.CHANGE_REOPENED,
     decisions.CHANGE_STAGE,
+    decisions.CHANGE_STAGE_LOWERED,
     decisions.CHANGE_PARTY,
 )
 
@@ -180,6 +181,10 @@ class SinceDecision:
     later_alerts: int = 0
     later_rules: int = 0
     later_last_at: datetime | None = None
+    # What the analyst wrote on the press that opened the campaign again: the
+    # note of "Open again", or the reason of a revoke. None for each other
+    # cause and for a change of an earlier release.
+    reopened_note: str | None = None
 
     @property
     def investigations(self) -> int:
@@ -208,6 +213,8 @@ class _Plan:
     stage_before: str | None
     # The names of the ``party`` changes after the decision, for a decision with no basis.
     joined: tuple[str, ...]
+    # The note of "Open again", or the reason of a revoke.
+    reopened_note: str | None = None
 
 
 def _text(value: Any) -> str | None:
@@ -265,6 +272,14 @@ def _from_changes(span: Sequence[CampaignChange]) -> EarlierDecision | None:
     return None
 
 
+def _reopened_note(detail: Mapping[str, Any]) -> str | None:
+    """The note of an "Open again" or the reason of a revoke, as the analyst wrote it."""
+    cause = detail.get("cause")
+    if cause == decisions.CAUSE_ANALYST:
+        return _text(detail.get("note"))
+    return _text(detail.get("reason")) if cause == decisions.CAUSE_REVOKED else None
+
+
 def _plan(row: Campaign, changes: Sequence[CampaignChange]) -> _Plan | None:
     """The plan of one campaign from its changes, the oldest first, or None."""
     reopens = [i for i, c in enumerate(changes) if c.type == decisions.CHANGE_REOPENED]
@@ -296,8 +311,10 @@ def _plan(row: Campaign, changes: Sequence[CampaignChange]) -> _Plan | None:
     if basis is not None and "stage" in basis:
         stage_before = _stage(basis.get("stage"))
     else:
-        rises = [c for c in after if c.type == decisions.CHANGE_STAGE]
-        stage_before = _stage(_detail(rises[0]).get("from")) if rises else row.stage
+        steps = [
+            c for c in after if c.type in (decisions.CHANGE_STAGE, decisions.CHANGE_STAGE_LOWERED)
+        ]
+        stage_before = _stage(_detail(steps[0]).get("from")) if steps else row.stage
     joined: list[str] = []
     for change in after:
         if change.type == decisions.CHANGE_PARTY:
@@ -314,6 +331,7 @@ def _plan(row: Campaign, changes: Sequence[CampaignChange]) -> _Plan | None:
         covered=covered,
         stage_before=stage_before,
         joined=tuple(joined),
+        reopened_note=_reopened_note(detail),
     )
 
 
@@ -544,6 +562,7 @@ def _since(
         outside=outside,
         outside_names=tuple(outside_names),
         holding=holding,
+        reopened_note=plan.reopened_note,
     )
 
 
@@ -601,7 +620,6 @@ _CAUSE_WORDS = {
     decisions.CAUSE_ACTIVITY: "new activity",
     decisions.CAUSE_STAGE: "a higher stage",
     decisions.CAUSE_PARTY: "a new machine",
-    decisions.CAUSE_REVOKED: "a revoke of the authorization",
 }
 # The earlier decision as a noun: "since the close of 2026-11-15".
 _DECISION_NOUN = {
@@ -611,11 +629,30 @@ _DECISION_NOUN = {
 }
 
 
+def _written(head: str, text: str | None) -> str:
+    """ " Reason: The test ended early.": what a person wrote, as a sentence. Empty for none."""
+    words = _text(text)
+    if words is None:
+        return ""
+    return f" {head}: {words}" + ("" if words.endswith((".", "!", "?")) else ".")
+
+
 def reopened_sentence(since: SinceDecision) -> str:
-    """ "Opened again on 2026-11-18 13:02 UTC by new activity." The words follow the cause."""
+    """ "Opened again on 2026-11-18 13:02 UTC by new activity." The words follow the cause.
+
+    A press of a person names the person and what the person wrote: "Opened
+    again on ... by morgan. Note of morgan: New traffic." and "Opened again on
+    .... admin revoked the authorization. Reason: The test ended early."
+    """
     at = stamp(since.reopened_at)
     if since.cause == decisions.CAUSE_ANALYST:
-        return f"Opened again on {at} by {since.reopened_by or 'an analyst'}."
+        by = since.reopened_by
+        note = _written(f"Note of {by}" if by else "Note", since.reopened_note)
+        return f"Opened again on {at} by {by or 'an analyst'}.{note}"
+    if since.cause == decisions.CAUSE_REVOKED:
+        who = since.reopened_by or "An analyst"
+        reason = _written("Reason", since.reopened_note)
+        return f"Opened again on {at}. {who} revoked the authorization.{reason}"
     return f"Opened again on {at} by {_CAUSE_WORDS.get(since.cause, 'new activity')}."
 
 
@@ -662,7 +699,16 @@ def _verdict_words(verdicts: Sequence[tuple[str, int]]) -> str:
 
 
 def stage_sentence(since: SinceDecision) -> str:
-    """ "The stage did not change." or "The stage rose from Attempt to Access."."""
+    """ "The stage did not change.", "The stage rose from Attempt to Access." or, for a
+    fall, "The stage went from Attempt to Reconnaissance."."""
+    fell = decisions.stage_rank(since.stage_now) < decisions.stage_rank(since.stage_before)
+    if fell and stage_words(since.stage_now):
+        return (
+            f"The stage went from {stage_words(since.stage_before)} "
+            f"to {stage_words(since.stage_now)}."
+        )
+    if fell:
+        return f"The stage was {stage_words(since.stage_before)}. No stage has proof now."
     if not since.stage_rose:
         return "The stage did not change."
     now = stage_words(since.stage_now) or since.stage_now

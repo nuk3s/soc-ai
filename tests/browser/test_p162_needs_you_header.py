@@ -14,9 +14,20 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+from tests.browser.still_page import boxes, wait_until_still
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
+# The list, and the reads that put a late notice above its rows.
+_READS = (
+    r"/api/v1/needs-you/items",
+    r"/api/v1/grid/gaps\?",
+    r"/api/v1/leads\?",
+    r"/api/v1/bulk/presses\?",
+    r"/api/v1/rule-decisions",
+)
 
 
 def _open(page: Page, stack: dict, width: int, counts: dict[str, int] | None) -> dict[str, dict]:
@@ -32,17 +43,20 @@ def _open(page: Page, stack: dict, width: int, counts: dict[str, int] | None) ->
     page.unroute("**/api/v1/needs-you/items*")
     page.route("**/api/v1/needs-you/items*", answer)
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{stack['base_url']}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{stack['base_url']}/app/needs-you")
     expect(page.get_by_test_id("needs-you-item").first).to_be_visible(timeout=_WAIT_MS)
-    boxes = {
-        "title": page.get_by_role("heading", level=1, name="Needs you").bounding_box(),
-        "chips": page.get_by_test_id("needs-you-filters").bounding_box(),
-        "time": page.locator("[data-testid=needs-you-filters] + *").bounding_box(),
-        "flow": page.get_by_role("link", name="How this flows").bounding_box(),
-        "words": page.get_by_role("button", name="What the words mean").bounding_box(),
+    wait_until_still(page, *_READS)
+    # A late notice scrolls the page by its height, so that the rows stay. The place of the
+    # header is its place at the top of the page.
+    page.locator("main").evaluate("e => e.scrollTo(0, 0)")
+    parts = {
+        "title": page.get_by_role("heading", level=1, name="Needs you"),
+        "chips": page.get_by_test_id("needs-you-filters"),
+        "time": page.locator("[data-testid=needs-you-filters] + *"),
+        "flow": page.get_by_role("link", name="How this flows"),
+        "words": page.get_by_role("button", name="What the words mean"),
     }
-    assert all(boxes.values()), boxes
-    return boxes  # type: ignore[return-value]
+    return dict(zip(parts, boxes(*parts.values()), strict=True))
 
 
 def _counts(n: int) -> dict[str, int]:
@@ -63,13 +77,13 @@ def test_two_digits_in_the_chips_move_no_control_of_the_header(
 def test_the_header_holds_its_links_in_the_window(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
-    boxes = _open(page, demo_mode_stack, width, None)
+    header = _open(page, demo_mode_stack, width, None)
     for name in ("flow", "words"):
-        box = boxes[name]
+        box = header[name]
         assert box["x"] >= 0, (name, box)
         assert box["x"] + box["width"] <= width, (name, box)
         # The links stand above the chips, in the row of the title or under it.
-        assert box["y"] + box["height"] <= boxes["chips"]["y"], (name, box)
-        assert box["y"] + box["height"] >= boxes["title"]["y"], (name, box)
+        assert box["y"] + box["height"] <= header["chips"]["y"], (name, box)
+        assert box["y"] + box["height"] >= header["title"]["y"], (name, box)
     # One page, with no scroll to the side.
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")

@@ -55,7 +55,7 @@ const HUNT: HuntDetailData = {
   timeline: [],
   diff: null,
   outcome: 'threats_confirmed',
-  outcome_label: '3 confirmed · 1 needs more info · of 4 threat findings',
+  outcome_label: '3 confirmed, 1 needs more info, of 4 threat findings',
   findingsInvestigated: 4,
   findingsTotal: 4,
   findingsConfirmed: 3,
@@ -101,7 +101,7 @@ describe('the brief of the hunt page', () => {
     );
     // The findings by type, then the threat count sentence once.
     expect(within(line).getByTestId('hunt-bottom-line-count').textContent).toBe(
-      '5 findings: 4 threat findings, 1 visibility gap. Verdicts: 3 confirmed · 1 with no verdict yet · of 4 threat findings.',
+      '5 findings: 4 threat findings, 1 visibility gap. Verdicts: 3 confirmed, 1 with no verdict yet, of 4 threat findings.',
     );
     // The chip reads the short label. The server label holds the count sentence.
     expect(screen.getByTestId('hunt-disposition').textContent).toBe('3 threat findings confirmed');
@@ -110,7 +110,7 @@ describe('the brief of the hunt page', () => {
   it('states the count sentence once in the brief and once in the flow strip', async () => {
     mount();
     const brief = await screen.findByTestId('hunt-brief');
-    const count = '3 confirmed · 1 with no verdict yet · of 4 threat findings';
+    const count = '3 confirmed, 1 with no verdict yet, of 4 threat findings';
     const text = brief.textContent ?? '';
     expect(text.split(count).length - 1).toBe(2);
     expect(within(screen.getByTestId('flow-strip')).getByTestId('flow-step-verdicts').textContent).toContain(count);
@@ -184,7 +184,7 @@ describe('the brief of the hunt page', () => {
     expect(step.dataset.tone).toBe('warn');
     expect(step.textContent).toContain('3 of 4 findings with a verdict');
     expect(within(strip).getByTestId('flow-step-verdicts').textContent).toContain(
-      '3 confirmed · 1 with no verdict yet · of 4 threat findings',
+      '3 confirmed, 1 with no verdict yet, of 4 threat findings',
     );
   });
 

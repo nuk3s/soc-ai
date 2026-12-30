@@ -12,6 +12,7 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
 from tests.browser.test_demo_first_visit import EMOTET
 
 pytestmark = pytest.mark.browser
@@ -52,10 +53,18 @@ def _walk_to(page: Page, control: Locator) -> None:
     expect(control).to_be_focused()
 
 
+def _open_timeline(page: Page, base: str) -> None:
+    """Open the investigation timeline, which is closed at the load (P-14)."""
+    open_page(page, f"{base}/app/investigation/{EMOTET}")
+    fold = page.get_by_role("button", name="Investigation timeline", exact=True)
+    expect(fold).to_have_attribute("aria-expanded", "false", timeout=_WAIT_MS)
+    fold.click()
+
+
 def test_each_timeline_row_of_an_investigation_shows_its_whole_ring(
     page: Page, demo_mode_stack: dict
 ) -> None:
-    page.goto(f"{demo_mode_stack['base_url']}/app/investigation/{EMOTET}", wait_until="networkidle")
+    _open_timeline(page, demo_mode_stack["base_url"])
     rows = page.locator("button[id^='tl-']")
     expect(rows.first).to_be_visible(timeout=_WAIT_MS)
     _walk_to(page, rows.first)
@@ -66,7 +75,7 @@ def test_each_timeline_row_of_an_investigation_shows_its_whole_ring(
 
 
 def test_the_folds_of_the_queries_show_their_whole_ring(page: Page, demo_mode_stack: dict) -> None:
-    page.goto(f"{demo_mode_stack['base_url']}/app/investigation/{EMOTET}", wait_until="networkidle")
+    _open_timeline(page, demo_mode_stack["base_url"])
     closed = page.get_by_test_id("timeline-queries").first
     _walk_to(page, closed)
     _whole_ring(closed)
@@ -79,7 +88,7 @@ def test_the_folds_of_the_queries_show_their_whole_ring(page: Page, demo_mode_st
 def test_the_search_field_of_the_palette_shows_a_whole_ring(
     page: Page, demo_mode_stack: dict
 ) -> None:
-    page.goto(f"{demo_mode_stack['base_url']}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/needs-you")
     page.keyboard.press("Control+k")
     field = page.get_by_role("combobox", name="").and_(
         page.get_by_placeholder("Search commands, screens, hosts")

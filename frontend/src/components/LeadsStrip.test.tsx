@@ -414,11 +414,11 @@ describe('LeadsStrip state pills', () => {
   // investigation with a true positive on the card. The pill names whose
   // conclusion it is.
   it('names the lead hunt in the pill of a close on the verdicts', () => {
-    expect(closedOnVerdictsLabel('No threat confirmed')).toBe('Closed. The lead hunt found no threat.');
+    expect(closedOnVerdictsLabel('No threat confirmed')).toBe('Closed. The lead hunt confirmed no threat.');
     // Negative controls: a count sentence keeps its counts, and no label
     // states the rule.
-    expect(closedOnVerdictsLabel('1 confirmed · 0 need more info · of 1 threat finding')).toBe(
-      'Closed. 1 confirmed · 0 need more info · of 1 threat finding.',
+    expect(closedOnVerdictsLabel('1 confirmed, 0 need more info, of 1 threat finding')).toBe(
+      'Closed. 1 confirmed, 0 need more info, of 1 threat finding.',
     );
     expect(closedOnVerdictsLabel(null)).toMatch(/^Closed\. /);
   });
@@ -717,43 +717,15 @@ describe('LeadsStrip user entities', () => {
   });
 });
 
-// The page holds the fold, because a Needs-you link opens this block before it
-// scrolls there. The strip draws the chevron only when the page offers it.
-describe('the fold', () => {
-  const mountFolded = (collapsed: boolean) =>
-    render(
-      <MemoryRouter initialEntries={['/hunts']}>
-        <LeadsStrip paramBound collapsed={collapsed} onToggleCollapsed={() => {}} />
-      </MemoryRouter>,
-    );
-
-  it('keeps the heading, the count and the definition while it is folded', async () => {
-    mountFolded(true);
-    // The heading renders while the leads load. The count comes with them.
-    await waitFor(() => expect(screen.getByTestId('leads-heading').textContent).toContain('1 needs a decision'));
-    expect(screen.getByTestId('define-lead')).toBeTruthy();
-    expect(screen.queryByTestId('lead-7')).toBeNull();
-    // The tabs filter a list nobody can see.
-    expect(screen.queryByRole('button', { name: 'Needs decision' })).toBeNull();
-    // N8: the definition and the legend sit in one closed disclosure, which
-    // stays while the section is folded.
+describe('the head and the end of the list', () => {
+  it('ends with one closed disclosure that says what a lead is, and has no fold', async () => {
+    mount();
+    await screen.findByTestId('lead-7');
+    expect(screen.queryByRole('button', { name: 'Leads' })).toBeNull();
     const how = screen.getByTestId('how-leads-work');
     expect(how.hasAttribute('open')).toBe(false);
     expect(how).toContainElement(screen.getByTestId('define-lead'));
     expect(how).toContainElement(screen.getByTestId('leads-legend'));
-  });
-
-  it('draws the rows and the tabs again when it is open', async () => {
-    mountFolded(false);
-    expect(await screen.findByTestId('lead-7')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Needs decision' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Collapse Leads' })).toBeTruthy();
-  });
-
-  it('carries no chevron on a host page, which offers no fold', async () => {
-    mount();
-    await screen.findByTestId('lead-7');
-    expect(screen.queryByRole('button', { name: /^Collapse /})).toBeNull();
   });
 });
 
@@ -867,7 +839,7 @@ describe('a lead soc-ai closed on the verdicts of its hunt', () => {
     hunt_id: 'H-5',
     hunt_status: 'complete',
     hunt_outcome: 'threats',
-    hunt_outcome_label: '2 confirmed · 0 need more info · of 2 threat findings',
+    hunt_outcome_label: '2 confirmed, 0 need more info, of 2 threat findings',
     investigation_id: 'INV-1',
     closed_by_hunt_verdicts: true,
   } as Lead;
@@ -876,7 +848,7 @@ describe('a lead soc-ai closed on the verdicts of its hunt', () => {
     vi.mocked(getLeads).mockResolvedValue([closed]);
     mount();
     const pill = await screen.findByTestId('lead-status');
-    expect(pill.getAttribute('data-label')).toBe('Closed. 2 confirmed · 0 need more info · of 2 threat findings.');
+    expect(pill.getAttribute('data-label')).toBe('Closed. 2 confirmed, 0 need more info, of 2 threat findings.');
     expect(pill.getAttribute('title')).toBe(PILL_CLOSED_ON_VERDICTS);
     // One word, one tone: a red "Closed" beside a grey and a green one read
     // as three states (review 2026-12-06, N3). The row states the outcome.

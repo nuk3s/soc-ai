@@ -19,6 +19,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getAlerts } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
 import { Alerts } from './Alerts';
+import { openViewMenu } from '../test/viewMenu';
 
 const FIRST = 'Internal host 192.0.2.24 sent 34 POST requests to a known command server.';
 const REST = 'The requests kept a fixed interval of 60 seconds. No user was logged on at the time.';
@@ -75,7 +76,8 @@ describe('the reason of an Alerts row', () => {
 describe('the density of an open row', () => {
   it.each(['comfortable', 'compact'])('states the sensor one time in the %s density', async (density) => {
     const row = await mount([group({ host: 'so-sensor' })]);
-    if (density === 'compact') fireEvent.click(screen.getByRole('button', { name: 'Compact density' }));
+    openViewMenu();
+    fireEvent.click(screen.getByRole('button', { name: density === 'compact' ? 'Compact density' : 'Comfortable density' }));
     fireEvent.click(within(row).getByTestId('alert-name'));
     expect(within(row).getByTestId('alert-row-more')).toBeInTheDocument();
     expect(within(row).getAllByText('so-sensor')).toHaveLength(1);
@@ -86,6 +88,7 @@ describe('the compact density of Alerts', () => {
   it('puts the name and the flow on one line, and moves the reason to the expanded row', async () => {
     const row = await mount([group()]);
     expect(within(row).getByTestId('alert-title-stack').className).toContain('flex-col');
+    openViewMenu();
     fireEvent.click(screen.getByRole('button', { name: 'Compact density' }));
     expect(within(row).getByTestId('alert-title-stack').className).toContain('flex-row');
     expect(within(row).getByTestId('alert-title-stack').className).not.toContain('flex-col');

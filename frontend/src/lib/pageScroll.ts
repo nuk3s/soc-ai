@@ -11,11 +11,13 @@ import { useLocation, useNavigationType } from 'react-router-dom';
 //
 // - The page stores its scroll place in the session, by its address, while
 //   the analyst scrolls.
-// - Only a Back or a Forward (a POP) puts the place back. A fresh open from
-//   a link or the sidebar starts at the top.
+// - Each page starts at the top. The shell puts the box there at each new
+//   path (usePageStartsAtTop). The height of a loading state plays no part.
+// - Only a Back or a Forward (a POP) then puts the place back. A fresh open
+//   from a link or the sidebar stays at the top.
 // - The page puts the place back once its content is on screen (`ready`).
-//   A loading state is short, so it clamps the box to 0. The store starts
-//   with the content, so that clamp writes no 0 over the place.
+//   The store starts with the content, so the start at the top writes no 0
+//   over the place.
 // - A panel that loads late makes the page longer after the first try. The
 //   hook tries again as the page grows, for a few seconds.
 // - The analyst wins: a wheel, a touch, a key or a press on the page before
@@ -108,6 +110,43 @@ export function scrollBoxOf(el: Element | null): HTMLElement | null {
   return (document.scrollingElement as HTMLElement | null) ?? null;
 }
 
+/**
+ * End a scroll of the box that is still in progress.
+ *
+ * Space, PageDown and End move the box in small steps for about 200 ms. A write
+ * to scrollTop does not end these steps: Chromium adds the rest of them to the
+ * new place. A page that opened during the steps stood up to one screen down
+ * (lab pipeline 4428). A box that does not scroll has no steps, so the box
+ * stops to scroll for one layout. The browser paints nothing of it. A smooth
+ * scroll of a script, or `hidden`, left the steps in a real browser.
+ */
+function endScroll(box: HTMLElement): void {
+  const before = box.style.overflow;
+  box.style.overflow = 'visible';
+  void box.offsetHeight; // the layout
+  box.style.overflow = before;
+}
+
+/** Put the box at `top` now, and let no scroll in progress add to it. */
+export function jumpTo(box: HTMLElement, top: number): void {
+  endScroll(box);
+  box.scrollTop = top;
+}
+
+/**
+ * Each new path starts at the top of the box of the shell, also on a Back: the
+ * page then puts its own place back. Call it in a component that stands before
+ * the page inside the box. React runs the layout effects of siblings in their
+ * order, so the page has the last word: a restore, or a jump to an anchor.
+ */
+export function usePageStartsAtTop(boxId: string): void {
+  const { pathname } = useLocation();
+  useLayoutEffect(() => {
+    const box = document.getElementById(boxId);
+    if (box) jumpTo(box, 0);
+  }, [boxId, pathname]);
+}
+
 /** The target of the scroll events of a box: the window for the document. */
 const eventTarget = (box: HTMLElement): HTMLElement | Window =>
   box === document.scrollingElement ? window : box;
@@ -146,6 +185,7 @@ function startRestore(
     // it is long enough, and a clamp is no place.
     if (keep) place.write(placeOf(box));
   };
+  endScroll(box); // of the page before
   put();
   frame = requestAnimationFrame(put);
   timers.push(window.setTimeout(put, SECOND_TRY_MS));
@@ -241,10 +281,9 @@ export function usePageScroll<T extends HTMLElement = HTMLDivElement>(
     // page again with no new render of its first state.
     if (opened.current === null) opened.current = { navigation: navigationRef.current, place: placeRef.current };
     const box = scrollBoxOf(rootRef.current);
-    if (box && opened.current?.navigation === 'PUSH' && !hash && box.scrollTop > 0) {
-      // The pane keeps the place of the page before. A page that opens with
-      // its content at once opened at that place.
-      box.scrollTop = 0;
+    if (box && opened.current?.navigation === 'PUSH' && !hash) {
+      // The box can be another one than the box of the shell.
+      jumpTo(box, 0);
     }
     return () => {
       for (const type of ANALYST_INPUT) window.removeEventListener(type, moved, { capture: true });

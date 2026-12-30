@@ -278,7 +278,12 @@ const IMPACT_TONE: Partial<Record<ThreatImpact, StateTone>> = {
   attempted: 'neutral',
 };
 
-export function ImpactChip({ impact }: { impact: ThreatImpact }) {
+/** The word that each chip of a confirmed or an attempted attack starts with. */
+const ATTACK = 'Attack ';
+
+/** `short` shows "Succeeded" for "Attack succeeded", beside a verdict. A screen
+ *  reader and the hover keep the whole words. */
+export function ImpactChip({ impact, short = false }: { impact: ThreatImpact; short?: boolean }) {
   // An impact off the union reads as its own dim word.
   const meta = CHIP_IMPACT[impact] ?? { label: String(impact), title: '' };
   const tone = IMPACT_TONE[impact];
@@ -302,7 +307,14 @@ export function ImpactChip({ impact }: { impact: ThreatImpact }) {
       title={meta.title || undefined}
       className="whitespace-nowrap"
     >
-      {meta.label}
+      {short && meta.label.startsWith(ATTACK) ? (
+        <>
+          <span className="sr-only">{ATTACK}</span>
+          <span className="inline-block first-letter:uppercase">{meta.label.slice(ATTACK.length)}</span>
+        </>
+      ) : (
+        meta.label
+      )}
     </StateChip>
   );
 }

@@ -74,7 +74,7 @@ describe('the same-flow block of a report (R2-D9)', () => {
     const panel = await screen.findByTestId('same-flow-panel');
     expect(getInvestigationSiblings).toHaveBeenCalledWith('INV-WMI');
     expect(panel.textContent).toContain(NTLM);
-    expect(panel.textContent).toContain('A false positive is between the same two machines.');
+    expect(panel.textContent).toContain('A false positive is between the same two machines at about the same time.');
   });
 
   it('the drawer hands Show to the screen around it', async () => {
@@ -130,7 +130,7 @@ describe('the same-flow block of a report (R2-D9)', () => {
 
 // Review of the design refresh, N2 (the open half of R15). On a false
 // positive in the drawer, the write buttons of the decision stood above the
-// line "A true positive is between the same two machines.". The block of the flow then comes
+// line "A true positive is between the same two machines". The block of the flow then comes
 // before the decision, with the one read that it makes. The decision does not
 // wait for the read.
 describe('the same-flow block before the decision in the drawer (N2)', () => {
@@ -155,7 +155,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue(tpSibling);
     drawer(fp());
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel).toHaveTextContent('A true positive is between the same two machines.');
+    expect(panel).toHaveTextContent('A true positive is between the same two machines at about the same time.');
     expect(follows(panel, await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' }))).toBe(true);
     expect(screen.getAllByTestId('same-flow-panel')).toHaveLength(1);
     expect(getInvestigationSiblings).toHaveBeenCalledTimes(1);
@@ -171,7 +171,7 @@ describe('the same-flow block before the decision in the drawer (N2)', () => {
   it('NEGATIVE CONTROL: a flow with no true positive keeps the block after the decision', async () => {
     drawer(fp());
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel).not.toHaveTextContent('A true positive is between the same two machines.');
+    expect(panel).not.toHaveTextContent('A true positive is between the same two machines');
     expect(follows(await screen.findByRole('button', { name: 'Acknowledge rule · 2 alerts' }), panel)).toBe(true);
   });
 

@@ -1053,6 +1053,14 @@ _END_WORDS = {
 }
 
 
+# The severities whose tag does not explain the hold ``high_stakes``.
+_BELOW_HIGH = frozenset({"medium", "low"})
+
+# The cause of the hold ``high_stakes`` for a rule below High. The rule name can
+# hold neither word, because soc-ai reads the classification of the alert too.
+MALWARE_OR_EXPLOIT_WHY = "soc-ai treats the alerts of this rule as malware or exploit alerts."
+
+
 @dataclass(frozen=True)
 class RuleSummary:
     """One rule with open false positives, as the row of Needs you states it.
@@ -1095,7 +1103,15 @@ class RuleSummary:
 
     @property
     def why(self) -> str:
-        return rule_why(self.count, self.confident, self.weak, self.end_cause, self.held)
+        return rule_why(
+            self.count,
+            self.confident,
+            self.weak,
+            self.end_cause,
+            self.held,
+            reasons=self.reasons,
+            severity=self.severity,
+        )
 
 
 def _plural(n: int, one: str, many: str) -> str:
@@ -1108,12 +1124,18 @@ def rule_why(
     weak: int,
     end_cause: str | None = None,
     held: Sequence[inv_svc.HeldInheritedAlert] = (),
+    *,
+    reasons: Mapping[str, int] | None = None,
+    severity: str | None = None,
 ) -> str:
     """Why a rule waits: the hold, the two groups, and the end of a standing decision.
 
     Held inheriting alerts come first. With a hit among them the sentence of
     the checked evidence is left out: the evidence is older than the hit, and
     the sentence read as an all-clear.
+
+    A Low or Medium rule with the hold ``high_stakes`` states the cause of the
+    hold, because its severity tag contradicts the chip of that hold (NY-02).
     """
     held_words = rd.held_alerts_sentence(held)
     if count == 0:
@@ -1135,6 +1157,8 @@ def rule_why(
     parts = [head] if hit and weak == 0 else [head, groups]
     if held_words:
         parts.insert(0, held_words)
+    if severity in _BELOW_HIGH and (reasons or {}).get("high_stakes", 0) > 0:
+        parts.append(MALWARE_OR_EXPLOIT_WHY)
     if end_cause in _END_WORDS:
         parts.append(_END_WORDS[end_cause])
     return " ".join(parts)

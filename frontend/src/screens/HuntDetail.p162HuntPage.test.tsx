@@ -201,7 +201,7 @@ describe('the page while the findings are investigated (HHC-31)', () => {
 
   it('shows the map when only the title of a finding names an address (HHC-12)', async () => {
     mount(hunt({ findings: [finding({ title: 'Traffic to 198.51.100.249', hosts: [] })] }));
-    expect(await screen.findByText('1 finding · 0 hosts · 1 external address')).toBeInTheDocument();
+    expect(await screen.findByText('1 finding · 0 hosts · 1 external address in a title')).toBeInTheDocument();
   });
 });
 

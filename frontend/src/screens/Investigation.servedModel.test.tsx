@@ -2,7 +2,7 @@
 // served 42 of 84 verdicts from a fallback route, and two of them were wrong
 // true positives. The report page named the configured model only, so the
 // analyst could not see that a weaker model wrote the verdict.
-import { render, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -14,6 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation } from './Investigation';
 
 const inv = (meta: Record<string, unknown>): Inv =>

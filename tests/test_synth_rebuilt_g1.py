@@ -25,6 +25,8 @@ from soc_ai.tools.analytics import _CV_MAX, _CV_PERIODIC, _MIN_EVENTS_DEFAULT
 from soc_ai.tools.pcap_decode import _compute_inter_arrival
 from soc_ai.tools.prevalence import _HEAVY_VOLUME_EVENTS, _RARE_MAX_DISTINCT_DAYS
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 SCENARIOS_DIR = Path(__file__).parent.parent / "soc_ai" / "eval" / "synth_scenarios"
 RUN_TIME = datetime(2026, 5, 13, 22, 30, 0, tzinfo=UTC)
 

@@ -211,7 +211,7 @@ describe('palette bulk investigate', () => {
     await openAndPick();
     expect(screen.getByRole('button', { name: 'Investigate' })).toBeDisabled();
     const text = screen.getByTestId('palette-bulk-confirm').textContent ?? '';
-    expect(text).toContain('The grid does not answer.');
+    expect(text).toContain('Elasticsearch does not answer. The sweep cannot read the alerts.');
     expect(text).toContain('soc-ai could not count the alert groups.');
   });
 

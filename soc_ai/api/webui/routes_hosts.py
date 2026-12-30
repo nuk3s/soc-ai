@@ -787,7 +787,7 @@ async def _attach_findings(
                 Investigation.dest_ip,
                 Investigation.host_name,
             ).where(
-                Investigation.status == "complete",
+                inv_svc.ended_with_verdict_sql(),
                 Investigation.verdict == "true_positive",
                 Investigation.is_fallback.is_not(True),
                 Investigation.is_synth_eval.is_(False),
@@ -1331,9 +1331,18 @@ def _sort_value(view: _View, sort: str) -> Any:
     if sort == "findings":
         return (view.confirmed, view.open_leads)
     if sort == "attention":
-        # True positives that wait, then open leads, then departures, then a
-        # campaign. A machine with none of them sorts last.
-        key = (view.waiting, view.open_leads, view.departures, int(view.campaign is not None))
+        # True positives that wait, then open leads, then a campaign that waits
+        # on a decision, then departures, then each other campaign. A campaign
+        # that waits asks for a decision, and a departure does not (E-25). A
+        # machine with none of them sorts last.
+        campaign = view.campaign
+        key = (
+            view.waiting,
+            view.open_leads,
+            int(campaign is not None and campaign.decision is None),
+            view.departures,
+            int(campaign is not None),
+        )
         return key if any(key) else None
     return view.last_seen
 
@@ -1470,11 +1479,11 @@ async def list_machines(
     no events, no true positive that waits, no open lead and no active campaign.
 
     ``attention`` orders the true positives that wait, then the open leads,
-    then the departures of 7 days, then the campaigns. The ``last_seen`` sort
-    reads the newest grid event of each machine, the value the cell shows. The
-    cell printed the newer of a grid read and the stored value while the
-    server sorted on the stored value, so "16h ago" stood above "now" (study
-    2026-11-22, C14).
+    then the campaigns that wait on a decision, then the departures of 7 days,
+    then each other campaign. The ``last_seen`` sort reads the newest grid
+    event of each machine, the value the cell shows. The cell printed the newer
+    of a grid read and the stored value while the server sorted on the stored
+    value, so "16h ago" stood above "now" (study 2026-11-22, C14).
 
     ``since`` and ``until`` bound the counts of each row that have a time:
     the confirmed threats by event time, the departures, and "new" (first

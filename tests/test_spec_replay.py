@@ -55,7 +55,7 @@ from soc_ai.store.db import engine_for_url, make_engine, make_sessionmaker, run_
 from soc_ai.store.models import EntityObservation, EntityProfile, HostDossier, HostDossierField
 from sqlalchemy import func, make_url, select, update
 
-from tests.replay_grid import (
+from tests.replay_grid import (  # noqa: F401 - the fixture is autouse
     HOUR,
     EstateGrid,
     Logon,
@@ -63,6 +63,7 @@ from tests.replay_grid import (
     PlaneGrid,
     PlaneHost,
     SyntheticGrid,
+    weeks_computed_once,
 )
 from tests.test_tier2_replay import (
     CIDRS,

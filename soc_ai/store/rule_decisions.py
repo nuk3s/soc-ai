@@ -506,7 +506,7 @@ def _true_positive_since_sql(rule_name: str, since: datetime) -> Any:
         select(Investigation.id)
         .where(
             of_rules_sql([rule_name]),
-            Investigation.status == "complete",
+            inv_svc.ended_with_verdict_sql(),
             Investigation.verdict == "true_positive",
             Investigation.is_fallback.isnot(True),
             Investigation.is_synth_eval.isnot(True),

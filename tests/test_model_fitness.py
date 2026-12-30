@@ -44,6 +44,8 @@ from soc_ai.main import create_app
 from soc_ai.triage_models import TriageReport
 from soc_ai.webui import probes
 
+from tests.loop_clock import pass_time
+
 # The probe builds its OWN model + HTTP client per leg (probe-specific provider:
 # client timeout == the leg budget, zero transport retries, closed after the leg).
 # That builder lives in probes.py, so it is the patch target for every leg double.
@@ -457,12 +459,17 @@ async def test_total_timeout_reports_completed_legs(monkeypatch) -> None:
 # instead of an unfalsifiable "timed out".
 
 
-def _hanging_model() -> FunctionModel:
-    """A model that never answers — drives a leg into its wall-clock budget."""
+def _hanging_model(passes_s: float = 0.0) -> FunctionModel:
+    """A model that never answers — drives a leg into its wall-clock budget.
+
+    The clock of the loop moves by ``passes_s`` when the model starts to hang.
+    """
 
     async def _fn(messages: list[Any], info: AgentInfo) -> ModelResponse:
         import asyncio as _asyncio
 
+        if passes_s:
+            pass_time(passes_s)
         await _asyncio.sleep(3600)
         return ModelResponse(parts=[TextPart("never")])
 
@@ -583,16 +590,17 @@ async def test_probe_model_is_built_at_the_pipelines_real_response_cap() -> None
         await client.aclose()
 
 
-async def test_tight_budget_leg_can_never_grade_fail(monkeypatch) -> None:
+async def test_tight_budget_leg_can_never_grade_fail() -> None:
     """The tight-cap leg is an EXPERIMENT: a timeout there grades DEGRADED.
 
     Across 50 recorded runs it produced zero of the truncation signal it was
     written for and a large share of the hard FAILs — a leg that cannot reproduce
     a prod condition must not be able to declare the analyst model unfit.
     """
-    monkeypatch.setattr(probes, "_FITNESS_LEG_TIMEOUT_S", 0.05)
-    monkeypatch.setattr(probes, "_FITNESS_LEG_GRACE_S", 0.05)
-    with _patch_builder(_so_pass_model(), _tool_calling_model(), _hanging_model()):
+    # The first two legs run real agents and must finish. So the budget keeps its
+    # real length, and the hanging model moves the clock past it.
+    budget = probes._FITNESS_LEG_TIMEOUT_S + probes._FITNESS_LEG_GRACE_S
+    with _patch_builder(_so_pass_model(), _tool_calling_model(), _hanging_model(budget)):
         result = await probes.probe_model_fitness(_settings())
 
     leg = next(x for x in result["legs"] if x["name"] == "reasoning_budget")

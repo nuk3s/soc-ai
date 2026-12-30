@@ -41,6 +41,7 @@ import {
 import { SECOND_CLOCK_OFF, reloadSecondClock, setSecondClock } from '../lib/clock';
 import { SystemStateProvider } from '../lib/systemState';
 import { ShellProvider, useShell } from './ShellContext';
+import { HEALTH_LATE_MS, HEALTH_POLL_MS } from '../lib/systemState';
 import { BELL_READ_FAILED, HEALTH_CHECK_FAILED_LABEL, HEALTH_FAILED_LABEL, HEALTH_RETRY_MS, HUNT_CRUMB_CHARS, Topbar, healthFailure, notificationSummary } from './Topbar';
 import { ago, localTitle } from '../lib/timeRange';
 
@@ -883,6 +884,59 @@ describe('Topbar health pill: one retry before a failure', () => {
     expect(screen.queryByText('connected')).toBeNull();
   });
 
+  // Panel of 1.6.2, M12, remainder: soc-ai took the call and gave no answer, and
+  // the pill said "connected" for up to 105 s.
+  const held = () => new Promise<never>(() => {});
+  it.each([
+    ['holds the read', () => vi.mocked(getHealth).mockImplementation(held)],
+    [
+      'drops one read and holds the next',
+      () => vi.mocked(getHealth).mockRejectedValueOnce(new Error('Network error')).mockImplementation(held),
+    ],
+    ['refuses each read', () => vi.mocked(getHealth).mockRejectedValue(new Error('Network error'))],
+  ])('leaves "connected" within 20 s when soc-ai %s', async (_name, stop) => {
+    vi.mocked(getHealth).mockResolvedValue(healthy);
+    mount();
+    await flush();
+    fireEvent.click(pill());
+    expect(screen.getByText('connected')).toBeTruthy();
+    // The fault starts directly after a good read: the longest wait.
+    stop();
+    await tick(20_000);
+    expect(screen.queryByText('connected')).toBeNull();
+    // An older "up" is no state of now.
+    expect(screen.queryByText('Elasticsearch')).toBeNull();
+  });
+
+  it('says "checking" for a held read and "connected" when the answer comes late', async () => {
+    vi.mocked(getHealth).mockResolvedValue(healthy);
+    mount();
+    await flush();
+    let end: (h: never) => void = () => {};
+    vi.mocked(getHealth).mockImplementationOnce(() => new Promise((r) => { end = r as never; }));
+    await tick(HEALTH_POLL_MS + HEALTH_LATE_MS - 1);
+    expect(screen.getByText('connected')).toBeTruthy();
+    await tick(1);
+    expect(screen.getByText('checking')).toBeTruthy();
+    // A slow probe is not an outage of soc-ai.
+    expect(screen.queryByText(HEALTH_FAILED_LABEL)).toBeNull();
+    end(healthy as never);
+    await flush();
+    expect(screen.getByText('connected')).toBeTruthy();
+  });
+
+  it('NEGATIVE CONTROL: one dropped read does not move the pill', async () => {
+    vi.mocked(getHealth).mockResolvedValue(healthy);
+    mount();
+    await flush();
+    vi.mocked(getHealth).mockRejectedValueOnce(new Error('Network error'));
+    for (let at = 0; at < HEALTH_POLL_MS + HEALTH_RETRY_MS + 1_000; at += 1_000) {
+      await tick(1_000);
+      expect(screen.getByText('connected')).toBeTruthy();
+    }
+    expect(getHealth).toHaveBeenCalledTimes(3);
+  });
+
   it('lists no dependency while the health read has failed', async () => {
     vi.mocked(getHealth).mockResolvedValue(healthy);
     mount();
@@ -1086,6 +1140,7 @@ describe('the health panel shows the rows of Status', () => {
       'Audit trail',
     ]);
     expect(rows.map((r) => r.querySelector('[data-part="state"]')?.textContent)).toEqual(['up', 'down', 'down', 'down']);
+    expect(rows[1].textContent).toContain('soc-ai cannot read alerts or investigate until Elasticsearch answers.');
     // The sentence is above the error text, and the error text is smaller.
     const lines = [...rows[1].querySelectorAll('[data-part="reason"], [data-part="detail"]')];
     expect(lines.map((l) => l.textContent)).toEqual([

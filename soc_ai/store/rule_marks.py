@@ -49,10 +49,16 @@ _RULE_MAX = 512
 
 @dataclass(frozen=True)
 class RuleNames:
-    """The persons that the row of one rule names, each one None when no mark is in the window."""
+    """The persons that the row of one rule names, each one None when no mark is in the window.
+
+    ``acked_at`` is the time of the acknowledge of ``acked_by``, and
+    ``deleted_at`` the time of the delete of ``deleted_by``, in naive UTC.
+    """
 
     acked_by: str | None = None
     deleted_by: str | None = None
+    deleted_at: datetime | None = None
+    acked_at: datetime | None = None
 
 
 def _naive(value: Any) -> datetime | None:
@@ -181,7 +187,7 @@ async def names_for_rules(
     since: datetime,
     until: datetime | None = None,
 ) -> dict[str, RuleNames]:
-    """The person of the newest act of each action, for the alerts of each rule in the window.
+    """The person and the time of the newest act, for the alerts of each rule in the window.
 
     ``since`` and ``until`` are naive UTC and bound the time of the alert. The
     mark of a delete counts only while its alert has no investigation. A
@@ -199,13 +205,14 @@ async def names_for_rules(
         )
         .exists()
     )
-    found: dict[str, dict[str, str]] = {}
+    found: dict[str, dict[str, tuple[str, datetime]]] = {}
     for names in chunked(sorted(set(rule_names))):
         for action, live in ((ACKNOWLEDGED, []), (INVESTIGATION_DELETED, [~investigated])):
             newest = (
                 select(
                     RuleMark.rule_name.label("rule_name"),
                     RuleMark.marked_by.label("marked_by"),
+                    RuleMark.marked_at.label("marked_at"),
                     func.row_number()
                     .over(
                         partition_by=RuleMark.rule_name,
@@ -217,11 +224,15 @@ async def names_for_rules(
                 .subquery()
             )
             rows = await db.execute(
-                select(newest.c.rule_name, newest.c.marked_by).where(newest.c.rn == 1)
+                select(newest.c.rule_name, newest.c.marked_by, newest.c.marked_at).where(
+                    newest.c.rn == 1
+                )
             )
-            for rule, by in rows.all():
-                found.setdefault(str(rule), {})[action] = str(by)
-    return {
-        rule: RuleNames(acts.get(ACKNOWLEDGED), acts.get(INVESTIGATION_DELETED))
-        for rule, acts in found.items()
-    }
+            for rule, by, at in rows.all():
+                found.setdefault(str(rule), {})[action] = (str(by), at)
+    out: dict[str, RuleNames] = {}
+    for rule, acts in found.items():
+        acked_by, acked_at = acts.get(ACKNOWLEDGED, (None, None))
+        deleted_by, deleted_at = acts.get(INVESTIGATION_DELETED, (None, None))
+        out[rule] = RuleNames(acked_by, deleted_by, deleted_at, acked_at)
+    return out

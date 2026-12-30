@@ -245,10 +245,10 @@ describe('Status setup-health card', () => {
     expect(rows.map((r) => r.dataset.status)).toEqual(['FAIL', 'FAIL', 'WARN', 'WARN']);
     // The order of the server holds inside each state.
     expect(rows.map((r) => r.querySelector('[data-part="name"]')?.textContent)).toEqual([
-      'audit writes',
-      'audit chain',
-      'elasticsearch',
-      'backups',
+      'Audit writes',
+      'Audit chain',
+      'Elasticsearch',
+      'Backups',
     ]);
     const chip = (r: HTMLElement) => r.querySelector('[data-tone]');
     expect(rows.map((r) => [chip(r)?.getAttribute('data-tone'), chip(r)?.textContent])).toEqual([

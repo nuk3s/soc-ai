@@ -131,7 +131,7 @@ async def test_the_report_splits_runs_by_entry_point(settings_kratos: Settings) 
     assert set(by_entry) == {
         "Auto-triage, scheduler",
         "Analyst first run",
-        "Analyst re-run",
+        "Analyst, investigated again",
         "Hunt, analyst",
     }
     sched = by_entry["Auto-triage, scheduler"]

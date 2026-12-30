@@ -215,6 +215,23 @@ describe('Campaigns', () => {
     expect(within(screen.getByTestId('campaign-row-8')).queryByTestId('campaign-row-decide')).toBeNull();
   });
 
+  it('shows the wait in amber only when it is longer than 30 days', async () => {
+    const daysAgo = (n: number) => new Date(Date.now() - n * 86_400_000).toISOString();
+    vi.mocked(getCampaigns).mockResolvedValue({
+      ...LIST,
+      rows: [
+        { ...ROW, decision: null, waitsSince: daysAgo(40) },
+        { ...ROW, id: 8, decision: null, waitsSince: daysAgo(3) },
+      ],
+      total: 2,
+    });
+    mount();
+    const old = within(await screen.findByTestId('campaign-row-7')).getByText('Waits for 40 days');
+    expect(old).toHaveClass('text-warn');
+    const fresh = within(screen.getByTestId('campaign-row-8')).getByText('Waits for 3 days');
+    expect(fresh).not.toHaveClass('text-warn');
+  });
+
   it('marks the alerts unknown when the campaign holds no stored events or the server sends none', async () => {
     const { alerts: _alerts, ...earlier } = ROW;
     vi.mocked(getCampaigns).mockResolvedValue({

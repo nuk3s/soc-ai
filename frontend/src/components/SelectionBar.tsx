@@ -255,22 +255,21 @@ function takesEscape(el: Element | null): boolean {
   return !['checkbox', 'radio', 'button', 'submit', 'reset'].includes(type);
 }
 
-/** The key that moves the focus to the first control of the open bar. The
+/** The key that moves the focus to the open bar. The
  *  bar follows the list in the tab order, and a keyboard operator pressed Tab
  *  153 times from a ticked row on Investigations (dogfood round 2,
- *  R2-BAR-07). The shortcut sheet lists it (components/KeyHelpOverlay). */
+ *  R2-BAR-07). The shortcut sheet lists it (components/KeyHelpOverlay).
+ *
+ *  The focus goes to the bar itself. It went to the first control that was not
+ *  off, and Acknowledge is off until the plan arrives, so Enter after b
+ *  started one of two writes (visual dogfood, WK2-16, decision E-09). The next
+ *  Tab goes to the first control. */
 export const BAR_KEY = 'b';
 
-/** The first control of the bar that takes the focus. */
-function firstControl(bar: HTMLElement | null): HTMLElement | null {
-  if (!bar) return null;
-  const all = bar.querySelectorAll<HTMLElement>('button, select, input, textarea, a[href], [tabindex]');
-  for (const el of all) {
-    if ((el as HTMLButtonElement).disabled || el.tabIndex < 0) continue;
-    return el;
-  }
-  return null;
-}
+/** The keys that write, or open a page, on the highlighted row of a list. The
+ *  bar itself keeps them, as a button of the bar does: with the focus on the
+ *  bar, "a" would acknowledge the highlighted row of Alerts. */
+const ROW_KEYS = ['Enter', 'a', 'd', 'e', 'h', 'u'];
 
 /** The control that had the focus when the key b moved it into the bar. Null
  *  once the focus left the bar. One bar is open at a time. */
@@ -358,7 +357,7 @@ export function SelectionBarFrame({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [listening, onKey]);
-  // The key b moves the focus from the page to the first control of the bar.
+  // The key b moves the focus from the page to the bar.
   // A field keeps the letter, and a modifier, a dialog, a menu or a layer of
   // the shell keeps the key.
   useEffect(() => {
@@ -369,17 +368,38 @@ export function SelectionBarFrame({
       const target = e.target instanceof Element ? e.target : null;
       if (takesEscape(target)) return;
       if (target?.closest('[role="dialog"], [role="menu"], [role="listbox"], [aria-modal="true"]')) return;
-      const first = firstControl(ref.current);
-      if (!first) return;
+      const bar = ref.current;
+      if (!bar) return;
       e.preventDefault();
       const from = document.activeElement;
-      // A second b in the bar keeps the first control.
+      // A second b in the bar keeps the control of the page.
       if (!inBar(from)) cameFrom = from instanceof HTMLElement && from !== document.body ? from : null;
-      first.focus();
+      bar.focus();
     };
     window.addEventListener('keydown', onBarKey);
     return () => window.removeEventListener('keydown', onBarKey);
   }, [listening]);
+
+  // The mark of a bar that holds more text below its visible part. On a phone
+  // the bar ended at "the verdict of a rule," with no sign of the lines below
+  // (visual dogfood, NY2-02). The rule [data-more] of index.css draws a shade
+  // above the fixed row.
+  const slot = ctx?.slot;
+  useLayoutEffect(() => {
+    const bar = ref.current;
+    if (!bar) return;
+    const read = () =>
+      bar.toggleAttribute('data-more', bar.scrollTop + bar.clientHeight < bar.scrollHeight - 1);
+    read();
+    bar.addEventListener('scroll', read, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(read);
+    observer?.observe(bar);
+    for (const child of bar.children) observer?.observe(child);
+    return () => {
+      bar.removeEventListener('scroll', read);
+      observer?.disconnect();
+    };
+  }, [slot]);
 
   useEffect(
     () => () => {
@@ -394,6 +414,13 @@ export function SelectionBarFrame({
       aria-label="The selection"
       data-testid={testId}
       data-selection-bar=""
+      tabIndex={-1}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget || e.metaKey || e.ctrlKey || e.altKey) return;
+        // The lists listen on the window, and the Leads tab takes a key that
+        // another layer handled too, so the key ends here.
+        if (ROW_KEYS.includes(e.key)) e.stopPropagation();
+      }}
       onBlur={(e) => {
         if (!inBar(e.relatedTarget)) cameFrom = null;
       }}
@@ -402,7 +429,7 @@ export function SelectionBarFrame({
       // and its last line lay under the window (dogfood round 2, R2-BAR-01).
       // The padding of the scroll keeps a control with the focus clear of the
       // fixed row of Clear (recheck of round 2, RC-CON-04).
-      className="max-h-[40vh] scroll-pb-12 overflow-y-auto border-t border-accent-deep bg-surface-3 px-6 py-2"
+      className="max-h-[40vh] scroll-pb-12 overflow-y-auto border-t border-accent-deep bg-surface-3 px-6 py-2 max-sm:pr-3"
     >
       {children}
     </section>

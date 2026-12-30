@@ -69,7 +69,6 @@ const enabled = async (name: string) => {
   return button;
 };
 const DISMISS = 'Dismiss all 25 of the last 24 hours';
-const MARK = 'Mark 3 shadow hits read';
 
 beforeEach(() => {
   localStorage.clear();
@@ -89,7 +88,7 @@ describe('SS-04: the count of the tab "All" beside "Dismiss all 25"', () => {
     mount();
     expect(await screen.findByRole('button', { name: /^All\s*12 of 25$/ })).toBeInTheDocument();
     expect(document.body).toHaveTextContent(
-      '12 loaded of 25 notifications: 12 completed investigations. Select Show more to load the others.',
+      'The list shows 12 of 25 notifications: 12 about investigations. Select Show more to see the others.',
     );
   });
 
@@ -115,14 +114,14 @@ describe('SS-04: the count of the tab "All" beside "Dismiss all 25"', () => {
 });
 
 // Review of the lane: the count of the server stops at 200 rows, and each type
-// has a limit of its own under it. The page stated "12 loaded of 200" for 260.
+// has a limit of its own under it. The page stated a total of 200 for 260.
 describe('SS-04: the total of a window that the server cut', () => {
   const list = (rows: Notification[], more: boolean) => Object.assign([...rows], { more });
   const serve = (whole: () => Promise<Notification[]>) =>
     vi.mocked(getNotifications).mockImplementation((query) =>
       query?.limit === 200 ? whole() : Promise.resolve(list(runs(query?.limit ?? 12), true)),
     );
-  const header = () => screen.getByText(/completed investigations/);
+  const header = () => screen.getByText(/about investigations/);
 
   it.each([
     [200, 200, '200+'],
@@ -134,7 +133,7 @@ describe('SS-04: the total of a window that the server cut', () => {
     mount('/notifications?range=30d');
     expect(await screen.findByRole('button', { name: new RegExp(`^All\\s*12 of ${words.replace('+', '\\+')}$`) })).toBeInTheDocument();
     expect(header()).toHaveTextContent(
-      `12 loaded of ${words} notifications: 12 completed investigations. Select Show more to load more.`,
+      `The list shows 12 of ${words} notifications: 12 about investigations. Select Show more to see more.`,
     );
     // The press takes the counted rows only.
     expect(screen.getByRole('button', { name: `Dismiss ${count} of the last 30 days` })).toBeInTheDocument();
@@ -151,7 +150,7 @@ describe('SS-04: the total of a window that the server cut', () => {
     }
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
     expect(header()).toHaveTextContent(
-      '200 loaded of 200+ notifications: 200 completed investigations. The page loads 200 notifications at most.',
+      'The list shows 200 of 200+ notifications: 200 about investigations. The page shows 200 notifications at most.',
     );
     expect(screen.getByRole('button', { name: /^All\s*200 of 200\+$/ })).toBeInTheDocument();
   });
@@ -161,7 +160,7 @@ describe('SS-04: the total of a window that the server cut', () => {
     mount();
     await screen.findByRole('button', { name: DISMISS });
     expect(screen.getByRole('button', { name: /^All\s*12$/ })).toBeInTheDocument();
-    expect(header()).toHaveTextContent('12 notifications loaded: 12 completed investigations. More notifications exist.');
+    expect(header()).toHaveTextContent('The list shows 12 notifications: 12 about investigations. More notifications exist.');
   });
 
   it('takes the larger count: the server counts 200 rows before it leaves out the dismissed ones', async () => {
@@ -211,7 +210,7 @@ describe('SS-04: the total of a window that the server cut', () => {
   });
 
   const LIMIT_TEXT =
-    'More notifications can exist, but the page cannot load them. Select a custom time window that ends earlier to look for them.';
+    'More notifications can exist, but the page cannot show them. Select a custom time window that ends earlier to look for them.';
 
   // The server gives 3 rows with each limit, and states that it left rows out.
   it('offers no Show more that loads nothing, and names no limit of 200 over 3 rows', async () => {
@@ -220,14 +219,14 @@ describe('SS-04: the total of a window that the server cut', () => {
     mount();
     expect(await screen.findByRole('button', { name: /^All\s*3 of 3\+$/ })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
-    expect(header()).toHaveTextContent(`3 loaded of 3+ notifications: 3 completed investigations. ${LIMIT_TEXT}`);
+    expect(header()).toHaveTextContent(`The list shows 3 of 3+ notifications: 3 about investigations. ${LIMIT_TEXT}`);
     expect(document.body).not.toHaveTextContent('200 notifications at most');
   });
 
   it('does not call a window empty when the server left rows out', async () => {
     vi.mocked(getNotifications).mockResolvedValue(list([], true));
     mount();
-    expect(await screen.findByText(`No notification is loaded. ${LIMIT_TEXT}`)).toBeInTheDocument();
+    expect(await screen.findByText(`The list shows no notification. ${LIMIT_TEXT}`)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
   });
 
@@ -239,8 +238,8 @@ describe('SS-04: the total of a window that the server cut', () => {
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     });
-    expect(header()).toHaveTextContent('Select Show more to load more.');
-    expect(document.body).not.toHaveTextContent('cannot load them');
+    expect(header()).toHaveTextContent('Select Show more to see more.');
+    expect(document.body).not.toHaveTextContent('cannot show them');
   });
 
   it('states a minimum when the first rows are all dismissed and the server left rows out', async () => {
@@ -248,7 +247,7 @@ describe('SS-04: the total of a window that the server cut', () => {
       Promise.resolve(list(query?.limit === 200 ? runs(2) : [], true)),
     );
     mount();
-    expect(await screen.findByText('0 of 2+ notifications are loaded. Select Show more to load more.')).toBeInTheDocument();
+    expect(await screen.findByText('The list shows 0 of 2+ notifications. Select Show more to see more.')).toBeInTheDocument();
   });
 
   it('says that Show more loads the others when the first rows are all dismissed', async () => {
@@ -256,7 +255,7 @@ describe('SS-04: the total of a window that the server cut', () => {
       Promise.resolve(query?.limit === 200 ? list(runs(10), false) : list([], true)),
     );
     mount();
-    expect(await screen.findByText('0 of 10 notifications are loaded. Select Show more to load the others.')).toBeInTheDocument();
+    expect(await screen.findByText('The list shows 0 of 10 notifications. Select Show more to see the others.')).toBeInTheDocument();
     // One press loads them: 20 more places under the limit held dismissed rows.
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     await waitFor(() => expect(screen.getAllByTestId('notification-row')).toHaveLength(10));
@@ -273,8 +272,8 @@ describe('SS-04: the total of a window that the server cut', () => {
 
 it('SS-05: shows no count of Needs you, which obeys no time of the page', async () => {
   mount();
-  // The count did land: the button of the shadow hits reads it.
-  await screen.findByRole('button', { name: MARK });
+  await screen.findByRole('button', { name: DISMISS });
+  await act(async () => {});
   expect(screen.queryByTestId('needs-you-block')).toBeNull();
   expect(screen.queryByText(/lead/)).toBeNull();
 });
@@ -335,12 +334,6 @@ describe('obs-5: the focus after a press', () => {
   it('goes to the page after Dismiss all', async () => {
     mount();
     fireEvent.click(await enabled(DISMISS));
-    await waitFor(() => expect(screen.getByRole('main')).toHaveFocus());
-  });
-
-  it('goes to the page after the mark of the shadow hits', async () => {
-    mount();
-    fireEvent.click(await enabled(MARK));
     await waitFor(() => expect(screen.getByRole('main')).toHaveFocus());
   });
 

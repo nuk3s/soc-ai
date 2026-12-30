@@ -48,10 +48,11 @@ const AUDIT_REASON: Record<string, { state: DepState; reason: string }> = {
   // The sentence of the strip, the jobs row and the toast (lib/writeWords).
   failing: { state: 'down', reason: AUDIT_FAILING },
   fallback: { state: 'degraded', reason: AUDIT_FALLBACK },
-  // The detail of the server names the failed write and its time, so the
-  // reason states the state of now. The row said the failure twice (range
-  // walk 2026-12-12).
-  recovered: { state: 'degraded', reason: AUDIT_RECOVERED },
+  // The first line explains the chip "Degraded", so it names the failure and
+  // then the state of now (dogfood 2, SS-17, decision E-20). The detail of the
+  // server gives the time and the cause. The server keeps this state for one
+  // hour (RECENT_FAILURE_S).
+  recovered: { state: 'degraded', reason: `An audit write failed in the last hour. ${AUDIT_RECOVERED}` },
   // Before the first write, when soc-ai cannot read the facts of the grid.
   // The row read green "Up" over a detail that said soc-ai cannot read the
   // shard count (review 2026-12-12, round 3, state F).
@@ -88,6 +89,22 @@ const DEGRADED_REASON: Record<string, string | undefined> = {
 /** What stops while the model gateway is down. The row gave the error and no
  *  consequence (dogfood 2026-12-25, SS-42). */
 export const GATEWAY_EFFECT = 'soc-ai cannot investigate, hunt or answer a question until the model gateway answers.';
+
+/** What stops while one half of the grid is down (dogfood 2, SS2-13). */
+const GRID_EFFECT: Partial<Record<DepRow['key'], string>> = {
+  es: 'soc-ai cannot read alerts or investigate',
+  so: 'soc-ai cannot acknowledge, escalate or comment',
+};
+
+/** The effect of a row that is down. "unreadable" has none: Elasticsearch
+ *  answers, and a setting is absent. The words "until it answers" need a check
+ *  that got no answer. A refused password is an answer. */
+function downEffect(key: DepRow['key'], name: string, kind: string): string | undefined {
+  if (key === 'llm') return GATEWAY_EFFECT;
+  const stops = GRID_EFFECT[key];
+  if (!stops || kind === 'unreadable') return undefined;
+  return kind === 'refused' || kind === 'timeout' ? `${stops} until ${name} answers.` : `${stops}.`;
+}
 
 // The probe's failure class, in plain words (soc_ai.webui.probes and
 // routes_meta._bounded_probe). An unclassified failure keeps the generic line.
@@ -146,7 +163,7 @@ function legRow(key: DepRow['key'], name: string, leg: Leg | null | undefined): 
     key,
     name,
     state: 'down',
-    ...(key === 'llm' && { effect: GATEWAY_EFFECT }),
+    effect: downEffect(key, name, kind),
     reason: DOWN_REASON[kind] ?? 'The health check failed.',
     detail: leg.detail || null,
   };

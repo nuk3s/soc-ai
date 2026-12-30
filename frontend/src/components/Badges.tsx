@@ -227,11 +227,17 @@ export function SourceBadge({ source }: { source: 'db' | 'env' | 'default' }) {
 // How a saved value applies. Both words are neutral. The badge shows on each
 // restart setting, with or without a saved change, so it states no wait. The
 // chip "Waits for restart" states the wait of a saved change in amber
-// (review 2026-12-06, shell S2).
+// (review 2026-12-06, shell S2). The API keeps its own words, and the badge
+// writes them for the reader (SS-32 of the 1.6.2 dogfood).
+const APPLY_WORDS: Record<'hot-apply' | 'restart', string> = {
+  'hot-apply': 'applies at once',
+  restart: 'needs a restart',
+};
+
 export function ApplyBadge({ apply }: { apply: 'hot-apply' | 'restart' }) {
   return (
     <DataToken size="micro" className="flex-none">
-      {apply}
+      {APPLY_WORDS[apply]}
     </DataToken>
   );
 }

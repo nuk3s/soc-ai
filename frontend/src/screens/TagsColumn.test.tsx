@@ -386,15 +386,15 @@ describe('the Alerts list', () => {
     expect(within(bare).getByTestId('alert-name').textContent).toBe(BARE_NAME);
   });
 
-  it('draws the type and the handled counts in the tags column', async () => {
+  it('draws the handled counts in the tags column, and no detector (P-14)', async () => {
     await mount();
     const header = screen.getByTestId('tags-header');
     const full = screen.getByTestId('alert-tags-es-1');
-    expect(chipTexts(full)).toEqual(['sigma', '3 acknowledged', 'uncounted']);
+    expect(chipTexts(full)).toEqual(['3 acknowledged', 'uncounted']);
     // triage-12: the count reads in words on the row, not as a bare number.
     expect(within(full).getByTitle(/^3 acknowledged/)).toBeTruthy();
-    // Negative control: a counted group with no handled alert has its type only.
-    expect(chipTexts(screen.getByTestId('alert-tags-es-2'))).toEqual(['suricata']);
+    // Negative control: a counted group with no handled alert has no tag.
+    expect(chipTexts(screen.getByTestId('alert-tags-es-2'))).toEqual([]);
     // The row holds the tags in a cell with 12 px of left padding, the pad of
     // the Tags head (39d8c73f). That cell is the grid column of the row.
     const cell = full.parentElement!;

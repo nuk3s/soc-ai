@@ -59,6 +59,8 @@ from soc_ai.tools.analytics import (
 )
 from soc_ai.tools.pcap_decode import _compute_inter_arrival
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 REPO = Path(__file__).resolve().parents[1]
 SCENARIOS_DIR = REPO / "soc_ai" / "eval" / "synth_scenarios"
 RUN_TIME = datetime(2026, 8, 26, 14, 0, 0, tzinfo=UTC)

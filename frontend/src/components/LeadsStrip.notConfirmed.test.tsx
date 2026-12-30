@@ -125,14 +125,14 @@ describe('the outcomes beside it', () => {
   it('reads a hunt whose every threat finding is a false positive as no threat', () => {
     const refuted = lead({ hunt_outcome: 'no_threat_confirmed', hunt_outcome_label: 'No threat confirmed' });
     expect(leadHuntResult(refuted)).toEqual({ key: 'no_threat', words: 'confirmed no threat' });
-    expect(closedOnVerdictsLabel('No threat confirmed')).toBe('Closed. The lead hunt found no threat.');
+    expect(closedOnVerdictsLabel('No threat confirmed')).toBe('Closed. The lead hunt confirmed no threat.');
     expect(leadFoundThreat(refuted)).toBe(false);
     const open = { ...refuted, status: 'hunting', closed_by_hunt_verdicts: false };
     expect(leadLines([open])[0].text).toBe('Lead 80 waits on a decision. Its hunt confirmed no threat.');
   });
 
   it('reads one true positive as a confirmed threat', () => {
-    const label = '1 confirmed · 1 needs more info · of 2 threat findings';
+    const label = '1 confirmed, 1 needs more info, of 2 threat findings';
     const confirmed = lead({ hunt_outcome: 'threats_confirmed', hunt_outcome_label: label, hunt_threat_count: 1 });
     expect(leadHuntResult(confirmed)).toEqual({ key: 'threat', words: 'confirmed a threat' });
     expect(closedOnVerdictsLabel(label)).toBe(`Closed. ${label}.`);

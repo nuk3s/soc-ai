@@ -1031,6 +1031,7 @@ _PULL_ONLY_TAG = re.compile(
     "rel",
     [
         "docker-compose.yml",
+        "docs/releases/1.7.0-rc2.md",
         "docs/releases/1.7.0-rc1.md",
         "docs/releases/1.6.3.md",
         "docs/releases/1.6.2.md",
@@ -1049,7 +1050,7 @@ def test_no_update_step_scopes_the_image_tag_to_the_pull_alone(rel: str) -> None
 
 
 @pytest.mark.parametrize(
-    "release", ["1.7.0-rc1", "1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"]
+    "release", ["1.7.0-rc2", "1.7.0-rc1", "1.6.3", "1.6.2", "1.6.1", "1.6.0", "1.5.3", "1.5.2"]
 )
 def test_a_release_page_checks_the_data_directory_before_the_update(release: str) -> None:
     """R22 of the final review: ``.env.example`` of these releases held
@@ -1807,3 +1808,24 @@ def test_the_release_texts_state_the_rule_for_a_slow_download(page: str) -> None
     ) in text
     assert f"at most {limits.CONNECTIONS} open connections" in text
     assert f"in its first {limits.YOUNG_SECONDS:g} seconds does not end first" in text
+
+
+def test_the_guide_states_the_parts_of_needs_you_in_the_order_of_the_page() -> None:
+    """The numbered list of the guide kept the sentence about the sweeps after the
+    header lost it, and it did not name the counts line (plan 1.7.0-rc2, P-01)."""
+    guide = (REPO_ROOT / "docs/WEBUI_GUIDE.md").read_text(encoding="utf-8")
+    section = guide.split("\n## Needs you\n", 1)[1].split("\n## ", 1)[0]
+    order = section.split("\n### ", 1)[0]
+    page = (REPO_ROOT / "frontend/src/screens/NeedsYou.tsx").read_text(encoding="utf-8")
+    page = page[page.index('title="Needs you"') :]
+    parts = {
+        "The header": 'tour="queue-header"',
+        "The counts line": "<NeedsYouCounts",
+        "The fault line": "<SystemFaultLine",
+        "The type filters": "<FilterChips",
+    }
+    named = re.findall(r"^\d+\. \*\*(.+?)\.\*\*", order, flags=re.MULTILINE)
+    assert named[: len(parts)] == list(parts)
+    places = [page.index(mark) for mark in parts.values()]
+    assert places == sorted(places)
+    assert "sweeps of Alerts added" not in " ".join(section.split())

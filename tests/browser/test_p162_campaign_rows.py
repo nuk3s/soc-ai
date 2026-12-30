@@ -12,6 +12,8 @@ from typing import Any, Literal
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 # Each drawn stage mark with its colour and the first solid colour under it.
@@ -67,7 +69,7 @@ def test_each_stage_mark_is_3_to_1_on_its_ground(
     page.route("**/api/v1/campaigns/2", handle)
     page.emulate_media(color_scheme=scheme)
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/campaigns/2", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/campaigns/2")
     expect(page.get_by_test_id("stage-ladder")).to_be_visible(timeout=15000)
     marks = page.evaluate(_MARKS.replace("STAGE", stage))
     assert {m[0] for m in marks} == {"ladder", "timeline", "graph"}

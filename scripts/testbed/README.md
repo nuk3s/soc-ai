@@ -438,7 +438,7 @@ curl -s -X POST http://127.0.0.1:30341/__degrade/healthy
 | `half-read` | Answers 200, but only 2 of 4 shards answered and there are no hits. | The Alerts API answers 503 and states that the search read 2 of 4 shards. |
 | `saturated` | Answers 429, because the cluster is over its limits. | The Alerts API answers 503: the grid did not answer. |
 | `stalled` | Holds each request for 40 seconds. | The Alerts API answers 503 after 12 seconds. |
-| `remote-skipped` | Leaves out one of two clusters. That cluster holds about one third of the events. | The Alerts page has fewer groups. A line over the list names the cluster, and the counts have a "+". The header reads the state each 60 seconds. In an open page, the header status changes from "connected" to "1 degraded" after at most about 75 seconds. `/api/v1/health` names `sensor-b skipped`. A read that needs the whole grid fails. |
+| `remote-skipped` | Leaves out one of two clusters. That cluster holds about one third of the events. | The Alerts page has fewer groups. A line over the list names the cluster, and the counts have a "+". The header reads the state each 10 seconds, and the server keeps a result for 15 seconds. In an open page, the header status changes from "connected" to "1 degraded" after at most about 25 seconds. `/api/v1/health` names `sensor-b skipped`. A read that needs the whole grid fails. |
 | `write-lost` | Stores a Security Onion write, but sends no answer. | An acknowledge waits about 30 seconds. The answer has `failed_no_answer`, and the alert is acknowledged on the next read. A press on one event then states "Acknowledged 1 event." The bulk bar of the Alerts page states "Acknowledged 1 alert. Security Onion did not answer." An escalation also waits about 30 seconds. The console states that a case can exist and gives its title. The grid holds one case. For 15 minutes, a second press opens no case and states that an earlier escalate got no answer. A second case is a defect. |
 
 The model answers in each state of the grid. An unknown state gets 400 and the list of the states.
@@ -507,12 +507,11 @@ The tools read the fake grid at that moment, so a result can differ from the rec
 
 soc-ai checks the report with its evidence gates, so the stored verdict can differ from the recorded
 verdict. In a check of this sample data, one copy investigated each alert with a recording, from the
-newest alert to the oldest. Then 22 of the 34 alerts kept the recorded verdict. The other twelve
+newest alert to the oldest. Then 24 of the 34 alerts kept the recorded verdict. The other ten
 ended with "needs more info", because a gate lowered the verdict:
 
 | Alert id | Recorded verdict | When the verdict changes |
 |---|---|---|
-| `0yUv6WAMg6o2BrM6Gdtu` | false positive | Each time. No record holds the machine names. |
 | `2VoGT5YC551nh84C3k80` | true positive | Each time. No record holds the machine name. |
 | `5yePpRXR01bekZLrFVtN` | true positive | Each time. The gate finds no answered tool call. |
 | `6ddy5HXJwx936RC7RJ6o` | false positive | Each time. No record holds the machine names. |
@@ -520,18 +519,19 @@ ended with "needs more info", because a gate lowered the verdict:
 | `BrFAqUE5xphNCjf3as4J` | true positive | Each time. |
 | `KP8NUInJQOwf0XzOJxHY` | true positive | Each time. Its only call is `t_beacon_profile`. |
 | `XvDRLPU7COGGpU1nT4Ug` | true positive | Each time. The gate finds no answered tool call. |
-| `iX0aY8OMjgpi6HSyZljK` | false positive | Each time. No record holds the machine name. |
 | `jDB1CTlIjzjydUDyXWHG` | true positive | Each time. The gate finds no answered tool call. |
 | `wBNHh2s4DB1EM2CndVTm` | true positive | Each time. The gate finds no answered tool call. |
 | `GhvZ9SLmlg8eboJf5JiD` | false positive | After the investigation of `4N6cTp8BwxVkvmc70vqu`, a true positive on the same network session. |
 
 An earlier investigation of the same network session can change a verdict, so the order of the
-investigations matters. From the oldest alert to the newest, 23 of the 34 alerts kept the recorded
+investigations matters. From the oldest alert to the newest, 25 of the 34 alerts kept the recorded
 verdict. For an exact test, start a new copy.
 
 A recorded summary can name a machine of the demo network. A copy holds no machine names. soc-ai puts
-the address in the place of the name, or it removes the sentence. The stored summary can then differ
-from the recorded summary. If no sentence is left, the verdict becomes "needs more info".
+the address in the place of the name when a record holds that address. Else it removes the sentence.
+It also removes a sentence with such a name and an address that no record holds. The stored summary
+can then differ from the recorded summary. If no sentence is left, the verdict becomes "needs more
+info".
 
 An entry of the script file wins over a recording. A hunt, a chat and the Oracle have no recording.
 
@@ -568,6 +568,15 @@ Each alert with no script entry and no recording then gets its own sentences and
 sentences use the rule and the addresses of the alert, and the counts of the tool results. The verdict
 is a guess of the script, so do not score it. It does not follow the answer key.
 
+The severity and the class of the rule weigh the verdict that the model proposes:
+
+| Rule | First verdict |
+|---|---|
+| An ET INFO rule of low or medium severity, also with a hostile word in its name or class | False positive most often, else "needs more info". Never a true positive. |
+| Low severity with no hostile class | False positive most often, else "needs more info". Never a true positive. |
+| Hostile class such as malware or exploit, with medium severity or higher, except the ET INFO rules above | True positive most often. |
+| Each other rule | False positive or "needs more info" most often. A true positive is possible. |
+
 | Type of answer | What the model does | What a tester sees |
 |---|---|---|
 | True positive | Reads the alert, the events of the source, and its HTTP and TLS records. | The verdict stands when a gate finds sufficient evidence. Without it, the gate lowers the verdict to "needs more info". |
@@ -590,10 +599,20 @@ Rules of the varied answers:
   the alerts does not change an answer. A verdict of soc-ai can differ, because one gate compares the
   investigations of one network session.
 - "Investigate again" proposes another verdict with other sentences.
+- A true positive starts with one fact from a record that the answer cites, such as a request, a TLS
+  session or a number of bytes. With no record of the two machines, the fact comes from the alert. An
+  answer with a false citation takes the fact from a record that the model read.
 - A true positive states the impact "succeeded" only when the model read an HTTP or TLS record. Without
   one, the impact is "attempted" or "unknown". A gate can lower "succeeded" to "attempted".
 - "Hunt again" ends in another way. Three hunts of one question show the three endings. Two hunts of one
   lead are hunts of one question while the lead names the same machines and users.
+- The hunt of a lead with an alert verdict does not follow the three endings. Its ending fits the
+  verdict in the text of the lead: a finding for a true positive, "No answer" for "needs more info", and
+  "Nothing found" for a false positive. A true positive wins over the other verdicts.
+- The first investigation of the finding of such a hunt proposes a true positive. A gate can still lower
+  it to "needs more info".
+- One case differs on purpose. Each third hunt of a lead with a true positive ends with "Nothing found",
+  and its text states the difference.
 - A hunt reads the machines that its question names. It does not read a machine that only the campaign
   blocks of soc-ai name.
 - A hunt reads the last 30 days, with the machine as the source or as the destination of the traffic. An

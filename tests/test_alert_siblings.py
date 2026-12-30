@@ -1200,6 +1200,11 @@ def test_the_row_carries_the_case_its_alert_is_on(client: TestClient) -> None:
 
     rows = _get(client, grid)
 
+    # The time of the escalate stands beside the name (P-09).
+    opened = datetime.fromisoformat(
+        rows["ET TOR Known Tor Exit Node Traffic"]["cases"][0].pop("escalatedAt")
+    )
+    assert abs(datetime.now(UTC) - opened) < timedelta(minutes=5)
     assert rows["ET TOR Known Tor Exit Node Traffic"]["cases"] == [
         {
             "id": "case-tor-1",

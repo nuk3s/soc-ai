@@ -193,7 +193,7 @@ describe('the Alerts row at 1100 px', () => {
     media = windowIs(false);
     mountAlerts([group()]);
     const row = await screen.findByTestId('alert-row-g1');
-    expect(screen.queryByText('Conf')).toBeNull();
+    expect(screen.queryByText('Confidence', { ignore: 'option' })).toBeNull();
     const verdictCell = cells(row)[2];
     expect(within(verdictCell).getByTestId('alert-conf-g1')).toHaveTextContent('0.75');
     const who = within(row).getByTestId('group-who');
@@ -242,7 +242,7 @@ describe('the Alerts row at 1100 px', () => {
   it('keeps every column at a wide window', async () => {
     // NEGATIVE CONTROL. The fold is for a narrow window only.
     media = windowIs(true);
-    mountAlerts([group()]);
+    mountAlerts([group({ ackedCount: 3 })]);
     const row = await screen.findByTestId('alert-row-g1');
     expect(cells(row)).toHaveLength(floors(row.style.gridTemplateColumns).length);
     expect(Number.parseInt(row.style.minWidth, 10)).toBeGreaterThanOrEqual(needs(row, 8, 28));
@@ -253,7 +253,7 @@ describe('the Alerts row at 1100 px', () => {
     expect(screen.queryByText('Owner')).toBeNull();
     expect(within(within(row).getByTestId('alert-title-cell')).getByTestId('alert-owner')).toHaveTextContent('Owner: me');
     // The confidence keeps its own column at a wide window.
-    expect(screen.getByText('Conf')).toBeTruthy();
+    expect(screen.getByText('Confidence', { ignore: 'option' })).toBeTruthy();
     expect(within(row).queryByTestId('alert-conf-g1')).toBeNull();
     // The severity keeps its own column at a wide window.
     expect(within(row).queryByTestId('alert-sev-g1')).toBeNull();
@@ -282,7 +282,7 @@ const frWidth = (template: string, card: number, gap: number) => {
 describe('the wide rows at 1440 px', () => {
   it('give the Alerts detection column the free width', async () => {
     media = windowIs(true);
-    mountAlerts([group()]);
+    mountAlerts([group({ ackedCount: 3 })]);
     const row = await screen.findByTestId('alert-row-g1');
     const template = row.style.gridTemplateColumns;
     // The detection column is the one track that grows.
@@ -315,10 +315,31 @@ describe('the wide rows at 1440 px', () => {
 
   it('NEGATIVE CONTROL: a list with no campaign keeps the tags column of 100 px', async () => {
     media = windowIs(true);
-    mountAlerts([group()]);
+    mountAlerts([group({ ackedCount: 3 })]);
     const row = await screen.findByTestId('alert-row-g1');
     const tracks = row.style.gridTemplateColumns.split(/\s+(?![^(]*\))/);
     expect(tracks[tracks.length - 2]).toBe('112px');
+  });
+
+  // The detector left the closed row (P-14), so the Tags column was often empty.
+  it('give the width of the Tags column to the name when no row has a tag', async () => {
+    media = windowIs(true);
+    mountAlerts([group({ ackedCount: 0, escalatedCount: 0 }), group({ id: 'g2', name: 'ET SCAN Other' })]);
+    const row = await screen.findByTestId('alert-row-g1');
+    const template = row.style.gridTemplateColumns;
+    expect(screen.queryByTestId('tags-header')).toBeNull();
+    expect(screen.queryByTestId('alert-tags-g1')).toBeNull();
+    expect(cells(row)).toHaveLength(floors(template).length);
+    expect(Number.parseInt(row.style.minWidth, 10)).toBeGreaterThanOrEqual(needs(row, 8, 28));
+    // The column of 112 px and its gap of 8 px.
+    expect(frWidth(template, CARD_AT_1440, 8)).toBe(frWidth('28px minmax(160px,1fr) 76px 128px 92px 72px 112px 150px', CARD_AT_1440, 8) + 120);
+  });
+
+  it('NEGATIVE CONTROL: one row with a count that soc-ai does not know keeps the Tags column', async () => {
+    media = windowIs(true);
+    mountAlerts([group(), group({ id: 'g2', name: 'ET SCAN Other', ackedCount: null })]);
+    expect(within(await screen.findByTestId('alert-tags-g2')).getByTestId('counts-unknown')).toBeTruthy();
+    expect(screen.getByTestId('tags-header')).toBeTruthy();
   });
 
   // triage-w10 (review 2026-12-06). The right-aligned Last seen head and the
@@ -326,7 +347,7 @@ describe('the wide rows at 1440 px', () => {
   // left padding, so the label and the chips start at one x.
   it('parts the Tags head from the Last seen head', async () => {
     media = windowIs(true);
-    mountAlerts([group()]);
+    mountAlerts([group({ ackedCount: 3 })]);
     await screen.findByTestId('alert-row-g1');
     expect(screen.getByTestId('tags-header').className).toContain('pl-3');
     expect(screen.getByTestId('alert-tags-g1').parentElement?.className).toContain('pl-3');
@@ -344,9 +365,10 @@ describe('the wide rows at 1440 px', () => {
     while (row && !row.style.gridTemplateColumns) row = row.parentElement;
     const template = (row as HTMLElement).style.gridTemplateColumns;
     expect(template.split(/\s+(?![^(]*\))/)[1]).toMatch(/^minmax\(\d+px, ?1fr\)$/);
-    // 13 px Investigations names are narrower than 13.5 px Alerts names, and
-    // the widest flow on the demo data is 467 px.
-    expect(frWidth(template, CARD_AT_1440, 8)).toBeGreaterThanOrEqual(467);
+    // 13 px Investigations names are narrower than 13.5 px Alerts names. The
+    // column "Confidence" took 48 px (CI2-17), so a flow of more than 440 px
+    // goes on to a second line.
+    expect(frWidth(template, CARD_AT_1440, 8)).toBeGreaterThanOrEqual(NAME_60);
     expect(screen.getByRole('button', { name: 'Sort by Source → Dest' })).toBeTruthy();
   });
 
@@ -391,7 +413,7 @@ describe('the Alerts verdict cell', () => {
       }),
     ]);
     const line = await screen.findByTestId('verdict-mix-line');
-    expect(line.textContent).toBe('Investigated alerts: 1 true positive, 1 false positive');
+    expect(line.textContent).toBe('Investigations: 1 true positive, 1 false positive');
     expect(line.className).toContain('break-words');
     expect(line.className).not.toContain('break-all');
   });

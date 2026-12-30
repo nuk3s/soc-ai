@@ -315,7 +315,9 @@ def test_the_scope_check_still_reads_the_text_of_the_model() -> None:
 
 @pytest.mark.parametrize("old", [False, True])
 def test_the_campaign_page_prints_no_refused_headline(old: bool) -> None:
-    assert _what_happened(_inv(_report(old=old), REASON if old else GENERAL), {}) == GENERAL
+    # The line is the headline of the list rows, which ends its sentence (AL2-06).
+    said = _what_happened(_inv(_report(old=old), REASON if old else GENERAL), {})
+    assert said == f"{GENERAL}."
 
 
 def test_the_campaign_page_prints_no_placeholder() -> None:
@@ -348,8 +350,8 @@ def _reason(report: dict[str, Any]) -> str:
 
 def test_the_reason_of_a_refused_answer_names_its_author() -> None:
     assert _reason(_report()) == f"The model wrote: {REASON}"
-    # The name check left no other text of the model (the JSP page).
-    assert _reason(_report(NO_REASON_LEFT)) == f"The model wrote: {REASON}"
+    # The name check left no summary (the JSP page). The verdict block prints the reason (CI2-08).
+    assert _reason(_report(NO_REASON_LEFT)) == ""
     assert _reason(_report(old=True)) == f"The model wrote: {REASON}"
 
 
@@ -454,7 +456,12 @@ def test_the_text_of_the_model_drops_the_denial_of_an_authorization_that_holds(o
 
 
 def test_a_lowered_run_with_no_text_of_the_model_has_none_under_a_mark() -> None:
-    assert _page_texts(_report(NO_REASON_LEFT), _mark())[1] is None
+    assert (
+        _page_texts(
+            _report(NO_REASON_LEFT, recommended_actions=[ESCALATE | {"rationale": ""}]), _mark()
+        )[1]
+        is None
+    )
 
 
 @pytest.mark.parametrize("old", [False, True])

@@ -24,6 +24,8 @@ from soc_ai.eval.report import (
     render_markdown,
 )
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 
 def _row(
     alert_id: str,

@@ -107,7 +107,7 @@ describe('the investigations beyond the authorization', () => {
     expect(folds[0]).toHaveAttribute('data-open', 'true');
     expect(folds[0]).toHaveAttribute('data-tone', 'danger');
     // A collapse, then the button of the banner opens the fold again.
-    fireEvent.click(within(folds[0]).getByRole('button', { name: /Collapse Activity beyond the authorization/ }));
+    fireEvent.click(within(folds[0]).getByRole('button', { name: /^Activity beyond the authorization/ }));
     expect(screen.getByTestId('fold-beyond')).toHaveAttribute('data-open', 'false');
     fireEvent.click(screen.getByRole('button', { name: 'Show the investigations' }));
     expect(screen.getByTestId('fold-beyond')).toHaveAttribute('data-open', 'true');

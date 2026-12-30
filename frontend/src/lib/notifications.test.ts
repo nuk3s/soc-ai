@@ -120,10 +120,10 @@ describe('notificationKind', () => {
 describe('describeNotifications', () => {
   // The header said "shadow hits, leads, hunts and investigations from the last
   // 24 h" over any list, and never said the API caps completions (D3).
-  it('names only the row types present, with a count each', () => {
+  it('names only the types present, with a count each', () => {
     expect(
       describeNotifications([{ id: 'lead:1' }, { id: 'inv-done:a' }, { id: 'inv-done:b' }], false),
-    ).toBe('3 notifications: 1 lead and 2 completed investigations. Finished investigations and hunts cover the last 24 hours.');
+    ).toBe('The list shows 3 notifications: 2 about investigations and 1 about hunts. Finished investigations and hunts cover the last 24 hours.');
   });
 
   // The header said "the 10 newest" over a list the API cut at 12 rows, and
@@ -136,24 +136,24 @@ describe('describeNotifications', () => {
       ...Array.from({ length: 10 }, (_, i) => ({ id: `inv-done:${i}` })),
     ];
     expect(describeNotifications(rows, true)).toBe(
-      '12 notifications loaded: 2 running investigations and 10 completed investigations. More notifications exist. Select Show more to load them. Finished investigations and hunts cover the last 24 hours.',
+      'The list shows 12 notifications: 12 about investigations. More notifications exist. Select Show more to see them. Finished investigations and hunts cover the last 24 hours.',
     );
   });
 
   // Dogfood 2026-10-19 R1-D15. A held analytic is a hunting row: its chip
   // says Hunting. The header called two of them "2 system notices."
-  it('names a held analytic row as an analytic notice', () => {
+  it('counts a held analytic row with the hunts, as its tab does', () => {
     expect(
       describeNotifications([{ id: 'analytic-held:38' }, { id: 'analytic-held:39' }], false),
-    ).toBe('2 notifications: 2 analytic notices.');
+    ).toBe('The list shows 2 notifications: 2 about hunts.');
     expect(describeNotifications([{ id: 'analytic-held:38' }], false)).toBe(
-      '1 notification: 1 analytic notice.',
+      'The list shows 1 notification: 1 about hunts.',
     );
   });
 
-  it('counts an unknown source as a system notice', () => {
+  it('counts an unknown source with the system', () => {
     expect(describeNotifications([{ id: 'dep-down:es:1' }], false)).toBe(
-      '1 notification: 1 system notice.',
+      'The list shows 1 notification: 1 about the system.',
     );
   });
 });
@@ -184,12 +184,12 @@ describe('the hunt rows of the bell', () => {
     ]);
   });
 
-  it('names a folded sweep and a running hunt in the header', () => {
+  it('counts a folded sweep and a running hunt with the hunts', () => {
     expect(
       describeNotifications([{ id: 'hunt-sweep:could_not_run:01A' }, { id: 'hunt:01B' }], false),
-    ).toBe('2 notifications: 1 catalog sweep and 1 running hunt. Finished investigations and hunts cover the last 24 hours.');
+    ).toBe('The list shows 2 notifications: 2 about hunts. Finished investigations and hunts cover the last 24 hours.');
     // A running hunt alone has no window.
-    expect(describeNotifications([{ id: 'hunt:01B' }], false)).toBe('1 notification: 1 running hunt.');
+    expect(describeNotifications([{ id: 'hunt:01B' }], false)).toBe('The list shows 1 notification: 1 about hunts.');
   });
 });
 

@@ -130,7 +130,7 @@ describe('the brief of a complete lead hunt', () => {
       'The host is suspicious and not confirmed malicious. Nothing on the host shows compromise.',
     );
     expect(screen.getByTestId('hunt-bottom-line-count').textContent).toBe(
-      'Verdicts: 0 confirmed · 1 with no verdict yet · of 1 threat finding.',
+      'Verdicts: 0 confirmed, 1 with no verdict yet, of 1 threat finding.',
     );
   });
 
@@ -185,7 +185,7 @@ describe('the brief of a complete lead hunt', () => {
     mount(
       hunt({
         outcome: 'threats_confirmed',
-        outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+        outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
         findingsTotal: 1,
         findingsInvestigated: 1,
         findingsConfirmed: 1,
@@ -374,7 +374,7 @@ describe('an answer that the verdicts oppose', () => {
       }),
     ],
     outcome: 'threats_confirmed',
-    outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+    outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
     assessment: null,
     findingsTotal: 1,
     findingsInvestigated: 1,
@@ -455,7 +455,7 @@ describe('an answer that the verdicts oppose', () => {
     expect(screen.queryByTestId('hunt-answer-label')).toBeNull();
     expect(screen.queryByTestId('hunt-confirmed-verdict')).toBeNull();
     expect(screen.getByTestId('hunt-bottom-line-narrative')).toHaveClass('text-lead');
-    expect(screen.getByTestId('hunt-bottom-line-count').textContent).toBe('Verdicts: 1 confirmed · 0 need more info · of 1 threat finding.');
+    expect(screen.getByTestId('hunt-bottom-line-count').textContent).toBe('Verdicts: 1 confirmed, 0 need more info, of 1 threat finding.');
     expect(screen.getByTestId('hunt-brief')).toHaveAttribute('data-tone', 'threat');
   });
 

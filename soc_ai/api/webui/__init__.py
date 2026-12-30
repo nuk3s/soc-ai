@@ -439,6 +439,9 @@ from soc_ai.api.webui.routes_bulk import (  # noqa: F401 - registers the /bulk r
 from soc_ai.api.webui import routes_chat_actions  # noqa: F401 - registers the card routes
 
 # isort: split
+from soc_ai.api.webui import routes_by_itself  # noqa: F401 - registers GET /by-itself
+
+# isort: split
 from soc_ai.api.webui.routes_quality import (
     QualityEvalStatusOut,
     QualityPointOut,

@@ -1051,9 +1051,10 @@ export const CASE_FAILED = 'soc-ai holds no case for this campaign.';
 export const CASE_FAILED_NO_REASON = 'Security Onion opened no case.';
 /** The button that clears the decision of a campaign with a case. "Open
  *  again" beside "Open the case" read as "open the case again" (range walk
- *  2026-11-22, w14). */
-export const CASE_REOPEN_ACTION = 'Reopen the decision';
-/** What a press of Reopen the decision writes on a campaign with a case. */
+ *  2026-11-22, w14), so the button names the campaign. The page then says
+ *  "Opened again" (E-15). */
+export const CASE_REOPEN_ACTION = 'Open the campaign again';
+/** What a press of Open the campaign again writes on a campaign with a case. */
 export const CASE_REOPEN_CONFIRM =
   'The press clears the decision. The case stays in Security Onion, and a later Record the case records it again. The campaign then waits on your decision. soc-ai writes an audit record.';
 export const CASE_RETRY_FAILED = 'soc-ai did not clear the request. Try again.';
@@ -1534,8 +1535,13 @@ export const OVERRIDE_FAILED = 'soc-ai did not store the change. Try again.';
 
 /** " Reason: A backup job." after the sentence of an override. Empty for none. */
 function reasonTail(text: unknown): string {
-  const reason = typeof text === 'string' ? text.trim() : '';
-  return reason ? ` Reason: ${reason}${/[.!?]$/.test(reason) ? '' : '.'}` : '';
+  return writtenTail('Reason', text);
+}
+
+/** What a person wrote, as a sentence after a head: " Note: New traffic." */
+function writtenTail(head: string, text: unknown): string {
+  const words = typeof text === 'string' ? text.trim() : '';
+  return words ? ` ${head}: ${words}${/[.!?]$/.test(words) ? '' : '.'}` : '';
 }
 
 /** The line of one excluded investigation: "analyst-2 excluded it on
@@ -1557,6 +1563,7 @@ export const AUTHORIZE_LABEL_REQUIRED = 'A label is required.';
 export const AUTHORIZE_LISTED = 'Listed';
 export const AUTHORIZE_NOT_LISTED = 'Not listed. Its investigations still wait on you and raise alerts.';
 export const AUTHORIZE_QUIET_TAIL = 'Their actions stop waiting. They raise no bell row, no webhook and no lead.';
+export const AUTHORIZE_QUIET_TAIL_ONE = 'Its actions stop waiting. It raises no bell row, no webhook and no lead.';
 export const AUTHORIZE_LOUD_TAIL = 'Each one waits on you, raises its bell row and its webhook, and forms its lead.';
 export const AUTHORIZE_LATER =
   'A later event between listed machines is inside until the expiry. Any other event is outside. It still waits on you and raises alerts.';
@@ -1566,10 +1573,12 @@ export const AUTHORIZE_WRITES = [
   'No verdict changes. The model never reads an authorization.',
 ] as const;
 
-/** "47 investigations are inside. 21 of them wait on a decision today." */
+/** "47 investigations are inside. 21 of them wait on a decision today." For
+ *  one: "1 investigation is inside. It waits on a decision today." */
 export function insideSentence(inside: number, waiting: number): string {
   const head = inside === 1 ? '1 investigation is inside.' : `${plural(inside, 'investigation')} are inside.`;
   if (inside === 0) return head;
+  if (inside === 1) return `${head} It waits on ${waiting > 0 ? 'a' : 'no'} decision today.`;
   return waiting === 1
     ? `${head} 1 of them waits on a decision today.`
     : `${head} ${waiting.toLocaleString()} of them wait on a decision today.`;
@@ -1719,6 +1728,15 @@ export function listedChanges(changes: readonly CampaignChange[]): CampaignChang
   return changes.filter((c) => c.type !== 'case_intent' || press(c) === null || !opened.has(press(c)));
 }
 
+/** A lower stage: "The stage went from Attempt to Reconnaissance." The server
+ *  states the same words (soc_ai/campaigns/since_decision.py stage_sentence). */
+function stageFallWords(from: CampaignStage | null | undefined, to: CampaignStage | null | undefined): string {
+  if (!from) return 'The campaign went to a lower stage.';
+  return to
+    ? `The stage went from ${stageLabel(from)} to ${stageLabel(to)}.`
+    : `The stage was ${stageLabel(from)}. No stage has proof now.`;
+}
+
 /** One change of a campaign in one or two sentences. A type from a newer
  *  server reads as its own word. */
 export function changeSentence(
@@ -1738,6 +1756,8 @@ export function changeSentence(
         : d.to
           ? `The campaign reached the stage ${stageLabel(d.to)}.`
           : 'The campaign reached a higher stage.';
+    case 'stage_lowered':
+      return stageFallWords(d.from, d.to);
     case 'party': {
       const names = (d.names ?? []).filter((n) => n.trim());
       if (names.length === 0) return 'A new machine joined the campaign.';
@@ -1746,7 +1766,11 @@ export function changeSentence(
         : `${names.length} new machines joined the campaign: ${names.join(', ')}.`;
     }
     case 'decided':
-      if (d.decision === 'authorized') return `${who} authorized the campaign.`;
+      if (d.decision === 'authorized') {
+        const label = d.label?.trim().replace(/\.$/, '');
+        const ends = d.expiresAt ? ` The authorization expires at ${utcStamp(d.expiresAt)}.` : '';
+        return `${who} authorized the campaign${label ? `: ${label}` : ''}.${ends}`;
+      }
       if (d.decision === 'case') return `${who} opened a Security Onion case for the campaign.`;
       // A close stores one of the three reasons. The map reads any other value as its own word.
       return `${who} closed the campaign.${d.reason ? ` Reason: ${closeReasonLabel(d.reason as CampaignCloseReason)}.` : ''}`;
@@ -1759,9 +1783,9 @@ export function changeSentence(
         case 'party':
           return 'A new machine opened the campaign again.';
         case 'analyst':
-          return `${who} opened the campaign again.`;
+          return `${who} opened the campaign again.${writtenTail('Note', d.note)}`;
         case 'revoked':
-          return `${who} revoked the authorization. The campaign waits on a decision again.`;
+          return `${who} revoked the authorization.${reasonTail(d.reason)} The campaign waits on a decision again.`;
         case 'undo':
           return UNDO_REOPEN_WORDS(who);
         default:
@@ -2177,12 +2201,24 @@ export function leadCampaignParts(c: { id: number; title: string }): { before: s
   return { before: `This lead is part of campaign ${c.id}: `, link: c.title.trim().replace(/\.$/, ''), after: '.' };
 }
 
+/** The person of a decision (P-09). "The analyst" stays for a decision with no
+ *  name and for a console with no sign-in, as in the sentences of the server. */
+function deciderWords(by: string | null | undefined): string {
+  const name = by?.trim();
+  return !name || name === 'anonymous' ? 'The analyst' : name;
+}
+
 /** The decision of the campaign of a lead, in one sentence. */
-export function leadCampaignDecisionSentence(c: { decision: string | null; decided_at: string | null }): string {
+export function leadCampaignDecisionSentence(c: {
+  decision: string | null;
+  decided_at: string | null;
+  decided_by?: string | null;
+}): string {
   const on = c.decided_at ? ` on ${utcStamp(c.decided_at)}` : '';
-  if (c.decision === 'closed') return `The analyst closed the campaign${on}.`;
-  if (c.decision === 'authorized') return `The analyst authorized the activity of the campaign${on}.`;
-  if (c.decision === 'case') return `The analyst opened a case for the campaign${on}.`;
+  const who = deciderWords(c.decided_by);
+  if (c.decision === 'closed') return `${who} closed the campaign${on}.`;
+  if (c.decision === 'authorized') return `${who} authorized the activity of the campaign${on}.`;
+  if (c.decision === 'case') return `${who} opened a case for the campaign${on}.`;
   return 'The campaign waits for a decision of the analyst.';
 }
 
@@ -2224,17 +2260,17 @@ export function authorizedPartSentence(p: { label: string; observations: number 
 
 // ── An investigation of a decided campaign (OW4) ────────────────────────────
 
-/** "The analyst closed the campaign on 2026-11-15 14:02 UTC. No action
+/** "morgan closed the campaign on 2026-11-15 14:02 UTC. No action
  *  waits." for an investigation that a campaign with a decision in force
  *  holds, else null. The card and the step strip of the investigation page
  *  read it. They asked for an escalate under a campaign that the analyst had
  *  closed (dogfood 2026-11-17, N12). */
 export function campaignDecidedNoWait(
-  c: { decision?: string | null; decidedAt?: string | null } | null | undefined,
+  c: { decision?: string | null; decidedAt?: string | null; decidedBy?: string | null } | null | undefined,
 ): string | null {
   const d = c?.decision;
   if (d !== 'closed' && d !== 'authorized' && d !== 'case') return null;
-  return `${leadCampaignDecisionSentence({ decision: d, decided_at: c?.decidedAt ?? null })} No action waits.`;
+  return `${leadCampaignDecisionSentence({ decision: d, decided_at: c?.decidedAt ?? null, decided_by: c?.decidedBy })} No action waits.`;
 }
 
 // ── What is new since the earlier decision (SD3) ────────────────────────────
@@ -2253,7 +2289,6 @@ const SINCE_CAUSE_WORDS: Record<string, string> = {
   activity: 'new activity',
   stage: 'a higher stage',
   party: 'a new machine',
-  revoked: 'a revoke of the authorization',
 };
 
 const SINCE_DECISION_NOUN: Record<string, string> = {
@@ -2262,10 +2297,20 @@ const SINCE_DECISION_NOUN: Record<string, string> = {
   case: 'case',
 };
 
-/** "Opened again on 2026-11-18 13:02 UTC by new activity." The words follow the cause. */
-export function sinceReopenSentence(s: Pick<CampaignSinceDecision, 'cause' | 'reopenedAt' | 'reopenedBy'>): string {
+/** "Opened again on 2026-11-18 13:02 UTC by new activity." The words follow
+ *  the cause. A press of a person names the person and what the person wrote:
+ *  "Opened again on {time} by morgan. Note of morgan: New traffic." and
+ *  "Opened again on {time}. admin revoked the authorization. Reason: The test
+ *  ended early." An older server sends no note. */
+export function sinceReopenSentence(
+  s: Pick<CampaignSinceDecision, 'cause' | 'reopenedAt' | 'reopenedBy' | 'reopenedNote'>,
+): string {
   const at = utcStamp(s.reopenedAt);
-  if (s.cause === 'analyst') return `Opened again on ${at} by ${s.reopenedBy?.trim() || 'an analyst'}.`;
+  const by = s.reopenedBy?.trim();
+  if (s.cause === 'analyst')
+    return `Opened again on ${at} by ${by || 'an analyst'}.${writtenTail(by ? `Note of ${by}` : 'Note', s.reopenedNote)}`;
+  if (s.cause === 'revoked')
+    return `Opened again on ${at}. ${by || 'An analyst'} revoked the authorization.${reasonTail(s.reopenedNote)}`;
   return `Opened again on ${at} by ${SINCE_CAUSE_WORDS[s.cause] ?? 'new activity'}.`;
 }
 
@@ -2379,8 +2424,11 @@ export function sinceReopenHuntSentence(h: { startedAt: string; status: string; 
   return `${head}.`;
 }
 
-/** "The stage did not change." or "The stage rose from Attempt to Access." */
+/** "The stage did not change.", "The stage rose from Attempt to Access." or,
+ *  for a fall, "The stage went from Attempt to Reconnaissance." */
 export function sinceStageSentence(s: Pick<CampaignSinceDecision, 'stageRose' | 'stageBefore' | 'stageNow'>): string {
+  const rank = (stage: CampaignStage | null) => (stage ? STAGE_ORDER.indexOf(stage) : -1);
+  if (rank(s.stageNow) < rank(s.stageBefore)) return stageFallWords(s.stageBefore, s.stageNow);
   if (!s.stageRose || !s.stageNow) return 'The stage did not change.';
   const now = stageLabel(s.stageNow);
   return s.stageBefore ? `The stage rose from ${stageLabel(s.stageBefore)} to ${now}.` : `The stage rose to ${now}.`;
@@ -2521,17 +2569,22 @@ export const NOTHING_WAITS = 'Nothing of this campaign waits on you.';
  *  mark with its time too. The decision in force states that time, and the
  *  reopen time showed four times in one screen (walk 2026-12-06, objects-w5
  *  and shell-w7). The hover of the newest mark keeps its name and time. */
-export function offAxisWords(n: number, side: 'before' | 'after', others = 0): string {
+export function offAxisWords(
+  n: number,
+  side: 'before' | 'after',
+  others: { comments?: number; hunts?: number; expiries?: number } = {},
+): string {
   // `n` counts the decisions, the reopens and the case, as Order of events
-  // does. A hunt answer, a case comment and an expiry are other marks: the
-  // edge read "13 decisions" beside "Case, 10 more decisions, Opened again"
-  // (review 2026-12-06, objects-f14).
-  const what =
-    n === 0
-      ? plural(others, 'mark')
-      : others === 0
-        ? plural(n, 'decision')
-        : `${plural(n, 'decision')} and ${plural(others, 'other mark')}`;
+  // does. The other marks have their own names: the edge read "13 decisions"
+  // beside "Case, 10 more decisions, Opened again" (review 2026-12-06,
+  // objects-f14), and then "1 other mark" for the hunt (dogfood 2, CI2-06).
+  const parts = [
+    [n, 'decision', 'decisions'],
+    [others.comments ?? 0, 'comment', 'comments'],
+    [others.hunts ?? 0, 'hunt', 'hunts'],
+    [others.expiries ?? 0, 'expiry', 'expiries'],
+  ] as const;
+  const what = joinWords(parts.filter(([count]) => count > 0).map(([count, one, many]) => plural(count, one, many)));
   return `${what} ${side} the activity.`;
 }
 

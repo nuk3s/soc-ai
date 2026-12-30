@@ -160,6 +160,35 @@ describe('HHC-35: the switch and the row in edit', () => {
   });
 });
 
+describe('HHC-35: the interval of the form in the words of the row', () => {
+  const interval = () => screen.getByRole('spinbutton', { name: 'every min' });
+  const words = () => screen.getByTestId('schedule-interval-words').textContent;
+
+  it('follows the field, and the row keeps its words', async () => {
+    store = [schedule(1, 'Sweep one', { intervalMinutes: 1440 })];
+    await open();
+    expect(words()).toBe(', the same as every 1h');
+    press(within(rowOf(1)).getByRole('button', { name: /^Edit schedule: / }));
+    expect(interval()).toHaveValue(1440);
+    expect(words()).toBe(', the same as every 24h');
+    expect(rowOf(1).textContent).toContain('every 24h');
+    fireEvent.change(interval(), { target: { value: '90' } });
+    expect(words()).toBe(', the same as every 1h 30m');
+  });
+
+  // Save writes the lowest interval for an empty or a low number.
+  it.each(['', '5', '-30'])('states the interval that Save writes for "%s"', async (value) => {
+    await open();
+    fireEvent.change(interval(), { target: { value } });
+    expect(words()).toBe(', the same as every 1h');
+    fireEvent.change(field(), { target: { value: 'Sweep new' } });
+    press(screen.getByRole('button', { name: 'Add' }));
+    await waitFor(() =>
+      expect(createHuntSchedule).toHaveBeenCalledWith(expect.objectContaining({ interval_minutes: 60 })),
+    );
+  });
+});
+
 describe('HHC-22: the confirm of a delete', () => {
   it('asks in words, with the focus on Cancel', async () => {
     await open();

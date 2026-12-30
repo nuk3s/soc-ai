@@ -216,8 +216,8 @@ function ShadowMarker({ count }: { count: number }) {
 // second sweep onward forever. Measured on a range: 5,240 documents an hour
 // behind a row that looked clean.
 const undecidedTitle = (n: number) =>
-  `The last sweep found ${n} documents that match the positive clauses of this analytic. The sweep ` +
-  'could not test them against an exclusion. The documents carry no value for a field that the ' +
+  `The last sweep found ${n} events that match the positive clauses of this analytic. The sweep ` +
+  'could not test them against an exclusion. The events carry no value for a field that the ' +
   'exclusion reads. The sweep did not match them and did not rule them out. This is not a clean ' +
   'result. Open the hunt of this analytic to see the field. Then pin event.dataset, or declare ' +
   'absent: match on that clause.';
@@ -236,9 +236,9 @@ function UndecidedMarker({ count }: { count: number }) {
 // against the full candidate set before gating for exactly that reason, so the
 // number here is a real hit nobody was ever told about, not gate arithmetic.
 const unattributedTitle = (n: number) =>
-  `The last sweep matched ${n} documents that it could not group into a scope. They belong to ` +
+  `The last sweep matched ${n} events that it could not group into a scope. They belong to ` +
   'no candidate and reached no hunt. The analytic found something that this row cannot show. The ' +
-  'scope field is usually missing or empty on those documents. Open the hunt of this analytic to ' +
+  'scope field is usually missing or empty on those events. Open the hunt of this analytic to ' +
   'see the field. Then pin a scope that the dataset carries, or narrow the detection to that dataset.';
 
 function UnattributedMarker({ count }: { count: number }) {
@@ -255,7 +255,7 @@ function UnattributedMarker({ count }: { count: number }) {
 // "this looks clean and is not"; this one says "this number is smaller than the
 // truth", which is the harder thing to notice and the easier thing to act on.
 const truncatedTitle = (n: number) =>
-  `The last sweep reached its limit of scope buckets. ${n} documents are in scopes that the grid ` +
+  `The last sweep reached its limit of scope buckets. ${n} events are in scopes that the grid ` +
   'did not return. The counts on this row are minimums. The analytic fires more often than the row ' +
   'shows. Narrow the window or the detection until the grid returns every scope.';
 

@@ -253,11 +253,11 @@ describe('setting origins', () => {
     renderAt('#memory');
     const waits = await screen.findByTestId('pending-restart-misp_url');
     expect(waits).toHaveTextContent('Waits for restart');
-    // The wait of a saved change is amber. The badge "restart" is neutral.
+    // The wait of a saved change is amber. The badge "needs a restart" is neutral.
     expect(waits).toHaveAttribute('data-tone', 'waits');
     const row = screen.getByText('MISP URL').closest('[data-setting-key]') as HTMLElement;
     expect(within(row).getByRole('button', { name: 'Use the default' })).toBeInTheDocument();
-    expect(within(row).getByText('restart').closest('.text-warn')).toBeNull();
+    expect(within(row).getByText('needs a restart').closest('.text-warn')).toBeNull();
   });
 
   it('a number field names its setting', async () => {

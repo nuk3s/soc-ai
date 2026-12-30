@@ -270,6 +270,12 @@ describe('the Needs you tour', () => {
     expect(body).not.toMatch(/two counts/);
     expect(body).toContain('The header states the count.');
   });
+
+  it('names the counts line and the button on it, before the list', () => {
+    const at = NEEDS_YOU_TOUR.steps.findIndex((s) => s.anchor === 'counts-line');
+    expect(at).toBe(1);
+    expect(NEEDS_YOU_TOUR.steps[at].body).toContain('the list of the work that soc-ai did by itself');
+  });
 });
 
 // Decision D-30 (2026-12-25): the bell shows no number, and a red ! marks a

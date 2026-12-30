@@ -16,9 +16,11 @@ documentation addresses or private addresses. Nothing leaves the process.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
@@ -27,6 +29,7 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui._shared import client_ip
 from soc_ai.config import Settings
+from soc_ai.demo.fixtures import FIXTURES_VERSION
 from soc_ai.main import create_app
 from starlette.datastructures import Headers
 
@@ -35,6 +38,15 @@ from tests.conftest import _base_settings_kwargs
 EDGE = "10.20.30.40"  # a stand-in for the platform edge, in a private range
 VISITOR_A = "203.0.113.10"
 VISITOR_B = "203.0.113.20"
+
+
+@pytest.fixture(autouse=True)
+def no_sample_data(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A demo with no sample record. No test here reads one, and each start of the demo
+    writes all of them."""
+    empty = tmp_path / "fixtures.json"
+    empty.write_text(json.dumps({"version": FIXTURES_VERSION, "anchor": "2026-12-01T00:00:00Z"}))
+    monkeypatch.setattr("soc_ai.demo.fixtures.DEFAULT_FIXTURES", empty)
 
 
 @contextmanager
@@ -234,7 +246,6 @@ def test_the_demo_logs_no_peer_line_when_the_check_is_off(
 
 def test_the_demo_entrypoint_leaves_the_socket_peer_alone() -> None:
     """FORWARDED_ALLOW_IPS on the host must not make uvicorn rewrite the peer."""
-    from pathlib import Path
 
     script = Path(__file__).resolve().parents[1] / "docker" / "demo-entrypoint.sh"
     code = script.read_text(encoding="utf-8").replace("\\\n", " ")
@@ -254,7 +265,6 @@ def test_an_install_that_is_not_the_demo_logs_no_peer_line(
 def test_render_yaml_never_trusts_every_peer() -> None:
     """A trust range must come from the peer line, never from a guess of all peers."""
     import ipaddress
-    from pathlib import Path
 
     import yaml
 
@@ -269,7 +279,6 @@ def test_render_yaml_never_trusts_every_peer() -> None:
 def test_the_render_yaml_comment_agrees_with_the_full_procedure() -> None:
     """R37 of the final review: the comment said to open the demo from two networks.
     One page load can use all 5 lines, so the procedure forbids an open page."""
-    from pathlib import Path
 
     raw = (Path(__file__).resolve().parents[1] / "render.yaml").read_text(encoding="utf-8")
     text = " ".join(raw.replace("#", " ").split())

@@ -268,7 +268,9 @@ def _finished_empty(
     # alert to investigate". It read "nothing to hunt" for a run of
     # investigations (dogfood 2026-10-19, R1 STE 12).
     if selected:
-        note = f"all {skipped} selected already triaged" if skipped else "no alert to investigate"
+        note = "soc-ai investigates no alert."
+        if skipped:
+            note += " Each selected alert is already triaged or in progress."
     else:
         reasons = getattr(status, "skipped_reasons", {}) or {}
         held = reasons.get("retry_wait", 0) + reasons.get("retry_limit", 0)
@@ -297,8 +299,13 @@ def _launched_note(*, selected: bool, launched: int, skipped: int) -> str | None
     already-triaged filter. A config-band sweep's numbers are on the tile."""
     if not selected:
         return None
-    note = f"triaging {launched} selected"
-    return f"{note} ({skipped} already triaged)" if skipped else note
+    note = f"soc-ai investigates {launched} selected alert{'' if launched == 1 else 's'}."
+    if not skipped:
+        return note
+    # The plan skips a settled investigation and one in progress
+    # (``inv_svc.blocks_rehunt``), so the note claims no verdict.
+    left_out = "1 alert. It is" if skipped == 1 else f"{skipped} alerts. They are"
+    return f"{note} soc-ai skipped {left_out} already triaged or in progress."
 
 
 # The console checks the same number before the request and keeps the selection

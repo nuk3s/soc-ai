@@ -40,6 +40,11 @@ export function EgressPolicyPanel({
   const optional = (data?.destinations ?? []).filter((d) => !d.always_on);
   const on = optional.filter((d) => d.enabled);
   const past = optional.some((d) => !d.enabled && (d.count_7d ?? 0) > 0);
+  // The server gives a reason for a failed count only. A row with no count and
+  // no reason is a path that soc-ai does not count (SS2-10).
+  const noCount = (data?.destinations ?? []).filter((d) => d.count_7d == null);
+  const uncounted = noCount.some((d) => !d.count_reason);
+  const failed = noCount.some((d) => d.count_reason);
   // Each destination that is on uses the internal gateway of the model.
   const gatewayOnly = gatewayLocal && on.length > 0 && on.every((d) => d.via_gateway);
   const gateway = <span className="font-mono">{data?.gateway_host ?? 'unset'}</span>;
@@ -48,15 +53,17 @@ export function EgressPolicyPanel({
     <div id="egress-policy" className="mb-6 scroll-mt-6">
       <SectionTitle
         right={
-          <span className="flex items-center gap-2 text-faint">
+          <span className="flex items-center text-faint">
             <Radio size={14} aria-hidden />
-            {onToggleCollapse && (
-              <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Egress policy" />
-            )}
           </span>
         }
       >
-        Egress policy
+        <span className="inline-flex items-center gap-2">
+          {onToggleCollapse && (
+            <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="Egress policy" />
+          )}
+          Egress policy
+        </span>
       </SectionTitle>
       {!collapsed && (
         <div className="overflow-hidden rounded-panel border border-border bg-surface-1 p-4">
@@ -162,6 +169,8 @@ export function EgressPolicyPanel({
                 The table lists {data.destinations.length} paths that can send data out of this
                 network. A row shows the calls of the last 7 days when the audit trail records that
                 path.
+                {uncounted &&
+                  ` soc-ai does not count the calls of a row that says "no count"${failed ? ' and gives no reason' : ''}.`}
                 {past && ' A count can include calls from before a destination went off.'} The
                 table has no row for the quality eval, the eval commands, the MCP client, the public
                 certificate order and the feed refresh. The safety model in the docs lists each path.

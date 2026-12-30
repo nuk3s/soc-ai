@@ -12,6 +12,7 @@ import {
   huntAnswerSentence,
   huntAnswerWord,
   huntAnswerWords,
+  campaignDecidedNoWait,
   leadCampaignDecisionSentence,
 } from '../../lib/campaignWords';
 import { CAMPAIGN, EVENTS } from '../../test/campaign';
@@ -79,6 +80,20 @@ describe('the sentence of an answer', () => {
   it('states the decision of the campaign of a lead', () => {
     const at = '2026-10-29T01:01:12Z';
     expect(leadCampaignDecisionSentence({ decision: 'closed', decided_at: at })).toBe(
+      'The analyst closed the campaign on 2026-10-29 01:01 UTC.',
+    );
+    // P-09: the name of the person, for each decision.
+    const by = (decision: string) => leadCampaignDecisionSentence({ decision, decided_at: at, decided_by: 'morgan' });
+    expect(['closed', 'authorized', 'case'].map(by)).toEqual([
+      'morgan closed the campaign on 2026-10-29 01:01 UTC.',
+      'morgan authorized the activity of the campaign on 2026-10-29 01:01 UTC.',
+      'morgan opened a case for the campaign on 2026-10-29 01:01 UTC.',
+    ]);
+    expect(campaignDecidedNoWait({ decision: 'closed', decidedAt: at, decidedBy: 'morgan' })).toBe(
+      'morgan closed the campaign on 2026-10-29 01:01 UTC. No action waits.',
+    );
+    // NEGATIVE CONTROL: a console with no sign-in has no name.
+    expect(leadCampaignDecisionSentence({ decision: 'closed', decided_at: at, decided_by: 'anonymous' })).toBe(
       'The analyst closed the campaign on 2026-10-29 01:01 UTC.',
     );
     expect(leadCampaignDecisionSentence({ decision: null, decided_at: null })).toBe(
@@ -318,7 +333,7 @@ describe('the campaign and the answers on the lead page', () => {
     );
     const campaign = screen.getByTestId('lead-context-campaign');
     expect(campaign).toHaveTextContent(
-      'This lead is part of campaign 2: actor-a against web-1. The analyst closed the campaign on 2026-10-29 01:01 UTC. soc-ai closed this lead on 2026-11-17 09:30 UTC, when admin closed its campaign.',
+      'This lead is part of campaign 2: actor-a against web-1. admin closed the campaign on 2026-10-29 01:01 UTC. soc-ai closed this lead on 2026-11-17 09:30 UTC, when admin closed its campaign.',
     );
     expect(within(campaign).getByRole('link', { name: 'actor-a against web-1' })).toHaveAttribute(
       'href',

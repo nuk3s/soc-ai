@@ -61,11 +61,7 @@ beforeEach(() => {
 describe('the hint of an escalate (NY-09)', () => {
   it('names the alerts of the rule on these machines', () => {
     mount(escalate, { buttonsFirst: true });
-    const hint = screen.getByTestId('waiting-action-consequence');
-    expect(hint.querySelector('[aria-hidden]')?.textContent).toBe(
-      'Opens one Security Onion case for the alerts of this rule on these machines.',
-    );
-    expect(hint.querySelector('.sr-only')?.textContent).toBe(
+    expect(screen.getByTestId('waiting-action-consequence').textContent).toBe(
       `Opens one Security Onion case for the alerts of ${RULE} on these machines.`,
     );
   });
@@ -102,7 +98,7 @@ describe('the scope of an escalate in the demo (NY-09)', () => {
 
   it('names the alerts of the rule in the hint, in the confirm and in the result', async () => {
     demoRow(true);
-    expect(screen.getByTestId('waiting-action-consequence')).toHaveTextContent('for the alerts of this rule on these machines');
+    expect(screen.getByTestId('waiting-action-consequence')).toHaveTextContent(`for the alerts of ${RULE} on these machines`);
     press(/^Escalate to case: /);
     await act(async () => {});
     expect(confirm()).toHaveTextContent(SCOPE);
@@ -127,7 +123,7 @@ describe('the Dismiss question (WK-19)', () => {
 
   it('names the true positive, and the focus starts on Cancel', async () => {
     mount(escalate);
-    press(/^Dismiss: /);
+    press(/^Dismiss this action: /);
     expect(confirm()).toHaveTextContent(`This investigation is a true positive. ${WORDS}`);
     expect(screen.getByRole('button', { name: /^Cancel/ })).toHaveFocus();
     await act(async () => {});
@@ -135,7 +131,7 @@ describe('the Dismiss question (WK-19)', () => {
 
   it.each(['false_positive', undefined] as const)('NEGATIVE CONTROL: names no true positive for %s', async (verdict) => {
     mount(escalate, { row: { id: 'INV-1', name: RULE, ranBy: 'scheduler', verdict } });
-    press(/^Dismiss: /);
+    press(/^Dismiss this action: /);
     expect(confirm()).toHaveTextContent(WORDS);
     expect(confirm()).not.toHaveTextContent('true positive');
     await act(async () => {});

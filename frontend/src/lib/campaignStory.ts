@@ -65,7 +65,9 @@ export function campaignStory(c: Pick<CampaignDetail, 'ladder' | 'members' | 'pa
  *  - One alert event, in a read of the grid. A count from the stored
  *    investigations can be lower than the count of the grid, and the timeline
  *    states that soc-ai could not read the grid.
- *  - No activity beyond the authorization and none since an earlier decision.
+ *  - No activity beyond the authorization and none since an earlier decision:
+ *    no new investigation and no later alert. A reopen alone is no activity,
+ *    and it brought the three graphics back (dogfood 2, CI2-13).
  *  - One stage at most that has proof or that a later stage holds.
  *  - An arrow on the graph. A record of an earlier release holds none. */
 export function isOneAlert(
@@ -79,7 +81,7 @@ export function isOneAlert(
     c.events?.source === 'grid' &&
     c.events.alerts === 1 &&
     !c.beyond?.length &&
-    !c.sinceDecision &&
+    !(c.sinceDecision && (c.sinceDecision.investigations > 0 || (c.sinceDecision.laterAlerts ?? 0) > 0)) &&
     c.ladder.filter((s) => s.reached || s.heldBy).length <= 1 &&
     (c.graph?.edges ?? []).length > 0
   );

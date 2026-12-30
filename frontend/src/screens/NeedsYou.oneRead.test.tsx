@@ -260,6 +260,24 @@ describe('Needs you: the bulk offer names its scope', () => {
     expect(screen.getByTestId('list-toolbar-selection')).not.toHaveTextContent('match the filter');
   });
 
+  // The offer needs two items. A later read can leave one of them while the
+  // press on the whole list still stands.
+  it.each([
+    [0, 1, '1 rule is selected.'],
+    [1, 0, '1 threat decision is selected.'],
+    [0, 2, 'All 2 rules are selected.'],
+    [2, 0, 'All 2 threat decisions are selected.'],
+  ])('after a later read of %i threats and %i rules', async (threats, rules, selected) => {
+    const first: [number, number] = threats > 0 ? [3, 0] : [0, 3];
+    vi.mocked(getNeedsYouCount).mockResolvedValueOnce(countOf(...first)).mockResolvedValue(countOf(threats, rules));
+    vi.mocked(getNeedsYouItems).mockResolvedValueOnce(listOf(...first)).mockResolvedValue(listOf(threats, rules));
+    mount();
+    fireEvent.click(await tick());
+    expect(screen.getByTestId('list-toolbar-selection')).toHaveTextContent(/^All 3 /);
+    await pass(130_000);
+    expect(screen.getByTestId('list-toolbar-selection').querySelector('span')?.textContent).toBe(selected);
+  });
+
   // The press sends a filter with no type, so the server takes a type that
   // the list could not read. The offer must not name the read types only.
   it.each([['rule'], ['lead'], ['campaign'], ['investigation']] as const)(
@@ -270,9 +288,9 @@ describe('Needs you: the bulk offer names its scope', () => {
       vi.mocked(getNeedsYouItems).mockResolvedValue(listOf(29, rules, { unknown: [type] }));
       mount();
       const button = await tick();
-      expect(button.textContent).toMatch(/^Select all \d+ that match the filter$/);
+      expect(button.textContent).toMatch(/^Select all that match the filter, at least \d+$/);
       fireEvent.click(button);
-      await waitFor(() => expect(screen.getByTestId('list-toolbar-selection')).toHaveTextContent('match the filter are selected.'));
+      await waitFor(() => expect(screen.getByTestId('list-toolbar-selection')).toHaveTextContent(/At least \d+ items that match the filter are selected\./));
       expect(screen.getByTestId('list-toolbar-selection')).not.toHaveTextContent('threat decisions');
     },
   );

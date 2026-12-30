@@ -202,7 +202,7 @@ describe('Run backtest while a dependency is down', () => {
       expect(screen.getByRole('button', { name: /Run backtest/ })).toBeDisabled(),
     );
     expect(
-      screen.getByText('The grid is down. A backtest needs the grid and the model gateway.'),
+      screen.getByText('Elasticsearch is down. A backtest needs Elasticsearch and the model gateway.'),
     ).toBeTruthy();
   });
 
@@ -217,7 +217,7 @@ describe('Run backtest while a dependency is down', () => {
     );
     expect(
       screen.getByText(
-        'The model gateway is down. A backtest needs the grid and the model gateway.',
+        'The model gateway is down. A backtest needs Elasticsearch and the model gateway.',
       ),
     ).toBeTruthy();
   });
@@ -228,7 +228,7 @@ describe('Run backtest while a dependency is down', () => {
     await mount(IDLE);
     expect(
       await screen.findByText(
-        'The grid and the model gateway are down. A backtest needs the grid and the model gateway.',
+        'Elasticsearch and the model gateway are down. A backtest needs Elasticsearch and the model gateway.',
       ),
     ).toBeTruthy();
   });

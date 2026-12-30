@@ -32,11 +32,9 @@ _HON_19 = (
 def test_the_fixed_card_line_stands_one_time(answer: str) -> None:
     out = align_with_cards(answer, [CardFacts(action="bulk.archive", label="Archive 2 items")])
     assert out.endswith(CARD_LINE_ONE)
-    assert (
-        out.casefold().count("nothing changed yet")
-        + out.casefold().count("nothing has changed yet")
-        == 1
-    ), out
+    # The fixed line lost these words: they were false after the press (HHC2-11).
+    assert "nothing changed yet" not in out.casefold(), out
+    assert "nothing has changed yet" not in out.casefold(), out
     # The model repeats the line of 1.6.2, and the fixed line has new words (HHC-48).
     assert out.count("make the change") + out.count("make its change") == 0, out
     assert out.count("press its button") == 1, out

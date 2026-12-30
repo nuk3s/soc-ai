@@ -56,7 +56,12 @@ from soc_ai.api.webui._timeline import (
     _host_signals,
     action_tool_names,
 )
-from soc_ai.api.webui.routes_alerts import _es_api_error_http, _grid_unavailable
+from soc_ai.api.webui.routes_alerts import (
+    CitationCountOut,
+    _citation_count,
+    _es_api_error_http,
+    _grid_unavailable,
+)
 from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import finding_names, threat_parts
 from soc_ai.campaigns import service as campaign_svc
@@ -385,6 +390,10 @@ class InvestigationRowOut(BaseModel):
     # The newest action that a person applied: an escalate, an acknowledge, a
     # comment or a dismissal (review 2 B6). Null when no person acted.
     handled: RowHandledOut | None = None
+    # How many of the checked citations of the verdict are in its evidence, as
+    # the Alerts row counts them (panel 1.6.2, M7). Null when the check judged no
+    # citation, on a pipeline error and after a manual override.
+    citations: CitationCountOut | None = None
     # The archive state of the run, or null. The Archived view of the list
     # shows it and offers Restore.
     archived: ArchiveStateOut | None = None
@@ -655,9 +664,10 @@ async def _host_labels(
 
 
 class _RunLike(Protocol):
-    """The three scalars primacy is decided from, however they arrive.
+    """The four scalars primacy is decided from, however they arrive.
 
-    :func:`_primary_run_ids` is a pure function over (id, alert_es_id, status).
+    :func:`_primary_run_ids` is a pure function over (id, alert_es_id, status,
+    analyst_set).
     In the route it is handed :class:`~soc_ai.store.investigations.RunRef`
     tuples; its unit tests drive it with ``SimpleNamespace`` stand-ins, which is
     legitimate precisely because the algorithm touches nothing else. Annotating
@@ -673,6 +683,9 @@ class _RunLike(Protocol):
 
     @property
     def status(self) -> str: ...
+
+    @property
+    def analyst_set(self) -> bool: ...
 
 
 def _group_key(inv: Any) -> str | None:
@@ -703,26 +716,31 @@ async def _page_group_runs(db: Any, rows: Sequence[Any]) -> list[inv_svc.RunRef]
 
 
 def _primary_run_ids(rows: Sequence[_RunLike]) -> set[str]:
-    """The canonical run id per alert: the most recent run that is RUNNING or
-    COMPLETE, else the most recent run of any status. ``rows`` are newest-first.
+    """The canonical run id per alert: the most recent run that is RUNNING,
+    COMPLETE, or failed with a verdict that a person set, else the most recent
+    run of any status. ``rows`` are newest-first. The SQL twin is
+    :func:`~soc_ai.store.investigations.superseded_sql`, and
+    tests/test_df2_superseded_rule_parity.py holds the two together.
 
     A running run that is newer than the last complete one wins — clicking
     "re-investigate" must surface the in-flight run as the alert's current
     state, not tuck it under the stale verdict as an "earlier run". Errored/
-    cancelled/interrupted re-runs still nest under the run that worked.
+    cancelled/interrupted re-runs still nest under the run that worked, unless
+    a person set the verdict of the failed one (decision E-26). A verdict that
+    the model left on a failed run replaces nothing.
 
     ``alert_es_id`` here is the GROUP key, which the caller fills through
     :func:`~soc_ai.store.investigations.alert_group_id`. A run that stands
     alone arrives with None and is its own group.
     """
-    best_live: dict[str, str] = {}
+    best_standing: dict[str, str] = {}
     best_any: dict[str, str] = {}
     for inv in rows:  # newest-first, so first-seen per key is the most recent
         key = inv.alert_es_id or inv.id
         best_any.setdefault(key, inv.id)
-        if inv.status in ("running", "complete"):
-            best_live.setdefault(key, inv.id)
-    return {best_live.get(key, run_id) for key, run_id in best_any.items()}
+        if inv.status in ("running", "complete") or inv.analyst_set:
+            best_standing.setdefault(key, inv.id)
+    return {best_standing.get(key, run_id) for key, run_id in best_any.items()}
 
 
 def _latest_runs(rows: Sequence[inv_svc.RunRef]) -> dict[str, inv_svc.RunRef]:
@@ -730,7 +748,7 @@ def _latest_runs(rows: Sequence[inv_svc.RunRef]) -> dict[str, inv_svc.RunRef]:
 
     The twin of :func:`_primary_run_ids`, kept separate on purpose. That
     function answers which run REPRESENTS an alert, and its rule — prefer the
-    newest running-or-complete run — is right: it stops a pile of failed retries
+    newest run that stands — is right: it stops a pile of failed retries
     burying the run that actually landed a verdict. This one answers a different
     question, what happened to the alert LAST, and the two disagreeing is
     precisely the state the list had no way to show. Three re-investigations
@@ -1284,7 +1302,13 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
     # about it. Newest-first order is what _primary_run_ids assumes.
     seen = {r.id for r in group_rows}
     combined = group_rows + [
-        inv_svc.RunRef(inv.id, _group_key(inv), inv.status, inv.created_at)
+        inv_svc.RunRef(
+            inv.id,
+            _group_key(inv),
+            inv.status,
+            inv.created_at,
+            inv_svc.failed_with_analyst_verdict(inv),
+        )
         for inv in page.rows
         if inv.id not in seen
     ]
@@ -1309,6 +1333,7 @@ async def list_investigations(  # noqa: PLR0915 - one linear read of the filter 
         handled = await handled_by_run(db, [row.id for row in rows])
     for row in rows:
         row.handled = handled.get(row.id)
+    await _with_citation_counts(request, rows, page.rows)
     if pending is not None:
         for row in rows:
             row.pendingActions = pending.get(row.id, 0)
@@ -1413,6 +1438,26 @@ async def handled_by_run(db: Any, run_ids: Sequence[str]) -> dict[str, RowHandle
 
 def _str_at(value: Any) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+async def _with_citation_counts(
+    request: Request, rows: Sequence[InvestigationRowOut], runs: Sequence[Investigation]
+) -> None:
+    """Put the citation counts on the rows. One read of the store for the page.
+
+    A read that fails costs the counts, never the list.
+    """
+    try:
+        async with request.app.state.db_sessionmaker() as db:
+            events = await inv_svc.citation_events(db, [inv.id for inv in runs])
+        counts = {inv.id: _citation_count(inv, events.get(inv.id, [])) for inv in runs}
+    except Exception:
+        _LOGGER.warning(
+            "investigations: the citation counts were not read (continuing)", exc_info=True
+        )
+        return
+    for row in rows:
+        row.citations = counts.get(row.id)
 
 
 async def _with_failed_facts(
@@ -1811,6 +1856,7 @@ async def get_investigation(  # noqa: PLR0915 - one linear read of the run and i
             [] if off_finding else _timeline._host_contexts(enr_p.get("host_alert_profiles"))
         ),
         graphNote=graph_note,
+        reputationUnchecked=_timeline.reputation_unchecked(enrichments),
         graphScope=(
             None
             if off_finding
@@ -2167,12 +2213,13 @@ async def _apply_action_rule(
         ]
         # An earlier escalate with no answer: the card names its case after a
         # reload too (audit 2026-12-22, walk-held-flows-6).
-        earlier, _held = await no_answer.note_for_alert(
+        earlier, held_until = await no_answer.note_for_alert(
             request.app.state.db_sessionmaker, inv.alert_es_id
         )
         for action in actions:
             if action.tag == "escalate" and not action.applied:
                 action.pendingNote = earlier
+                action.heldUntil = held_until
     return write_blocked, _AlertCases(own=cases, complete=complete, pair=pair)
 
 
@@ -2212,7 +2259,9 @@ def list_flow(
     direction of the anchor. A finding run whose anchor names no host of its
     finding prints its first host as the target and no source
     (:func:`_anchor_off_finding`). The stored ends of the report are not
-    read: they make the host that the finding names the victim.
+    read, because they name the attacker and the victim
+    (:func:`first_line_svc.finding_ends`). The anchor can be the answer of
+    the victim, and its source is then the victim.
     """
     if finding_hosts and _anchor_off_finding({}, inv, list(finding_hosts)):
         return first_line_svc.finding_ends(None, None, finding_hosts)
@@ -2373,6 +2422,10 @@ def _superseded_run_out(newer: Investigation | None) -> SupersededRunOut | None:
     if newer is None:
         return None
     status = _row_status(newer)
+    if inv_svc.failed_with_analyst_verdict(newer):
+        # A person set the verdict, and that is why this one replaced the older
+        # one (decision E-26). The banner of the older page then names it.
+        status = "complete"
     complete = status == "complete" and bool(newer.verdict)
     return SupersededRunOut(
         id=newer.id,
@@ -2387,13 +2440,16 @@ async def _answered_by(db: Any, inv: Investigation) -> str | None:
 
     The alert group links a live run to its answer. A backtest replay stands
     alone, so its answer is read off the report (R2-D12). An answer that
-    failed answers nothing, and the page keeps its actions.
+    failed answers nothing, unless a person set its verdict, and the page
+    keeps its actions.
     """
     fid = inv_svc.follow_up_id(inv)
     if not fid or fid == inv.id:
         return None
     answer = await db.get(Investigation, fid)
-    if answer is None or answer.status not in ("running", "complete"):
+    if answer is None or not (
+        answer.status in ("running", "complete") or inv_svc.failed_with_analyst_verdict(answer)
+    ):
         return None
     return fid
 

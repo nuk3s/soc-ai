@@ -426,7 +426,11 @@ def test_a_second_press_opens_no_second_case(client: TestClient) -> None:  # noq
     assert first.json()["status"] == "executed"
     second, grid = _execute(client, "INV-FINDING")
     assert second.json()["status"] == "executed"
-    assert second.json()["detail"] == "Already executed. soc-ai did not repeat it."
+    assert second.json()["repeated"] is True
+    assert second.json()["detail"] == (
+        f"This investigation is escalated already. {first.json()['detail']} "
+        "soc-ai did not open a second case."
+    )
     assert grid.calls == []
 
 
@@ -1154,5 +1158,5 @@ def test_an_attach_with_no_answer_keeps_the_claim_in_flight(client: TestClient) 
 
     maker = client.app.state.db_sessionmaker  # type: ignore[attr-defined]
     note, held = asyncio.run(note_for_alert(maker, _CITED_ALERT))
-    assert held is True
+    assert held is not None
     assert note is not None and "opened the case case-91," in note

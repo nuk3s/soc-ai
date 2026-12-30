@@ -63,17 +63,18 @@ def _group(parties: Sequence[Party], noun: str) -> str:
     return _join([party_name(p) for p in parties])
 
 
-def _sides(draft: CampaignDraft) -> tuple[str, str]:
-    actors = [p for p in draft.parties if p.role == ROLE_ACTOR]
-    targets = [p for p in draft.parties if p.role == ROLE_TARGET and not p.beyond]
+def sides(parties: Sequence[Party]) -> tuple[str, str]:
+    """The actors and the targets of a campaign, each as the words of one group."""
+    actors = [p for p in parties if p.role == ROLE_ACTOR]
+    targets = [p for p in parties if p.role == ROLE_TARGET and not p.beyond]
     if not targets:
-        targets = [p for p in draft.parties if p.role == ROLE_TARGET]
+        targets = [p for p in parties if p.role == ROLE_TARGET]
     return (_group(actors, "actors") or "An unknown source", _group(targets, "hosts") or "a host")
 
 
 def title(draft: CampaignDraft) -> str:
     """``<actors> against <targets>``."""
-    actors, targets = _sides(draft)
+    actors, targets = sides(draft.parties)
     return f"{actors} against {targets}"
 
 
@@ -111,7 +112,7 @@ def bottom_line(draft: CampaignDraft) -> str:
     The movement stays the last sentence: the console matches it at the end
     (shownBottomLine in frontend/src/lib/campaignWords.ts).
     """
-    actors, targets = _sides(draft)
+    actors, targets = sides(draft.parties)
     period_words = period(draft.first_event, draft.last_event)
     stage = stage_sentence(draft.stage)
     if _result_not_known(draft):
@@ -137,8 +138,10 @@ def with_present_words(line: str) -> str:
     return line.removesuffix(_OLD_NO_ACTIVITY) + NO_PROOF_BEYOND
 
 
-def with_close(line: str, false_positive_at: datetime | None) -> str:
+def with_close(line: str, false_positive_at: datetime | None, who: str = "The analyst") -> str:
     """The bottom line with the close as a false positive first, at that time.
+
+    ``who`` is the person who closed the campaign (``service.decider_words``).
 
     The close changes no verdict of an investigation, so the story after it
     stays as soc-ai reported it. With None the line stays as it is. Apply it
@@ -148,7 +151,7 @@ def with_close(line: str, false_positive_at: datetime | None) -> str:
     if false_positive_at is None:
         return line
     day = false_positive_at.date().isoformat()
-    return f"The analyst closed this campaign as a false positive on {day}. soc-ai reported: {line}"
+    return f"{who} closed this campaign as a false positive on {day}. soc-ai reported: {line}"
 
 
 def with_last_activity(

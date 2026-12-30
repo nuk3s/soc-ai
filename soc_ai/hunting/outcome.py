@@ -28,8 +28,8 @@ A hunt investigates its subject findings as part of the hunt (2026-10-07,
 * ``investigating``: the hunt landed its report and the investigations of its
   findings run. The label counts them: "Investigating 2 of 3 findings".
 * ``threats_confirmed``: at least one investigation of a finding reached the
-  verdict true positive. The label counts them: "2 confirmed · 1 needs more
-  info · of 3 threat findings".
+  verdict true positive. The label counts them: "2 confirmed, 1 needs more
+  info, of 3 threat findings".
 * ``no_threat_confirmed``: the investigations reached verdicts, none is a
   true positive, and each threat finding is a false positive.
 * ``not_confirmed``: the investigations reached verdicts and none is a true
@@ -202,13 +202,15 @@ def needs_more_info_words(n: int) -> str:
 def threat_count_sentence(verdicts: FindingVerdicts) -> str:
     """The one threat count format of the console.
 
-    "3 confirmed · 1 needs more info · of 4 threat findings". A false
+    "3 confirmed, 1 needs more info, of 4 threat findings". A false
     positive count joins the sentence when there is one, so the parts add up
-    to the threat findings: "2 confirmed · 1 false positive · 1 needs more
-    info · of 4 threat findings". The hunt list, the hunt page, the lead
+    to the threat findings: "2 confirmed, 1 false positive, 1 needs more
+    info, of 4 threat findings". The hunt list, the hunt page, the lead
     pages and the bell print these words. A row read "7 · 4 threat" beside "3
     of 7 findings are threats" before this (review 2026-11-12). The part that
     read "not judged" reads "needs more info" since the study of 2026-11-22.
+    The parts read with commas, because the sentence stands inside lines that
+    use the separator (HHC-32).
     """
     total = verdicts.threat_total
     parts = [f"{verdicts.threats} confirmed"]
@@ -217,7 +219,7 @@ def threat_count_sentence(verdicts: FindingVerdicts) -> str:
         parts.append(f"{verdicts.false_positives} {noun}")
     parts.append(needs_more_info_words(verdicts.not_judged))
     parts.append(f"of {total} threat finding" if total == 1 else f"of {total} threat findings")
-    return " · ".join(parts)
+    return ", ".join(parts)
 
 
 def not_confirmed_label(verdicts: FindingVerdicts) -> str:
@@ -756,11 +758,38 @@ def _without_window_line(narrative: str | None) -> str:
     return "\n\n".join(p for p in paragraphs if not p.startswith(_WINDOW_LINE_MARK))
 
 
+# The banner that the runner puts before the text of the model when a hunt read
+# nothing (soc_ai.api.hunt_runner, _mark_blind_hunt). The runner wrote other
+# words for a rejected query before 2026-10-01. A test runs the three marks of
+# the runner through this pattern.
+_BLIND_BANNER_RE = re.compile(
+    r"^\*\*(?:Grid unavailable|The grid rejected every query|Every grid query was rejected"
+    r"|No grid reads)\b[^*]*\*\*"
+)
+# The end of the banner: the effect, and the origin of the text below it.
+_BANNER_EFFECT_RE = re.compile(r"(?:, so)?\s+nothing below\s+rules anything out\b.*$", re.I | re.S)
+
+
+def _blind_banner(text: str) -> str | None:
+    """What a blind hunt could not read and which queries failed, or None.
+
+    The text of the model stands under the banner, and the hunt wrote it with
+    no grid data. It is no reason of the stop, and the finding of the hunt
+    states the effect (HHC-34). The stored narrative keeps each sentence.
+    """
+    banner = text.split("\n\n", 1)[0].strip()
+    if not _BLIND_BANNER_RE.match(banner):
+        return None
+    short = _BANNER_EFFECT_RE.sub("", banner)
+    return short if short.endswith((".", "**")) else f"{short}."
+
+
 def could_not_run_reason(status: str, findings: Any, narrative: str | None) -> str:
     """Why a hunt could not run, in one or two short sentences.
 
-    A stopped hunt names its stop. A hunt whose every finding is a failed
-    query names what the grid did, and the next step.
+    A stopped hunt names its stop. A hunt that read nothing names the outage
+    and its failed queries. Any other error keeps its whole text. A hunt whose
+    every finding is a failed query names what the grid did, and the next step.
     """
     if status == "cancelled":
         return "A cancel request stopped this hunt before it finished."
@@ -768,7 +797,11 @@ def could_not_run_reason(status: str, findings: Any, narrative: str | None) -> s
         return "A service restart stopped this hunt before it finished."
     if status == "error":
         text = restate_hunt_failure(_without_window_line(narrative))
-        return text or "The hunt ended in an error. The server recorded no reason."
+        return (
+            _blind_banner(text)
+            or text
+            or "The hunt ended in an error. The server recorded no reason."
+        )
     failures = [f for f in _rows(findings) if is_run_failure(f)]
     # A hunt stored before the plain words keeps the grid client's raw text,
     # and the raw text read as a refused query (V1-H7).

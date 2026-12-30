@@ -54,6 +54,7 @@ from soc_ai.agent.narrative_grounding import (
     strip_sentences,
 )
 from soc_ai.agent.prompts import oql_primer_block
+from soc_ai.agent.run_deadline import run_deadline
 from soc_ai.agent.toolset import GRID_UNAVAILABLE_REASON, QUERY_REJECTED_REASON, unwrap_untrusted
 from soc_ai.run_meter import _tool_read_failed
 from soc_ai.so_client.inventory import inventory_prompt_block
@@ -1076,7 +1077,7 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
         attempts = max(0, int(getattr(settings, "chat_regrounding_attempts", 1)))
         prompt_for_run = turn_prompt
         reground_used = 0
-        # The long part. Bound it with `asyncio.timeout` (NOT `wait_for` around
+        # The long part. Bound it with `run_deadline` (NOT `wait_for` around
         # the whole task): on the deadline this raises `TimeoutError` (a normal
         # Exception in 3.11+), so the `except` below runs and writes a terminal
         # error row — instead of `wait_for`'s CancelledError, which is a
@@ -1092,7 +1093,7 @@ async def run_chat_turn(state: Any, spec: ChatTurnSpec) -> None:  # noqa: PLR091
         # attempt proposes again, and the answer describes its own cards.
         answer_attempt = 0
         try:
-            async with asyncio.timeout(spec.timeout_s):
+            async with run_deadline(spec.timeout_s):
                 with capture_run_messages() as gathered:
                     result = await _run_agent(agent, prompt_for_run)
                 answer, meta, tool_evidence, tool_calls = _finish_run(result, guard)

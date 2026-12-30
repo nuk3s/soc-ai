@@ -74,7 +74,7 @@ describe('the backtest replay toggle', () => {
     expect(lastQuery().includeBacktest).toBeUndefined();
     const toggle = screen.getByTestId('show-backtest-replays');
     expect(toggle.getAttribute('aria-pressed')).toBe('false');
-    expect(toggle.textContent).toBe('Show backtest replays');
+    expect(toggle.textContent).toBe('Show replays');
 
     fireEvent.click(toggle);
     await waitFor(() => {
@@ -161,7 +161,7 @@ describe('the header count line', () => {
     );
     mount();
     expect(
-      await screen.findByText('Only 2 backtest replays match. Turn on "Show backtest replays" to see them.'),
+      await screen.findByText('Only 2 backtest replays match. Turn on "Show replays" to see them.'),
     ).toBeTruthy();
   });
 });

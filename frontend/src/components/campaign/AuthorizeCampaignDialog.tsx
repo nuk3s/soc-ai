@@ -19,6 +19,7 @@ import {
   AUTHORIZE_NEEDS_BOTH,
   AUTHORIZE_NOT_LISTED,
   AUTHORIZE_QUIET_TAIL,
+  AUTHORIZE_QUIET_TAIL_ONE,
   AUTHORIZE_READING,
   AUTHORIZE_TITLE,
   AUTHORIZE_WRITES,
@@ -39,6 +40,7 @@ import { Button } from '../ui/Button';
 import { useModalSurface } from '../../lib/useModalSurface';
 import { TimeText } from '../TimeText';
 import { PressError } from '../PressError';
+import { ReasonMark } from './ReasonMark';
 
 const LABEL = 'mb-1.5 block text-meta font-semibold text-dim';
 const FIELD =
@@ -207,6 +209,10 @@ export function AuthorizeCampaignDialog({
       .finally(() => setSaving(false));
   };
 
+  // Amber marks what still waits. With no investigation outside and each
+  // machine listed, nothing does.
+  const loud = (draft?.outside ?? 0) > 0 || unlisted.size > 0;
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center"
@@ -274,19 +280,25 @@ export function AuthorizeCampaignDialog({
                   <ShieldCheck size={14} aria-hidden className="mt-0.5 flex-none text-text-2" />
                   <div className="min-w-0 break-words">
                     <div className="text-body font-semibold text-text">{insideSentence(draft.inside, draft.waiting)}</div>
-                    <div className="mt-0.5 text-dim">{AUTHORIZE_QUIET_TAIL}</div>
+                    <div className="mt-0.5 text-dim">{draft.inside === 1 ? AUTHORIZE_QUIET_TAIL_ONE : AUTHORIZE_QUIET_TAIL}</div>
                   </div>
                 </div>
               </div>
               <div
                 data-testid="authorize-outside"
-                className="rounded-control border border-warn/45 bg-warn/[.07] px-3 py-2.5 text-body leading-[1.5]"
+                className={`rounded-control border px-3 py-2.5 text-body leading-[1.5] ${
+                  loud ? 'border-warn/45 bg-warn/[.07]' : 'border-border-strong bg-surface-2'
+                }`}
               >
                 <div className="flex items-start gap-2">
-                  <AlertTriangle size={14} aria-hidden className="mt-0.5 flex-none text-warn" />
+                  {loud ? (
+                    <AlertTriangle size={14} aria-hidden className="mt-0.5 flex-none text-warn" />
+                  ) : (
+                    <Check size={14} aria-hidden className="mt-0.5 flex-none text-text-2" />
+                  )}
                   <div className="min-w-0 break-words">
                     <div className="text-body font-semibold text-text">{outsideSentence(draft.outside)}</div>
-                    <div className="mt-0.5 text-dim">{AUTHORIZE_LOUD_TAIL}</div>
+                    {draft.outside > 0 && <div className="mt-0.5 text-dim">{AUTHORIZE_LOUD_TAIL}</div>}
                   </div>
                 </div>
               </div>
@@ -308,11 +320,16 @@ export function AuthorizeCampaignDialog({
             )}
 
             <div className="mb-3">
-              <label htmlFor={labelId} className={LABEL}>
-                Label
-              </label>
+              <div className="mb-1.5">
+                <label htmlFor={labelId} className="text-meta font-semibold text-dim">
+                  Label
+                </label>
+                <ReasonMark id={`${labelId}-mark`} />
+              </div>
               <input
                 id={labelId}
+                aria-required
+                aria-describedby={`${labelId}-mark`}
                 value={label}
                 maxLength={120}
                 onChange={(e) => setLabel(e.target.value)}

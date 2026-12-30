@@ -9,7 +9,7 @@ Runs only under ``-m browser`` (the default coverage run ignores tests/browser).
 from __future__ import annotations
 
 import re
-import subprocess
+import shutil
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
@@ -20,6 +20,7 @@ import pytest
 from playwright.sync_api import Browser, Page, Request, expect
 
 from tests.browser.conftest import DEMO_FIXTURES
+from tests.browser.quiet_page import open_page, reload_page
 from tests.browser.stack_servers import PY, REPO, running, stack_port, start, wait_until_ready
 from tests.browser.test_bulk_needs_you import _login, seeded_stack
 
@@ -48,23 +49,20 @@ uvicorn.run(app, host="127.0.0.1", port=int(sys.argv[1]), proxy_headers=False,
 
 
 @pytest.fixture(scope="module")
-def short_copies() -> Iterator[str]:
+def short_copies(demo_history: Path) -> Iterator[str]:
     """The stack of ``conftest.demo_copies_stack`` with copies that end after a few seconds."""
     scripts = REPO / "scripts" / "demo"
     with TemporaryDirectory(prefix="soc-ai-repairs-") as workdir:
         work = Path(workdir)
-        history = work / "history.db"
-        for step in (
-            ["build_history.py", "--out", str(history)],
-            ["demo_grid.py", "--index-history", str(history)],
-        ):
-            command = [PY, str(scripts / step[0]), *step[1:]]
-            subprocess.run(command, check=True, cwd=str(REPO), capture_output=True)
+        history = Path(shutil.copy(demo_history, work / "history.db"))
         grid = f"http://127.0.0.1:{GRID_PORT}"
         env = {
             "PATH": "/usr/bin:/bin",
             "PYTHONPATH": str(REPO),
             "HOME": str(work),
+            # docker/demo-entrypoint.sh sets it too. Without it the memory of the app can
+            # pass NEW_COPY_RSS_STOP_BYTES, and the demo then refuses each new copy.
+            "MALLOC_ARENA_MAX": "2",
             "SOC_AI_DATA_DIR": str(work / "data"),
             "SOC_AI_DEMO": "true",
             "SOC_AI_DEMO_COPIES": "5",
@@ -169,7 +167,7 @@ def _focus(page: Page) -> None:
 
 def _own_investigation(page: Page, base: str) -> str:
     """Start an investigation and wait for its end. The reads keep the copy."""
-    page.goto(f"{base}/app/alerts?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d")
     page.get_by_role("button", name=re.compile("^Investigate")).last.click()
     for _ in range(120):
         rows = _read(page, "investigations?range=30d&limit=200")["rows"]
@@ -229,7 +227,7 @@ def test_a_move_or_a_focus_shows_the_end_before_a_timer(
     page = visit(width)
     page.goto(f"{short_copies}/app/investigation/{EMOTET}")
     _dismiss(page)
-    page.goto(f"{short_copies}/app/hunts?tab=hunts&range=30d", wait_until="networkidle")
+    open_page(page, f"{short_copies}/app/hunts?tab=hunts&range=30d")
     _end(page)
 
     def act() -> None:
@@ -265,7 +263,7 @@ def _new_action_has_its_buttons(page: Page, record: str) -> None:
         expect(card.get_by_test_id("action-dismissed")).to_have_count(0)
         expect(card.get_by_role("button", name="Dismiss this action")).to_be_visible()
         expect(card.get_by_role("button", name=re.compile("^Acknowledge")).first).to_be_visible()
-        page.reload(wait_until="networkidle")
+        reload_page(page)
 
 
 @pytest.mark.parametrize("width", WIDTHS)
@@ -286,6 +284,7 @@ def test_an_override_after_a_dismissal_with_the_demo_off(
 ) -> None:
     base = live_stack["base_url"]
     _login(page, base, live_stack["manifest"])
+    open_page(page, f"{base}/app/needs-you")
     rows = _read(page, "investigations?range=30d&limit=200")["rows"]
     for row in rows:
         if row["verdict"] != "true_positive":
@@ -331,7 +330,7 @@ def test_the_refusal_of_hunt_with_this_takes_the_width_of_the_window(
     page: Page, demo_copies_stack: str, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{demo_copies_stack}/app/hunts?tab=analytics", wait_until="networkidle")
+    open_page(page, f"{demo_copies_stack}/app/hunts?tab=analytics")
     calls = _calls(page)
     page.get_by_role("button", name="Hunt with this").first.click()
     refusal = page.get_by_test_id("demo-refusal")
@@ -346,7 +345,7 @@ def test_the_refusal_of_hunt_with_this_takes_the_width_of_the_window(
 def test_hunt_with_this_in_the_demo_with_no_copies_opens_a_sample_hunt(
     page: Page, demo_mode_stack: dict[str, Any]
 ) -> None:
-    page.goto(f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics")
     page.get_by_role("button", name="Hunt with this").first.click()
     expect(page.get_by_test_id("analytic-hunt-confirm")).to_contain_text(
         "The demo starts no new hunt. This button opens a sample hunt."

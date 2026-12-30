@@ -2,6 +2,9 @@
 
 A small server stands in for the demo. A phase must report no broken bound when the server
 behaves, and it must report one when the server has the fault.
+
+The server, the attackers, and the visitor share one process, and the bounds of these tests are
+short. ``WorkClock`` thus leaves out the time in which this process did not work.
 """
 
 from __future__ import annotations
@@ -11,12 +14,14 @@ import asyncio
 import contextlib
 import functools
 import json
+import math
 import multiprocessing
 import os
 import socket
 import time
 from collections import Counter
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -30,6 +35,39 @@ FILE_BYTES = 400_000
 START = "/app/assets/start-0a.js"
 # The connections that the stand-in permits.
 CONNECTIONS = 20
+
+
+class WorkClock:
+    """The time of the event loop, without the stalls of the process.
+
+    A busy CPU can stop the process for a second. The server then answers nothing, and the
+    waits of the visitor and of the server end all the same. Here a stall counts as ``STEP`` at
+    most. The time that the loop waits for its next timer counts in full.
+    """
+
+    STEP = 0.01
+
+    def __init__(self, loop: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._now = self._last = time.monotonic()
+        self._select = loop._selector.select
+        monkeypatch.setattr(loop._selector, "select", self._wait)
+        monkeypatch.setattr(loop, "time", self.time)
+
+    def time(self) -> float:
+        self._add(self.STEP)
+        return self._now
+
+    def _add(self, most: float) -> None:
+        now = time.monotonic()
+        self._now += min(now - self._last, most)
+        self._last = now
+
+    def _wait(self, timeout: float | None = None) -> Any:
+        self._add(self.STEP)
+        events = self._select(timeout)
+        # With no timer, the loop waits for an event only, and no bound is at work.
+        self._add(math.inf if timeout is None else max(timeout, 0) + self.STEP)
+        return events
 
 
 class StandIn:
@@ -122,10 +160,11 @@ class StandIn:
         try:
             writer.transport.set_write_buffer_limits(high=0)
             self.send(writer, body)
-            end = time.monotonic() + limits.FILE_FREE_SECONDS
+            clock = asyncio.get_running_loop().time
+            end = clock() + limits.FILE_FREE_SECONDS
             taken = asyncio.ensure_future(writer.drain())
             while not (await asyncio.wait({taken}, timeout=0.02))[0]:
-                if self.waiting and time.monotonic() > end and not self.keeps_slow_clients:
+                if self.waiting and clock() > end and not self.keeps_slow_clients:
                     writer.transport.abort()
             await taken
         except ConnectionError:
@@ -158,6 +197,8 @@ class StandInLoad(Load):
 async def load(
     request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[StandInLoad]:
+    clock = WorkClock(asyncio.get_running_loop(), monkeypatch)
+    monkeypatch.setattr(load_check, "time", SimpleNamespace(monotonic=clock.time))
     monkeypatch.setattr(load_check, "COUNTS_LATE_SECONDS", 0.2)
     monkeypatch.setattr(load_check, "GONE_CLIENT_SECONDS", 0.5)
     monkeypatch.setattr(load_check, "VISITOR_CONSOLE_SECONDS", 2.0)
@@ -295,6 +336,23 @@ async def test_slow_holders_that_stay_break_two_bounds(
     console, holder = load.broken
     assert "kept the console from another visitor: ['/app/assets/start-0a.js 503']" in console
     assert ": one kept its place for " in holder
+
+
+async def test_a_stall_of_the_process_is_no_fault_of_the_server(load: StandInLoad) -> None:
+    """The defect: on a busy CPU, the stand-in refused the visitor after a stall."""
+
+    async def stall() -> None:
+        # The visitor is the first one with no place.
+        while not load.server.waiting:  # noqa: ASYNC110 - a count has no event
+            await asyncio.sleep(0)
+        time.sleep(limits.FILE_WAIT_SECONDS + 0.2)  # noqa: ASYNC251 - the stall
+
+    stalled = asyncio.create_task(stall())
+    seen: Counter[str] = Counter()
+    await load.file_holders(seen, 6, 3, 100)
+    assert stalled.done()
+    assert load.broken == []
+    assert seen["console 200"] == 2
 
 
 def test_a_holder_counts_only_while_a_visitor_waits() -> None:

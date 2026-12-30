@@ -35,6 +35,9 @@ _VENV_PY = REPO / ".venv" / "bin" / "python"
 PY = str(_VENV_PY) if _VENV_PY.exists() else sys.executable
 
 LOOPBACK = "127.0.0.1"
+# The app refuses more than 1,200 requests of one address in a minute. The whole suite is
+# one address, and a test that opens each page of a list can send more than that.
+RATE_LIMIT = "100000"
 # Linux keeps the port of a closed connection for 60 s.
 _CLOSED_CONNECTION_S = 65.0
 _STOP_S = 10.0
@@ -247,4 +250,4 @@ def wait_until_ready(url: str, servers: Sequence[Server], *, log: Path, seconds:
             raise RuntimeError(
                 f"{url} did not answer in {seconds:.0f} s.\n{log.read_text(errors='replace')}"
             )
-        time.sleep(0.5)
+        time.sleep(0.1)

@@ -57,7 +57,7 @@ describe('campaign rows of the notifications', () => {
     expect(NOTIFICATION_KINDS.map((k) => k.id)).toEqual(['system', 'host', 'campaign', 'investigation', 'hunting']);
     expect(NOTIFICATION_KINDS.find((k) => k.id === 'campaign')?.label).toBe('Campaigns');
     expect(describeNotifications([CAMPAIGN_ROW, { ...CAMPAIGN_ROW, id: 'campaign:13' }], false)).toBe(
-      '2 notifications: 2 campaign changes.',
+      'The list shows 2 notifications: 2 about campaigns.',
     );
   });
 

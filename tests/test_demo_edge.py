@@ -30,7 +30,7 @@ from soc_ai.demo.guard import (
 from soc_ai.demo.open_routes import DEMO_ROUTES
 from starlette.datastructures import Headers
 
-from tests.demo_app import ORIGIN, STATUS, Clock, Demo, refused, running_demo, touch
+from tests.demo_app import ORIGIN, STATUS, Clock, Demo, holding, refused, running_demo, touch, until
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -294,7 +294,7 @@ async def test_a_body_that_never_ends_gives_up_its_request(
 
     async def slow() -> AsyncIterator[bytes]:
         yield b"{"
-        await asyncio.sleep(0.5)
+        await asyncio.Event().wait()
         yield b"}"
 
     async with demo.arrived() as client:
@@ -392,12 +392,6 @@ async def test_the_gate_bounds_the_work_and_the_wait() -> None:
 async def test_too_many_requests_at_one_time_get_a_refusal(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release = asyncio.Event()
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
-
-    monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
     most = limits.REQUESTS_AT_WORK + limits.REQUESTS_WAITING
     # One visitor has a share of the places only, so several visitors fill them.
     async with contextlib.AsyncExitStack() as stack:
@@ -406,18 +400,18 @@ async def test_too_many_requests_at_one_time_get_a_refusal(
             for _ in range(most // limits.REQUESTS_IN_GATE_PER_COOKIE + 2)
         ]
         client = clients[0]
+        held = await stack.enter_async_context(holding())
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
         # Each path is another one, or the readers share one answer.
         reads = [
-            asyncio.create_task(clients[n % len(clients)].get("/api/v1/campaigns", params={"x": n}))
+            held.start(clients[n % len(clients)].get("/api/v1/campaigns", params={"x": n}))
             for n in range(most + 3)
         ]
-        done: set[Any] = set()
-        while len(done) < 3:
-            done, _ = await asyncio.wait(reads, return_when=asyncio.FIRST_COMPLETED)
-            await asyncio.sleep(0.01)
+        await until(lambda: sum(task.done() for task in reads) == 3, "the three refusals")
+        done = [task for task in reads if task.done()]
         assert all(refused(task.result(), REFUSE_OVERLOAD) for task in done)
         assert (await client.get("/healthz")).status_code == 200
-        release.set()
+        held.release.set()
         answers = await asyncio.gather(*reads)
         assert sum(answer.status_code == 200 for answer in answers) == most
 
@@ -458,28 +452,20 @@ async def test_the_app_holds_a_bounded_number_of_requests(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(limits, "REQUESTS_HELD", 3)
-    release = asyncio.Event()
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
-
-    async with demo.arrived() as client:
-        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
-        held = [
-            asyncio.create_task(client.get("/api/v1/campaigns", params={"x": n})) for n in range(3)
-        ]
+    async with demo.arrived() as client, holding() as held:
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
+        for number in range(3):
+            held.start(client.get("/api/v1/campaigns", params={"x": number}))
         door = demo.app.middleware_stack
         while not isinstance(door, demo_edge.DemoDoor):
             door = door.app
-        async with asyncio.timeout(10):
-            while door.held < 3:  # noqa: ASYNC110 - the door has no event
-                await asyncio.sleep(0.01)
+        await until(lambda: door.held == 3, "the three reads in the door")
         assert refused(await client.get("/api/v1/me"), REFUSE_OVERLOAD)
         # The console has places of its own.
         assert (await client.get("/app/")).status_code != 503
         assert (await client.get("/healthz")).status_code == 200
-        release.set()
-        await asyncio.gather(*held)
+        held.release.set()
+        await asyncio.gather(*held.tasks)
         assert door.held == 0
         assert (await client.get("/api/v1/me")).status_code == 200
 
@@ -511,8 +497,11 @@ async def test_an_answer_before_the_end_of_the_body_closes_the_connection(demo: 
         assert sent[-1]["type"] == "http.response.body"
         return (b"connection", b"close") in sent[0]["headers"]
 
-    assert await closes("POST", "/api/v1/none", content_length="9")
-    assert await closes("POST", "/api/v1/chat", "https://example.com", content_length="9")
+    # Each of these two waits for the time limit of a body, so they wait together.
+    assert await asyncio.gather(
+        closes("POST", "/api/v1/none", content_length="9"),
+        closes("POST", "/api/v1/chat", "https://example.com", content_length="9"),
+    ) == [True, True]
     assert await closes("POST", "/api/v1/chat", content_length=str(limits.WRITE_BODY_BYTES + 1))
     assert await closes("GET", STATUS, transfer_encoding="chunked")
     assert await closes("GET", "/healthz", content_length="9")
@@ -559,7 +548,14 @@ async def test_real_connections_with_unfinished_bodies_do_not_stop_new_copies(
         egress, "_allowed", frozenset({*(egress._allowed or ()), listener.getsockname()})
     )
     server = uvicorn.Server(
-        uvicorn.Config(demo.app, loop="asyncio", lifespan="off", ws="none", log_config=None)
+        uvicorn.Config(
+            demo.app,
+            loop="asyncio",
+            lifespan="off",
+            ws="none",
+            log_config=None,
+            timeout_graceful_shutdown=30,
+        )
     )
     served = asyncio.create_task(server.serve([listener]))
     origin = f"http://127.0.0.1:{port}"

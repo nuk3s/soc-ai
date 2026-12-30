@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +20,7 @@ from soc_ai.demo import egress, sandbox
 from soc_ai.demo.guard import REFUSE_ORIGIN
 from soc_ai.main import create_app
 
+from tests.conftest import _scrub_soc_ai_env
 from tests.demo_app import ORIGIN, STATUS, demo_settings, refused, running_demo, touch
 from tests.test_demo_mode import _app_client, _demo_app_settings
 
@@ -183,14 +185,35 @@ async def test_the_stop_gives_the_app_its_clients_back(tmp_path: Path) -> None:
     assert not isinstance(app.state.auth, sandbox.Tripwire)
 
 
+@pytest.fixture(scope="module")
+def ended_demo(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The data directory that one start and one stop of the demo leave."""
+    data = tmp_path_factory.mktemp("ended-demo") / "data"
+
+    async def start_and_stop() -> None:
+        async with running_demo(data):
+            pass
+
+    # A fixture of module scope starts before the one that keeps the shell and a .env out.
+    with pytest.MonkeyPatch.context() as clean:
+        _scrub_soc_ai_env(clean)
+        clean.chdir(data.parent)
+        asyncio.run(start_and_stop())
+    return data
+
+
+@pytest.fixture
+def left_data(ended_demo: Path, tmp_path: Path) -> Path:
+    """A copy of that directory, so each test changes its own files only."""
+    return shutil.copytree(ended_demo, tmp_path / "data")
+
+
 async def test_a_new_start_empties_the_directory_and_keeps_the_sample_data(
-    tmp_path: Path,
+    left_data: Path,
 ) -> None:
-    async with running_demo(tmp_path):
-        pass
-    left = tmp_path / sandbox.COPIES_DIR / "copy-0-left.db"
+    left = left_data / sandbox.COPIES_DIR / "copy-0-left.db"
     left.write_text("x")
-    async with running_demo(tmp_path) as demo, demo.arrived() as client:
+    async with running_demo(left_data) as demo, demo.arrived() as client:
         assert not left.exists()
         assert (await touch(client)).status_code == 200
 
@@ -279,13 +302,13 @@ async def test_the_start_refuses_a_postgresql_store(tmp_path: Path) -> None:
         " VALUES ('someone', 'x', 'analyst', 0, '2026-01-01')",
     ],
 )
-async def test_the_start_refuses_a_store_with_other_records(tmp_path: Path, statement: str) -> None:
-    async with running_demo(tmp_path):
-        pass
-    with contextlib.closing(sqlite3.connect(tmp_path / "soc-ai.db")) as store, store:
+async def test_the_start_refuses_a_store_with_other_records(
+    left_data: Path, statement: str
+) -> None:
+    with contextlib.closing(sqlite3.connect(left_data / "soc-ai.db")) as store, store:
         store.execute(statement)
     with pytest.raises(RuntimeError, match="empty data directory"):
-        async with running_demo(tmp_path):
+        async with running_demo(left_data):
             pass
 
 

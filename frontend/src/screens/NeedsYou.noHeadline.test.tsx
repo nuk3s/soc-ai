@@ -40,11 +40,11 @@ describe('a row with no headline', () => {
     expect(first).toHaveTextContent(RULE_NAME);
     expect(first).toHaveAttribute('href', INV.href);
     expect(within(row).getAllByText(RULE_NAME)).toHaveLength(1);
-    expect(within(row).queryByTestId('needs-you-item-headline')).toBeNull();
   });
 
-  it('NEGATIVE CONTROL: a row with a headline leads with it', async () => {
+  it('a row with a headline leads with the rule too, and states the headline under it (P-07)', async () => {
     const row = await show('The host read one page.');
-    expect(within(row).getAllByRole('link')[0]).toHaveTextContent('The host read one page.');
+    expect(within(row).getAllByRole('link')[0]).toHaveTextContent(RULE_NAME);
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent('Why: The host read one page.');
   });
 });

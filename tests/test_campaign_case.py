@@ -24,9 +24,11 @@ from fastapi.testclient import TestClient
 from soc_ai.config import Settings
 from soc_ai.main import create_app
 from soc_ai.so_client.elastic import EsSearchResult
+from soc_ai.store.audit_outbox import AuditOutbox
 from soc_ai.store.models import AlertEscalation, Campaign, CampaignChange
 from sqlalchemy import select
 
+from tests.test_audit_outbox import _Grid, _logger
 from tests.test_campaign_facts import TARGET_2, seed_hosts, seed_run
 
 
@@ -720,18 +722,32 @@ def test_soc_ai_comments_only_on_a_case_that_its_own_case_row_holds(client: Test
     assert _so(client).comments == []
 
 
-def test_a_refused_comment_records_nothing_and_the_next_step_adds_it(client: TestClient) -> None:
+@pytest.mark.parametrize(("status", "sent"), [(403, 2), (500, 1)])
+def test_a_comment_goes_again_only_after_a_clear_refusal(
+    client: TestClient, settings_kratos: Settings, status: int, sent: int
+) -> None:
+    """The audit logger holds the journal, as on the server (P-13).
+
+    A 403 proves that the case got no comment, so the next step adds it. A 500
+    proves nothing, so no step sends a second one.
+    """
     campaign_id = _opened(client)
-    _so(client).comment_status = 500
+    outbox = AuditOutbox(client.app.state.db_sessionmaker)
+    client.app.state.audit = _logger(_Grid(), settings_kratos, outbox)
+    _so(client).comment_status = status
     _add_run(client, "alert-0101", dst=TARGET_2)
     # The rebuild stands: the new machine is a party.
     parties = client.get(f"/api/v1/campaigns/{campaign_id}").json()["parties"]
     assert any(p["name"] == "web-2" for p in parties)
     assert [t for t, _d in _case_rows(client, campaign_id) if t == "case_comment"] == []
+    refused = len(_so(client).comments)
     _so(client).comment_status = 200
-    assert _step(client) == 1
-    assert len(_so(client).comments) == 2
+    added = _step(client)
+    assert (refused, added) == (1, sent - 1)
     assert _step(client) == 0
+    assert len(_so(client).comments) == sent
+    recorded = [t for t, _d in _case_rows(client, campaign_id) if t == "case_comment"]
+    assert len(recorded) == sent - 1
 
 
 # ── C5: the payloads, Needs you, the bell and the list ─────────────────────

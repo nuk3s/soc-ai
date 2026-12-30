@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsYouItem } from './api';
 import {
+  rowTime,
   NEEDS_YOU_LIMIT,
   NEEDS_YOU_SCOPE,
   needsYouAgeOf,
@@ -23,11 +24,18 @@ import {
   foldEqualLines,
   foldHeadline,
   foldRuleWords,
-  foldSeverity,
-  sweepAddedWords,
 } from './needsYouItems';
 
 const NOW = Date.parse('2026-11-14T12:00:00Z');
+
+describe('rowTime', () => {
+  it('states the clock of today, the date of the present year, and the year of another one', () => {
+    expect(rowTime('2026-11-14T09:00:00Z', NOW)).toBe('09:00 UTC');
+    expect(rowTime('2026-11-13T09:00:00Z', NOW)).toBe('11-13 09:00 UTC');
+    // NEGATIVE CONTROL: a date of another year needs its year.
+    expect(rowTime('2025-12-31T09:00:00Z', NOW)).toBe('2025-12-31 09:00 UTC');
+  });
+});
 
 describe('NEEDS_YOU_SCOPE', () => {
   it('states the order of the list in one line', () => {
@@ -35,11 +43,11 @@ describe('NEEDS_YOU_SCOPE', () => {
     expect(NEEDS_YOU_SCOPE).toContain('in two parts: threat decisions, then housekeeping.');
     expect(NEEDS_YOU_SCOPE).toContain('the items of this week come first, then the older items.');
     expect(NEEDS_YOU_SCOPE).toContain('An item of this week has an event in the last 7 days.');
-    // R44: the worst verdict of an activity leads across the age groups.
-    expect(NEEDS_YOU_SCOPE).toContain('An investigation with another verdict shows after the true positive of its activity.');
-    expect(NEEDS_YOU_SCOPE).toContain('the most important come first');
-    expect(NEEDS_YOU_SCOPE).toContain('campaigns, true positives, leads, other investigations, rules with open false positives, then alert groups');
-    expect(NEEDS_YOU_SCOPE).toContain('impact, severity and newest event');
+    // P-05: severity decides first, and no type comes first.
+    expect(NEEDS_YOU_SCOPE).toContain('the threat decisions stand under their severity, the worst first.');
+    expect(NEEDS_YOU_SCOPE).toContain('The leads come last, because a lead has no severity.');
+    expect(NEEDS_YOU_SCOPE).toContain('Each severity sorts by impact, then true positives, then newest event.');
+    expect(NEEDS_YOU_SCOPE).not.toMatch(/campaign/);
     // The rules sort by another key on the server (needs_you_facts.order_key).
     expect(NEEDS_YOU_SCOPE).toContain(
       'The rules sort by the count with checked evidence, the largest first, and then by newest event.',
@@ -95,9 +103,8 @@ describe('waitAge', () => {
   });
 });
 
-// Review 2026-11-23, R44: the server sorts by the age group first. A "needs
-// more info" verdict of this week then led the true positive of its activity,
-// 9 days old, from the other age group.
+// Review 2026-11-23, R44 moved an investigation to the older true positive of its
+// activity. Decision P-05 of 1.7.0-rc2 keeps the order of the server.
 describe('the items of one activity in the age groups', () => {
   type Row = Pick<NeedsYouItem, 'type' | 'id' | 'verdict' | 'part' | 'ageGroup' | 'eventAt' | 'relatedGroupId'>;
   const row = (id: string, over: Partial<Row>): Row => ({
@@ -112,30 +119,13 @@ describe('the items of one activity in the age groups', () => {
   });
   const ids = (rows: { items: Row[] }) => rows.items.map((r) => r.id);
 
-  it('shows the other verdicts of an activity in the age group of its true positive, after it', () => {
+  it('keeps the age group and the order of the server for each item (P-05)', () => {
     const nmi = row('nmi', { relatedGroupId: 'g1' });
-    const alone = row('alone', {});
-    const campaign = row('campaign', { type: 'campaign', verdict: null, ageGroup: 'older' });
-    const tp = row('tp', { verdict: 'true_positive', ageGroup: 'older', eventAt: '2026-11-05T09:00:00Z', relatedGroupId: 'g1' });
-    const otherOld = row('other-old', { ageGroup: 'older', eventAt: '2026-11-01T09:00:00Z' });
-    // The order of the server: this week first.
-    const [threat] = needsYouSections([nmi, alone, campaign, tp, otherOld], NOW);
-    expect(ids(threat.ages[0])).toEqual(['alone']);
-    expect(ids(threat.ages[1])).toEqual(['campaign', 'tp', 'nmi', 'other-old']);
-  });
-
-  it('NEGATIVE CONTROL: keeps the order of the server inside one age group, and the age of each true positive', () => {
-    const tpWeek = row('tp-week', { verdict: 'true_positive', relatedGroupId: 'g1' });
-    const nmiWeek = row('nmi-week', { relatedGroupId: 'g1' });
-    const noTp = row('no-tp', { relatedGroupId: 'g2' });
-    const tpOld = row('tp-old', { verdict: 'true_positive', ageGroup: 'older', relatedGroupId: 'g1' });
-    const nmiOld = row('nmi-old', { ageGroup: 'older', relatedGroupId: 'g1' });
-    const [threat] = needsYouSections([tpWeek, nmiWeek, noTp, tpOld, nmiOld], NOW);
-    // A true positive of this week leads its activity already. An item of an
-    // activity with no true positive keeps its age group.
-    expect(ids(threat.ages[0])).toEqual(['tp-week', 'nmi-week', 'no-tp']);
-    // A second true positive of the activity and an older item keep theirs.
-    expect(ids(threat.ages[1])).toEqual(['tp-old', 'nmi-old']);
+    const tp = row('tp', { verdict: 'true_positive', ageGroup: 'older', relatedGroupId: 'g1' });
+    const alone = row('alone', { ageGroup: 'older' });
+    const [threat] = needsYouSections([nmi, tp, alone], NOW);
+    expect(ids(threat.ages[0])).toEqual(['nmi']);
+    expect(ids(threat.ages[1])).toEqual(['tp', 'alone']);
   });
 
   // Finding queue-7: "This week · 0" stated a zero above the first row.
@@ -152,14 +142,12 @@ describe('the items of one activity in the age groups', () => {
 // verdict. The heading counts the items that wait and names the held rows.
 describe('needsYouGroupHeading', () => {
   it('counts the items that wait and names the decided rows that the page holds', () => {
-    expect(needsYouGroupHeading('other', 0, false, 1)).toBe('Other investigations · 0 wait · 1 decided');
-    expect(needsYouGroupHeading('true_positive', 1, false, 2)).toBe(
-      'True positive investigations · 1 waits · 2 decided',
-    );
+    expect(needsYouGroupHeading('high', 0, false, 1)).toBe('High · 0 wait · 1 decided');
+    expect(needsYouGroupHeading('none', 1, false, 2)).toBe('No severity · 1 waits · 2 decided');
   });
 
   it('NEGATIVE CONTROL: keeps the short heading when the page holds no row', () => {
-    expect(needsYouGroupHeading('other', 3)).toBe('Other investigations · 3');
+    expect(needsYouGroupHeading('lead', 3)).toBe('Leads · 3');
     expect(needsYouGroupHeading('alerts', 200, true)).toBe('Alert groups with no verdict · 200+');
     expect(needsYouGroupHeading('alerts', null)).toBe('Alert groups with no verdict');
   });
@@ -221,7 +209,7 @@ describe('needsYouHeadline', () => {
   // An account name has the form of a context key. plainHeadline keeps a name
   // of two words, and this rule removed it (review 1 of the lane).
   it('NEGATIVE CONTROL: keeps the account names in a parenthesis', () => {
-    for (const text of ['Two accounts signed in (svc_backup, svc_web).', `A login succeeded (svc_backup, FwlrbKABrLbNECWiJCVA).`]) {
+    for (const text of ['Two accounts signed in (svc_backup, svc_web).', 'A login succeeded (svc_sql_prod).', `A login succeeded (svc_backup, FwlrbKABrLbNECWiJCVA).`]) {
       expect(needsYouHeadline(text)).toBe(text);
     }
   });
@@ -394,7 +382,7 @@ describe('foldEqualLines', () => {
     expect(shape([inv('a', 'Same.'), inv('b', 'Same.'), inv('c', 'Same.')])).toEqual([['a', 'b', 'c']]);
   });
 
-  it('states the count, the rules and the highest severity of a fold', () => {
+  it('states the count and the rules of a fold', () => {
     const rows: Pick<NeedsYouItem, 'title' | 'severity'>[] = [
       ...Array.from({ length: 3 }, () => ({ title: 'ET POLICY curl', severity: 'low' as const })),
       ...Array.from({ length: 4 }, () => ({ title: 'ET SCAN Nmap', severity: 'high' as const })),
@@ -407,22 +395,5 @@ describe('foldEqualLines', () => {
     expect(foldRuleWords(rows.slice(0, 7))).toBe('Rules: ET SCAN Nmap (4) and ET POLICY curl (3)');
     expect(foldRuleWords(rows.slice(0, 8))).toBe('Rules: ET SCAN Nmap (4), ET POLICY curl (3), and 1 more rule');
     expect(foldRuleWords(rows.slice(0, 3))).toBe('Rule: ET POLICY curl (3)');
-    expect(foldSeverity(rows)).toBe('high');
-    expect(foldSeverity([{ severity: null }, {}])).toBeNull();
-  });
-});
-
-describe('sweepAddedWords', () => {
-  it('states the count of the sweeps, and a floor as a floor', () => {
-    const at = (rest: string) => `In the last 24 hours, sweeps of Alerts added ${rest}`;
-    expect(sweepAddedWords(24, 27)).toBe(at('24 of the 27 investigations that wait.'));
-    expect(sweepAddedWords(1, 27)).toBe(at('1 of the 27 investigations that wait.'));
-    expect(sweepAddedWords(1, 1)).toBe(at('the 1 investigation that waits.'));
-    expect(sweepAddedWords(200, 1260, true)).toBe(at('at least 200 of the 1,260 investigations that wait.'));
-    // The count of the investigations is not known.
-    expect(sweepAddedWords(24, null)).toBe(at('24 investigations that wait.'));
-    expect(sweepAddedWords(1, null)).toBe(at('1 investigation that waits.'));
-    // NEGATIVE CONTROL: no sweep, no sentence.
-    expect(sweepAddedWords(0, 5)).toBeNull();
   });
 });

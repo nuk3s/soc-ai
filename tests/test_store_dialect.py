@@ -9,7 +9,9 @@ nothing on SQLite are in tests/test_store_postgres.py.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from pydantic import SecretStr
@@ -324,6 +326,28 @@ async def test_dossier_search_ignores_case_on_both_dialects(settings_kratos: Set
     assert (total, [r.ip for r, _fields in rows]) == (1, ["2001:db8::10"])
 
 
+class _StartClock:
+    """The clock of the start wait. Only a sleep of the product moves it.
+
+    A sleep that ends after the budget fails the test, so a wait with no end
+    does not hold the test.
+    """
+
+    def __init__(self, budget_s: float) -> None:
+        self.budget_s = budget_s
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.now += seconds
+        self.sleeps.append(seconds)
+        assert self.now <= self.budget_s, f"the start waited past its budget: {self.sleeps}"
+        await asyncio.sleep(0)
+
+
 async def test_a_postgres_start_waits_for_the_server_then_gives_up(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -333,6 +357,10 @@ async def test_a_postgres_start_waits_for_the_server_then_gives_up(
     wait, the first start failed on a refused connection and logged a corrupt
     store. Port 1 on loopback refuses, so no server is needed. The driver is
     needed, so a local install without the postgres extra skips.
+
+    The product reads the clock of the test. On the real clock, the first two
+    tries took more than 0.5 s together on a busy machine. The budget then had
+    no room for the second wait, and the start gave up after one wait.
     """
     import logging
 
@@ -340,7 +368,13 @@ async def test_a_postgres_start_waits_for_the_server_then_gives_up(
 
     from soc_ai.store import db as store_db
 
-    monkeypatch.setattr(store_db, "READY_BUDGET_S", 2.0)
+    clock = _StartClock(budget_s=2.0)
+    monkeypatch.setattr(store_db, "READY_BUDGET_S", clock.budget_s)
+    monkeypatch.setattr(
+        store_db,
+        "asyncio",
+        SimpleNamespace(get_running_loop=lambda: clock, sleep=clock.sleep),
+    )
     engine = store_db.make_postgres_engine(
         parse_store_url("postgresql://u:pw@127.0.0.1:1/soc_ai"), pool_size=1
     )
@@ -352,3 +386,4 @@ async def test_a_postgres_start_waits_for_the_server_then_gives_up(
         await engine.dispose()
     waits = [r for r in caplog.records if "does not accept connections yet" in r.getMessage()]
     assert len(waits) >= 2
+    assert len(clock.sleeps) == len(waits), "a logged wait did not sleep"

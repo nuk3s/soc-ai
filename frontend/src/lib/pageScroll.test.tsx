@@ -10,6 +10,7 @@ import {
   pageScrollKey,
   shiftForNotice,
   usePageScroll,
+  usePageStartsAtTop,
 } from './pageScroll';
 
 // The scroll place of a page on Back (review 2026-12-06, round 4, fA). The
@@ -129,7 +130,8 @@ afterEach(() => {
   sessionStorage.clear();
 });
 
-/** A clock that the test moves, for a check that a try did not happen. */
+/** A clock that the test moves, for a check that a try did not happen or
+ *  that needs the page to grow before the second try. */
 const FAKE = { toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'] } as const;
 function pass(ms: number) {
   flushEffects();
@@ -183,23 +185,27 @@ describe('usePageScroll', () => {
     // NEGATIVE CONTROL: the plain link "List" is a fresh open (see above).
   });
 
-  it('tries again when the page is still short at the first try', async () => {
+  it('tries again when the page is still short at the first try', () => {
+    vi.useFakeTimers({ toFake: [...FAKE.toFake] });
     sessionStorage.setItem(KEY, '2000');
     const box = mount(['/list', '/item'], { grow: 1500 });
     back(box);
     fireEvent.click(screen.getByRole('button', { name: 'land' }));
     // The first try clamps to the page that is on screen.
-    await waitFor(() => expect(box.scrollTop).toBe(1000));
+    pass(SECOND_TRY_MS - 1);
+    expect(box.scrollTop).toBe(1000);
     // The clamp is no place of the analyst: the store keeps the old place.
     expect(sessionStorage.getItem(KEY)).toBe('2000');
     // A late panel makes the page long enough before the second try.
     act(() => {
       height = 4000;
     });
-    await waitFor(() => expect(box.scrollTop).toBe(2000), { timeout: SECOND_TRY_MS * 10 });
+    pass(1);
+    expect(box.scrollTop).toBe(2000);
   });
 
-  it('tries again under the strict mode of React, which mounts the page twice', async () => {
+  it('tries again under the strict mode of React, which mounts the page twice', () => {
+    vi.useFakeTimers({ toFake: [...FAKE.toFake] });
     // The dev server mounts each page twice (main.tsx). The first unmount
     // stopped the restore and wrote the clamp of the short page as the place:
     // the campaign page came back 42 px short.
@@ -207,12 +213,14 @@ describe('usePageScroll', () => {
     const box = mount(['/list', '/item'], { startReady: true }, true);
     height = 1500;
     fireEvent.click(screen.getByRole('button', { name: 'Back' }));
-    await waitFor(() => expect(box.scrollTop).toBe(1000));
+    pass(SECOND_TRY_MS - 1);
+    expect(box.scrollTop).toBe(1000);
     expect(sessionStorage.getItem(KEY)).toBe('2000');
     act(() => {
       height = 4000;
     });
-    await waitFor(() => expect(box.scrollTop).toBe(2000), { timeout: SECOND_TRY_MS * 10 });
+    pass(1);
+    expect(box.scrollTop).toBe(2000);
   });
 
   it('keeps the place when the page leaves before it is long enough', () => {
@@ -384,6 +392,111 @@ describe('usePageScroll', () => {
     flushEffects();
     box.scrollTop = 1750;
     expect(sessionStorage.getItem(KEY)).toBe('1750');
+  });
+});
+
+// Lab pipeline 4428: Space was still moving the page when the menu opened the
+// next one, and the next page stood 369 px down. The box of the shell holds
+// each page. This stand-in keeps the steps of a key scroll as Chromium does: a
+// write to scrollTop does not end them. A layout as a box with no scroll does.
+describe('the start of a page in the box of the shell', () => {
+  let left = 0;
+  function Start() {
+    usePageStartsAtTop('main-content');
+    return null;
+  }
+  /** A page with a long loading state that has no ref, as Campaigns has. */
+  function LongLoad() {
+    const [ready, setReady] = useState(false);
+    const ref = usePageScroll(ready);
+    if (!ready) return <button onClick={() => setReady(true)}>land</button>;
+    return <div ref={ref}>rows</div>;
+  }
+  function shell(entries: string[]) {
+    height = 4000;
+    left = 0;
+    render(
+      <MemoryRouter initialEntries={entries} initialIndex={entries.length - 1}>
+        <main id="main-content" className="overflow-y-auto" data-testid="box">
+          <Start />
+          <Routes>
+            <Route path="/list" element={<ListPage startReady />} />
+            <Route path="/slow" element={<LongLoad />} />
+            <Route path="/item" element={<ItemPage />} />
+          </Routes>
+        </main>
+        <Link to="/slow">Slow</Link>
+        <Link to="/list">Menu</Link>
+      </MemoryRouter>,
+    );
+    const box = screen.getByTestId('box');
+    makeBox(box);
+    Object.defineProperty(box, 'offsetHeight', {
+      configurable: true,
+      get: () => {
+        if (box.style.overflow === 'visible') left = 0;
+        return VIEW;
+      },
+    });
+    return box;
+  }
+  /** Space moved the page to `at`, and `rest` px of its steps are to come. */
+  const pressSpace = (box: HTMLElement, at: number, rest: number) => {
+    box.scrollTop = at;
+    left = rest;
+  };
+  const endSteps = (box: HTMLElement) => {
+    box.scrollTop += left;
+    left = 0;
+  };
+
+  it.each([120, 0])('opens at the top while a key scroll at %i px is in progress', (at) => {
+    const box = shell(['/item']);
+    pressSpace(box, at, 300);
+    fireEvent.click(screen.getByRole('link', { name: 'Menu' }));
+    endSteps(box);
+    expect(box.scrollTop).toBe(0);
+    // The box scrolls again.
+    expect(box.style.overflow).toBe('');
+    // NEGATIVE CONTROL: with no new page the steps go on.
+    pressSpace(box, 120, 300);
+    endSteps(box);
+    expect(box.scrollTop).toBe(420);
+  });
+
+  it('opens at the top when the loading state is long and has no ref', () => {
+    const box = shell(['/item']);
+    box.scrollTop = 1200;
+    fireEvent.click(screen.getByRole('link', { name: 'Slow' }));
+    expect(box.scrollTop).toBe(0);
+    fireEvent.click(screen.getByRole('button', { name: 'land' }));
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it('opens at the top on a Back to a page with no stored place', () => {
+    const box = shell(['/slow', '/item']);
+    box.scrollTop = 1200;
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'land' }));
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it('leaves the page at the top when the stored place is 1 px', () => {
+    // The place of a page under a late notice is a rounded part of a pixel.
+    sessionStorage.setItem(KEY, '1');
+    const box = shell(['/list', '/item']);
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    expect(box.scrollTop).toBe(0);
+  });
+
+  it('puts the place back on Back, and adds no rest of a key scroll', () => {
+    sessionStorage.setItem(KEY, '2000');
+    const box = shell(['/list', '/item']);
+    pressSpace(box, 120, 300);
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    endSteps(box);
+    expect(box.scrollTop).toBe(2000);
+    expect(sessionStorage.getItem(KEY)).toBe('2000');
   });
 });
 

@@ -1,5 +1,8 @@
-// The two presses of the notifications, for the bell and the Notifications
-// page: "Dismiss all N of the last 24 hours" and "Mark N shadow hits read".
+// The two presses of the notifications: "Dismiss all N of the last 24 hours",
+// for the bell and the Notifications page, and "Mark N shadow hits read", for
+// the bell only. The panel of the bell has the line "1 shadow hit to review".
+// The page has no such line since decision D-31, so the button there named an
+// item that the page did not show (dogfood 2026-12-27, SS2-02).
 //
 // Dismiss is server state for each operator (lib/notifications.ts). The press
 // dismisses every dismissible row of the window, the rows that the list did
@@ -63,7 +66,9 @@ export function NotificationDismissControls({
   rows: ReadonlyArray<Notification>;
   /** The window of the list. The press dismisses the rows of this window. */
   window: PageWindow;
-  needsYou: NeedsYouState;
+  /** The count of Needs you, from the bell only. With it, the control also
+   *  offers the press of the shadow hits. */
+  needsYou?: NeedsYouState;
   onDone?: () => void;
   compact?: boolean;
   /** The count of the window from the server, or null before the read. The
@@ -80,7 +85,7 @@ export function NotificationDismissControls({
   const [demoNote, setDemoNote] = useState<string | null>(null);
   const shown = rows.filter((n) => n.dismissible !== false).map((n) => n.id);
   const shownKey = shown.join('\n');
-  const hits = (needsYou.data ? reviewCount(needsYou.data) : null) ?? 0;
+  const hits = (needsYou?.data ? reviewCount(needsYou.data) : null) ?? 0;
 
   // The preview of the window: the count of the label and the token of the
   // press. It is read again on a change of the window or of the rows on
@@ -214,7 +219,7 @@ export function NotificationDismissControls({
     <div
       ref={rootRef}
       data-testid="notification-dismiss-controls"
-      className={`flex flex-wrap items-center gap-2 ${compact ? '' : 'mt-1 justify-end'}`}
+      className={`flex flex-wrap items-center gap-2 ${compact ? '' : 'mt-1 justify-end max-sm:mt-0 max-sm:justify-start'}`}
     >
       {offer && (
         <Button

@@ -3,6 +3,8 @@
 import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 import { entryBudget, vendorChunk } from './src/lib/entryBudget'
+import { filesThatSetTheZone } from './src/test/filesThatSetTheZone'
+import { happyDomBundle, testingLibraryAlias } from './src/test/testBundles'
 
 // The SPA is served under /app by FastAPI (parallel to the legacy /ui during
 // migration), so `base` makes built asset URLs absolute under /app/. The dev
@@ -15,7 +17,7 @@ import { entryBudget, vendorChunk } from './src/lib/entryBudget'
 const apiTarget = process.env.VITE_API_PROXY || 'https://127.0.0.1:8443'
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: '/app/',
   // The entry budget fails the build when the entry chunk grows over its
   // limit (src/lib/entryBudget.ts, review 1 C4).
@@ -41,8 +43,14 @@ export default defineConfig({
     // path in lazyWithReload/ErrorBoundary cannot be stubbed under jsdom at
     // all. happy-dom's location is configurable (mockable) and the runner is
     // faster; none of our components need jsdom-only APIs.
-    environment: 'happy-dom',
+    //
+    // The environment is vitest's own happy-dom environment, loaded from one
+    // bundled file that the global setup writes (src/test/testBundles.ts).
+    environment: './src/test/happyDomEnvironment.ts',
+    globalSetup: './src/test/testBundles.ts',
+    alias: testingLibraryAlias,
     environmentOptions: {
+      happyDomBundle,
       happyDOM: {
         // Script/CSS file loading is (rightly) off in tests, but happy-dom
         // reports each refused load as a console error. useUpdateCheck's tests
@@ -70,18 +78,24 @@ export default defineConfig({
     // pipelines. A test may now use its full wait and still have room to fail
     // with a real message.
     testTimeout: 15_000,
-    // Run test FILES one at a time. Several suites are timing-sensitive by
-    // nature (real intervals + polls: the Alerts keyboard-focus-after-a-re-sort
-    // guard, the Dashboard chat's send→reply hop). Under parallel workers those
-    // starve and fail while passing alone — measured on this branch: 2 failures
-    // in parallel, 668/668 sequential, every failing test green in isolation.
-    // Contention, not a leak: main sits just under the threshold at 72 files
-    // and this branch's 76 tipped it over, so the next few files would have
-    // done it anyway.
+    // Each test file runs in a new worker thread. A thread starts faster than a
+    // process and isolates a file in the same way: its own globals, modules
+    // and copy of process.env. One difference counts here: a write of
+    // process.env.TZ moves the clock of a process and does nothing in a
+    // thread. The files that write it run in a process.
+    pool: 'threads',
+    poolMatchGlobs: mode === 'production' ? [] : filesThatSetTheZone().map((file) => [file, 'forks']),
+    // `npm test` runs test files on half of the CPUs, so each worker has a CPU
+    // of its own and the runner has one too. It proves the suite in the order
+    // of a machine that is not busy. `npm run test:loaded` takes all CPUs but
+    // one and proves the order of a busy machine.
     //
-    // Costs ~75s (37s → 111s) and buys a deterministic suite. Worth it: the
-    // alternative is retry-until-green, which hides real regressions behind an
-    // expected-flake reflex.
-    fileParallelism: false,
+    // Until 2026-12-28 `npm test` ran one file at a time. Some suites read real
+    // timers (the Alerts focus guard after a re-sort, the hop of the Dashboard
+    // chat from send to reply), and at 76 files they failed next to parallel
+    // workers. The loaded mode has since found those tests that read too
+    // early, and they now wait for the state. Do not hide a new failure with a
+    // return to one worker: find the read that is too early.
+    maxWorkers: mode === 'loaded' ? undefined : '50%',
   },
-})
+}))

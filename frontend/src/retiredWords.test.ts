@@ -211,6 +211,15 @@ const OLD_OTHER_PHRASES =
   /\bRule-tuning (?:suggestion|options)\b|\bIndicator prevalence\b|\bIP reputation\b|\bThe agent (?:correlates|tried again|searches)\b|^\s*Hunt failed\s*$|\bAn investigation of a hunt finding confirmed a threat\b|\bAuto-Investigate batch\b|\bThe audit trail did not take the record\b|^\s*Read at\b|\bcreated case\b|\bdetection groups\b|\bbell badge\b|\bbadge of the bell\b/i;
 const oldOtherPhrase = (text: string) => OLD_OTHER_PHRASES.test(text);
 
+/** The old words of the second wave of dogfood fixes (2026-12-27): the button
+ *  of the replays (CI-46), the tour of the page Notifications with a button
+ *  that only the bell has, the name of the menu group (E-21), the
+ *  button that opens a campaign again, and the names of the outage (E-23). The
+ *  document drawer keeps "No document id was given.". */
+const OLD_WAVE_2_PHRASES =
+  /\bShow backtest replays\b|\bA separate button marks\b|\b(?:Show|Hide) the Operator pages\b|\bReopen the decision\b|\bThe grid is not reachable\b|\bThe Security Onion API is\b|\bBulk presses of the last\b|\bother alert groups in total\b|\bMatched documents\b|\bNo document id\./;
+const oldWave2Phrase = (text: string) => OLD_WAVE_2_PHRASES.test(text);
+
 /** The files where every "run" is an investigation. A backtest and an
  *  evaluation may keep "run" for one execution of that job, so the files that
  *  name those jobs are not on this list. A hunt and a sweep do not keep "run"
@@ -449,6 +458,13 @@ describe('the retired words', () => {
   it('finds another old phrase in no string', () => {
     const found = Object.entries(SOURCES).flatMap(([path, source]) =>
       literalsMatching(path, source, oldOtherPhrase),
+    );
+    expect(found).toEqual([]);
+  });
+
+  it('finds an old phrase of the second wave in no string', () => {
+    const found = Object.entries(SOURCES).flatMap(([path, source]) =>
+      literalsMatching(path, source, oldWave2Phrase),
     );
     expect(found).toEqual([]);
   });
@@ -844,5 +860,18 @@ describe('the retired words', () => {
       '// of these investigations in the last 24 hours',
     ].join('\n');
     expect(literalsMatching('probe.tsx', src, oldSweepPhrase)).toHaveLength(1);
+  });
+
+  it('catches each old phrase of the second wave', () => {
+    const src = [
+      "const a = 'Press Show backtest replays to add them.';",
+      "const b = 'A separate button marks the unread shadow hits read.';",
+      'const c = <button>Reopen the decision</button>;',
+      "const d = 'No document id. ';",
+      "const e = 'Press Show replays to add them.';",
+      "const f = 'No document id was given.';",
+      '// Show backtest replays',
+    ].join('\n');
+    expect(literalsMatching('probe.tsx', src, oldWave2Phrase)).toHaveLength(4);
   });
 });

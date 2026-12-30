@@ -145,7 +145,7 @@ describe('the head of the group in the drawer (AL-31)', () => {
 
   it('counts the other sources after the pair', () => {
     peek(group(7, { src: '192.0.2.10', dst: '198.51.100.7', srcCount: 3 }));
-    expect(screen.getByTestId('group-peek-more-sources').textContent).toBe('+2');
+    expect(screen.getByTestId('group-peek-more-sources').textContent).toBe('2 more sources');
   });
 
   it('NEGATIVE CONTROL: one source gets no count', () => {
@@ -501,7 +501,9 @@ describe('the group of another person (AL-16)', () => {
     const release = await row.findByRole('button', { name: 'Release from analyst2: Rule 1' });
     expect(release.textContent).toBe('Release from analyst2');
     fireEvent.click(release);
-    await waitFor(() => expect(assignAlert).toHaveBeenCalledWith('Rule 1', true));
+    // The mark of another person asks first (P-09).
+    fireEvent.click(within(await screen.findByTestId('owner-confirm')).getByRole('button', { name: 'Release from analyst2' }));
+    await waitFor(() => expect(assignAlert).toHaveBeenCalledWith('Rule 1', true, undefined, 'analyst2'));
   });
 
   it('NEGATIVE CONTROL: the own group names no owner on its controls', async () => {

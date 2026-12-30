@@ -9,6 +9,10 @@ import { COLLAPSE_SECTION, EXPAND_SECTION } from '../lib/tooltips';
  * header. Rotates 90° when expanded (mirrors the settings-group headers on the
  * Config page). Renders as a button so it's independently clickable when it sits
  * inside a panel header that isn't itself a toggle.
+ *
+ * `order-first` puts the chevron at the left end of its flex row, also where a
+ * header writes it after the title. The arrow had three places on the Settings
+ * page (SS-28 of the 1.6.2 dogfood).
  */
 export function CollapseChevron({
   collapsed,
@@ -22,9 +26,10 @@ export function CollapseChevron({
   collapsed: boolean;
   onToggle: () => void;
   label?: string;
-  /** The name of the section, for the button's own name and its sentence:
-   *  "Collapse Analytic hits". A page with four chevrons on it needs each one
-   *  to say which section it folds. */
+  /** The name of the section, which is the name of the button. A page with four
+   *  chevrons on it needs each one to say which section it folds. The name
+   *  holds no "Expand" or "Collapse", because aria-expanded gives the state
+   *  (panel of 1.6.2, A.L13). */
   section?: string;
   /** The id of the block this chevron folds. */
   controls?: string;
@@ -33,16 +38,15 @@ export function CollapseChevron({
   children?: ReactNode;
   className?: string;
 }) {
-  const act = collapsed ? 'Expand' : 'Collapse';
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={!collapsed}
       aria-controls={controls}
-      aria-label={label ?? (section ? `${act} ${section}` : `${act} section`)}
+      aria-label={label ?? section ?? 'Section'}
       title={section ? (collapsed ? EXPAND_SECTION : COLLAPSE_SECTION) : undefined}
-      className={cn('group flex-none text-faint hover:text-text-2', className)}
+      className={cn('group order-first flex-none text-faint hover:text-text-2', className)}
     >
       <ChevronRight
         size={15}

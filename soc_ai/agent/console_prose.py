@@ -29,10 +29,14 @@ changes the form of the answer and never its facts:
   those records: "the rules page" becomes "the Needs you page". The console
   has no rules page, and an answer sent the operator to it (range test of
   2026-12-21, ACK2-6).
-* "over all time" in a line that links a list read of a shorter window
-  becomes the window of that read, for example "from 2026-11-01 00:00 UTC to
-  now". The window of the read is a fact of the server, and the words of the
-  model stated a wider one (range test of 2026-12-21, ACK2-3).
+* "over all time" in a line that links a list read of a shorter window becomes
+  the window of that read, for example "from 2026-11-01 00:00 UTC to now". The
+  window of the read is a fact of the server, and the words of the model
+  stated a wider one (range test of 2026-12-21, ACK2-3).
+* "at any age" beside such a link becomes the window only where it states the
+  total of the linked list, and only when each list read of the turn has a
+  limit. It is also the term of the leads and the waits, so the same line can
+  hold it for another count that is true.
 
 Fenced code stays as written. An inline code span keeps its text, except for
 a cut id and a console path in it.
@@ -195,9 +199,11 @@ def _read_value(result: Any) -> Any:
 
 
 # The window sentence of a list read (views.window_label and list_records), as
-# the words that stand in a sentence of the answer. None keeps "all time".
+# the words that stand in a sentence of the answer. None keeps "at any age" and
+# "all time". A stored read keeps the first sentence, the one before HHC-33.
 _WINDOW_FORMS: tuple[tuple[re.Pattern[str], str | None], ...] = (
     (re.compile(r"The window is all time\."), None),
+    (re.compile(r"The filter reads items at any age\."), None),
     (re.compile(r"The list has no window\."), None),
     (re.compile(r"The window starts at ([^.]+)\."), r"from \1 to now"),
     (re.compile(r"The window ends at ([^.]+)\."), r"up to \1"),
@@ -206,10 +212,15 @@ _WINDOW_FORMS: tuple[tuple[re.Pattern[str], str | None], ...] = (
     (re.compile(r"The window holds the records older than (\d+ days?)\."), r"older than \1"),
 )
 _ALL_TIME_RE = re.compile(r"\b(?:over|for|of|across|in|from)\s+all\s+time\b", re.IGNORECASE)
+_ANY_AGE_RE = re.compile(r"\bat\s+any\s+age\b", re.IGNORECASE)
+# The end of one clause. A console link holds no space, so no split cuts it.
+_CLAUSE_RE = re.compile(r"(?<=[.,;:!?])(?=\s)|(?=\s(?:and|but|while)\s)")
+_LIST_WORD_RE = re.compile(r"\blists?\b", re.IGNORECASE)
+_COUNT_RE = re.compile(r"(?<![\w.,-])\d+(?:,\d{3})*(?![\w-]|[.,]\d)")
 
 
 def _window_words(sentence: str) -> str | None:
-    """The words of a window sentence in a sentence of the answer, or None for all time."""
+    """The words of a window sentence for the answer, or None for a read with no limit."""
     for pattern, words in _WINDOW_FORMS:
         m = pattern.match(sentence)
         if m is not None:
@@ -231,15 +242,56 @@ def list_windows(tool_evidence: Iterable[Mapping[str, Any]]) -> dict[str, str | 
     return found
 
 
-def _all_time(text: str, windows: Mapping[str, str | None]) -> str:
-    """Each "over all time" of a line that links only reads of one shorter window, replaced."""
-    if not windows or not _ALL_TIME_RE.search(text):
+def _list_totals(tool_evidence: Iterable[Mapping[str, Any]]) -> dict[str, int]:
+    """The total of each console link, or nothing when a list read of the turn has no limit.
+
+    The words "at any age" can speak of a read with no limit, also of one with
+    no link. No text says which read, so the words of the model then stay.
+    """
+    found: dict[str, int] = {}
+    for item in tool_evidence:
+        value = _read_value(item.get("result")) if item.get("tool") == LIST_TOOL else None
+        if not isinstance(value, Mapping) or not isinstance(value.get("window"), str):
+            continue
+        if _window_words(value["window"]) is None:
+            return {}
+        href = _list_href(value)
+        total = value.get("total")
+        if href is not None and isinstance(total, int):
+            found.setdefault(href, total)
+    return found
+
+
+def _any_age(line: str, words: str, totals: set[int]) -> str:
+    """``line`` with the window in each clause that states no count but the total of its list."""
+
+    def of_the_list(clause: str) -> bool:
+        said = _MD_LINK_RE.sub(r"\1", clause)
+        names_list = said != clause or _LIST_WORD_RE.search(said) is not None
+        counts = {int(n.replace(",", "")) for n in _COUNT_RE.findall(said)}
+        return names_list and bool(counts) and counts <= totals
+
+    return "".join(
+        _ANY_AGE_RE.sub(words, clause) if of_the_list(clause) else clause
+        for clause in _CLAUSE_RE.split(line)
+    )
+
+
+def _all_time(text: str, windows: Mapping[str, str | None], totals: Mapping[str, int]) -> str:
+    """Each "over all time" or "at any age" of a linked read of a shorter window, replaced."""
+    if not windows or not (_ALL_TIME_RE.search(text) or _ANY_AGE_RE.search(text)):
         return text
     lines: list[str] = []
     for line in text.split("\n"):
-        tied = {windows[h] for _w, h in _MD_LINK_RE.findall(line) if h in windows}
+        linked = {h for _w, h in _MD_LINK_RE.findall(line) if h in windows}
+        tied = {windows[h] for h in linked}
         words = next(iter(tied)) if len(tied) == 1 else None
-        lines.append(line if words is None else _ALL_TIME_RE.sub(words.replace("\\", ""), line))
+        if words is not None:
+            words = words.replace("\\", "")
+            counts = {totals[h] for h in linked if h in totals}
+            lines.append(_any_age(_ALL_TIME_RE.sub(words, line), words, counts))
+        else:
+            lines.append(line)
     return "\n".join(lines)
 
 
@@ -552,14 +604,14 @@ def console_prose(
     evidence = list(tool_evidence)
     known = "\n".join([seed, *(str(item.get("result") or "") for item in evidence)])
     run = _Pass(console_hrefs(evidence), known)
-    windows = list_windows(evidence)
+    windows, totals = list_windows(evidence), _list_totals(evidence)
     out: list[str] = []
     last = 0
     for m in _FENCE_RE.finditer(answer):
-        out.append(_page_names(_all_time(_plain(answer[last : m.start()], run), windows)))
+        out.append(_page_names(_all_time(_plain(answer[last : m.start()], run), windows, totals)))
         out.append(m.group(0))
         last = m.end()
-    out.append(_page_names(_all_time(_plain(answer[last:], run), windows)))
+    out.append(_page_names(_all_time(_plain(answer[last:], run), windows, totals)))
     text = "".join(out)
     return text.strip() or answer.strip()
 

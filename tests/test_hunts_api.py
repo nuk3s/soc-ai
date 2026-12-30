@@ -36,6 +36,8 @@ from soc_ai.store import hunts as hunt_svc
 from soc_ai.store.models import Hunt
 from soc_ai.webui import hunt_console_manager as hcm
 
+from tests.loop_clock import pass_time
+
 # A valid HuntReport the TestModel emits as the agent's structured output.
 FAKE_REPORT = HuntReport(
     findings=[
@@ -420,6 +422,9 @@ def test_run_hunt_wall_clock_timeout_synthesizes_partial_report(
 
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 
+    limit_s = 1234
+    settings = settings_kratos.model_copy(update={"hunt_run_timeout_s": limit_s})
+
     class _HangingRun:
         result = None
 
@@ -472,7 +477,9 @@ def test_run_hunt_wall_clock_timeout_synthesizes_partial_report(
                 return next(self._nodes)
             except StopIteration:
                 pass
-            await asyncio.sleep(3600)  # hang until the wall-clock backstop cancels
+            pass_time(limit_s)  # the limit passes here
+            # A hunt that does not obey the setting ends here, and the test fails.
+            await asyncio.sleep(30)
             raise AssertionError("unreachable")  # pragma: no cover
 
     class _HangingAgent:
@@ -481,9 +488,9 @@ def test_run_hunt_wall_clock_timeout_synthesizes_partial_report(
 
     partial = HuntReport(narrative="partial — hunt timed out", findings=[], confidence=0.2)
 
-    # A tiny wall-clock backstop so the hang is cut almost immediately (the one
-    # live node streams first; the second __anext__ then wedges and trips it).
-    settings_kratos.hunt_run_timeout_s = 1
+    # The two live nodes stream first, and then the stream wedges and moves the clock
+    # of the loop past the limit. A short real limit fired before the first node on a
+    # busy machine. The limit is shorter than the default, so it proves the setting.
 
     async def _go() -> list[Any]:
         events = []
@@ -498,7 +505,7 @@ def test_run_hunt_wall_clock_timeout_synthesizes_partial_report(
                 AsyncMock(return_value=SimpleNamespace(output=partial)),
             ),
         ):
-            async for ev in run_hunt(_ctx(settings_kratos), objective="hunt for beaconing"):
+            async for ev in run_hunt(_ctx(settings), objective="hunt for beaconing"):
                 events.append(ev)
         return events
 
@@ -511,6 +518,63 @@ def test_run_hunt_wall_clock_timeout_synthesizes_partial_report(
     report_ev = next(e for e in events if e.kind == "hunt_report")
     assert report_ev.payload["narrative"] == "partial — hunt timed out"
     assert any("partial report" in str(e.payload) for e in events)
+
+
+def test_a_time_limit_at_the_end_of_a_tool_still_gives_a_partial_report(
+    settings_kratos: Settings,
+) -> None:
+    """The limit fires while the agent graph hands over the result of a tool.
+
+    The graph then raises ``anyio.ClosedResourceError`` and no ``TimeoutError``. The
+    hunt ended with that error and lost the query that it had finished."""
+    from types import SimpleNamespace
+
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    calls: list[str] = []
+
+    async def _explore(_messages: list[Any], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name="t_query_events_oql", args={"query": "wide"})]
+        )
+
+    agent: Any = Agent(FunctionModel(_explore), output_type=str)
+
+    @agent.tool_plain
+    async def t_query_events_oql(query: str) -> dict[str, Any]:
+        calls.append(query)
+        if len(calls) == 2:
+            pass_time(settings_kratos.hunt_run_timeout_s)
+        # A hunt with no limit ends here, so the test fails and does not hang.
+        assert len(calls) < 5
+        return {"total": 0, "hits": []}
+
+    partial = HuntReport(narrative="partial report text", findings=[], confidence=0.2)
+
+    async def _go() -> list[Any]:
+        with (
+            patch("soc_ai.api.hunt_runner.build_hunt_agent", return_value=agent),
+            patch(
+                "soc_ai.api.hunt_runner.build_investigator_model",
+                return_value=TestModel(call_tools=[]),
+            ),
+            patch(
+                "soc_ai.api.hunt_runner._synthesize_partial_hunt",
+                AsyncMock(return_value=SimpleNamespace(output=partial)),
+            ),
+        ):
+            return [
+                ev async for ev in run_hunt(_ctx(settings_kratos), objective="hunt for beaconing")
+            ]
+
+    events = asyncio.run(_go())
+    assert [e.payload for e in events if e.kind == "error"] == []
+    report_ev = next(e for e in events if e.kind == "hunt_report")
+    assert report_ev.payload["narrative"] == "partial report text"
+    assert events[-1].payload["partial"] is True
+    assert len(calls) == 2
 
 
 # ── Endpoints ────────────────────────────────────────────────────────────────
@@ -5402,6 +5466,7 @@ def _timeline_events(stamp: str | None) -> list[Any]:
     ("status", "synth"),
     [
         ("complete", "Findings synthesis: done"),
+        ("investigating", "Findings synthesis: done"),
         ("cancelled", "Findings synthesis: stopped by a cancel request"),
         ("interrupted", "Findings synthesis: stopped by a service restart"),
         ("error", "Findings synthesis: did not finish"),

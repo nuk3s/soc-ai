@@ -979,3 +979,37 @@ def test_the_copied_constants_match_their_sources() -> None:
     assert related.ALERT_SPEC_ID == sources.ALERT_SPEC_ID
     assert related.HUNT_SPEC_ID == sources.HUNT_SPEC_ID
     assert related.PARTY_JOINS == PARTY_JOINS
+
+
+# ── A clean hunt of a lead beside a true positive ───────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("verdict", "outcome", "note"),
+    [
+        (
+            "true_positive",
+            "Hunt found no threat",
+            " It answers the question of the lead. The alert keeps its own verdict.",
+        ),
+        # The control: no true positive stands beside the hunt.
+        ("false_positive", "No threat found", ""),
+    ],
+)
+async def test_a_clean_hunt_of_a_lead_states_what_it_answers(
+    maker: async_sessionmaker[AsyncSession], verdict: str, outcome: str, note: str
+) -> None:
+    """The row read "No threat found" beside a true positive of the same activity."""
+    async with maker() as db:
+        await _machines(db)
+        db.add(_inv("inv-1", alert="alert-1", verdict=verdict))
+        db.add(_lead(81, hunt_id="hunt-1"))
+        db.add(_hunt("hunt-1", [], lead_id=81))
+        await db.flush()
+        db.add(_alert_obs(81, "alert-1"))
+        await db.commit()
+        lead = await related.related_for_lead(db, 81)
+    of_run = _by_key(await _related(maker, "inv-1"))[("hunt", "hunt-1")]
+    assert (of_run.outcome, of_run.sentence) == (outcome, f"A hunt of lead 81.{note}")
+    of_lead = _by_key(lead)[("hunt", "hunt-1")]
+    assert (of_lead.outcome, of_lead.sentence) == (outcome, f"A hunt of this lead.{note}")

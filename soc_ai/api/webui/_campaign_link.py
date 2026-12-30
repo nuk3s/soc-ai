@@ -37,7 +37,9 @@ class CampaignLinkOut(BaseModel):
     force, else the status (:func:`soc_ai.campaigns.service.api_state`).
     ``beyondAuthorization`` is true for an investigation of an authorized
     campaign that the authorization does not cover, with a verdict that does
-    not differ.
+    not differ. ``investigationStage`` is the stage that the investigation
+    proves, one of the values of ``stage``. It is null when the investigation
+    proves none, and for the campaign of a lead or a hunt.
     """
 
     id: int
@@ -62,6 +64,9 @@ class CampaignLinkOut(BaseModel):
     # campaign page. The chip took the coverage as a wait, and it said "It
     # waits on a decision." after the analyst escalated the investigation.
     beyondWaits: bool = False
+    # The impact chip reads it. With the stage of the campaign, a scan in a
+    # campaign at Access read "Attack succeeded" (CI2-11).
+    investigationStage: str | None = None
 
 
 class HostCampaignOut(CampaignLinkOut):
@@ -78,9 +83,10 @@ class HostCampaignOut(CampaignLinkOut):
     firstEvent: str
     lastEvent: str
     # A campaign of a machine names no one investigation, so no chip of a row
-    # reads this fact. It is no field of the answer.
+    # reads these facts. They are no fields of the answer.
     beyondAuthorization: bool = Field(default=False, exclude=True)
     beyondWaits: bool = Field(default=False, exclude=True)
+    investigationStage: str | None = Field(default=None, exclude=True)
     alerts: int | None = None
     # The time of the grid read of ``alerts``, and true when the content of
     # the campaign changed after it: the page then states the time (SD5).
@@ -134,6 +140,7 @@ def link_out(link: CampaignLink | None, *, waits: bool = False) -> CampaignLinkO
         beyond=link.beyond,
         beyondAuthorization=link.beyond and not link.differs,
         beyondWaits=waits and link.beyond and not link.differs,
+        investigationStage=link.investigation_stage,
     )
 
 
@@ -187,9 +194,9 @@ class InvestigationCampaignOut(CampaignLinkOut):
     """The campaign of the investigation page, with the time of its decision.
 
     ``decidedAt`` is when the analyst made the decision in force, ISO-8601
-    UTC, or null. The card and the step strip state it: "The analyst closed
-    the campaign on {date}. No action waits." (round "decide once" part 2,
-    OW4).
+    UTC, or null, and ``decidedBy`` is that person, or null. The card and the
+    step strip state both: "{name} closed the campaign on {date}. No action
+    waits." (round "decide once" part 2, OW4, and P-09).
 
     ``beyondAuthorization`` is true when the campaign page lists the
     investigation as activity beyond the authorization. ``beyondWhy`` is
@@ -200,6 +207,7 @@ class InvestigationCampaignOut(CampaignLinkOut):
     """
 
     decidedAt: str | None = None
+    decidedBy: str | None = None
     beyondAuthorization: bool = False
     beyondWhy: str | None = None
     beyondMachine: BeyondMachineOut | None = None
@@ -211,7 +219,7 @@ def investigation_link_for(
     reason: BeyondReason | None = None,
     waiting: Collection[str] = (),
 ) -> InvestigationCampaignOut | None:
-    """:func:`link_for` for the investigation page, with ``decidedAt`` and the reason.
+    """:func:`link_for` for the investigation page, with the decision and the reason.
 
     ``reason`` is the answer of
     :func:`soc_ai.campaigns.service.beyond_reason`. With None the page states
@@ -228,6 +236,7 @@ def investigation_link_for(
         **fields,
         beyond=base.beyond,
         decidedAt=_iso_utc(link.decided_at) if link.decided_at is not None else None,
+        decidedBy=link.decided_by,
         beyondAuthorization=reason is not None,
         beyondWhy=reason.why if reason is not None else None,
         beyondMachine=beyond_machine_out(reason.machine) if reason is not None else None,

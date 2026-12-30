@@ -39,7 +39,7 @@ from soc_ai.event_time import (
     group_waves,
 )
 from soc_ai.secret_scrub import scrub_secrets
-from soc_ai.so_client.fields import dataset_of, get_dotted
+from soc_ai.so_client.fields import SMB_MAPPING_PATH, dataset_of, first_present, get_dotted
 from soc_ai.so_client.models import SoAlert
 from soc_ai.webui import timeline_labels
 
@@ -71,7 +71,11 @@ class EventEntryOut(BaseModel):
     ``end`` is set when the document lasts, a Zeek conn with a duration.
     ``source`` and ``destination`` are ``address`` or ``address:port``.
     ``findings`` holds the 0-based ordinals of the hunt findings that cite the
-    document, counted over the findings the hunt page shows.
+    document, counted over the findings the hunt page shows. ``dataset`` is the
+    source type and ``label`` is what happened. ``citedAs`` holds the ids that
+    cite the document: its own id, a Zeek uid, or both. A citation by uid does
+    not equal ``id``, so the page joins a citation to its entry on ``citedAs``
+    (P-10).
     """
 
     id: str
@@ -83,6 +87,7 @@ class EventEntryOut(BaseModel):
     host: str | None = None
     label: str = ""
     cited: bool = False
+    citedAs: list[str] = []
     findings: list[int] = []
     wave: int
 
@@ -140,10 +145,18 @@ def _first(value: Any) -> Any:
 
 
 def _fields_form(hit: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The source of a hit, from ``_source`` or from the ``fields`` form."""
+    """The source of a hit: ``_source``, the flat row itself, or the ``fields`` form.
+
+    A flat row is the source with ``_id`` at the top level, the answer of
+    ``t_query_zeek_logs`` and of ``t_get_event_raw``. It holds ``@timestamp`` at
+    the top level, and a hit does not. The check comes before ``fields``,
+    because a shipper can add an object of that name to a document.
+    """
     source = hit.get("_source")
     if isinstance(source, dict):
         return source
+    if "@timestamp" in hit:
+        return {str(k): v for k, v in hit.items() if k not in ("_id", "_index")}
     flat = hit.get("fields")
     if isinstance(flat, dict):
         return {str(k): _first(v) for k, v in flat.items()}
@@ -174,6 +187,11 @@ def _doc_from_source(doc_id: str, source: Mapping[str, Any]) -> _Doc:
         fields = {"id": doc_id, "timestamp": source.get("@timestamp")}
     if not fields.get("event_dataset"):
         fields["event_dataset"] = dataset_of(source)
+    # A grid record of an SMB share names the share in its path. SoAlert has no
+    # such field, because the prompts dump SoAlert.
+    share = _first(first_present(dict(source), SMB_MAPPING_PATH))
+    if share:
+        fields["zeek_smb_path"] = share
     return _doc_from_fields(doc_id, fields)
 
 
@@ -245,14 +263,15 @@ class DocumentIndex:
             self._keep(key, doc)
 
     def add_result(self, result: Any) -> None:
-        """Every ``{_id, _source}`` or ``{_id, fields}`` hit in a stored tool result."""
+        """Every hit in a stored tool result: ``{_id, _source}``, ``{_id, fields}``, or
+        a flat row (:func:`_fields_form`)."""
         stack: list[tuple[Any, int]] = [(result, 0)]
         nodes = 0
         while stack and nodes < _MAX_NODES:
             node, depth = stack.pop()
             nodes += 1
             if isinstance(node, Mapping):
-                if "_id" in node and ("_source" in node or "fields" in node):
+                if "_id" in node and any(k in node for k in ("_source", "@timestamp", "fields")):
                     self.add_hit(node)
                     continue
                 if depth < _MAX_DEPTH:
@@ -311,7 +330,7 @@ class _Row:
     key: str
     at: datetime
     doc: _Doc
-    cited: bool = False
+    cited_as: list[str] = field(default_factory=list)
     findings: set[int] = field(default_factory=set)
 
 
@@ -336,7 +355,12 @@ def _timeline(
     basis: Literal["alert", "finding", "hunt_subject", "hunt"],
     cited: set[str],
     findings_by_id: Mapping[str, Sequence[int]] | None = None,
+    one_cited: bool = False,
 ) -> EventTimelineOut | None:
+    """The list of the timed documents, or None for fewer than two of them.
+
+    With ``one_cited`` one document is enough when the verdict cites it.
+    """
     rows: dict[str, _Row] = {}
     untimed_keys: set[str] = set()
     for wanted_id in index.wanted:
@@ -349,10 +373,11 @@ def _timeline(
             untimed_keys.add(doc.key)
             continue
         row = rows.setdefault(doc.key, _Row(key=doc.key, at=doc.at, doc=doc))
-        row.cited = row.cited or wanted_id in cited
+        if wanted_id in cited:
+            row.cited_as.append(wanted_id)
         row.findings.update((findings_by_id or {}).get(wanted_id, ()))
     ordered = sorted(rows.values(), key=lambda r: (r.at, r.key))
-    if len(ordered) < 2:
+    if len(ordered) < 2 and not (one_cited and any(r.cited_as for r in ordered)):
         return None
     kept = ordered[:MAX_ENTRIES]
     by_key = {r.key: r for r in kept}
@@ -394,7 +419,8 @@ def _timeline(
                 destination=_end_point(f.get("destination_ip"), f.get("destination_port")),
                 host=scrub_secrets(host) if host else None,
                 label=scrub_secrets(document_label(f)),
-                cited=r.cited,
+                cited=bool(r.cited_as),
+                citedAs=r.cited_as,
                 findings=sorted(r.findings),
                 wave=wave_of.get(r.key, 0),
             )
@@ -462,7 +488,7 @@ def _build_investigation(
         return None
     index = DocumentIndex(wanted)
     index.read_events(events)
-    return _timeline(index, basis=basis, cited=set(cited))
+    return _timeline(index, basis=basis, cited=set(cited), one_cited=True)
 
 
 def _build_hunt(events: Sequence[Any], findings: Sequence[Any]) -> EventTimelineOut | None:
@@ -511,9 +537,11 @@ def investigation_event_timeline(
     """The Event timeline of an investigation, or None.
 
     None while the run is running, and when fewer than two documents have a
-    stored time. The wanted documents are the ones the verdict cites, plus the
-    subject documents of a hunt-subject run, else the alert. Never raises: a
-    fault logs one line and the page shows no section.
+    stored time. One document is enough when the verdict cites it, because the
+    page shows each cited record as one line (P-10). The wanted documents are
+    the ones the verdict cites, plus the subject documents of a hunt-subject
+    run, else the alert. Never raises: a fault logs one line and the page shows
+    no section.
 
     ``focus_ids`` are the citations of the finding that a finding run judges.
     The run judges that claim only, so the list takes only the subject

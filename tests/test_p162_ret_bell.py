@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import random
 import re
-import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -20,6 +19,7 @@ from soc_ai.api.webui import routes_meta
 from soc_ai.store import notification_states
 from soc_ai.store.models import Campaign, CampaignChange, Hunt, Investigation
 
+from tests.scaling import LINEAR_BOUND, SCALE_STEP, cpu_seconds, scaling
 from tests.test_notification_state import (
     ADMIN_PW,
     BEA_PW,
@@ -388,9 +388,14 @@ def test_a_fold_of_2000_failures_takes_little_time(dismissed: bool) -> None:
         )
         for i in range(2000)
     ]
-    start = time.process_time()
-    out = routes_meta._fold_same_failures(rows, dismissed={rows[0].id} if dismissed else ())
-    assert time.process_time() - start < 0.5
+    gone = {rows[0].id} if dismissed else set()
+
+    def fold(some: list[Any]) -> list[Any]:
+        return routes_meta._fold_same_failures(some, dismissed=gone)
+
+    assert scaling(fold, rows[: 2000 // SCALE_STEP], rows) < LINEAR_BOUND
+    assert cpu_seconds(fold, rows) < 0.5
+    out = fold(rows)
     assert [r.id for r in out] == ([] if dismissed else ["inv-failed:R0"])
 
 

@@ -246,7 +246,13 @@ export function HostAddresses({
   windowDays,
   builtAt,
 }: HostAddressesProps) {
-  const eventsHeader = `Events, ${sweepWindowWords(windowDays, builtAt)}`;
+  // The count of an address holds its network events only. The head of the
+  // page adds the events of the agent, so the column names what it counts
+  // (P-04).
+  const eventsHeader = `Network events, ${sweepWindowWords(windowDays, builtAt)}`;
+  const eventsTitle = machine.agent
+    ? 'The count at the top of the page also holds the events of the agent on this machine.'
+    : undefined;
   // Primary first, then the newest. The primary row takes the live stamp the
   // header reads (dogfood 2026-10-06, S4: "last seen 2m" over a row of "4d").
   const addresses = machine.addresses
@@ -315,7 +321,7 @@ export function HostAddresses({
                 <th scope="col" className="px-2.5 py-2 text-right font-semibold">
                   Last seen
                 </th>
-                <th scope="col" className="px-2.5 py-2 text-right font-semibold">
+                <th scope="col" title={eventsTitle} className="px-2.5 py-2 text-right font-semibold">
                   {eventsHeader}
                 </th>
                 <th scope="col" className="px-4 py-2 text-right font-semibold">

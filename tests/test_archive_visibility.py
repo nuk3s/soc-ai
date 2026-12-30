@@ -51,8 +51,13 @@ LIVE = {
 }
 
 # The GET routes that show an archived record on purpose, with the reason.
-# Empty today. An entry needs a reason that an analyst would accept.
-ARCHIVE_VISIBLE_ROUTES: dict[str, str] = {}
+# An entry needs a reason that an analyst would accept.
+ARCHIVE_VISIBLE_ROUTES: dict[str, str] = {
+    "/api/v1/by-itself": (
+        "It counts the work that soc-ai did in the range. An archive later does not undo "
+        "that work, and each row states in `archived` how many of its items are in the archive."
+    ),
+}
 
 # The GET routes whose filter lands with the lane that owns the route file.
 # The lane removes its entry when its filter lands. A pending route is not
@@ -222,6 +227,20 @@ def test_the_live_record_of_each_type_is_on_its_list(client: TestClient) -> None
     live, gone = asyncio.run(campaigns(client.app.state.db_sessionmaker))  # type: ignore[attr-defined]
     assert ARCHIVED["campaign"] not in live
     assert ARCHIVED["campaign"] in gone
+
+
+def test_the_by_itself_list_counts_the_archived_record_that_it_names(client: TestClient) -> None:
+    """The reason of its entry above: a row that names an archived record states it."""
+    rows = {row["type"]: row for row in client.get("/api/v1/by-itself").json()["rows"]}
+    lead = rows["lead_opened"]
+    assert any(ARCHIVED["lead"] in name for name in lead["subjects"])
+    assert (lead["count"], lead["archived"]) == (2, 1)
+    unstated = [
+        type_
+        for type_, row in rows.items()
+        if not row["archived"] and any(mark in str(row) for mark in ARCHIVED.values())
+    ]
+    assert not unstated, unstated
 
 
 def test_each_listed_route_exists(client: TestClient) -> None:

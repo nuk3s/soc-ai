@@ -36,6 +36,7 @@ import {
   openAlertsWords,
   reasonLabel,
   ruleSummaryWords,
+  samplesId,
   samplesOf,
   truePositiveAlarmWords,
   truePositivePairsWords,
@@ -463,14 +464,16 @@ function GroupPanel({
             )}
             {facts && <p className="mt-2 break-words text-meta text-dim"><TimeText text={facts} /></p>}
             {samples.length > 0 && (
-              <>
-                <h3 className="mt-3 text-meta font-medium text-dim">Sample investigations</h3>
+              // The warning of the decision bar links here and moves the focus
+              // here, so the next Tab reaches the first sample (NY2-06).
+              <div id={samplesId(name)} tabIndex={-1} className="mt-3 scroll-mt-4 outline-none">
+                <h3 className="text-meta font-medium text-dim">Sample investigations</h3>
                 <ol data-testid={`rule-group-${name}-samples`} className="mt-1">
                   {samples.map((s) => (
                     <SampleRow key={s.id} sample={s} reason={label(s.reason)} />
                   ))}
                 </ol>
-              </>
+              </div>
             )}
           </div>
         )}

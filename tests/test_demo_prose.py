@@ -90,7 +90,7 @@ def test_no_written_text_has_a_long_sentence_or_an_open_end() -> None:
         for run in doc["investigations"]
         for action in (run["report"] or {}).get("recommended_actions") or []
     ]
-    assert len(reasons) >= 30
+    assert len(reasons) >= 29
     assert [(rid, text) for rid, text in reasons if text[-1] not in ".?!"] == []
 
 

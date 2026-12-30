@@ -82,18 +82,16 @@ describe('the header with housekeeping only (NY-21, D-28)', () => {
 });
 
 describe('the space between two sentences of the page (obs-12)', () => {
-  it('separates the total, the sweeps and the unread types', async () => {
+  it('separates the total and the unread types', async () => {
     const read = {
       items: [INV],
       total: 1,
-      sweep_added: 1,
       unknown: ['alerts' as const],
       counts_by_type: counts({ investigation: 1 }),
     };
     for (const path of ['/needs-you', '/needs-you?type=investigation']) {
       await show(read, path);
       const sentence = screen.getByTestId('needs-you-total').closest('p')!.textContent!;
-      expect(sentence).toContain(' In the last 24 hours,');
       expect(sentence).toContain(' soc-ai could not read the alert groups.');
       expect(sentence).not.toMatch(/\.[A-Za-z]/);
       cleanup();

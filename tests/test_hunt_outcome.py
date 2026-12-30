@@ -364,8 +364,13 @@ def test_the_headline_of_a_blind_hunt_holds_no_marks(mark: Any, words: str) -> N
     assert headline is not None
     assert headline.startswith(words)
     assert "**" not in headline and "`" not in headline and "#" not in headline
+    # The text of the model is no part of the headline (HHC-34, second pass).
+    assert "gave no row" not in headline
     # NEGATIVE CONTROL: the star of an index pattern is no mark.
-    assert ".ds-logs-*-so-* gave no row." in headline
+    crash = "The index `.ds-logs-*-so-*` gave **no** row."
+    assert outcome_headline("could_not_run", "error", [], crash) == (
+        "The index .ds-logs-*-so-* gave no row."
+    )
 
 
 def test_the_gap_sentence_of_a_no_answer_hunt_holds_no_marks() -> None:
@@ -646,7 +651,8 @@ def test_the_reason_of_a_stopped_hunt_leaves_out_the_window_line() -> None:
     banner = "**No grid reads. The hunt did not query the network.** No grid query ran."
     answer = "The model wrote this text.\n\nIt has two paragraphs."
     reason = outcome.could_not_run_reason("error", [], f"{banner}\n\n{line}\n\n{answer}")
-    assert reason == f"{banner}\n\n{answer}"
+    # The text of the model is no part of the reason (HHC-34, second pass).
+    assert reason == banner
     headline = outcome_headline("could_not_run", "error", [], f"{banner}\n\n{line}\n\n{answer}")
     assert headline is not None
     assert "10.20.30.5" not in headline
@@ -657,8 +663,6 @@ def test_the_reason_of_a_stopped_hunt_leaves_out_the_window_line() -> None:
     )
     # Negative controls: a text with no line stays whole, and a sentence that
     # quotes the label inside a paragraph is no line of the gate.
-    assert outcome.could_not_run_reason("error", [], f"{banner}\n\n{answer}") == (
-        f"{banner}\n\n{answer}"
-    )
+    assert outcome.could_not_run_reason("error", [], answer) == answer
     quoted = f"{banner} The label is {outcome._WINDOW_LINE_MARK}"
     assert outcome.could_not_run_reason("error", [], quoted) == quoted

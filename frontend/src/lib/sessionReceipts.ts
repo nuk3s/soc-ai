@@ -56,7 +56,23 @@ export interface StoredReceipt {
  *  of the list (lib/needsYouItems.ts). */
 export type ReceiptPlace = Pick<
   NeedsYouItem,
-  'type' | 'id' | 'title' | 'detail' | 'since' | 'href' | 'stage' | 'verdict' | 'part' | 'ageGroup' | 'eventAt'
+  | 'type'
+  | 'id'
+  | 'title'
+  | 'detail'
+  | 'since'
+  | 'href'
+  | 'stage'
+  | 'verdict'
+  // The heading of the item. Absent on a receipt of an older console.
+  | 'severity'
+  | 'part'
+  | 'ageGroup'
+  | 'eventAt'
+  // The fold names the machines (NY2-07). Absent on a receipt of an older console.
+  | 'machines'
+  | 'machinesMore'
+  | 'machinesDirected'
 >;
 
 const PREFIX = 'soc-ai.needsYou.decided.';
@@ -200,16 +216,18 @@ export function endedReceipts(
   return out;
 }
 
+/** One row of the fold: an item with its receipts. */
+export interface ReceiptRow extends Pick<StoredReceipt, 'row' | 'headline' | 'href' | 'place'> {
+  receipts: StoredReceipt[];
+}
+
 /** The receipts of the fold, by row, in the order of the decisions: each
  *  receipt whose item the page does not show. */
-export function foldRows(
-  list: readonly StoredReceipt[],
-  shownRows: ReadonlySet<string>,
-): { row: string; headline: string; href: string; receipts: StoredReceipt[] }[] {
-  const out = new Map<string, { row: string; headline: string; href: string; receipts: StoredReceipt[] }>();
+export function foldRows(list: readonly StoredReceipt[], shownRows: ReadonlySet<string>): ReceiptRow[] {
+  const out = new Map<string, ReceiptRow>();
   for (const r of [...list].sort((a, b) => a.at.localeCompare(b.at))) {
     if (shownRows.has(r.row)) continue;
-    const g = out.get(r.row) ?? { row: r.row, headline: r.headline, href: r.href, receipts: [] };
+    const g = out.get(r.row) ?? { row: r.row, headline: r.headline, href: r.href, place: r.place, receipts: [] };
     g.receipts.push(r);
     out.set(r.row, g);
   }

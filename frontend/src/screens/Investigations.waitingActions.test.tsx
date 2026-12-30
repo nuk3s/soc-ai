@@ -149,7 +149,7 @@ describe('the waiting actions on the pending-action list', () => {
     restoreAction.mockResolvedValue({ dismissed: false, by: 'ana', at: '2026-10-20T10:01:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
-    fireEvent.click(within(actions).getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(within(actions).getByRole('button', { name: /^Dismiss this action: / }));
     await confirmDismiss(actions);
     await waitFor(() => expect(screen.queryByTestId('inv-name-INV-A')).toBeNull());
     await act(async () => {
@@ -176,7 +176,7 @@ describe('the waiting actions on the pending-action list', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const first = await screen.findByTestId('waiting-action-INV-C-0');
-    fireEvent.click(within(first).getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(within(first).getByRole('button', { name: /^Dismiss this action: / }));
     await confirmDismiss(first);
     await waitFor(() => expect(screen.queryByTestId('waiting-action-INV-C-0')).toBeNull());
     expect(screen.getByTestId('waiting-action-INV-C-1')).toBeTruthy();
@@ -195,7 +195,7 @@ describe('the waiting actions on the pending-action list', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     mount('/investigations?range=30d&actions=pending');
     const actions = await screen.findByTestId('waiting-actions-INV-A');
-    fireEvent.click(within(actions).getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(within(actions).getByRole('button', { name: /^Dismiss this action: / }));
     await confirmDismiss(actions);
     expect(
       await screen.findByText('No recommended action waits on you in the last 30 days.'),

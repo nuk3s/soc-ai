@@ -147,6 +147,12 @@ describe('the reason of a finished Dismiss with leads and other items (HHC-25)',
     );
   });
 
+  it('says that an Undo took back a dismissal, as the bar does (NY2-14)', async () => {
+    const undone = undoneCard();
+    const card = await show(mixed({ result: { ...undone.result, press: makePress({ verb: 'dismiss', reason: 'handled_outside' }) } }));
+    expect(card.firstElementChild?.textContent).toMatch(/^Undid the dismissal of 21 /);
+  });
+
   it('states the reason of the leads too, and then the words of Other', async () => {
     await show(mixed({}, 'Checked with the owner', 'other'));
     expect(by()).toBe(
@@ -225,6 +231,66 @@ describe('a finished card that is not bulk (HHC-25)', () => {
     const card = await show(plain({ state, result: null, resultLine: null }));
     expect(card.firstElementChild?.textContent).toBe(words);
     expect(card.textContent).not.toContain('Proposed change');
+  });
+});
+
+describe('a finished acknowledge card (HHC2-14)', () => {
+  const ack = (over: Partial<ChatActionCard> = {}) =>
+    makeCard({
+      action: 'alerts.acknowledge',
+      label: 'Acknowledge 1 alert',
+      verb: null,
+      itemType: null,
+      stakes: 'grid_write',
+      writesSo: true,
+      warning: 'This writes to Security Onion. No undo exists.',
+      state: 'done',
+      reasons: [],
+      sample: [],
+      result: { results: [{ status: 200, reason: null, hint: null }] },
+      resultLine: 'Acknowledged 1 alert.',
+      claimed_by: 'casey',
+      claimed_at: '2026-12-15T10:00:00Z',
+      ...over,
+    });
+
+  it('has no warning border and does not repeat the title of the proposal', async () => {
+    const card = await show(ack());
+    expect(card.firstElementChild?.textContent).toBe('Acknowledged 1 alert.');
+    expect(card.className).not.toMatch(/warn/);
+    expect(screen.queryByTestId('action-label')).toBeNull();
+  });
+
+  it('keeps the tone of the line of a partial acknowledge', async () => {
+    const card = await show(ack({ state: 'partial', resultLine: 'Acknowledged 1 of 2 alerts.' }));
+    expect(screen.getByTestId('action-result').className).toMatch(/text-warn/);
+    expect(card.className).not.toMatch(/border-warn/);
+  });
+
+  it('keeps the title of the proposal when the result names no change', async () => {
+    await show(ack({ state: 'failed', resultLine: 'Security Onion refused the write.' }));
+    expect(screen.getByTestId('action-label').textContent).toBe('Acknowledge 1 alert');
+  });
+
+  const waits = (over: Partial<ChatActionCard>) => ack({ result: null, resultLine: null, ...over });
+
+  it.each(['open', 'claimed'] as const)('keeps the warning of a card in the state %s', async (state) => {
+    const card = await show(waits({ state }));
+    expect(card.className).toMatch(/border-warn/);
+    expect(screen.getByTestId('action-warning')).toBeInTheDocument();
+  });
+
+  // Such a card writes nothing any more (review 1, finding 3).
+  it.each([
+    ['expired', { state: 'expired' }],
+    ['expired since the read', { state: 'open', expiresAt: '2026-01-01T00:00:00Z' }],
+    ['superseded', { state: 'superseded' }],
+    ['discarded', { state: 'discarded' }],
+  ] as const)('has no warning on a card that is %s', async (_name, over) => {
+    const card = await show(waits(over));
+    expect(card.className).not.toMatch(/warn/);
+    expect(screen.queryByTestId('action-warning')).toBeNull();
+    expect(screen.getByTestId('action-label').textContent).toBe('Acknowledge 1 alert');
   });
 });
 

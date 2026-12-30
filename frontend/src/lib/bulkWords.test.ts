@@ -100,8 +100,17 @@ describe('bulkEffectLine: the effect of each type', () => {
       'Sets 3 leads to dismissed with the reason. Writes nothing to Security Onion.',
     );
     expect(bulkEffectLine('archive', plan('archive', 3), { investigation: 3 })).toBe(
-      'Takes 3 items out of Needs you and out of the lists. Writes nothing to Security Onion.',
+      'Takes 3 items out of the lists. Those that wait leave Needs you too. Writes nothing to Security Onion.',
     );
+  });
+
+  // A record that did not wait before its archive does not go to Needs you with
+  // a Restore. `_verb_effect` of catalog_bulk.py states the same words.
+  it.each([
+    [3, { investigation: 3 }, 'Puts 3 items back in the lists. Those that wait come back to Needs you too.'],
+    [1, { campaign: 1 }, 'Puts 1 item back in the lists. If it waits, it comes back to Needs you too.'],
+  ])('says which restored records come back to Needs you: %i', (n, types, words) => {
+    expect(bulkEffectLine('restore', plan('restore', n), types)).toBe(`${words} Writes nothing to Security Onion.`);
   });
 });
 

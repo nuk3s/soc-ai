@@ -29,6 +29,8 @@ from soc_ai.store import auth as auth_svc
 from soc_ai.store import host_dossier as dossier_store
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 
+from tests.loop_clock import pass_time
+
 
 def _settings(**over) -> Settings:
     kwargs = {
@@ -52,18 +54,20 @@ def test_hanging_es_probe_is_bounded_and_reads_as_down(monkeypatch):
     """A wedged ES ping must resolve to ok=False within the leg bound, not
     hang /health for the ES client's full timeout+retry stack."""
 
+    # The bound keeps its real length, and the hanging probe moves the clock of the
+    # loop past it. With a bound of 0.1 s, the model leg read as slow after 60 ms.
     async def hangs(*_a, **_k):
+        pass_time(routes_meta._HEALTH_PROBE_LEG_TIMEOUT_S)
         await asyncio.sleep(3600)
 
     monkeypatch.setattr(routes_meta.probes, "probe_es", hangs)
     monkeypatch.setattr(routes_meta.probes, "probe_llm", _ok_probe)
-    monkeypatch.setattr(routes_meta, "_HEALTH_PROBE_LEG_TIMEOUT_S", 0.1)
 
     state = SimpleNamespace(elastic=object())
 
     async def go():
         return await asyncio.wait_for(
-            routes_meta._cached_health_probes(state, _settings()), timeout=5
+            routes_meta._cached_health_probes(state, _settings()), timeout=60
         )
 
     probed = asyncio.run(go())
@@ -292,7 +296,7 @@ def test_a_half_read_grid_under_the_opt_out_still_reaches_the_bell(tmp_path):
     down = [n for n in notifs if n["id"].startswith("dep-down:es:")]
     assert len(down) == 1
     assert down[0]["title"] == (
-        "The grid returns partial results. Counts and investigations can miss events."
+        "Elasticsearch returns partial results. Counts and investigations can miss events."
     )
 
 
@@ -345,7 +349,7 @@ def test_notifications_carry_down_dep_entries(tmp_path):
             title = next(n["title"] for n in saturated if n["id"].startswith("dep-down:es:"))
             assert "unreachable" not in title
             assert title == (
-                "The grid is overloaded and refuses some requests. "
+                "Elasticsearch is overloaded and refuses some requests. "
                 "soc-ai cannot run an investigation until it recovers."
             )
 
@@ -759,7 +763,7 @@ def test_notifications_name_the_security_onion_api(tmp_path):
     down = [n for n in notifs if n["id"].startswith("dep-down:so:")]
     assert len(down) == 1
     assert down[0]["title"] == (
-        "The Security Onion API is unreachable. "
+        "Security Onion is unreachable. "
         "soc-ai cannot acknowledge, escalate or comment until it answers."
     )
 
@@ -900,7 +904,7 @@ def test_the_dependency_notices_use_one_term_for_each_dependency(tmp_path):
             slow = client.get("/api/v1/notifications").json()
     titles = {n["id"].split(":")[1]: n["title"] for n in notifs if n["id"].startswith("dep-down:")}
     assert titles == {
-        "es": "The grid is unreachable. soc-ai cannot run an investigation until it answers.",
+        "es": "Elasticsearch is unreachable. soc-ai cannot run an investigation until it answers.",
         "llm": (
             "The model gateway does not answer. "
             "soc-ai cannot run an investigation until it answers."
@@ -910,5 +914,5 @@ def test_the_dependency_notices_use_one_term_for_each_dependency(tmp_path):
         n["id"].split(":")[1]: n["title"] for n in slow if n["id"].startswith("dep-down:")
     }
     assert slow_titles["es"] == (
-        "The grid is slow to answer. Counts and investigations can be late."
+        "Elasticsearch is slow to answer. Counts and investigations can be late."
     )

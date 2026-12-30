@@ -12,6 +12,8 @@ from pathlib import Path
 
 import yaml
 
+from tests.test_backend_shards import SHARD_OPTIONS
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 GUIDE = ROOT / "CONTRIBUTING.md"
@@ -34,7 +36,11 @@ def _same_machine(command: str) -> str:
 
     The docs job holds only the docs group, so it runs with --no-sync. A
     contributor adds the group to a full environment.
+
+    A backend job of the runner takes one shard of the suite, and a contributor runs
+    the whole suite. tests/test_backend_shards.py pins the options of the shard.
     """
+    command = command.replace(" " + " ".join(SHARD_OPTIONS), "")
     command = command.replace('"${RUNNER_TEMP}/requirements.txt"', "/tmp/requirements.txt")
     return re.sub(r"^uv run (--no-sync|--group docs) ", "uv run ", command)
 
@@ -62,6 +68,7 @@ def test_the_reader_of_the_workflow_finds_the_commands() -> None:
     commands = _ci()
 
     assert "uv run mypy soc_ai/" in commands
+    assert "uv run pytest -n auto --dist loadfile" in commands
     assert "npm run test:loaded" in commands
     assert "uv run mkdocs build --strict" in commands
     assert any(c.startswith("uvx pip-audit==") and c.endswith("--strict") for c in commands)
@@ -75,7 +82,9 @@ def test_the_template_names_each_check_command_of_the_two_main_jobs() -> None:
     spans = re.findall(r"`([^`\n]+)`", TEMPLATE.read_text(encoding="utf-8"))
     named = {command for span in spans for command in _commands(span)}
 
-    assert [command for command in _ci("ci", "frontend") if command not in named] == []
+    commands = _ci("lint", "backend", "frontend", "frontend-test", "frontend-test-loaded")
+    assert len(commands) == 8
+    assert [command for command in commands if command not in named] == []
 
 
 def test_the_guide_says_how_to_run_one_test_file() -> None:

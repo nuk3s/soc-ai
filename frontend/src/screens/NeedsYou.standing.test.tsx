@@ -68,7 +68,7 @@ describe('Needs you: the standing rule decisions', () => {
 
   it('lists each decision in force with its end date, its count and the link of its rule', async () => {
     mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand Standing rule decisions' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Standing rule decisions', expanded: false }));
     const rows = await screen.findAllByTestId('needs-you-standing-row');
     // The decision that ended is no row.
     expect(rows).toHaveLength(1);
@@ -102,7 +102,7 @@ describe('Needs you: the standing rule decisions', () => {
 
   it('cuts no text and holds no banned word', async () => {
     const { container } = mount();
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand Standing rule decisions' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Standing rule decisions', expanded: false }));
     await screen.findAllByTestId('needs-you-standing-row');
     expect(container.querySelector('.truncate, [class*="line-clamp"], .text-ellipsis')).toBeNull();
     expect(forbiddenWords(container)).toEqual([]);
@@ -137,7 +137,7 @@ describe('Needs you: the rules left open', () => {
     expect(fold).toHaveTextContent('Rules left open');
     // NEGATIVE CONTROL: a rule left open is no standing decision.
     expect(screen.queryByTestId('needs-you-standing')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Rules left open' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Rules left open', expanded: false }));
     const rows = await screen.findAllByTestId('needs-you-left-open-row');
     expect(rows).toHaveLength(1);
     expect(within(rows[0]).getByTestId('needs-you-left-open-facts')).toHaveTextContent(

@@ -189,7 +189,7 @@ export const OUTCOME_LABELS: Record<HuntOutcomeKey, LabelMeta> = {
   running: meta('Running', 'info'),
   // A hunt investigates its subject findings as part of the hunt. These four
   // come from that phase. `outcomeLabel` writes the counts when it has them:
-  // "Investigating 2 of 3 findings", "3 confirmed · 1 needs more info · of 4 threat findings".
+  // "Investigating 2 of 3 findings", "3 confirmed, 1 needs more info, of 4 threat findings".
   investigating: meta('Investigating findings', 'info'),
   threats_confirmed: meta('Threats confirmed', 'danger'),
   // Each threat finding is a false positive.
@@ -240,7 +240,7 @@ export function needsMoreInfoWords(n: number): string {
 }
 
 /** The one threat count format of the console (soc_ai/hunting/outcome.py
- *  threat_count_sentence): "3 confirmed · 1 needs more info · of 4 threat
+ *  threat_count_sentence): "3 confirmed, 1 needs more info, of 4 threat
  *  findings". A false positive count joins when there is one, so the parts add
  *  up. A hunt row read "7 · 4 threat" beside "3 of 7 findings are threats"
  *  before this (review 2026-11-12). The part read "not judged" before the
@@ -255,7 +255,7 @@ export function threatCountSentence(c: ThreatCounts): string {
   if (noVerdict === 0 || open > noVerdict) parts.push(needsMoreInfoWords(open - noVerdict));
   if (noVerdict > 0) parts.push(`${noVerdict} with no verdict yet`);
   parts.push(`of ${c.threatFindings} threat finding${c.threatFindings === 1 ? '' : 's'}`);
-  return parts.join(' · ');
+  return parts.join(', ');
 }
 
 /** The label of a hunt that did not confirm a threat, with its counts

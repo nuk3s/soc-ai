@@ -19,6 +19,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Response
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _PAGES = (
@@ -49,6 +51,6 @@ def test_a_visit_to_the_main_pages_of_the_demo_gets_no_403(
     page.on("response", note)
     for path in _PAGES:
         current["path"] = path
-        page.goto(f"{base}{path}", wait_until="networkidle")
+        open_page(page, f"{base}{path}")
         page.wait_for_timeout(500)
     assert not refused, "\n".join(refused)

@@ -14,12 +14,14 @@ import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, actionsClose
 import { withCaseNote } from '../lib/demoWords';
 import { ESCALATE_SCOPE, ONE_ALERT_MARK } from '../lib/escalateScope';
 import { dismissScopeNote, useDismissScope } from '../lib/dismissScope';
-import { plainHeadline } from '../lib/headline';
+import { withoutDocIds } from '../lib/headline';
 import { plural } from '../lib/plural';
+import { isRepeat } from '../lib/repeatedWrite';
 import { rowName } from '../lib/rowName';
 import { useToast } from '../lib/toast';
 import { focusContainer, hasFocus } from '../lib/useInlineConfirmFocus';
 import type { InvestigationRow, WaitingAction } from '../lib/types';
+import { useWriteStop } from '../lib/writeStop';
 import { NO_UNDO, failedCauseWords } from '../lib/writeWords';
 import {
   ACK_COUNTING,
@@ -32,8 +34,10 @@ import {
   AckRuleLabel,
   CasesLine,
   CommentText,
+  ESCALATE_COUNT_FAILED,
   PairCasesLine,
   PairNoteLine,
+  DISMISS_THIS_ACTION,
   FINDING_CASE_COUNTING,
   FINDING_CASE_COUNT_FAILED,
   NO_SECOND_CASE,
@@ -149,7 +153,7 @@ export function actionTargetText(a: WaitingAction, rule: string): string {
 const ruleCaseHint = (rule: string): string =>
   `Opens one Security Onion case for the alerts of ${rule} on these machines.`;
 
-/** The one consequence sentence of line 3 of a Needs you row: the write,
+/** The one consequence sentence of the buttons of a Needs you row: the write,
  *  with the target as its object. "The finding X. Opens a case in Security
  *  Onion from the stored finding." opened with a noun phrase and wrapped to
  *  two lines (review 2026-12-06, decide-f13). An ack keeps the target and
@@ -166,21 +170,6 @@ export function consequenceText(a: WaitingAction, rule: string): string {
   if (a.type === 'comment' && a.targetType === 'case' && a.target) return `Adds a comment to ${target}.`;
   const why = a.rationale ? withoutDocIds(rationaleWithoutAnyOverride(a.rationale)) : '';
   return `${target}.${why ? ` ${why}` : ''}`;
-}
-
-/** A Security Onion document id: 20 letters, digits, "_" or "-", in two
- *  cases. */
-const DOC_ID = /^[A-Za-z0-9_-]{20}$/;
-const isDocId = (x: string) => DOC_ID.test(x) && /[a-z]/.test(x) && /[A-Z]/.test(x);
-
-/** The reason with no cited document id. The decision line printed "a
- *  confirmed Kerberoasting signature (yQRpbKABrLbNECWivgi1)" (review
- *  2026-12-06, triage-y5). A parenthesis that holds a word other than an id
- *  stays. */
-export function withoutDocIds(text: string): string {
-  const ids = (text.match(/[A-Za-z0-9_-]{20}/g) ?? []).filter(isDocId);
-  if (ids.length === 0) return text;
-  return plainHeadline(text, ids).text;
 }
 
 /** The icon of a write button. A check reads as done, so it marks the ack
@@ -231,6 +220,11 @@ export function actionConfirmText(
     // A promoted finding has no alert. Its case comes from the finding, and
     // the server states the alerts that the case attaches.
     if (a.targetType !== 'finding' && scope?.pairAlerts) return scope.sentence;
+    // The count of the other alerts failed: in the read of the console, or in
+    // the read of the server, which then sends no count (NY2-05).
+    if (a.targetType !== 'finding' && (scopeState === 'error' || (scope?.scope === 'alert' && scope.count === null))) {
+      return ESCALATE_COUNT_FAILED;
+    }
     if (a.targetType !== 'finding') return `Open a Security Onion case for the alert of ${name}. ${ONE_ALERT_MARK}`;
     if (scope?.scope === 'finding') return scope.sentence;
     // The words of the action card while the count is not known. The
@@ -372,8 +366,8 @@ export function WaitingActionLine({
   /** The write button is the one primary of its row. A second action line
    *  of the same row sets false. */
   primary?: boolean;
-  /** The buttons lead the line and the target follows, as line 3 of a
-   *  `Row` reads: the decision, then its consequence. */
+  /** The line of a row of Needs you: the buttons alone. The target and the
+   *  write are text for a screen reader. */
   buttonsFirst?: boolean;
 }) {
   const demo = useDemo();
@@ -428,9 +422,17 @@ export function WaitingActionLine({
   const [demoResult, setDemoResult] = useState<string | null>(null);
   const canExecute = (a.executable || demoPress) && !replay && !blockedCase;
   const reason = replay ? REPLAY_ACTION_NOTE : a.executable || demoPress ? null : a.reason;
+  // A fault stops each write to Security Onion, so the escalate, which has no
+  // undo, is off until the fault ends (decision E-05). The demo writes nothing.
+  const systemStop = useWriteStop();
+  const stop = a.type === 'escalate' && !demo ? systemStop : null;
   // The word of the action card names the write. "Execute" named nothing.
   const verb = ACTION_VERB[a.type] ?? a.label;
   const what = `${verb} for ${rule}`;
+  // On the Investigations list the row is the investigation, so the button
+  // names the action, as the card does (CI-28). On Needs you the press takes
+  // the whole row.
+  const dismissLabel = buttonsFirst ? 'Dismiss' : DISMISS_THIS_ACTION;
   // The action as a noun, for the toasts: "the escalation of ET X".
   const noun = actionNoun(a, rule);
   // The name of each button ends with the action and the row, because a list
@@ -439,33 +441,12 @@ export function WaitingActionLine({
   const onAction = rowName(noun, row.which);
   // Each button reads the target and the write as its description.
   const targetId = useId();
-  // Line 3 of a row reads the decision, then one consequence sentence: the
-  // target and what the press writes in one dim span.
-  // The row names the rule on line 2. An escalate of the alert of that rule
-  // reads "of this rule" on screen, and keeps the rule name for a screen
-  // reader, so two rows stay apart (walk 3 2026-12-06, decide-x6). While the
-  // confirm of the write is open, the confirm states the write, and the
-  // line hides the same sentence (decide-x13).
-  const rowAlert = a.type === 'escalate' && a.targetType !== 'finding' && a.targetType !== 'lead' && a.targetType !== 'case' && (!a.target || a.target === rule);
-  // A finding that line 2 names reads "for the finding" in the same way: the
-  // full name wrapped to two lines at 1100 px (walk 4 2026-12-07, decide-y11).
-  const rowFinding = a.type === 'escalate' && a.targetType === 'finding' && (!a.target || a.target === rule);
+  // A row of Needs you states the target and the write for a screen reader and
+  // in the hover. On screen the fold "What the buttons do" states each write
+  // one time (plan 1.7.0-rc2, P-06). The sentence stood under each row.
   const target = buttonsFirst ? (
-    <span
-      id={targetId}
-      data-testid="waiting-action-consequence"
-      className={`min-w-0 max-w-[80ch] flex-[1_1_16rem] break-words text-meta text-dim ${confirm === 'write' ? 'sr-only' : ''}`}
-    >
-      {rowAlert || rowFinding ? (
-        <>
-          <span aria-hidden>
-            {rowFinding ? 'Opens a Security Onion case for the finding.' : ruleCaseHint('this rule')}
-          </span>
-          <span className="sr-only">{consequenceText(a, rule)}</span>
-        </>
-      ) : (
-        consequenceText(a, rule)
-      )}
+    <span id={targetId} data-testid="waiting-action-consequence" className="sr-only">
+      {consequenceText(a, rule)}
     </span>
   ) : (
     <span id={targetId} className="min-w-0 break-words text-text-2">
@@ -552,10 +533,37 @@ export function WaitingActionLine({
   const statedCount = scopeState === 'idle' && scope?.scope === 'group' && scope.count != null ? scope.count : null;
 
   // The focus moves into the confirm, onto Cancel: the button that writes
-  // nothing. Enter on the write button then never writes by accident.
+  // nothing. Enter on the write button then never writes by accident. The
+  // focus moves nothing on the page: the scroll below places the question.
   useEffect(() => {
-    if (confirm) cancelRef.current?.focus();
+    if (confirm) cancelRef.current?.focus({ preventScroll: true });
   }, [confirm]);
+
+  // The question stays clear of the lower edge of the window. The key d scrolled
+  // the row before the question had its height, and the window then cut the
+  // ring of Cancel (second visual dogfood, WK2-07). The queue effect and the
+  // count arrive later and add a line, so the scroll runs again for them. A
+  // question that the analyst scrolled out of the window stays there.
+  const confirmRef = useRef<HTMLDivElement>(null);
+  const placed = useRef(false);
+  useLayoutEffect(() => {
+    const el = confirmRef.current;
+    if (!confirm || !el) {
+      placed.current = false;
+      return;
+    }
+    const { top, bottom } = el.getBoundingClientRect();
+    if (placed.current && (top > window.innerHeight || bottom < 0)) return;
+    placed.current = true;
+    el.scrollIntoView?.({ block: 'nearest' });
+  }, [confirm, dismissNote, scope, scopeState]);
+
+  // A fault can turn the opener off while the question is open, and a button
+  // that is off takes no focus. The row then takes it.
+  const focusOpener = () => {
+    if (openerRef.current?.disabled) focusContainer(lineRef.current);
+    else openerRef.current?.focus();
+  };
 
   // Escape closes the open confirm wherever the focus is on the row, and
   // when the focus is on no control at all. The confirm closed only while
@@ -572,7 +580,7 @@ export function WaitingActionLine({
       if (!onRow && !nowhere) return;
       e.preventDefault();
       setConfirm(null);
-      openerRef.current?.focus();
+      focusOpener();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -585,7 +593,7 @@ export function WaitingActionLine({
   };
   const close = () => {
     setConfirm(null);
-    openerRef.current?.focus();
+    focusOpener();
   };
   // The key d sends KEY_DISMISS_EVENT to the Dismiss button of a line that
   // asks first on a key.
@@ -643,7 +651,7 @@ export function WaitingActionLine({
         // A press that wrote nothing reads in the info tone. The list asks
         // the server again, and the server decides whether the action waits.
         // A press with a failed write is a fault.
-        const wroteNothing = res.count === 0;
+        const wroteNothing = res.count === 0 || isRepeat(res);
         // An escalate and a comment have a Security Onion case. The row
         // leaves the list after the write, so the toast stays until the
         // analyst closes it, and it opens the investigation with the case
@@ -807,9 +815,9 @@ export function WaitingActionLine({
                 aria-label={`${verb}: ${onRow}`}
                 aria-describedby={targetId}
                 aria-expanded={confirm === 'write'}
-                disabled={busy !== null || !canExecute}
+                disabled={busy !== null || !canExecute || !!stop}
                 loading={busy === 'executing'}
-                title={reason ?? undefined}
+                title={reason ?? stop ?? (buttonsFirst ? consequenceText(a, rule) : undefined)}
                 onClick={() => (confirm === 'write' ? close() : open('write', executeRef.current))}
               >
                 {verb}
@@ -824,7 +832,7 @@ export function WaitingActionLine({
               variant={buttonsFirst ? 'quiet' : 'secondary'}
               icon={buttonsFirst ? undefined : <X size={13} />}
               // A row can hold two actions, so the name says which one.
-              aria-label={`Dismiss: ${onAction}`}
+              aria-label={`${dismissLabel}: ${onAction}`}
               aria-describedby={targetId}
               aria-expanded={confirmDismiss || confirmKeyDismiss ? confirm === 'dismiss' : undefined}
               disabled={busy !== null}
@@ -833,7 +841,7 @@ export function WaitingActionLine({
                 confirm === 'dismiss' ? close() : !confirmDismiss ? dismiss() : open('dismiss', dismissRef.current)
               }
             >
-              Dismiss
+              {dismissLabel}
             </Button>
             {busy && (
               <span className="text-meta text-dim">
@@ -889,6 +897,7 @@ export function WaitingActionLine({
       )}
       {confirm && (
         <div
+          ref={confirmRef}
           data-testid="waiting-action-confirm"
           role="group"
           aria-label={confirm === 'write' ? `Confirm: ${what}` : `Confirm dismiss: ${what}`}
@@ -901,7 +910,7 @@ export function WaitingActionLine({
           }}
           // The confirm is one line and the buttons, with no box: one
           // border depth (design system, 2026-12-05, finding queue-11).
-          className="mt-1"
+          className="mt-1 scroll-mb-12"
         >
           <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-text-2">
             {/* A caution is neutral text. Amber marks a thing that waits on
@@ -918,7 +927,7 @@ export function WaitingActionLine({
                 {confirm === 'write'
                   ? demoPress && !counted
                     ? ESCALATE_SCOPE
-                    : actionConfirmText(a, rule, scope, counted ? scopeState : 'idle')
+                    : actionConfirmText(a, rule, scope, !counted && scopeState === 'loading' ? 'idle' : scopeState)
                   : dismissNote
                     ? `${dismissConfirmText(row.verdict)} ${dismissNote}`
                     : dismissConfirmText(row.verdict)}
@@ -956,8 +965,9 @@ export function WaitingActionLine({
                   // The count of a finding case is the scope of the press.
                   // The press waits for it, as the Dismiss waits for its
                   // scope.
+                  title={stop ?? undefined}
                   disabled={
-                    ((counted || commentRead) && scopeState === 'loading') || (commentRead && !commentText)
+                    !!stop || ((counted || commentRead) && scopeState === 'loading') || (commentRead && !commentText)
                   }
                   aria-label={`${confirmLabel(a.type, scope, !!onCases)}: ${onRow}`}
                 >

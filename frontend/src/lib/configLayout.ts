@@ -60,7 +60,7 @@ export const PANELS: PanelDef[] = [
   { id: 'redaction-preview', label: 'Redaction preview', parent: 'Privacy & Egress', keywords: 'redaction preview sanitize payload' },
   { id: 'data-sources', label: 'Data sources', parent: 'Data & Enrichment', placement: { at: 'start' }, keywords: 'data source feed blocklist blocklists urlhaus threatfox feodo tor maxmind geoip geolite cloud prefixes greynoise shodan misp refresh' },
   { id: 'detection-tuning', label: 'Detection tuning', parent: 'Data & Enrichment', keywords: 'detection tuning mute noisy rule prior suppress' },
-  { id: 'api-keys', label: 'API keys', parent: 'Data & Enrichment', placement: { afterGroup: 'Online enrichment' }, keywords: 'api key shodan greynoise misp maxmind license abuse.ch crawl4ai token' },
+  { id: 'api-keys', label: 'API keys', parent: 'Data & Enrichment', placement: { afterGroup: 'Online enrichment' }, keywords: 'api key shodan greynoise misp abuse.ch crawl4ai token' },
   { id: 'about', label: 'About', parent: 'System', placement: { at: 'start' }, keywords: 'about version update github release' },
   { id: 'users', label: 'Users', parent: 'System', keywords: 'user users password reset role admin analyst disable enable' },
   { id: 'api-tokens', label: 'API tokens', parent: 'System', keywords: 'api token tokens bearer scai integration revoke' },

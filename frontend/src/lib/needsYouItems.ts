@@ -4,12 +4,12 @@
 // The server sends the items of this week first, then the older items
 // (soc_ai/api/webui/needs_you_facts.py, order_key, QU2). The page shows two
 // parts, threat decisions and housekeeping, and in each part the two age
-// groups. Inside an age group the order is campaigns, true positive
-// investigations, leads, other investigations, rules, then the alert
-// groups. Inside each group the impact, the severity and the newest event
-// decide. Inside the group of the rules the count with checked evidence
-// decides, then the newest event: a rule states no impact (D11). The page
-// keeps that order: one rule for the order, on the server.
+// groups. Inside an age group the threat decisions sort by severity, impact,
+// true positives first, then the newest event. The leads come last, because
+// they hold no severity (plan 1.7.0-rc2, P-05). In the housekeeping the rules
+// come before the alert groups. The rules sort by the count with checked
+// evidence, then by the newest event. The page keeps that order: one rule for
+// the order, on the server.
 // The list was the oldest first, and the live lead was row 31 of 31 under
 // 30 investigations of 134 days (dogfood 2026-11-17, a09).
 // ---------------------------------------------------------------------------
@@ -28,7 +28,7 @@ import {
   type NeedsYouItemType,
 } from './api';
 import type { BulkTarget, Verb } from './bulkApi';
-import { closeSigns } from './headline';
+import { closeSigns, isContextKey } from './headline';
 import { kindLabel } from './kinds';
 import { EVIDENCE_WEAK } from './tooltips';
 import { rowName } from './rowName';
@@ -97,36 +97,25 @@ export const NEEDS_YOU_SCOPE_STEPS: readonly string[] = [
   'In each part, the items of this week come first, then the older items. ' +
     'An item of this week has an event in the last 7 days. ' +
     'An item with no event time shows with the older items.',
-  'An investigation with another verdict shows after the true positive of its activity. ' +
-    'When that true positive is older, the investigation shows in the older items.',
-  'In each age group, the most important come first: campaigns, true positives, ' +
-    'leads, other investigations, rules with open false positives, then alert groups.',
-  'Each group sorts by impact, severity and newest event. The rules sort by the count with checked ' +
-    'evidence, the largest first, and then by newest event.',
-  'Three or more other investigations with the same result stand in one line, at the place of the first one. ' +
-    'An investigation beyond its authorization keeps its own row, and so does an investigation ' +
-    'with a differing verdict on its activity.',
+  'In each age group, the threat decisions stand under their severity, the worst first. ' +
+    'The leads come last, because a lead has no severity.',
+  'Each severity sorts by impact, then true positives, then newest event.',
+  'In the housekeeping, the rules with open false positives come before the alert groups. ' +
+    'The rules sort by the count with checked evidence, the largest first, and then by newest event.',
+  'Under one severity, three or more investigations with the same result stand in one line, at the place of ' +
+    'the first one. A true positive and an investigation beyond its authorization keep their own row, and so does ' +
+    'an investigation with a differing verdict on its activity.',
 ];
-/** Why a campaign stands above a true positive with a high confidence. The
- *  fold stated the order and no reason, and it stands below the list (panel
- *  1.6.2, M10). */
-export const CAMPAIGN_FIRST_REASON =
-  'In each age group, a campaign comes first because one decision covers its investigations.';
-/** The first age group of the list that holds a campaign and another item: the
- *  reason stands under its heading "Campaigns", one time. It was the first line
- *  of the list, above the first item (visual dogfood, NY-13). */
-export function campaignLeads<T extends { items: readonly Pick<NeedsYouItem, 'type'>[] }>(ages: readonly T[]): T | undefined {
-  return ages.find(
-    ({ items }) => items.some((i) => i.type === 'campaign') && items.some((i) => i.type !== 'campaign'),
-  );
-}
+/** The order of the threat decisions, beside their heading. */
+export const NEEDS_YOU_ORDER = 'Worst first: by severity, then impact, then true positives, then the newest event.';
 /** The order of the list in one text. */
 export const NEEDS_YOU_SCOPE = NEEDS_YOU_SCOPE_STEPS.join(' ');
 
 /** The tag of an investigation row beyond its authorization, and its hover
- *  (review 2 B4). The row showed no tag, and only its hidden detail named the
- *  fact. */
-export const BEYOND_AUTHORIZATION_TAG = 'Beyond the authorization';
+ *  (review 2 B4). The tag is the opposite of `AUTHORIZED_TAG`, and it is short
+ *  because it shares a line with the confidence. The hover and the detail say
+ *  "beyond the authorization". */
+export const BEYOND_AUTHORIZATION_TAG = 'Not authorized';
 export function beyondAuthorizationTitle(label: string): string {
   return `This investigation is beyond the authorization of ${label}. The authorization does not cover it.`;
 }
@@ -232,8 +221,9 @@ export function waitAge(since: string | null, now = Date.now()): { text: string;
   return { text: `Waits for ${unit(days, 'day')}`, old: days > OLD_DAYS };
 }
 
-/** "Longest wait: 14 minutes", for the line of the investigations with the
- *  same result, and the start of that wait. Null when no row holds a time. */
+/** "14 minutes" or "Under 1 minute": the longest wait of the investigations
+ *  with the same result, and the start of that wait. The label "Longest wait"
+ *  stands on its own line above it (NY2-09). Null when no row holds a time. */
 export function longestWait(
   items: readonly Pick<NeedsYouItem, 'since'>[],
   now = Date.now(),
@@ -242,7 +232,9 @@ export function longestWait(
     .flatMap(({ since }) => (since && !Number.isNaN(Date.parse(since)) ? [since] : []))
     .sort((a, b) => Date.parse(a) - Date.parse(b))[0];
   const age = oldest ? waitAge(oldest, now) : null;
-  return age && { text: age.text.replace(/^Waits (?:for )?/, 'Longest wait: '), old: age.old, since: oldest };
+  if (!age) return null;
+  const text = age.text.replace(/^Waits (?:for )?/, '');
+  return { text: text[0].toUpperCase() + text.slice(1), old: age.old, since: oldest };
 }
 
 /** The hover text of a machine chip: the name and the address, or what soc-ai
@@ -255,27 +247,33 @@ export function machineTitle(m: { name: string | null; address: string | null })
 
 // ── The groups of the list (OW5) ────────────────────────────────────────────
 
-/** The groups of the list, in the order of the server (needs_you_facts.group_of). */
-export type NeedsYouGroup = 'campaign' | 'true_positive' | 'lead' | 'other' | 'alerts' | 'rule';
+/** The groups of the list, in the order of the server (needs_you_facts.order_key):
+ *  the severities of the threat decisions, the leads, then the housekeeping. */
+const GROUPS = ['critical', 'high', 'medium', 'low', 'info', 'none', 'lead', 'rule', 'alerts'] as const;
+export type NeedsYouGroup = (typeof GROUPS)[number];
 
 export const NEEDS_YOU_GROUP_LABEL: Record<NeedsYouGroup, string> = {
-  campaign: 'Campaigns',
-  true_positive: 'True positive investigations',
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+  info: 'Info',
+  none: 'No severity',
   lead: 'Leads',
-  other: 'Other investigations',
-  alerts: 'Alert groups with no verdict',
   rule: 'Rules with open false positives',
+  alerts: 'Alert groups with no verdict',
 };
 
-/** The group of an item: a true positive investigation is a group of its own. */
-export function needsYouGroupOf(item: Pick<NeedsYouItem, 'type' | 'verdict'>): NeedsYouGroup {
-  if (item.type === 'investigation') return item.verdict === 'true_positive' ? 'true_positive' : 'other';
-  return item.type;
+/** The group of an item: its severity, or its type for a lead and for the
+ *  housekeeping. */
+export function needsYouGroupOf(item: Pick<NeedsYouItem, 'type' | 'severity'>): NeedsYouGroup {
+  if (item.type === 'lead' || item.type === 'rule' || item.type === 'alerts') return item.type;
+  return GROUPS.find((g) => g === item.severity) ?? 'none';
 }
 
-/** "True positive investigations · 13". No count when it is not known. A
+/** "High · 5". No count when it is not known. A
  *  floor reads "200+". `held` counts the decided rows that the page holds:
- *  "Other investigations · 0 wait · 1 decided". A colleague can have decided
+ *  "High · 0 wait · 1 decided". A colleague can have decided
  *  such a row, so the words name no page (visual dogfood, NY-05). The heading
  *  read "· 0" over the held row (second walk on the range 2026-11-23, K6). */
 export function needsYouGroupHeading(group: NeedsYouGroup, n: number | null, floor = false, held = 0): string {
@@ -297,18 +295,14 @@ export function rulesSelectWords(selectable: boolean, decided: number): string {
     .join(' · ');
 }
 
-/** The items in their groups, the order of the server kept. */
-export function needsYouGroups<T extends Pick<NeedsYouItem, 'type' | 'verdict'>>(
+/** The items in their groups, the order of the server kept inside each. A
+ *  decided row that the page holds joins the group of its severity. */
+export function needsYouGroups<T extends Pick<NeedsYouItem, 'type' | 'severity'>>(
   items: readonly T[],
 ): { group: NeedsYouGroup; items: T[] }[] {
-  const out: { group: NeedsYouGroup; items: T[] }[] = [];
-  for (const item of items) {
-    const group = needsYouGroupOf(item);
-    const last = out[out.length - 1];
-    if (last && last.group === group) last.items.push(item);
-    else out.push({ group, items: [item] });
-  }
-  return out;
+  return GROUPS.map((group) => ({ group, items: items.filter((item) => needsYouGroupOf(item) === group) })).filter(
+    (g) => g.items.length > 0,
+  );
 }
 
 // ── The rows with one sentence (panel of 1.6.2, O5) ─────────────────────────
@@ -319,13 +313,13 @@ const FOLD_MIN = 3;
 /** The general sentence of a verdict that a check lowered. The server writes it
  *  (_NOT_SUPPORTED in soc_ai/agent/gates.py), and
  *  tests/test_p162_verdict_text_close.py holds the two equal. */
-const LOWERED_LINE = 'The evidence does not support the answer of the model';
+export const LOWERED_LINE = 'The evidence does not support the answer of the model';
 
 /** One place of a group: a row, or a fold of rows that state one sentence. */
 export type NeedsYouEntry<T> = { fold: false; item: T } | { fold: true; key: string; line: string; items: T[] };
 
 /** The rows of a group, with the rows that state one sentence in one fold.
- *  After a sweep about 20 rows of "Other investigations" led with the same
+ *  After a sweep about 20 investigations led with the same
  *  sentence, and the page was 5 to 7 windows tall (panel of 1.6.2, O5). The
  *  fold stands at the place of its first row, and the order of the server
  *  stays inside it.
@@ -341,7 +335,8 @@ export function foldEqualLines<T extends Pick<NeedsYouItem, 'type' | 'title' | '
   lineOf: (item: T) => string,
 ): NeedsYouEntry<T>[] {
   const keys = items.map((item) => {
-    const line = needsYouGroupOf(item) === 'other' && !item.authorization?.beyond ? lineOf(item) : '';
+    const folds = item.type === 'investigation' && item.verdict !== 'true_positive' && !item.authorization?.beyond;
+    const line = folds ? lineOf(item) : '';
     if (!line) return null;
     const rule = line.includes(LOWERED_LINE) ? `|${item.title}` : '';
     return `${item.verdict ?? ''}|${line}${rule}`;
@@ -376,27 +371,6 @@ export function foldRuleWords(items: readonly Pick<NeedsYouItem, 'title'>[]): st
   const more = names.length - 2;
   if (more === 0) return `Rules: ${names[0]} and ${names[1]}`;
   return `Rules: ${names[0]}, ${names[1]}, and ${more.toLocaleString('en-US')} more ${more === 1 ? 'rule' : 'rules'}`;
-}
-
-const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const;
-
-/** The highest severity of the rows, or null when no row holds one. */
-export function foldSeverity(items: readonly Pick<NeedsYouItem, 'severity'>[]): (typeof SEVERITIES)[number] | null {
-  return SEVERITIES.find((sev) => items.some((item) => item.severity === sev)) ?? null;
-}
-
-/** What the sweeps added to the investigations that wait. The count of the page
- *  rose while an analyst worked, and nothing named the cause (panel of 1.6.2,
- *  O5). `waiting` is the count of the investigations that wait, or null when it
- *  is not known: "these investigations" pointed at no noun (visual dogfood,
- *  NY-22). Null when no sweep added one. */
-export function sweepAddedWords(n: number, waiting: number | null, floor = false): string | null {
-  if (n <= 0) return null;
-  const count = `${floor ? 'at least ' : ''}${n.toLocaleString('en-US')}`;
-  const of = (total: number) => (total === 1 ? 'investigation that waits' : 'investigations that wait');
-  const added =
-    waiting === null ? `${count} ${of(n)}` : waiting === 1 ? `the 1 ${of(1)}` : `${count} of the ${waiting.toLocaleString('en-US')} ${of(waiting)}`;
-  return `In the last 24 hours, sweeps of Alerts added ${added}.`;
 }
 
 // ── The two parts and the two age groups (QU2) ──────────────────────────────
@@ -484,68 +458,22 @@ export function needsYouPartsWords(
   );
 }
 
-/** The order of the groups inside an age group: the order of the server
- *  (needs_you_facts.group_of). */
-const GROUP_RANK: Record<NeedsYouGroup, number> = {
-  campaign: 0,
-  true_positive: 1,
-  lead: 2,
-  other: 3,
-  rule: 4,
-  alerts: 5,
-};
-
-type SectionItem = Pick<NeedsYouItem, 'type' | 'part' | 'ageGroup' | 'eventAt'> &
-  Partial<Pick<NeedsYouItem, 'verdict' | 'relatedGroupId'>>;
-
-/** The age group that each item shows in. The server sorts by the age group
- *  first, so a "needs more info" verdict of this week led the older true
- *  positive of its activity. An investigation with another verdict shows in
- *  the older items when each true positive of its activity is older: the
- *  worst verdict of an activity leads (review 2026-11-23, R44). */
-function shownAges<T extends SectionItem>(items: readonly T[], now: number): Map<T, NeedsYouAge> {
-  const own = new Map(items.map((item) => [item, needsYouAgeOf(item, now)]));
-  // For each activity with a true positive: true when one is of this week.
-  const tpThisWeek = new Map<string, boolean>();
-  for (const item of items) {
-    if (item.type !== 'investigation' || item.verdict !== 'true_positive' || !item.relatedGroupId) continue;
-    tpThisWeek.set(item.relatedGroupId, !!tpThisWeek.get(item.relatedGroupId) || own.get(item) === 'week');
-  }
-  return new Map(
-    items.map((item) => {
-      const lead =
-        item.type === 'investigation' && item.verdict !== 'true_positive' && item.relatedGroupId
-          ? tpThisWeek.get(item.relatedGroupId)
-          : undefined;
-      return [item, lead === false ? 'older' : (own.get(item) ?? 'older')];
-    }),
-  );
-}
+type SectionItem = Pick<NeedsYouItem, 'type' | 'part' | 'ageGroup' | 'eventAt'>;
 
 /** The items in their parts, and in each part in the two age groups, the
- *  order of the server kept inside each. A part with no item is left out.
- *  A part that holds items shows both age groups, an empty one included.
- *  An item that shows with the older true positive of its activity takes
- *  the place of its group in the older items. */
+ *  order of the server kept inside each. A part and an age group with no item
+ *  are left out. */
 export function needsYouSections<T extends SectionItem>(
   items: readonly T[],
   now = Date.now(),
 ): { part: NeedsYouPart; ages: { age: NeedsYouAge; items: T[] }[] }[] {
   return PARTS.map((part) => {
     const inPart = items.filter((item) => needsYouPartOf(item) === part);
-    const shown = shownAges(inPart, now);
     return {
       part,
-      ages: AGES.map((age) => {
-        const aged = inPart.filter((item) => shown.get(item) === age);
-        const moved = aged.some((item) => needsYouAgeOf(item, now) !== age);
-        return {
-          age,
-          items: moved
-            ? [...aged].sort((a, b) => GROUP_RANK[needsYouGroupOf(a)] - GROUP_RANK[needsYouGroupOf(b)])
-            : aged,
-        };
-      }).filter((a) => a.items.length > 0),
+      ages: AGES.map((age) => ({ age, items: inPart.filter((item) => needsYouAgeOf(item, now) === age) })).filter(
+        (a) => a.items.length > 0,
+      ),
     };
   }).filter((section) => section.ages.length > 0);
 }
@@ -613,6 +541,68 @@ export function needsYouShowsImpact(item: Pick<NeedsYouItem, 'verdict'>): boolea
   return item.verdict === 'true_positive';
 }
 
+// ── The row of two lines (plan 1.7.0-rc2, P-07 to P-09) ─────────────────────
+
+/** The reason on line 2: "Why:" or "Open:" and one whole sentence. `full` is
+ *  the text of an older server, which sends no short reason. */
+export function rowReason(
+  item: Pick<NeedsYouItem, 'reasonShort' | 'reasonShortLabel'>,
+  full: string,
+): { label: 'Why' | 'Open'; text: string } | null {
+  const text = item.reasonShort || full;
+  if (!text) return null;
+  return { label: item.reasonShort && item.reasonShortLabel === 'open' ? 'Open' : 'Why', text };
+}
+
+/** The count that stands alone in the detail of a campaign: "4 alerts". Null
+ *  when the detail holds another fact, and the open row then states it. */
+export function campaignAlertWords(detail: string): string | null {
+  return /^([\d,]+ alerts?(?: between the parties)?)\.$/.exec(detail.trim())?.[1] ?? null;
+}
+
+/** The time of a row: the clock alone for a time of today in UTC, else the date
+ *  and the clock. The date states its year only when the year is not the present
+ *  one, as the time filter does. The hover states the whole date. */
+export function rowTime(iso: string, now = Date.now()): string {
+  const stamp = utcStamp(iso);
+  const today = new Date(now).toISOString().slice(0, 10);
+  if (stamp.startsWith(`${today} `)) return stamp.slice(today.length + 1);
+  const year = today.slice(0, 5);
+  return stamp.startsWith(year) ? stamp.slice(year.length) : stamp;
+}
+
+/** The longest reason of a changed verdict on the row. A longer one is in the
+ *  open row. */
+const CHANGE_REASON_MAX = 72;
+
+/** The lines about a person: who owns the alert group, and who changed the
+ *  verdict. Each has a name and a time. `rest` is the reason that is too long
+ *  for the row. */
+export function personLines(
+  item: Pick<NeedsYouItem, 'owner' | 'ownerSince' | 'verdictChange'>,
+  verdictWords: (verdict: string) => string,
+): { key: string; by: string; text: string; rest: string | null }[] {
+  const out: { key: string; by: string; text: string; rest: string | null }[] = [];
+  if (item.owner) {
+    const since = item.ownerSince ? ` since ${utcStamp(item.ownerSince)}` : '';
+    out.push({ key: 'owner', by: item.owner, text: `owns this alert group${since}.`, rest: null });
+  }
+  const c = item.verdictChange;
+  if (c) {
+    const from = c.fromVerdict ? ` from ${verdictWords(c.fromVerdict)}` : '';
+    const at = c.at ? ` at ${utcStamp(c.at)}` : '';
+    const reason = c.reason?.trim() ?? '';
+    const fits = reason !== '' && reason.length <= CHANGE_REASON_MAX;
+    out.push({
+      key: 'verdict',
+      by: c.by,
+      text: `changed the verdict${from} to ${verdictWords(c.toVerdict)}${at}.${fits ? ` Reason: ${/[.!?]$/.test(reason) ? reason : `${reason}.`}` : ''}`,
+      rest: reason && !fits ? reason : null,
+    });
+  }
+  return out;
+}
+
 // ── The rule items (rule decisions) ─────────────────────────────────────────
 
 /** "471 investigations: 470 with checked evidence, 1 with weak evidence". The first
@@ -655,11 +645,6 @@ export function isDocumentId(token: string): boolean {
  *  to upper case twice only ("4d6cTp8BwxVkvmc70vqw"), and the word before the
  *  list says what it is, so mixed case and a digit are enough. */
 const isCitedId = (t: string) => /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z0-9_-]{20}$/.test(t);
-
-/** A bare context key of the model, such as `host_alert_profile`. It has three
- *  words or more, as in plainHeadline. A name such as svc_backup has two, and
- *  stays. */
-const CONTEXT_KEY = /^[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}$/;
 
 /** The person of a verdict that an analyst set, and the verdict text
  *  without the prefix of the stored form "Verdict set by <name>: <text>".
@@ -737,8 +722,9 @@ function dropBareIds(text: string): string {
  *  ids are the cited evidence of the expanded row and of the investigation
  *  page. */
 export function needsYouHeadline(text: string): string {
-  // "(id svc_sql_prod)" can name an account, so a context key after "id" stays.
-  return tidy(dropBareIds(dropIdLists(text, (x, named) => !named && CONTEXT_KEY.test(x))));
+  // A context key after "id" can name a record, so it stays. An account such as
+  // "(svc_sql_prod)" is no context key, so it stays too (CI2-01).
+  return tidy(dropBareIds(dropIdLists(text, (x, named) => !named && isContextKey(x))));
 }
 
 /** True when a sentence of the summary says what the line of the row says.
@@ -851,6 +837,13 @@ export function needsYouWindowWords(range: string, custom?: { from: string; to: 
   return older ? `older than ${span}` : `in the last ${span}`;
 }
 
+/** The range of the counts line before the server states it: "Last 24 hours".
+ *  At all time the counts hold 7 days, as the Alert groups filter does. */
+export function countsRangeLabel(range: string, custom?: { from: string; to: string } | null): string {
+  const words = needsYouWindowWords(range === 'all' ? '7d' : range, custom).replace(/^in the /, '');
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
 /** The header under a filter: "30 of 137 items, older than 30 days." With a
  *  type that soc-ai could not read, both numbers are floors: "At least 9 of
  *  at least 106 items, older than 30 days." */
@@ -889,15 +882,18 @@ export function olderShowWords(
  *  false positives are older than 30 days." Null when nothing is older.
  *  Under a type filter the line names only the part of that type, because
  *  "Show them." keeps the type: the investigations for Investigations, the
- *  open false positives for Rules, and nothing for another type. */
+ *  open false positives for Rules, and nothing for another type. `floor` marks
+ *  the investigations as a minimum: soc-ai reads the newest true positives, so
+ *  its limit leaves out the oldest ones. */
 export function olderLineWords(
   older: NeedsYouOlder | null | undefined,
   filter: NeedsYouItemType | null = null,
+  floor = false,
 ): string | null {
   if (!older) return null;
   const { investigations, falsePositives } = olderCounts(older, filter);
   const parts = [
-    investigations > 0 ? nn(investigations, 'investigation', 'investigations') : null,
+    investigations > 0 ? `${floor ? 'At least ' : ''}${nn(investigations, 'investigation', 'investigations')}` : null,
     falsePositives > 0 ? nn(falsePositives, 'open false positive', 'open false positives') : null,
   ].filter((p): p is string => p !== null);
   if (parts.length === 0) return null;
@@ -961,6 +957,10 @@ export function ruleAckCount(item: Pick<NeedsYouItem, 'confident' | 'count' | 'a
 export function ruleCountChangedWords(alerts: number): string {
   return `soc-ai wrote nothing. The rule has ${nn(alerts, 'alert', 'alerts')} to acknowledge. Press again to acknowledge ${alerts === 1 ? 'it' : 'them'} in Security Onion.`;
 }
+
+/** The two labels of the button that opens and closes the rules. */
+export const SHOW_RULES = 'Show the rules';
+export const HIDE_RULES = 'Hide the rules';
 
 /** The line under the bulk bar when the selection holds a rule. */
 export const RULE_ALERTS_STAY_OPEN = 'Archive and Dismiss of a rule write nothing to Security Onion. Its alerts stay open there.';

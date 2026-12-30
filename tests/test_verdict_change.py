@@ -764,6 +764,10 @@ def test_the_headline_of_a_refuted_report_ignores_an_action_of_the_model() -> No
     # Negative control: a normal report keeps the rationale of its first action.
     normal = {"summary": MODEL_TEXT, "recommended_actions": [{"rationale": "Escalate the host."}]}
     assert _first_rationale(normal) == "Escalate the host."
+    # An unchanged verdict with no action ends its headline by the shared rule.
+    # A split at ". " stored "The login came from J".
+    kept = {"summary": "The login came from J. Smith on ws-1. It is expected."}
+    assert _first_rationale(kept) == "The login came from J. Smith on ws-1"
 
 
 async def _icmp_run(settings: Settings) -> list[Any]:

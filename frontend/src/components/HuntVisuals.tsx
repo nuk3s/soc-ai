@@ -533,8 +533,12 @@ export function HuntVisuals({ findings, affectedHosts = [], charts = [], ordinal
   // numbers each finding as its card does.
   const map = useMemo(() => huntGraphView(findings, affectedHosts, ordinals), [findings, affectedHosts, ordinals]);
   // The addresses that only a title names, apart from the hosts. They are no
-  // hosts of the hunt.
-  const addressCount = (n: number, type: string) => (n > 0 ? ` · ${n} ${type} address${n === 1 ? '' : 'es'}` : '');
+  // hosts of the hunt. "1 host · 1 internal address" gave two names to two
+  // marks of one type (dogfood 2026-12-27, HHC2-18).
+  const addressCount = (n: number, type: string) =>
+    n > 0
+      ? ` · ${n}${map.hosts > 0 ? ' more' : ''} ${type} ${n === 1 ? 'address in a title' : 'addresses in titles'}`
+      : '';
   const titleAddressRows = findings.map(extraTitleAddresses);
   const anyTitleAddress = titleAddressRows.some((r) => r.length > 0);
   const number = (i: number) => (ordinals?.[i] ?? i) + 1;

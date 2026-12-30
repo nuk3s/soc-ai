@@ -259,7 +259,7 @@ def search_title(
         return None
     if tool_name == "t_query_zeek_logs":
         flow = str(args.get("community_id") or "").strip()
-        what = f"the Zeek logs of the flow {flow}" if flow else "the Zeek logs"
+        what = f"the Zeek logs of the connection {flow}" if flow else "the Zeek logs"
     else:
         what = f"for {_subject(str(args.get('query') or ''))}"
     minutes = args.get("time_range_minutes")

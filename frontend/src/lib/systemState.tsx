@@ -11,17 +11,25 @@ import { AUDIT_FAILING, AUDIT_FALLBACK, AUDIT_LOSES, AUDIT_RECOVERED, AUDIT_STOP
 // The Operator entry of the sidebar and the situation strip of the home page
 // state one count of system warnings. The count has two parts: the
 // dependencies that are down or degraded (GET /health), and the setup checks
-// that fail or warn (GET /health/preflight). While a dependency is down, the
-// count has the first part only (decision D-33 of 2026-12-25). The Status page holds the rows
-// behind the count. The usability study of 2026-11-22 found the system state
+// that fail or warn (GET /health/preflight). While a dependency is down or
+// degraded, the count has the first part only (decision D-33 of 2026-12-25 and
+// E-19 of 2026-12-27). The Status page holds the rows behind the count. The usability study of 2026-11-22 found the system state
 // on five surfaces with five names (E2), and a collapsed Operator group that
 // hid each failure (E8).
 // ---------------------------------------------------------------------------
 
-/** How often the dependencies are read again while each one answers. */
-export const HEALTH_POLL_MS = 60_000;
+/** How often the dependencies are read again while each one answers. This wait
+ *  is also the time in which a soc-ai that stops goes unseen. With
+ *  HEALTH_RETRY_MS and HEALTH_LATE_MS it is below 20 s: the pill said
+ *  "connected" for up to 105 s over a held read (panel of 1.6.2, M12). The
+ *  server keeps a probe for 15 s, so most of these reads probe nothing. */
+export const HEALTH_POLL_MS = 10_000;
+/** A read with no answer after this time ends the claim "connected". The limit
+ *  of the read stays at 20 s, because three slow probes can take 15 s: a late
+ *  answer is not a soc-ai that is down. */
+export const HEALTH_LATE_MS = 4_000;
 /** How often they are read again while the read fails or a dependency is not
- *  ok, so a recovery shows soon. The server keeps a probe for the same time. */
+ *  ok. The server keeps a probe for the same time. */
 export const HEALTH_TROUBLE_POLL_MS = 15_000;
 /** The wait before the second health read, after a failed first one. */
 export const HEALTH_RETRY_MS = 5_000;
@@ -68,22 +76,23 @@ function depHeadline(label: string, c: HealthComponent, key: DownDep['key']): st
   // An older server sends no kind.
   const kind = c.kind ?? '';
   if (key === 'audit') return AUDIT_HEADLINE[kind] ?? auditFailingHeadline(c);
-  if (kind === 'slow') return key === 'es' ? 'The grid is slow. Counts can be late.' : `${label} is slow.`;
+  if (kind === 'slow') return key === 'es' ? `${label} is slow. Counts can be late.` : `${label} is slow.`;
   if (kind === 'overloaded') return `${label} is overloaded. Retry later.`;
   // The API answers the probe, and a write to it failed. The strip said
   // only "6 setup checks warn." (review 2026-12-12, round 3, state G). The
   // detail of the server names the type of the write (F13). Only the Security
   // Onion leg sends these kinds. A write that got no answer can have landed,
   // so its headline claims no failure (panel of 1.6.2, F10).
-  if (kind === 'writes_refused') return 'A write to the Security Onion API failed.';
+  if (kind === 'writes_refused') return 'A write to Security Onion failed.';
   if (kind === 'writes_unconfirmed') return 'Security Onion did not confirm a write.';
   if (kind === 'writes_paused') return 'Automatic acknowledge is paused.';
   if (kind === 'partial') return `${label} reads are incomplete.`;
   return `${label} is not reachable.`;
 }
 
-/** The dependencies that do not answer as they must. The grid, the model
- *  gateway, the Security Onion API and the audit writes block work. PCAP is
+/** The dependencies that do not answer as they must. Elasticsearch, the model
+ *  gateway, Security Onion and the audit writes block work. The first and the
+ *  third have the names of their rows on Status (decision E-23). PCAP is
  *  optional and is no part of the list. A page from an older build has no
  *  `so` or `audit` field, and an absent field is not a failure. */
 export function downDeps(h: Health | null): DownDep[] {
@@ -99,9 +108,9 @@ export function downDeps(h: Health | null): DownDep[] {
     headline: depHeadline(label, c, key),
     tone: upstreamState(c) === 'down' ? 'danger' : 'warn',
   });
-  if (!h.es.ok) out.push(dep('es', 'The grid', h.es));
+  if (!h.es.ok) out.push(dep('es', 'Elasticsearch', h.es));
   if (!h.llm.ok) out.push(dep('llm', 'The model gateway', h.llm));
-  if (h.so && !h.so.ok) out.push(dep('so', 'The Security Onion API', h.so));
+  if (h.so && !h.so.ok) out.push(dep('so', 'Security Onion', h.so));
   // An audit trail that soc-ai does not know yet is not down or degraded.
   // The setup check "audit writes" states the unread fact, and the count
   // holds it there (review 2026-12-12, round 3).
@@ -121,6 +130,9 @@ export interface SystemState {
   /** True when the first read of GET /health failed. The state then says
    *  nothing before the retry, and no list waits for it. */
   healthMissed?: boolean;
+  /** True when a read of GET /health waits for its answer for longer than
+   *  HEALTH_LATE_MS. The last answer is then no proof that soc-ai answers. */
+  healthLate?: boolean;
   /** The error of the newest failed read, while healthFailed is true. */
   healthError?: unknown;
   /** The time of the last good read of GET /health, in ms. */
@@ -167,6 +179,17 @@ function useSystemPoll(enabled: boolean): SystemState {
     let recheckTimer: ReturnType<typeof setTimeout> | undefined;
     // The failed reads in a row.
     let fails = 0;
+    // The start of the oldest read since the last good answer, and the timer
+    // that marks the state as late.
+    let since: number | null = null;
+    let lateTimer: ReturnType<typeof setTimeout> | undefined;
+    const planLate = (ms: number) => {
+      clearTimeout(lateTimer);
+      lateTimer = setTimeout(
+        () => setHealth((s) => (s.health && !s.healthFailed ? { ...s, healthLate: true } : s)),
+        ms,
+      );
+    };
     // A parked tab does not poll.
     const plan = (ms: number) => {
       clearTimeout(timer);
@@ -188,11 +211,17 @@ function useSystemPoll(enabled: boolean): SystemState {
       clearTimeout(timer);
       open = true;
       again = false;
+      if (since === null) {
+        since = Date.now();
+        planLate(HEALTH_LATE_MS);
+      }
       getHealth().then(
         (h) => {
           if (!alive) return;
           open = false;
           fails = 0;
+          since = null;
+          clearTimeout(lateTimer);
           setHealth({ health: h, healthFailed: false, healthAt: Date.now() });
           if (again) return read();
           const trouble = inTrouble(h);
@@ -210,9 +239,14 @@ function useSystemPoll(enabled: boolean): SystemState {
           // up. The state keeps the last answer and reads once more.
           if (fails === 1) {
             setHealth((s) => (s.health || s.healthMissed ? s : { ...s, healthMissed: true }));
+            // The second read has its own short time to answer, so one dropped
+            // connection does not move the pill. The end is the same for a
+            // first read that failed at once and one that failed late.
+            planLate(Math.max(0, (since ?? 0) + HEALTH_RETRY_MS + HEALTH_LATE_MS - Date.now()));
             return plan(HEALTH_RETRY_MS);
           }
-          setHealth((s) => ({ ...s, healthFailed: true, healthError: e }));
+          clearTimeout(lateTimer);
+          setHealth((s) => ({ ...s, healthFailed: true, healthLate: false, healthError: e }));
           plan(HEALTH_TROUBLE_POLL_MS);
         },
       );
@@ -241,6 +275,7 @@ function useSystemPoll(enabled: boolean): SystemState {
       alive = false;
       clearTimeout(timer);
       clearTimeout(recheckTimer);
+      clearTimeout(lateTimer);
       stopHealth();
       document.removeEventListener('visibilitychange', onVisible);
     };
@@ -288,18 +323,17 @@ export function useSystemState(): SystemState {
   return shared ?? own;
 }
 
-const isDown = (deps: DownDep[]) => deps.some((d) => d.tone === 'danger');
 /** The health pill counts the sensor PCAP, and downDeps leaves it out because
- *  it blocks no work. During an outage the count of the mark adds it, so that
+ *  it blocks no work. While another dependency is down or degraded, the count of the mark adds it, so that
  *  the mark is equal to the pill. */
 const pcapDown = (h: Health | null) => h?.pcap?.ok === false;
 
 /** The count of system warnings: each dependency that is down or degraded,
- *  and each setup check that fails or warns. While a dependency is down, only
- *  the dependencies count, as on the health pill, and with them a sensor PCAP
- *  that is down. PCAP alone starts no outage here. Most checks then fail for the
- *  same cause: one outage gave "3 down" on the pill and 12 here (decision D-33,
- *  SS-15). Setup health on Status still lists each check. Null before any read landed,
+ *  and each setup check that fails or warns. While a dependency is down or
+ *  degraded, only the dependencies count, as on the health pill, and with them a
+ *  sensor PCAP that is down. PCAP alone starts no such state here. Most checks
+ *  then fail for the same cause: one outage gave "3 down" on the pill and 12
+ *  here (D-33), and one slow dependency gave "1 degraded" and 6 (E-19, SS-15). Setup health on Status still lists each check. Null before any read landed,
  *  and null while the newest read of GET /health failed: the top bar then
  *  states the failure, and an older answer is no count of now. */
 export function systemWarningCount(state: SystemState): number | null {
@@ -307,8 +341,8 @@ export function systemWarningCount(state: SystemState): number | null {
   if (!state.health && !state.preflight) return null;
   const checks = state.preflight ? state.preflight.failing + state.preflight.warned : 0;
   const deps = downDeps(state.health);
-  if (isDown(deps)) return deps.length + (pcapDown(state.health) ? 1 : 0);
-  return deps.length + checks;
+  if (deps.length > 0) return deps.length + (pcapDown(state.health) ? 1 : 0);
+  return checks;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -324,8 +358,8 @@ export function systemStateSentence(state: SystemState): string {
   const failing = state.preflight?.failing ?? 0;
   const warned = state.preflight?.warned ?? 0;
   const parts: string[] = deps.map((d) => d.headline);
-  if (isDown(deps)) {
-    // The same rule as the count: no count of the checks during an outage.
+  if (deps.length > 0) {
+    // The same rule as the count: no count of the checks.
     if (pcapDown(state.health)) parts.push('The sensor PCAP is not reachable.');
     if (failing + warned > 0) parts.push('Setup health lists the checks that fail or warn.');
     return parts.join(' ');
@@ -333,6 +367,8 @@ export function systemStateSentence(state: SystemState): string {
   if (failing > 0) parts.push(`${plural(failing, 'setup check fails', 'setup checks fail')}.`);
   if (warned > 0) parts.push(`${plural(warned, 'setup check warns', 'setup checks warn')}.`);
   if (parts.length === 0) {
+    // The words of the pill, which reads "checking".
+    if (state.healthLate) return 'The console reads the system state.';
     // Each part states the good state only when the console read that part.
     const good: string[] = [];
     // Without the setup checks, nothing else states the unread audit trail.

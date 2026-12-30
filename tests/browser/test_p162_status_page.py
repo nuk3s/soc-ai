@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -35,7 +37,7 @@ def test_the_custom_range_menu_is_whole_in_the_panel(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/operate", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/operate")
     panel = page.locator("[data-tour='status-escalations']")
     segments = panel.get_by_test_id("time-segments")
     expect(segments).to_be_visible(timeout=_WAIT_MS)
@@ -56,7 +58,7 @@ def test_a_press_on_the_filter_keeps_the_range_in_the_address(
     page: Page, demo_mode_stack: dict
 ) -> None:
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/operate", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/operate")
     panel = page.locator("[data-tour='status-escalations']")
     panel.get_by_role("button", name="7d").click()
     expect(panel.get_by_role("button", name="7d")).to_have_attribute(

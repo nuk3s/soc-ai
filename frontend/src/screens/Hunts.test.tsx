@@ -1221,7 +1221,7 @@ describe('Hunts list lead rows', () => {
         'ws-sales-04 made 30 connections to 203.0.113.246 on tcp/443 in an hour. Its baseline is 7.',
         'ET HUNTING Periodic Outbound HTTPS Connection Possible Beacon: true positive at 0.86',
       );
-      expect(line).toBe('One of 3 observations: ETPRO TROJAN Win32/Emotet CnC Activity (POST)');
+      expect(line).toBe('One of the 3 observations that the hunt read: ETPRO TROJAN Win32/Emotet CnC Activity (POST)');
       expect(line).not.toMatch(/newest|oldest|latest/i);
     });
 
@@ -1372,13 +1372,18 @@ describe('Hunts list status word', () => {
       findingCount: 7,
       threatFindingCount: 4,
       outcome: 'threats_confirmed',
-      outcome_label: '3 confirmed · 1 needs more info · of 4 threat findings',
+      outcome_label: '3 confirmed, 1 needs more info, of 4 threat findings',
       findingsInvestigated: 4,
       findingsTotal: 4,
       findingsConfirmed: 3,
     });
     const status = await screen.findByTestId('hunt-status');
-    expect(status.textContent).toBe('3 confirmed · 1 needs more info · of 4 threat findings');
+    // The chip names the outcome, and the count sentence is the second line
+    // (HHC-28, second pass).
+    expect(within(status).getByTestId('hunt-status-outcome').textContent).toBe('3 threat findings confirmed');
+    expect(within(status).getByTestId('hunt-status-counts').textContent).toBe(
+      '3 confirmed, 1 needs more info, of 4 threat findings',
+    );
     const row = status.closest('.grid') as HTMLElement;
     expect(row.textContent).not.toMatch(/\d+ · \d+ threat\b/);
     cleanup();
@@ -1393,8 +1398,8 @@ describe('Hunts list status word', () => {
       findingsTotal: 4,
       findingsConfirmed: 3,
     });
-    expect((await screen.findByTestId('hunt-status')).textContent).toBe(
-      '3 confirmed · 1 needs more info · of 4 threat findings',
+    expect((await screen.findByTestId('hunt-status-counts')).textContent).toBe(
+      '3 confirmed, 1 needs more info, of 4 threat findings',
     );
   });
 

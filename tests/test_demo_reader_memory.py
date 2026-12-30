@@ -221,6 +221,21 @@ class _Memory:
         self.garbage = 0
 
 
+async def test_the_base_keeps_no_statement_of_the_warm_reads(demo: Demo) -> None:
+    """The warm reads compiled about 360 statements on the base, about 30 MB of the process.
+
+    No visitor uses the base after the start. The loops of the process can compile some.
+    """
+    engine = demo.registry._real["db_engine"].sync_engine
+    kept = [str(compiled) for compiled in engine._compiled_cache.values()]
+    assert len(kept) < 100, len(kept)
+    # The control: the cache of the reader holds the statements of the pages.
+    async with demo.arrived() as client:
+        assert (await client.get("/api/v1/needs-you/items")).status_code == 200
+    _dialect, statements = demo.registry._engines._shared[True]
+    assert len(statements) >= 20
+
+
 async def test_the_housekeeping_gives_memory_back_after_a_load(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

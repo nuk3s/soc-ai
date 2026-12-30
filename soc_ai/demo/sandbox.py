@@ -78,8 +78,10 @@ from soc_ai.demo.guard import (
 )
 from soc_ai.demo.own_store import COPIES_DIR
 from soc_ai.store.db import (
+    SQLITE_CONNECT_ARGS,
     SQLITE_DRIVER,
     SQLITE_SIBLING_SUFFIXES,
+    StoreConnection,
     make_private_dir,
     make_sessionmaker,
     sqlite_store_file,
@@ -396,7 +398,9 @@ class _Engines:
 
     async def _dialect(self, path: Path, *, reader: bool) -> tuple[Any, Statements]:
         if reader not in self._shared:
-            first = create_async_engine(f"{SQLITE_DRIVER}:///{path}", poolclass=NullPool)
+            first = create_async_engine(
+                f"{SQLITE_DRIVER}:///{path}", poolclass=NullPool, connect_args=SQLITE_CONNECT_ARGS
+            )
             async with first.connect() as conn:  # the first connect completes the dialect
                 await conn.execute(text("SELECT 1"))
             dialect = first.sync_engine.dialect
@@ -417,7 +421,7 @@ class _Engines:
         # Mode rw opens a file and never makes one. A thread that connects after
         # the end of the copy gets an error, and no empty file stays.
         address = f"file:{quote(str(path))}?mode=rw"
-        opened: dict[str, Any] = {**kwargs, "uri": True}
+        opened: dict[str, Any] = {**kwargs, **SQLITE_CONNECT_ARGS, "uri": True}
         if reader:
             opened = {"async_creator_fn": lambda _address: _open_reader(path)}
         on_connect = dialect.on_connect()
@@ -500,10 +504,7 @@ def _open_reader(path: Path) -> aiosqlite.Connection:
     def connect() -> Any:  # it acts as a connection of the driver
         return _ReaderConnection(path)
 
-    made = aiosqlite.Connection(connect, iter_chunk_size=64)
-    # SQLAlchemy does the same for a connection that it makes.
-    made._thread.daemon = True
-    return made
+    return StoreConnection(connect, iter_chunk_size=64)
 
 
 # A statement that only reads. A PRAGMA counts as one, because it cannot change the
@@ -943,6 +944,9 @@ class DemoRegistry:
         for name, real in self._real.items():
             setattr(self.app.state, name, Tripwire(real, name))
         egress.install(host, port)
+        # The warm reads compiled each long statement of the pages on the base. No visitor
+        # uses the base from here on, and the reader and the copies keep their own statements.
+        self._real["db_engine"].clear_compiled_cache()
         # The start leaves millions of objects that stay. With them in each full
         # collection, Python starts one very late, and the memory of a burst of
         # requests stays in use. Frozen objects do not count.
@@ -1638,10 +1642,14 @@ def listener_pid(port: int) -> int | None:
         if not entry.name.isdigit():
             continue
         try:
-            if any(os.readlink(fd) in sockets for fd in (entry / "fd").iterdir()):
-                return int(entry.name)
-        except OSError:
+            handles = os.listdir(entry / "fd")
+        except OSError:  # the process ended, or another user has it
             continue
+        for handle in handles:
+            # A process closes handles during this loop. The list also holds its own handle.
+            with contextlib.suppress(OSError):
+                if os.readlink(entry / "fd" / handle) in sockets:
+                    return int(entry.name)
     return None
 
 

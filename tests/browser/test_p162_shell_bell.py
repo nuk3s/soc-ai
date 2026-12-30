@@ -19,6 +19,8 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -49,7 +51,7 @@ def test_the_path_of_a_machine_holds_its_name_or_no_second_part(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{base}/app{_rename(page, base)}", wait_until="networkidle")
+    open_page(page, f"{base}/app{_rename(page, base)}")
     expect(page.locator("main h1").first).to_contain_text(_NAME, timeout=_WAIT_MS)
     path = page.get_by_test_id("topbar-breadcrumb")
     if width == 1440:
@@ -71,7 +73,7 @@ def test_the_system_mark_of_the_rail_is_no_number_and_keeps_the_wrench_in_view(
     )
     page.add_init_script("localStorage.setItem('soc-ai:navCollapsed', '1')")
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/alerts")
     mark = page.get_by_test_id("sidebar-system-warnings")
     expect(mark).to_have_text("!", timeout=_WAIT_MS)
     link = page.get_by_role("link", name=re.compile(r"^Status, \d+ system warnings?$"))
@@ -97,24 +99,20 @@ def test_the_list_of_notifications_starts_in_the_upper_half(
     assert box["y"] <= 450, box
 
 
-@pytest.mark.parametrize("place", ["page", "bell"])
-def test_the_focus_stays_near_a_press_of_the_keyboard(
-    page: Page, demo_mode_stack: dict, place: str
-) -> None:
-    # The demo writes nothing, so the test answers for the server.
+def test_the_focus_stays_near_a_press_of_the_keyboard(page: Page, demo_mode_stack: dict) -> None:
+    # The demo writes nothing, so the test answers for the server. The page of the
+    # notifications has no such button since the dogfood of 2026-12-27 (SS2-02).
     page.route(
         "**/api/v1/hunts/shadow-hits/read-all", lambda route: route.fulfill(json={"read": 1})
     )
-    base = demo_mode_stack["base_url"]
-    page.goto(f"{base}/app/{'notifications' if place == 'page' else 'hosts'}")
-    if place == "bell":
-        page.locator("[data-tour='bell']").click()
+    page.goto(f"{demo_mode_stack['base_url']}/app/hosts")
+    page.locator("[data-tour='bell']").click()
     button = page.get_by_test_id("notifications-mark-hits-read")
     expect(button).to_be_enabled(timeout=_WAIT_MS)
     button.focus()
     page.keyboard.press("Enter")
-    want = "main" if place == "page" else "[role='dialog'][aria-label='Notifications']"
-    expect(page.locator(want)).to_be_focused(timeout=_WAIT_MS)
+    panel = page.locator("[role='dialog'][aria-label='Notifications']")
+    expect(panel).to_be_focused(timeout=_WAIT_MS)
 
 
 @pytest.mark.parametrize("width", [360, 1440])
@@ -139,9 +137,10 @@ def test_the_bell_marks_a_fault_that_its_first_rows_leave_out(
     bell = page.locator("[data-tour='bell']")
     expect(bell).to_have_attribute("aria-label", re.compile(r"\b1 or more faults"))
     bell.click()
-    line = page.get_by_test_id("bell-faults-below")
-    expect(line).to_have_text("1 fault is lower in the list. Select Show more to load it.")
-    expect(page.get_by_test_id("notif-summary")).to_have_text("12 loaded of 13+ notifications")
+    # The panel shows the fault itself (dogfood 2026-12-27, SS2-01).
+    faults = page.get_by_test_id("bell-faults")
+    expect(faults.get_by_test_id("bell-title")).to_have_text("Triage failed, no verdict: ET TEST B")
+    expect(page.get_by_test_id("notif-summary")).to_have_text("12 of 13+ notifications")
     panel = page.get_by_role("dialog", name="Notifications")
     assert panel.evaluate("e => e.scrollWidth - e.clientWidth") <= 1
 
@@ -163,8 +162,8 @@ def test_a_list_that_the_server_cut_offers_no_empty_press(
     page.goto(f"{demo_mode_stack['base_url']}/app/notifications?range=30d")
     main = page.locator("main")
     expect(main).to_contain_text(
-        "3 loaded of 3+ notifications: 3 completed investigations. More notifications can exist, "
-        "but the page cannot load them.",
+        "The list shows 3 of 3+ notifications: 3 about investigations. More notifications can "
+        "exist, but the page cannot show them.",
         timeout=_WAIT_MS,
     )
     expect(main).not_to_contain_text("200 notifications at most")

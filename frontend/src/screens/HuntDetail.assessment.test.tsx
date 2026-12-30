@@ -58,6 +58,8 @@ const CONFIRMED: HuntFinding = {
 
 const SENTENCE =
   'The hunt states that the activity is suspicious. The verdicts of the investigations decide the outcome.';
+/** The part of it that the text of the hunt below does not repeat (HHC2-19). */
+const REASON = 'The verdicts of the investigations decide the outcome.';
 
 function hunt(over: Partial<HuntDetailData>): HuntDetailData {
   return {
@@ -152,7 +154,7 @@ describe('the hunt page of a suspicious hunt', () => {
       hunt({
         findings: [CONFIRMED],
         outcome: 'threats_confirmed',
-        outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+        outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
         outcome_headline: SENTENCE,
         assessment: 'suspicious',
         findingsTotal: 1,
@@ -167,16 +169,18 @@ describe('the hunt page of a suspicious hunt', () => {
     expect(chip.textContent).toBe('1 threat finding confirmed');
     const found = screen.getByTestId('hunt-found');
     const headline = within(found).getByTestId('hunt-outcome-headline');
-    expect(headline.textContent).toBe(SENTENCE);
+    // The text of the hunt starts with "Suspicious", so the line gives the
+    // reason of the chip only (HHC2-19).
+    expect(headline.textContent).toBe(REASON);
     // The sentence sits between the chip and the bottom line.
     const follows = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(follows(chip, headline)).toBe(true);
     expect(follows(headline, screen.getByTestId('hunt-bottom-line'))).toBe(true);
     // One time on the page. It states no count: the support line states it.
-    expect(count(document.body.textContent ?? '', SENTENCE)).toBe(1);
+    expect(count(document.body.textContent ?? '', REASON)).toBe(1);
     expect(SENTENCE).not.toMatch(/\d/);
     expect(screen.getByTestId('hunt-bottom-line-count').textContent).toBe(
-      'Verdicts: 1 confirmed · 0 need more info · of 1 threat finding.',
+      'Verdicts: 1 confirmed, 0 need more info, of 1 threat finding.',
     );
   });
 

@@ -49,7 +49,7 @@ def test_the_check_reads_each_form_of_a_stated_default() -> None:
     assert _stated("Off is the default and calls no webhook.") is False
     assert _stated("The tuned default is 0.2.") == 0.2
     assert _stated("A text with no default.") is None
-    assert {"auto_ack_fp_enabled", "notify_enabled", "rule_decision_days"} <= set(STATED)
+    assert {"notify_enabled", "rule_decision_days"} <= set(STATED)
 
 
 def test_the_auto_acknowledge_help_names_the_standing_rule_decision() -> None:

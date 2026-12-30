@@ -52,6 +52,8 @@ from soc_ai.api.webui._shared import (
     router,
 )
 from soc_ai.api.webui.kind_labels import kind_label
+from soc_ai.api.webui.reason_short import MAX_CHARS as REASON_MAX_CHARS
+from soc_ai.api.webui.reason_short import activity_sentence, reason_short
 from soc_ai.bootstrap_credential import clear_bootstrap_credential, uses_generated_password
 from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import decisions as campaign_decisions
@@ -269,13 +271,16 @@ class _NotifCut:
     def finish(
         self, rows: list[NotificationOut], limit: int, response: Response | None
     ) -> list[NotificationOut]:
-        """The first ``limit`` rows. The headers state a cut, and the faults of all rows."""
+        """The first ``limit`` rows. The headers state a cut, and the faults of all rows.
+
+        The writes with no known result keep a place (:func:`_keep_stopped_writes`).
+        """
         if response is not None:
             if self.cut or len(rows) > limit:
                 response.headers[NOTIF_MORE_HEADER] = "1"
             faults = sum(1 for row in rows if _is_fault(row))
             response.headers[NOTIF_FAULTS_HEADER] = f"{faults}{'+' if self.fault_cut else ''}"
-        return rows[:limit]
+        return _keep_stopped_writes(rows, limit)
 
 
 # The rows that report no fault of soc-ai, by the prefix of the id. The console has
@@ -357,6 +362,10 @@ _DOSSIER_NOTIF_CAP = 3
 # the complete set; this is the "it is happening now" signal, not the ledger.
 _FAILED_NOTIF_CAP = 3
 
+# Writes with no known result shown at once. A restart in a grid outage can leave
+# many. Status names each of them.
+_STOPPED_WRITE_NOTIF_CAP = 3
+
 # What to call the trouble, per probe classification (soc_ai.webui.probes). The
 # bell said "unreachable" for every one of them, including a grid answering 429
 # in the same second (dogfood 2026-08-14, D9). An unclassified failure keeps
@@ -372,13 +381,13 @@ _DEP_TROUBLE = {
     "unreadable": "is reachable. No events index pattern is configured",
 }
 
-# The one term for each dependency in operator text (dogfood 2026-10-19, H1
-# STE 19 and 20). "The grid" is Security Onion and its Elasticsearch. The
-# Security Onion API carries the writes, so it keeps its own name.
+# The one term for each dependency in operator text: the name of its row on
+# Status (decision E-23 of 2026-12-27). The reader of "The grid is unreachable"
+# opened Status and found no row "grid".
 _DEP_LABEL = {
-    "es": "The grid",
+    "es": "Elasticsearch",
     "llm": "The model gateway",
-    "so": "The Security Onion API",
+    "so": "Security Onion",
 }
 
 
@@ -386,7 +395,7 @@ def _dep_consequence(dep: str, kind: str) -> str:
     """What a down dependency stops, in one sentence.
 
     Every row ended "Investigations are degraded." That named no effect, and
-    for the Security Onion API it was wrong: investigations run, and the writes
+    for Security Onion it was wrong: investigations run, and the writes
     fail (dogfood 2026-10-19, H1 STE 21).
     """
     if kind == "slow":
@@ -529,6 +538,31 @@ def _audit_write_notifications(request: Request) -> list[NotificationOut]:
             href="/operate",
             at=_at(since),
         )
+    ]
+
+
+async def _stopped_write_notifications(request: Request, limit: int) -> list[NotificationOut]:
+    """One row for each write to Security Onion whose result is not known, the newest first.
+
+    The writes and the words are those of the Security Onion row on Status
+    (:func:`~soc_ai.tools.write_exec.stopped_text`). They are in memory, so a
+    15-second poll reads no index. The id names the write, so a dismissal
+    holds for that write. The row leaves with its write: a landed write, a read
+    of the grid, or 24 hours after its audit record.
+    """
+    from soc_ai.tools.write_exec import grid_write_record, stopped_text  # noqa: PLC0415 - lazy
+
+    writes = grid_write_record(request.app.state).stopped.shown()
+    return [
+        NotificationOut(
+            id=f"{_STOPPED_WRITE_PREFIX}:{write.write_id}",
+            tone="warn",
+            title=stopped_text(write),
+            when=_ago(write.at.isoformat()),
+            href="/operate",
+            at=_at(write.at),
+        )
+        for write in reversed(writes[-limit:])
     ]
 
 
@@ -1289,8 +1323,10 @@ async def list_notifications(
     certificate, a paused Oracle, a failing or paused Auto-Investigate, a
     quality alarm, a dossier conflict, the unread shadow hits, the analytics
     soc-ai held, the open leads and the failed triages) and the runs.
-    :func:`by_urgency` orders them: confirmed threats, decisions that wait,
-    failures, notices, runs in flight, closures, then old notices. Two or more
+    :func:`by_urgency` orders them: confirmed threats, writes to Security
+    Onion with no known result, decisions that wait, failures, notices, runs
+    in flight, closures, then old notices. The limit keeps a place for such a
+    write (:func:`_keep_stopped_writes`). Two or more
     false positive closures fold into one row with a count and a link, and the
     same failure on the same subject folds into one row with a count.
 
@@ -1394,6 +1430,14 @@ async def list_notifications(
     )
     out.extend(_audit_chain_notifications(request))
     out.extend(_audit_write_notifications(request))
+    out.extend(
+        await capped.past_dismissed(
+            lambda n: _stopped_write_notifications(request, n),
+            as_built,
+            settle,
+            _notif_cap(_STOPPED_WRITE_NOTIF_CAP, limit, share=4),
+        )
+    )
     out.extend(_tls_notifications(request))
     out.extend(_oracle_pause_notifications(request))
     out.extend(_auto_investigate_health_notifications(request))
@@ -1894,12 +1938,16 @@ def _fold_same_failures(
 # The urgency tiers of the bell, first to last.
 _TIER_DEPENDENCY_DOWN = 0
 _TIER_THREAT = 1
-_TIER_DECISION = 2
-_TIER_FAILURE = 3
-_TIER_NOTICE = 4
-_TIER_RUNNING = 5
-_TIER_CLOSURE = 6
-_TIER_OLD_NOTICE = 7
+_TIER_STOPPED_WRITE = 2
+_TIER_DECISION = 3
+_TIER_FAILURE = 4
+_TIER_NOTICE = 5
+_TIER_RUNNING = 6
+_TIER_CLOSURE = 7
+_TIER_OLD_NOTICE = 8
+
+# The prefix of the id of a write to Security Onion with no known result.
+_STOPPED_WRITE_PREFIX = "stopped-write"
 
 _THREAT_OUTCOMES = frozenset({"threat_found", "threats_confirmed"})
 # The notices that describe a past moment. Past the bell window they sink
@@ -1930,9 +1978,11 @@ def _urgency_tier(row: NotificationOut, *, stale_before: datetime) -> int:
     parts = row.id.split(":", 2)
     prefix = parts[0]
     if prefix == "dep-down" and len(parts) > 1 and parts[1] in _DEP_LABEL:
-        # The grid, the model gateway or the Security Onion API is down.
+        # Elasticsearch, the model gateway or Security Onion is down.
         # Every other row of the bell reads through it.
         return _TIER_DEPENDENCY_DOWN
+    if prefix == _STOPPED_WRITE_PREFIX:
+        return _TIER_STOPPED_WRITE
     if prefix == "inv-done":
         # The tone of a verdict row: danger is a true positive, warn a
         # verdict that waits on more info, accent a closure.
@@ -1978,11 +2028,12 @@ def by_urgency(
 
     A dependency that is down first: the grid, the model gateway or the
     Security Onion API. With it down, no other row is reliable. Then the
-    confirmed threats, the decisions that wait (a lead, a verdict
-    that needs more info), the failures and the standing conditions, then
-    the notices, the runs in flight and the closures. A notice that describes
-    a moment older than the bell window sinks below the closures. Inside a
-    tier the newest row comes first, and a row with no moment ends its tier.
+    confirmed threats, the writes to Security Onion with no known result, the
+    decisions that wait (a lead, a verdict that needs more info), the failures
+    and the standing conditions, then the notices, the runs in flight and the
+    closures. A notice that describes a moment older than the bell window
+    sinks below the closures. Inside a tier the newest row comes first, and a
+    row with no moment ends its tier.
 
     The bell listed 3 old analytic notices, 3 failed triages and 6 false
     positives as its first 12 rows, and the true positives were rows 35 to 37
@@ -1999,6 +2050,21 @@ def by_urgency(
         )
 
     return sorted(rows, key=order)
+
+
+def _keep_stopped_writes(rows: list[NotificationOut], limit: int) -> list[NotificationOut]:
+    """The first ``limit`` rows of a list in the order of urgency, with a place for each write.
+
+    A write with no known result comes after the confirmed threats, so 12
+    true positives pushed it out of the default list. The last other rows make
+    room. The writes take a quarter of the list at most, the share of their
+    source, so the order of the list does not change.
+    """
+    kept, cut = rows[:limit], rows[limit:]
+    writes = [row for row in cut if row.id.startswith(f"{_STOPPED_WRITE_PREFIX}:")]
+    held = sum(1 for row in kept if row.id.startswith(f"{_STOPPED_WRITE_PREFIX}:"))
+    room = min(len(writes), max(0, limit // 4 - held))
+    return kept[: len(kept) - room] + writes[:room] if room else kept
 
 
 async def _grid_gap_notifications(request: Request, *, since: datetime) -> list[NotificationOut]:
@@ -2469,6 +2535,9 @@ class NeedsYouCountOut(BaseModel):
     # example a skipped cluster. The count is then a floor too. It stands apart
     # from ``alert_floor``, whose text names the group limit (AL-34).
     alert_incomplete: bool = False
+    # True when more true positives can wait than soc-ai read, so
+    # ``investigations_waiting`` and ``decisions`` are floors.
+    investigations_floor: bool = False
     # The rules with one or more open false positives, each one decision
     # (round 3, RS3): soc-ai holds the acknowledge, and the analyst decides
     # once on the rule (soc_ai.api.webui.routes_rule_decisions).
@@ -2591,6 +2660,29 @@ async def request_needs_you_runs(
             db, since=since, until=until, state=request.app.state, clock=clock, archived=archived
         )
     return memo[key]
+
+
+async def needs_you_scan_cut(db: Any, *, archived: ArchivedMode = "exclude") -> bool:
+    """Whether the scan of :func:`needs_you_runs` left a true positive out.
+
+    Each count of the investigations that wait is then a floor. With 1000 true
+    positives that wait the list stated a total of 500, the cap of the scan.
+    """
+    from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
+
+    beyond = (
+        select(Investigation.id)
+        .where(*_needs_you_sql(archived))
+        .offset(_PENDING_ACTION_SCAN)
+        .limit(1)
+    )
+    return await db.scalar(beyond) is not None
+
+
+async def _scan_cut_now(state: Any) -> bool:
+    """:func:`needs_you_scan_cut` in a session of its own."""
+    async with state.db_sessionmaker() as db:
+        return await needs_you_scan_cut(db)
 
 
 async def pending_action_runs(
@@ -2720,7 +2812,7 @@ def _needs_you_sql(archived: ArchivedMode = "exclude") -> list[Any]:
     archive = archived_cond(Investigation, archived)
     return [
         # The run half of the rule, in SQL (:func:`action_rules.run_requests`).
-        Investigation.status == "complete",
+        inv_svc.ended_with_verdict_sql(),
         Investigation.verdict == action_rules.WAITING_VERDICT,
         Investigation.is_fallback.isnot(True),
         Investigation.is_synth_eval.isnot(True),
@@ -3556,7 +3648,10 @@ async def needs_you_count(request: Request) -> NeedsYouCountOut:
             offset=0,
             needs_you=True,
         )
-        out.investigations_waiting = waiting.total
+        out.investigations_waiting, out.investigations_floor = (
+            waiting.total,
+            await _scan_cut_now(request.app.state),
+        )
     except Exception:
         _LOGGER.warning("needs-you: the investigation run count failed (continuing)", exc_info=True)
         out.investigations_waiting = None
@@ -3709,6 +3804,19 @@ class NeedsYouItemOut(BaseModel):
     # The authorization of an investigation item, for the tag of the row.
     # Null for a row with no authorization and for the other types.
     authorization: NeedsYouAuthorizationOut | None = None
+    # One whole sentence, which can wrap, for the second line of the
+    # row (reason_short.reason_short, decision P-08). The label is ``open``
+    # when the sentence is an open question, else ``why``.
+    reasonShort: str = ""
+    reasonShortLabel: Literal["why", "open"] = "why"
+    # The person who owns the alert group of an investigation item, and since
+    # when (decision P-09). A change of the triage state keeps the time. Null on
+    # the other items.
+    owner: str | None = None
+    ownerSince: str | None = None
+    # The last change of the verdict of an investigation item by a person.
+    # Null when no person changed it, and on the other items.
+    verdictChange: ny_facts.NeedsYouVerdictChangeOut | None = None
 
 
 class NeedsYouItemsOut(BaseModel):
@@ -3736,11 +3844,22 @@ class NeedsYouItemsOut(BaseModel):
     ``sweep_added`` counts the investigations under the filter that a sweep
     finished in the last 24 hours (:func:`_sweep_added`). It counts the rows
     that the list read, so ``sweep_added_floor`` is true when more match.
+
+    ``total_floor`` is true when more investigations can wait than soc-ai
+    read, so ``total`` and ``window_total`` are floors. ``matching_floor``
+    says the same of ``matching`` and of the investigations of
+    ``counts_by_type``.
+
+    ``alerts`` holds the counts line: the alert groups of the range, their
+    events and their verdicts (:class:`ny_facts.NeedsYouAlertCountsOut`). It
+    is null when soc-ai did not read the groups of the range.
     """
 
     items: list[NeedsYouItemOut] = Field(default_factory=list)
     total: int = 0
+    total_floor: bool = False
     matching: int = 0
+    matching_floor: bool = False
     window_total: int | None = None
     counts_by_type: dict[str, int] = Field(
         default_factory=lambda: dict.fromkeys(ny_facts.COUNT_KEYS, 0)
@@ -3750,6 +3869,7 @@ class NeedsYouItemsOut(BaseModel):
     older: ny_facts.NeedsYouOlderOut | None = None
     sweep_added: int = 0
     sweep_added_floor: bool = False
+    alerts: ny_facts.NeedsYouAlertCountsOut | None = None
 
 
 # The most items of one type that the list reads for a page. The page asks
@@ -3766,6 +3886,9 @@ class _Part:
     total: int
     # The investigations of ``items`` that a sweep added.
     sweep_added: int = 0
+    # Whether ``matching`` and ``total`` are floors.
+    matching_floor: bool = False
+    total_floor: bool = False
 
 
 # The time that the count of the sweeps looks back.
@@ -3852,7 +3975,13 @@ def _campaign_machines(
 
     def named(parties: Sequence[Any]) -> list[ny_facts.NeedsYouMachineOut]:
         return [
-            ny_facts.NeedsYouMachineOut(name=p.name, address=p.address)
+            # A party of the list has ``machine_key``, and a machine of a new
+            # investigation has ``key``.
+            ny_facts.NeedsYouMachineOut(
+                name=p.name,
+                address=p.address,
+                machineKey=getattr(p, "machine_key", None) or getattr(p, "key", None),
+            )
             for p in parties
             if p.name or p.address
         ]
@@ -3978,6 +4107,54 @@ def _campaign_items(
     return out
 
 
+async def _waiting_rows(
+    db: Any,
+    flt: ny_facts.ItemsFilter,
+    wanted: Sequence[str],
+    *,
+    cap: int,
+    archived: ArchivedMode,
+) -> tuple[inv_svc.InvestigationPage, list[Any]]:
+    """The first page of the investigations that wait, and their rows up to ``cap``.
+
+    One query gives at most :data:`inv_svc.MAX_PAGE_LIMIT` rows, fewer than the
+    cap of the list. The items after them stood in ``matching`` and on no page.
+    """
+
+    async def read(limit: int, offset: int) -> inv_svc.InvestigationPage:
+        return await inv_svc.query_page(
+            db,
+            limit=limit,
+            offset=offset,
+            needs_you_ids=wanted,
+            sort=inv_svc.SORT_VERDICT,
+            since=flt.since,
+            until=flt.until,
+            archived=archived,
+        )
+
+    page = await read(cap, 0)
+    rows = list(page.rows)
+    while flt.wants("investigation") and len(rows) < min(cap, page.total):
+        more = (await read(cap - len(rows), len(rows))).rows
+        if not more:
+            break
+        rows += more
+    return page, rows
+
+
+async def _scan_floors(db: Any, flt: ny_facts.ItemsFilter) -> dict[str, bool]:
+    """``total_floor`` and ``matching_floor`` of the investigations (:func:`needs_you_scan_cut`)."""
+    total = await needs_you_scan_cut(db)
+    if not flt.wants("investigation"):
+        matching = False
+    elif flt.archived == "only":
+        matching = await needs_you_scan_cut(db, archived="only")
+    else:
+        matching = total
+    return {"total_floor": total, "matching_floor": matching}
+
+
 async def _investigation_items(
     request: Request,
     db: Any,
@@ -4006,23 +4183,15 @@ async def _investigation_items(
     found = await request_needs_you_runs(request, db, since=None, archived=archived)
     pending = {run_id: n for run_id, n in found.items() if n > 0}
     wanted = sorted(found)
-    page = await inv_svc.query_page(
-        db,
-        limit=max(1, cap),
-        needs_you_ids=wanted,
-        sort=inv_svc.SORT_VERDICT,
-        since=flt.since,
-        until=flt.until,
-        archived=archived,
-    )
+    page, rows = await _waiting_rows(db, flt, wanted, cap=max(1, cap), archived=archived)
     matching = page.total if flt.wants("investigation") else 0
+    floors = await _scan_floors(db, flt)
     total = page.total
     if flt.narrows:
         live = await request_needs_you_runs(request, db, since=None)
         total = (await inv_svc.query_page(db, limit=1, needs_you_ids=sorted(live))).total
     if not flt.wants("investigation"):
-        return _Part([], 0, total)
-    rows = list(page.rows)
+        return _Part([], 0, total, **floors)
     # An investigation beyond the authorization of its campaign says so first.
     links = await campaign_svc.links_of(db, [inv.id for inv in rows])
     # The read-only demo marks each row action not executable, with its reason.
@@ -4047,9 +4216,11 @@ async def _investigation_items(
     )
     # The headline under the mark of each run, the rule of each list row (QU1).
     marks = await authorized_svc.marks_for(db, [inv.authorization_id for inv in rows])
+    owners = await ny_facts.group_owners(db, rows)
     out: list[NeedsYouItemOut] = []
     for inv in rows:
         actions = pending.get(inv.id, 0)
+        asked: list[str] = []
         headline = _timeline.list_headline(
             inv.report,
             rationale=inv.rationale,
@@ -4114,10 +4285,36 @@ async def _investigation_items(
                 canCloseNoVerdict=inv.id not in found,
                 canMarkHandled=no_action and action_rules.mark_handled_applies(inv),
                 authorization=authorization,
+                **_reason_and_persons(inv, headline, asked, owners.get(str(inv.id))),
             )
         )
-    swept = await _sweep_added(db, rows, state=request.app.state, archived=archived)
-    return _Part(out, matching, total, sweep_added=swept)
+    return _Part(
+        out,
+        matching,
+        total,
+        sweep_added=await _sweep_added(db, rows, state=request.app.state, archived=archived),
+        **floors,
+    )
+
+
+def _reason_and_persons(
+    inv: Any, headline: str, questions: Sequence[str], owner: tuple[str, str | None] | None
+) -> dict[str, Any]:
+    """The short reason of an investigation item, its owner and its verdict change."""
+    short = reason_short(
+        headline,
+        verdict=inv.verdict,
+        report=inv.report,
+        questions=questions,
+        fallback=activity_sentence(inv),
+    )
+    return {
+        "reasonShort": short.text,
+        "reasonShortLabel": short.label,
+        "owner": owner[0] if owner else None,
+        "ownerSince": owner[1] if owner else None,
+        "verdictChange": ny_facts.verdict_change(inv),
+    }
 
 
 def _gap_beside(
@@ -4370,8 +4567,8 @@ def _alert_item(groups: ny_facts.UntriagedGroups, window: str) -> NeedsYouItemOu
 _ALERT_LIST_PRESETS = {1: "24h", 3: "3d", 7: "7d", 30: "30d"}
 
 
-def _alert_window_words(start: datetime, end: datetime, *, ends_now: bool) -> tuple[str, str]:
-    """The words and the Alerts link of the window of the alert groups item.
+def _alert_window(start: datetime, end: datetime, *, ends_now: bool) -> tuple[str, str, str]:
+    """The words, the range word and the Alerts link of one window of the alert groups.
 
     A window that ends now and spans a whole number of days reads "in the
     last 7 days" and links to that preset of the Alerts list. Any other
@@ -4384,15 +4581,49 @@ def _alert_window_words(start: datetime, end: datetime, *, ends_now: bool) -> tu
         words = "in the last 24 hours" if days == 1 else f"in the last {days} days"
         preset = _ALERT_LIST_PRESETS.get(days)
         if preset:
-            return words, f"/alerts?range={preset}&verdict=untriaged"
+            return words, preset, f"/alerts?range={preset}"
     else:
         words = f"from {_bell_stamp(start)} to {_bell_stamp(end)}"
     window = urlencode({"range": "custom", "from": _iso_z(start), "to": _iso_z(end)})
-    return words, f"/alerts?{window}&verdict=untriaged"
+    return words, "custom", f"/alerts?{window}"
+
+
+def _alert_window_words(start: datetime, end: datetime, *, ends_now: bool) -> tuple[str, str]:
+    """The words of the window, and the link to its groups with no verdict."""
+    words, _range, href = _alert_window(start, end, ends_now=ends_now)
+    return words, f"{href}&verdict=untriaged"
+
+
+def _alert_counts_out(
+    groups: ny_facts.UntriagedGroups,
+    start: datetime,
+    end: datetime,
+    *,
+    capped: bool = False,
+    ends_now: bool = True,
+) -> ny_facts.NeedsYouAlertCountsOut | None:
+    """The counts line of one read of the alert groups, with the range that it covers."""
+    if groups.alerts is None:
+        return None
+    words, range_, href = _alert_window(start, end, ends_now=ends_now)
+    label = words.removeprefix("in the ")
+    return ny_facts.NeedsYouAlertCountsOut(
+        range=range_,
+        label=f"{label[0].upper()}{label[1:]}",
+        since=ny_facts.iso(start) or "",
+        until=ny_facts.iso(end) or "",
+        href=href,
+        capped=capped,
+        floor=groups.floor,
+        incomplete=groups.incomplete,
+        groups=groups.alerts.groups,
+        events=groups.alerts.events,
+        verdicts=dict(groups.alerts.verdicts),
+    )
 
 
 # The sentence of an alert groups item whose window the cap cut.
-ALERT_CAP_SENTENCE = "The item counts at most the last 30 days of the window."
+ALERT_CAP_SENTENCE = "soc-ai counts only the last 30 days of this time range."
 
 
 def _alert_window_item(
@@ -4535,6 +4766,28 @@ async def _rule_part(request: Request, flt: ny_facts.ItemsFilter) -> _RulePart:
     )
 
 
+def _state_reason(item: NeedsYouItemOut) -> None:
+    """Set the short reason of an item that is no investigation, from its ``why``.
+
+    The first sentence of a lead that no hunt read since its reopen is the one
+    word "Reopened.", so the short reason starts after it.
+    """
+    if item.type == "campaign":
+        fallback = item.detail
+    elif item.type == "lead":
+        hunted = item.action == ny_facts.LEAD_DECIDE_ACTION
+        fallback = ny_facts.LEAD_HUNTED_WHY if hunted else ny_facts.LEAD_NOT_HUNTED_WHY
+    elif item.type == "alerts":
+        fallback = f"{item.title}."
+    else:
+        fallback = item.detail
+    short = reason_short(item.why.removeprefix("Reopened. "), fallback=fallback)
+    if len(short.text) > REASON_MAX_CHARS:
+        # Code wrote ``why``, so the limit holds for it (P-08).
+        short = reason_short("", fallback=fallback)
+    item.reasonShort, item.reasonShortLabel = short.text, short.label
+
+
 def _older_cut() -> datetime:
     """The cut of the line "older than 30 days": naive UTC, from the server clock."""
     return auth_svc.utcnow() - timedelta(days=ny_facts.OLDER_DAYS)
@@ -4572,19 +4825,64 @@ def campaign_clock(row: Any) -> datetime | None:
     return found
 
 
+# The longest that a read of Needs you waits for the first alert count of its
+# campaigns, and the wait before a read tries again for the same campaign.
+FIRST_COUNTS_WAIT_S = 2.0
+_FIRST_COUNTS_RETRY_S = 60.0
+
+
+async def _read_first_counts(state: Any, rows: Sequence[Any]) -> bool:
+    """Read the grid for the campaigns of ``rows`` that hold no alert count. True after a try.
+
+    The refresh loop reads the count some time after the start of the server,
+    and the campaign page reads it on a visit. So the first read of Needs you
+    after a start showed campaign rows with no count. The wait has a bound,
+    and one try for each campaign and minute, so a grid that does not answer
+    does not hold each read of the page. The refresh loop tries again.
+    """
+    unread = [row.id for row in rows if row.alerts is None]
+    elastic, settings = getattr(state, "elastic", None), getattr(state, "settings", None)
+    if not unread or elastic is None or settings is None or grid_gap_probe.grid_seen_down(state):
+        return False
+    tried: dict[int, float] = getattr(state, "_first_counts_tried", None) or {}
+    now = time.monotonic()
+    tried = {k: at for k, at in tried.items() if now - at < _FIRST_COUNTS_RETRY_S}
+    due = [i for i in unread if i not in tried][: campaign_svc.EVENTS_REFRESH_MAX]
+    state._first_counts_tried = {**tried, **dict.fromkeys(due, now)}
+    if not due:
+        return False
+    try:
+        async with asyncio.timeout(FIRST_COUNTS_WAIT_S), state.db_sessionmaker() as db:
+            for campaign_id in due:
+                await campaign_svc.refresh_events(db, campaign_id, elastic, settings)
+    except TimeoutError:
+        _LOGGER.info("needs-you items: the grid gave no alert count of a campaign in time")
+    return True
+
+
 async def _campaign_part(request: Request, flt: ny_facts.ItemsFilter, cap: int) -> _Part:
     """The campaigns that wait under the filter, by their last activity."""
-    async with request.app.state.db_sessionmaker() as db:
+    state = request.app.state
+
+    async def read(db: Any, live: list[Any] | None = None) -> list[Any]:
+        rows = (
+            await needs_you_campaign_rows(db, archived=flt.archived == "only")
+            if live is None or flt.archived == "only"
+            else live
+        )
+        return [r for r in rows if flt.holds(campaign_clock(r))]
+
+    async with state.db_sessionmaker() as db:
         live = await campaign_svc.waiting_campaigns(db)
         total = len(live)
         if not flt.wants("campaign"):
             return _Part([], 0, total)
-        rows = (
-            await needs_you_campaign_rows(db, archived=True)
-            if flt.archived == "only"
-            else list(live)
-        )
-        rows = [r for r in rows if flt.holds(campaign_clock(r))]
+        rows = await read(db, live)
+    # The grid read holds no session of this read.
+    tried = await _read_first_counts(state, rows[: max(1, cap)])
+    async with state.db_sessionmaker() as db:
+        if tried:
+            rows = await read(db)
         shown = rows[: max(1, cap)]
         worst = await ny_facts.campaign_impacts_and_severities(db, [row.id for row in shown])
         stories = await _campaign_stories(db, shown)
@@ -4665,17 +4963,17 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
     reasons or groups, and ``archived`` ``only`` lists the archived items.
     ``matching`` and ``counts_by_type`` count the items under the filter.
     ``total`` stays the whole queue. ``limit`` and ``offset`` page the
-    sorted list, at most 200 items. A read that sends either one reads each
-    type up to ``NEEDS_YOU_ITEMS_SCAN`` items before the sort, so each page
-    of the same filter cuts one sorted list. Each type reads in its own
-    order, and a cut of each type before the sort repeated an item on two
-    pages and put another on none. A read with neither keeps 200 items of
-    each type. With no window the item of the alert groups keeps the 7 days
+    sorted list, at most 200 items. Each read takes each type up to
+    ``NEEDS_YOU_ITEMS_SCAN`` items before the sort, so each page of the same
+    filter cuts one sorted list. Each type reads in its own order, and a cut
+    of each type before the sort repeated an item on two pages and put
+    another on none. With no window the item of the alert groups keeps the 7 days
     of ``GET /needs-you`` and states them, so the page and the badge count
     the same groups. Under a window the item reads the window of the page,
     capped at its last 30 days, and states the window and the cap. Its
     groups then count in ``matching`` and in ``counts_by_type``, and
-    ``window_total`` states the whole with those groups.
+    ``window_total`` states the whole with those groups. ``alerts`` states
+    every alert group of the same read, for the counts line of the page.
 
     Each type fails alone, and ``unknown`` names it.
     """
@@ -4684,10 +4982,10 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
     flt = _items_filter(since, until, type, reason, archived)
     # The module value at the call: a test lowers the cap of the list.
     size = min(limit, NEEDS_YOU_ITEMS_MAX)
-    # A read that names the page reads each type up to the scan cap, so each
-    # page of one filter cuts the same sorted list.
-    paging = "limit" in request.query_params or "offset" in request.query_params
-    cap = NEEDS_YOU_ITEMS_SCAN if paging else NEEDS_YOU_ITEMS_MAX
+    # Each type reads up to the scan cap, because each type reads in its own
+    # order. A cut at the size of the page before the sort lost a High
+    # investigation behind 200 investigations with a worse impact (P-05).
+    cap = NEEDS_YOU_ITEMS_SCAN
     out = NeedsYouItemsOut()
     items: list[NeedsYouItemOut] = []
 
@@ -4696,6 +4994,8 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
         items += part.items
         out.total += part.total
         out.matching += part.matching
+        out.total_floor = out.total_floor or part.total_floor
+        out.matching_floor = out.matching_floor or part.matching_floor
         out.counts_by_type[ny_facts.count_key(name)] += part.matching
 
     try:
@@ -4743,7 +5043,11 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
         # total counts the groups of 7 days, so it is the number of GET
         # /needs-you.
         out.total += count
+        now = auth_svc.utcnow()
         if not flt.windowed:
+            if flt.archived == "exclude":
+                week = ny_facts.window_span(routes_alerts.NEEDS_YOU_ALERT_RANGE)
+                out.alerts = _alert_counts_out(groups, now - week, now)
             # At all time the item keeps the 7 days of the badge and states
             # them, so the page and the badge count the same groups.
             if count > 0 and flt.wants("alerts") and flt.archived == "exclude":
@@ -4754,10 +5058,12 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
             # Under a window the item reads the page window, capped at 30
             # days, and states the window and the cap (lane D2). Its groups
             # then count in the counts of the window.
-            now = auth_svc.utcnow()
             start, end, capped = routes_alerts.needs_you_alert_window(flt.since, flt.until, now)
             window_groups = await _window_untriaged_groups(request, start, end)
             in_window = window_groups.count
+            out.alerts = _alert_counts_out(
+                window_groups, start, end, capped=capped, ends_now=flt.until is None
+            )
             # The whole of the header under the window holds the groups that
             # ``matching`` counts. The groups of a window that reaches past the
             # 7 days are in no badge, and "62 of 6 items" stated a part larger
@@ -4787,19 +5093,23 @@ async def needs_you_items(  # noqa: PLR0915 - one pass over the five types
         )
     # The part and the age group of each item (QU2). The item of the alert
     # groups names no event, and its window gives its age.
-    now = datetime.now(UTC)
+    read_at = datetime.now(UTC)
     for item in items:
         item.part = ny_facts.part_of(item.type)
         item.ageGroup = (
-            alert_age if item.type == "alerts" else ny_facts.age_group(item.eventAt, now)
+            alert_age if item.type == "alerts" else ny_facts.age_group(item.eventAt, read_at)
         )
-    # This week first, then the most important: the groups, then impact,
-    # severity and the newest event (:func:`ny_facts.order_key`). The list was
-    # the oldest first, and the live lead was its last row.
+        if not item.reasonShort:
+            _state_reason(item)
+    # This week first, then the threat decisions by severity, impact, verdict
+    # and the newest event (:func:`ny_facts.order_key`, decision P-05). The
+    # list was the oldest first, and the live lead was its last row.
     items.sort(key=ny_facts.order_key)
     out.items = items[offset : offset + size]
     # The related facts of the items of the page only: the order reads none.
     await _related_facts(request, out.items)
+    # What the machines of a campaign did and what soc-ai observed for a lead.
+    await ny_facts.state_facts(request.app.state.db_sessionmaker, out.items)
     return out
 
 
@@ -5611,7 +5921,7 @@ async def _cached_health_probes(state: Any, settings: Settings) -> dict[str, dic
             "llm": await _bounded_probe(probes.probe_llm(settings), "The LLM gateway", settings),
             "so": await _bounded_probe(
                 probes.probe_so_api(getattr(state, "auth", None), settings),
-                "The Security Onion API",
+                "Security Onion",
                 settings,
             ),
         }

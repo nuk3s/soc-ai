@@ -12,6 +12,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 20000
@@ -29,7 +31,7 @@ def test_the_first_action_ends_inside_the_window(
 ) -> None:
     page.set_viewport_size({"width": 1440, "height": 900})
     base = demo_mode_stack["base_url"]
-    page.goto(f"{base}/app/alerts?range=30d&drawer={_RUNS[run]}", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d&drawer={_RUNS[run]}")
     button = page.get_by_role("dialog").get_by_test_id("action-card-0").get_by_role("button").first
     expect(button).to_be_visible(timeout=_WAIT_MS)
     page.wait_for_timeout(500)  # the drawer slides in

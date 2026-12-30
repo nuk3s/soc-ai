@@ -235,9 +235,12 @@ def test_the_items_list_each_decision_once_the_most_important_first(client: Test
         "window_total",
         "counts_by_type",
         "rule_facts",
+        "total_floor",
+        "matching_floor",
         "older",
         "sweep_added",
         "sweep_added_floor",
+        "alerts",
     }
     assert body["unknown"] == []
     # No window: the whole of the header is the total.

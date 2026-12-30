@@ -3,6 +3,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes, useNavigate } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MAIN_CONTENT_ID } from '../shell/AppShell';
 import { NeedsYou, NEEDS_YOU_KEY_NOTE } from './NeedsYou';
 
 vi.mock('../lib/api', async () => {
@@ -170,6 +171,28 @@ describe('the row keys of Needs you', () => {
     expect(await screen.findByText('investigation page')).toBeInTheDocument();
   });
 
+  // The skip link puts the focus on the main region, and Enter did nothing there.
+  it('opens the highlighted item with Enter from the main region of the page', async () => {
+    mount();
+    await screen.findAllByTestId('needs-you-item');
+    press('j');
+    const main = document.body.appendChild(document.createElement('main'));
+    main.id = MAIN_CONTENT_ID;
+    act(() => void fireEvent.keyDown(main, { key: 'Enter' }));
+    main.remove();
+    expect(await screen.findByText('investigation page')).toBeInTheDocument();
+  });
+
+  it('NEGATIVE CONTROL: Enter in another region of the page opens nothing', async () => {
+    mount();
+    await screen.findAllByTestId('needs-you-item');
+    press('j');
+    const other = document.body.appendChild(document.createElement('section'));
+    act(() => void fireEvent.keyDown(other, { key: 'Enter' }));
+    other.remove();
+    expect(screen.queryByText('investigation page')).toBeNull();
+  });
+
   it('lists the row keys in the shell sheet on "?", the one help surface', async () => {
     mount();
     await screen.findAllByTestId('needs-you-item');
@@ -313,7 +336,8 @@ describe('the row of a decision key stays clear of the lower edge', () => {
       await confirmKeyDismiss();
       await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
       await waitFor(() => expect(scroll).toHaveBeenCalledWith({ block: 'nearest' }));
-      expect(scroll.mock.contexts[0]).toBe(rows[0]);
+      // The question of the row scrolls first (WK2-07), and then the row.
+      expect(scroll.mock.contexts).toContain(rows[0]);
     } finally {
       Element.prototype.scrollIntoView = before;
     }
@@ -616,6 +640,11 @@ describe('the highlight on Back', () => {
 // page on a true positive row. Each other verdict keeps the one key.
 describe('the key d on a true positive row', () => {
   it('opens the confirm first, and the confirm dismisses', async () => {
+    // The list follows the write: a read after it leaves out the row.
+    vi.mocked(dismissAction).mockImplementation(async () => {
+      vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [NMI], total: 1 });
+      return { dismissed: true, by: 'analyst', at: '2026-11-23T08:37:00Z' } as never;
+    });
     mount();
     const rows = await screen.findAllByTestId('needs-you-item');
     press('j');
@@ -629,7 +658,9 @@ describe('the key d on a true positive row', () => {
     await confirmKeyDismiss();
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
     // The receipt states that the true positive stays and no case opens.
-    const receipt = await within(rows[0]).findByTestId('needs-you-item-dismissed');
+    // The row keeps it after the read that leaves out the row.
+    await waitFor(() => expect(rows[0]).toHaveAttribute('data-held', 'true'));
+    const receipt = within(rows[0]).getByTestId('needs-you-item-dismissed');
     expect(receipt).toHaveTextContent('The true positive verdict stays, and no case opens.');
   });
 

@@ -367,6 +367,22 @@ def _get(client: TestClient, path: str, **params: Any) -> Any:
     return _clean(res.json())
 
 
+def _drop_read_times(items: dict[str, Any]) -> None:
+    """Take the times of the read out of one answer of ``/needs-you/items``.
+
+    The bound of "older than 30 days" and both ends of the counts line move
+    with the clock of the server. The counts line always reads 7 days here,
+    so its length is a fact and its ends are not.
+    """
+    older = items.get("older")
+    if isinstance(older, dict):
+        older.pop("until", None)
+    counts = items.get("alerts")
+    if isinstance(counts, dict):
+        since, until = (datetime.fromisoformat(counts.pop(key)) for key in ("since", "until"))
+        assert until - since == timedelta(days=7), counts
+
+
 # The host of each lead of :func:`seed_store`. The host page states the time
 # of the last change of a lead as "Last seen" (review of the lane, finding 2).
 _LEAD_HOSTS = {"lead": "192.0.2.50", "hunted_lead": "192.0.2.51", "reopened_lead": "192.0.2.52"}
@@ -413,11 +429,8 @@ def pages(client: TestClient, seeded: dict[str, Any]) -> dict[str, Any]:
     out["notifications"] = [
         row for row in out["notifications"] if not str(row.get("id", "")).startswith(_HEALTH_ROWS)
     ]
-    # The bound of "older than 30 days" is a time of the read.
     for key in ("needs_you_items", "needs_you_archived"):
-        older = out[key].get("older")
-        if isinstance(older, dict):
-            older.pop("until", None)
+        _drop_read_times(out[key])
     for key in ("campaign", "reopened"):
         page = _get(client, f"/api/v1/campaigns/{seeded[key]}")
         page.pop("changes", None)
@@ -739,7 +752,7 @@ def test_the_undo_gives_back_the_leads_that_the_close_closed_with_the_campaign(
             "counts": _get(client, "/api/v1/leads/counts"),
         }
         out["campaign"].pop("changes", None)
-        out["needs_you"].pop("older", None)
+        _drop_read_times(out["needs_you"])
         for lead_id in leads:
             page = _get(client, f"/api/v1/hunts/leads/{lead_id}")
             page.pop("decisions", None)

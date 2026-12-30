@@ -8,10 +8,14 @@ import type { Me } from '../lib/types';
 import { LazyChangePasswordModal } from './LazyChangePasswordModal';
 import { useShell } from './ShellContext';
 
-function initials(username: string): string {
-  const parts = username.trim().split(/[\s._-]+/).filter(Boolean);
+/** The two characters of the avatar. "analyst1" and "analyst2" were both "AN",
+ *  so a name that ends in a digit gives its first letter and that digit. */
+export function initials(username: string): string {
+  const name = username.trim();
+  if (/^\D.*\d$/.test(name)) return (name[0] + name[name.length - 1]).toUpperCase();
+  const parts = name.split(/[\s._-]+/).filter(Boolean);
   if (parts.length >= 2) return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
-  return username.slice(0, 2).toUpperCase();
+  return name.slice(0, 2).toUpperCase();
 }
 
 /**

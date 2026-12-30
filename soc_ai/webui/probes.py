@@ -70,6 +70,16 @@ def _scrub(text: str) -> str:
     return out
 
 
+def _is_connection_error(exc: BaseException) -> bool:
+    """True for a failed connection of any client, a timeout apart."""
+    name = type(exc).__name__.lower()
+    return (isinstance(exc, ConnectionError) or "connect" in name) and "timeout" not in name
+
+
+def _letters(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
 def _safe_reason(exc: BaseException) -> str:
     """Build a secret-free one-line reason from an exception.
 
@@ -80,6 +90,11 @@ def _safe_reason(exc: BaseException) -> str:
     ``ApiError(429, …)``, and prefixing produced the doubled
     ``ApiError: ApiError(429, …)`` an operator met on the banner (dogfood
     2026-08-14, D11).
+
+    A connection error with an address gives the plain sentence of
+    :func:`_connect_sentence`, with no full stop, because the callers add their
+    own. One whose message repeats its class name loses the class name: Setup
+    health read "ConnectionError: Connection error" (dogfood 2, SS2-14).
     """
     name = type(exc).__name__
     # The reason is whole. A cut hid the end of the upstream message, and
@@ -87,6 +102,12 @@ def _safe_reason(exc: BaseException) -> str:
     msg = " ".join(_scrub(str(exc)).split())
     if not msg:
         return name
+    if _is_connection_error(exc):
+        sentence = _connect_sentence(_scrub(_cause_text(exc)))
+        if sentence:
+            return sentence.rstrip(".")
+        if _letters(msg).startswith(_letters(name)):
+            return msg
     return msg if msg.lower().startswith(name.lower()) else f"{name}: {msg}"
 
 
@@ -206,21 +227,22 @@ def _grid_failure(exc: BaseException) -> tuple[str, str]:
             )
         return (
             KIND_PARTIAL,
-            f"the grid did not read the whole index.{because} The results are incomplete.",
+            f"Elasticsearch did not read the whole index.{because} The results are incomplete.",
         )
     status = _status_code(exc)
     if status == 429 or "circuit_breaking_exception" in str(exc):
         return (
             KIND_OVERLOADED,
-            f"the grid is up and shedding load. HTTP {status or 429} tripped the "
+            f"Elasticsearch is up and shedding load. HTTP {status or 429} tripped the "
             f"circuit breaker.{_breaker_sizes(exc)} Retry once the load drops.",
         )
     name = type(exc).__name__
     if isinstance(exc, TimeoutError) or "timeout" in name.lower():
-        return KIND_TIMEOUT, f"the grid took the query and did not answer in time ({name})"
+        return KIND_TIMEOUT, f"Elasticsearch took the query and did not answer in time ({name})"
     if isinstance(exc, ConnectionError | OSError) or "connection" in name.lower():
         cause = _scrub(_cause_text(exc))
-        return KIND_REFUSED, _connect_sentence(cause) or f"the grid could not be reached: {cause}"
+        sentence = _connect_sentence(cause)
+        return KIND_REFUSED, sentence or f"Elasticsearch could not be reached: {cause}"
     return "", _safe_reason(exc)
 
 
@@ -455,7 +477,7 @@ async def probe_es(elastic: Any, settings: Any | None = None) -> dict[str, Any]:
             "ok": False,
             "kind": "unreadable",
             "detail": _scrub(
-                f"{banner}. The grid is reachable. No events index pattern is "
+                f"{banner}. Elasticsearch is reachable. No events index pattern is "
                 "configured. Nothing can be read."
             ),
         }

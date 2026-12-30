@@ -1432,7 +1432,7 @@ async def _feed_sources(
         if key in keys:
             ends.setdefault(str(alert_id), (key, (src, dst)))
     own = await inv_svc.complete_verdicts_for_alerts(db, sorted({*alert_ids, *ends}))
-    newest = {alert_id: runs[0][0] for alert_id, runs in own.items()}
+    newest = {a: run for a, runs in own.items() if (run := inv_svc.newest_complete(runs))}
     events = await _hold_events(db, list(newest.values()))
     feeds = await feed_hold.stored_feeds(db, list(newest.values()))
     alerts = {

@@ -254,6 +254,7 @@ def test_create_writes_the_record_the_decision_the_marks_and_the_beyond_change(
             "authorizationId": record.id,
             "label": "Red team test",
             "by": "anonymous",
+            "expiresAt": record.expires_at.replace(tzinfo=UTC).isoformat(),
         },
     ) in changes
     assert ("beyond", {"runId": web_2, "why": "target"}) in changes

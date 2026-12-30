@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import functools
+import gc
 import ipaddress
 import json
 import re
 import stat
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,17 @@ _NAME = re.compile(
 )
 
 
+@pytest.fixture(autouse=True)
+def no_collector() -> Iterator[None]:
+    """A history is one large tree with no cycle, so the collector only reads it again.
+
+    Its reads take a third of the time of each build.
+    """
+    gc.disable()
+    yield
+    gc.enable()
+
+
 @pytest.fixture(scope="module")
 def built() -> seed_history.History:
     return seed_history.build(anchor=ANCHOR)
@@ -36,6 +50,15 @@ def built() -> seed_history.History:
 @pytest.fixture(scope="module")
 def sources(built: seed_history.History) -> list[dict[str, Any]]:
     return [d["_source"] for d in built.fixture["documents"]]
+
+
+@functools.cache
+def _cast(seed: int) -> tuple[list[seed_history.Departure], list[dict[str, Any]]]:
+    """The departures of one seed over 17 days, and the sources of their records."""
+    history = seed_history.build(days=17, anchor=ANCHOR, seed=seed)
+    ids = {i for d in history.departures for i in d.as_dict()["document_ids"]}
+    planted = [d["_source"] for d in history.fixture["documents"] if d["_id"] in ids]
+    return history.departures, planted
 
 
 def _at(source: dict[str, Any]) -> datetime:
@@ -126,11 +149,12 @@ def test_an_ordinary_alert_has_the_shape_of_a_blind_alert(built: seed_history.Hi
     blind = seed_blind.build(anchor=ANCHOR, seed=1).fixture["alerts"]
     rules = {(a["_source"]["rule"]["name"], a["_source"]["rule"]["uuid"]) for a in blind}
     # A Suricata alert of the scenarios is the model. A scenario can add fields.
-    common = set.intersection(*(_paths(a["_source"]) for a in blind))
+    paths = [_paths(a["_source"]) for a in blind]
+    common, known = set.intersection(*paths), set.union(*paths)
     for alert in built.fixture["alerts"]:
         source = alert["_source"]
         assert common <= _paths(source)
-        assert _paths(source) <= set.union(*(_paths(a["_source"]) for a in blind))
+        assert _paths(source) <= known
         assert source["rule"]["name"] not in {name for name, _ in rules}
         assert source["rule"]["uuid"] not in {uuid for _, uuid in rules}
         assert SoAlert.from_es_hit(alert).rule_name == source["rule"]["name"]
@@ -304,7 +328,7 @@ def test_a_departure_is_new_to_its_machine(seed: int) -> None:
 
 def test_the_seed_chooses_the_hosts_and_the_values_of_the_departures() -> None:
     """A tester who reads the source must not know the answers."""
-    casts = [seed_history.build(days=17, anchor=ANCHOR, seed=seed).departures for seed in range(8)]
+    casts = [_cast(seed)[0] for seed in range(8)]
     for n in range(6):
         assert len({(cast[n].address, cast[n].what) for cast in casts}) >= 4
     later = seed_history.build(days=21, anchor=ANCHOR + timedelta(hours=31), seed=0).departures
@@ -369,15 +393,10 @@ def test_the_times_and_the_sizes_do_not_mark_the_departures() -> None:
     """The fake grid moves times by full seconds, so an exact second stays visible."""
     exact = total = rounded = 0
     for seed in range(6):
-        history = seed_history.build(days=17, anchor=ANCHOR, seed=seed)
-        fixture, departures = history.fixture, history.departures
-        ids = {i for d in departures for i in d.as_dict()["document_ids"]}
-        for document in fixture["documents"]:
-            if document["_id"] in ids:
-                source = document["_source"]
-                total += 1
-                exact += source["@timestamp"].endswith(".000Z")
-                rounded += source.get("client", {}).get("bytes", 1) % 1000 == 0
+        for source in _cast(seed)[1]:
+            total += 1
+            exact += source["@timestamp"].endswith(".000Z")
+            rounded += source.get("client", {}).get("bytes", 1) % 1000 == 0
     assert total > 600
     # One time in a thousand is an exact second by chance.
     assert exact < total * 0.01

@@ -21,8 +21,8 @@ export function filterGlossary(q: string) {
 
 /**
  * The glossary of the console, from the Help menu (review 1 F3, review 2 E5
- * and finding 12) and from a word on a page (components/Term). One plain sentence for each product term, from the guide
- * where the guide defines the term.
+ * and finding 12) and from a word on a page (components/Term). Each product term in
+ * plain words, from the guide where the guide defines the term.
  *
  * The drawer renders in a portal on the body: the top bar holds the Help
  * menu, and its backdrop filter would hold a fixed child inside the bar.
@@ -57,7 +57,7 @@ export function GlossaryDrawer({
     >
       <div className="px-4 py-3">
         <p className="text-body text-dim">
-          Each term of the console in one plain sentence. The guide has the full rules.
+          Each term of the console in plain words. The guide has the full rules.
         </p>
         <label className="mt-3 block">
           <span className="sr-only">Filter the terms</span>

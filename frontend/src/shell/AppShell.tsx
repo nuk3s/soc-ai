@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState, type ReactNode } from 'react';
 import { RefreshCw, X } from 'lucide-react';
 import { Outlet, useLocation } from 'react-router-dom';
 import { ErrorBoundary } from '../components/ErrorBoundary';
@@ -16,6 +16,7 @@ import { NeedsYouProvider } from '../lib/needsYou';
 import { SystemStateProvider } from '../lib/systemState';
 import { ToastProvider, ToastReserve } from '../lib/toast';
 import { isMachineKey } from '../lib/machineKey';
+import { usePageStartsAtTop } from '../lib/pageScroll';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useUpdateCheck } from '../lib/useUpdateCheck';
 import { TourProvider } from '../tours/TourProvider';
@@ -192,6 +193,70 @@ function SkipToPage() {
   );
 }
 
+/** The keys that scroll a page and that no row key takes. */
+const SCROLL_KEYS = new Set([' ', 'PageDown', 'PageUp', 'Home', 'End']);
+/** A control that keeps the focus over a change of page: a field or a dialog. */
+const KEEPS_FOCUS = 'input, textarea, select, [contenteditable="true"], [role="dialog"]';
+
+/**
+ * The scroll keys of a page. The window does not scroll, only `main` does, so
+ * PageDown, Space and End did nothing until a press in the page.
+ *
+ * - A change of page takes the focus from the control that opened it, such as
+ *   a link of the sidebar, and gives it to `main`. An open modal goes first:
+ *   the menu of a phone returns the focus to its button as it closes.
+ * - With the focus on no control, a scroll key lends it to `main`, and the
+ *   browser then scrolls `main` with that key. The release of the key takes the
+ *   focus back: the row keys, the confirms and Escape read "no control" as their
+ *   own, and Enter on the highlighted row of Needs you did nothing after a
+ *   PageDown. The focus does not move at the load, so the first Tab still finds
+ *   the skip link.
+ */
+function PageScrollFocus() {
+  const { pathname } = useLocation();
+  const { modalOpen } = useShell();
+  const seen = useRef(pathname);
+  useEffect(() => {
+    if (modalOpen || seen.current === pathname) return;
+    seen.current = pathname;
+    const main = document.getElementById(MAIN_CONTENT_ID);
+    const active = document.activeElement;
+    if (!main || !active || active === document.body) return;
+    if (main.contains(active) || active.closest(KEEPS_FOCUS)) return;
+    main.focus({ preventScroll: true });
+  }, [pathname, modalOpen]);
+  useEffect(() => {
+    if (modalOpen) return;
+    let lent = false;
+    const onKey = (e: KeyboardEvent) => {
+      if (!SCROLL_KEYS.has(e.key) || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey) return;
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      document.getElementById(MAIN_CONTENT_ID)?.focus({ preventScroll: true });
+      lent = true;
+    };
+    const onRelease = () => {
+      if (!lent) return;
+      lent = false;
+      const main = document.getElementById(MAIN_CONTENT_ID);
+      if (document.activeElement === main) main?.blur();
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onRelease);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onRelease);
+    };
+  }, [modalOpen]);
+  return null;
+}
+
+/** Each page starts at the top of `main`, which holds every page (lib/pageScroll.ts). */
+function PageStart() {
+  usePageStartsAtTop(MAIN_CONTENT_ID);
+  return null;
+}
+
 /** Deploy-under-open-tab notice (useUpdateCheck): persistent but
  *  non-blocking, styled after the Dashboard connection banner. It sits
  *  under the Ask soc-ai panel (z-45), which would otherwise lose its Send
@@ -202,7 +267,8 @@ function UpdateNotice({ onDismiss }: { onDismiss: () => void }) {
   return (
     <div
       role="status"
-      style={{ bottom: `calc(1rem + ${bar}px)` }}
+      // --page-bar is the room of the unsaved bar of Settings (Config.tsx).
+      style={{ bottom: `calc(1rem + ${bar}px)`, marginBottom: 'var(--page-bar, 0px)' }}
       className="fixed right-4 z-[44] flex max-w-[360px] items-start gap-2.5 rounded-panel border border-border-strong bg-surface-card px-4 py-3 text-body shadow-drawer"
     >
       <span className="mt-px flex flex-shrink-0 text-accent">
@@ -258,6 +324,7 @@ export function AppShell() {
         <ShellTabTitle />
         <ShellGoKeys />
         <SkipToPage />
+        <PageScrollFocus />
         <Sidebar />
         <ShellColumn>
           <Topbar />
@@ -271,6 +338,8 @@ export function AppShell() {
             tabIndex={-1}
             className="relative flex-1 overflow-y-auto pb-20 focus:outline-none"
           >
+            {/* Before the page, so the page can put its own place back. */}
+            <PageStart />
             {/* Boundary inside the shell so lazily-loaded screens don't unmount
                 the sidebar/topbar while their chunk loads; the ErrorBoundary
                 keeps a crashing screen (render error, dead chunk after a deploy)

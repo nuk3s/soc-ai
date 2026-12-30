@@ -112,7 +112,8 @@ function renderHunts(path = '/hunts?tab=hunts') {
   );
 }
 
-const chevron = (name: string) => screen.getByRole('button', { name });
+/** The button of a fold: its name is the heading, and aria-expanded is its state. */
+const chevron = (name: string, expanded: boolean) => screen.getByRole('button', { name, expanded });
 
 beforeEach(() => {
   localStorage.clear();
@@ -128,7 +129,7 @@ describe('folding a section of the Hunt Console', () => {
     renderHunts('/hunts?tab=analytics');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
 
-    fireEvent.click(chevron('Collapse Analytic hits'));
+    fireEvent.click(chevron('Analytic hits', true));
 
     await waitFor(() => expect(screen.queryByTestId(`analytic-hit-${HIT.id}`)).toBeNull());
     const block = document.getElementById('analytic-hits')!;
@@ -147,7 +148,7 @@ describe('folding a section of the Hunt Console', () => {
     expect(await screen.findByTestId(`lead-${LEAD.id}`)).toBeTruthy();
     const strip = screen.getByTestId('leads-strip');
     expect(within(strip).getByTestId('define-lead')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) Leads$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Collapse |Expand )?Leads$/ })).toBeNull();
   });
 
   // The tab names the hunts and counts them, so the table has no head and no
@@ -157,18 +158,18 @@ describe('folding a section of the Hunt Console', () => {
     localStorage.setItem('soc-ai.hunts.collapsed.hunts', '1');
     renderHunts();
     expect(await screen.findByText('Objective')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) Hunts$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Collapse |Expand )?Hunts$/ })).toBeNull();
     expect(screen.getByTestId('define-hunt')).toBeTruthy();
     expect(screen.getByRole('button', { name: /New hunt/ })).toBeTruthy();
     // NEGATIVE CONTROL: the scheduled hunts keep their fold.
-    expect(chevron('Collapse Scheduled hunts')).toBeTruthy();
+    expect(chevron('Scheduled hunts', true)).toBeTruthy();
   });
 
   it('folds the scheduled hunts', async () => {
     renderHunts();
     await screen.findByText(SCHEDULE.objective);
 
-    fireEvent.click(chevron('Collapse Scheduled hunts'));
+    fireEvent.click(chevron('Scheduled hunts', true));
 
     await waitFor(() => expect(screen.queryByText(SCHEDULE.objective)).toBeNull());
     expect(screen.getByTestId('define-schedule')).toBeTruthy();
@@ -178,7 +179,7 @@ describe('folding a section of the Hunt Console', () => {
   it('writes the fold to this browser and reads it on the next visit', async () => {
     const first = renderHunts('/hunts?tab=analytics');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
-    fireEvent.click(chevron('Collapse Analytic hits'));
+    fireEvent.click(chevron('Analytic hits', true));
     await waitFor(() =>
       expect(localStorage.getItem('soc-ai.hunts.collapsed.hits')).toBe('1'),
     );
@@ -187,13 +188,13 @@ describe('folding a section of the Hunt Console', () => {
     renderHunts('/hunts?tab=analytics');
     await screen.findByTestId('define-hit');
     expect(screen.queryByTestId(`analytic-hit-${HIT.id}`)).toBeNull();
-    expect(chevron('Expand Analytic hits')).toBeTruthy();
+    expect(chevron('Analytic hits', false)).toBeTruthy();
   });
 
   it('states on the chevron what a fold does and where it is kept', async () => {
     renderHunts('/hunts?tab=analytics');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
-    const button = chevron('Collapse Analytic hits');
+    const button = chevron('Analytic hits', true);
     expect(button.getAttribute('title')).toBe(COLLAPSE_SECTION);
     expect(button.getAttribute('aria-expanded')).toBe('true');
     const controls = button.getAttribute('aria-controls')!;
@@ -201,9 +202,9 @@ describe('folding a section of the Hunt Console', () => {
 
     fireEvent.click(button);
     await waitFor(() =>
-      expect(chevron('Expand Analytic hits').getAttribute('aria-expanded')).toBe('false'),
+      expect(chevron('Analytic hits', false).getAttribute('aria-expanded')).toBe('false'),
     );
-    expect(chevron('Expand Analytic hits').getAttribute('title')).toBe(EXPAND_SECTION);
+    expect(chevron('Analytic hits', false).getAttribute('title')).toBe(EXPAND_SECTION);
   });
 
   // The Needs you page, the sidebar badge and the bell link to the unread
@@ -227,10 +228,10 @@ describe('folding a section of the Hunt Console', () => {
     renderHunts('/hunts#analytic-hits');
     await screen.findByTestId(`analytic-hit-${HIT.id}`);
 
-    fireEvent.click(chevron('Collapse Analytic hits'));
+    fireEvent.click(chevron('Analytic hits', true));
 
     await waitFor(() => expect(screen.queryByTestId(`analytic-hit-${HIT.id}`)).toBeNull());
-    expect(chevron('Expand Analytic hits')).toBeTruthy();
+    expect(chevron('Analytic hits', false)).toBeTruthy();
   });
 
   it('opens the leads for the link of the Needs you page', async () => {
@@ -242,8 +243,7 @@ describe('folding a section of the Hunt Console', () => {
   it('folds the hits alone on the Analytics tab: the table of the analytics has no fold', async () => {
     renderHunts('/hunts?tab=analytics');
     await screen.findByTestId('define-analytic');
-    expect(screen.getAllByRole('button', { name: /^Collapse / }).map((b) => b.getAttribute('aria-label'))).toEqual([
-      'Collapse Analytic hits',
-    ]);
+    const folds = screen.getAllByRole('button').filter((b) => b.title === COLLAPSE_SECTION || b.title === EXPAND_SECTION);
+    expect(folds).toEqual([chevron('Analytic hits', true)]);
   });
 });

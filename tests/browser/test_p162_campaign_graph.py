@@ -14,6 +14,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -94,7 +96,7 @@ _OFF_ITS_LINE = """box => {
 
 def _open(page: Page, base: str, campaign: int, width: int, folds: str = "") -> None:
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{base}/app/campaigns/{campaign}{folds}", wait_until="networkidle")
+    open_page(page, f"{base}/app/campaigns/{campaign}{folds}")
     expect(page.get_by_test_id("attack-graph")).to_be_visible(timeout=_WAIT_MS)
 
 
@@ -302,7 +304,7 @@ def test_each_investigation_of_the_campaign_is_a_block_on_a_phone(
     _open(page, base, 2, width, "?folds=investigations")
     members = page.get_by_test_id("campaign-members")
     if members.count() == 0:
-        page.get_by_role("button", name="Expand Investigations").click()
+        page.get_by_role("button", name="Investigations", exact=True, expanded=False).click()
     expect(members).to_be_visible(timeout=_WAIT_MS)
     assert members.evaluate("e => e.tagName") == "UL"
     assert members.evaluate(_OUTSIDE, "*") == []
@@ -355,7 +357,7 @@ def test_each_box_that_scrolls_takes_the_keyboard(page: Page, demo_mode_stack: d
     base = demo_mode_stack["base_url"]
     _open(page, base, 2, 390)
     for fold in ("Alerts", "Machines"):
-        button = page.get_by_role("button", name=f"Expand {fold}")
+        button = page.get_by_role("button", name=fold, exact=True, expanded=False)
         if button.count():
             button.click()
     names = {

@@ -33,6 +33,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 # Playwright's per-action / assertion timeout. The preflight summary's first
@@ -47,7 +49,7 @@ def test_status_setup_health_card_degrades_honestly(page: Page, demo_stack: dict
     manifest: dict = demo_stack["manifest"]
 
     # ---- log in: auth is required in this stack ----------------------------
-    page.goto(f"{base}/app/login", wait_until="networkidle")
+    open_page(page, f"{base}/app/login")
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
@@ -55,7 +57,7 @@ def test_status_setup_health_card_degrades_honestly(page: Page, demo_stack: dict
 
     # ---- open Status. The Setup health panel moved there from the Dashboard
     # in the design refresh of 2026-11-22.
-    page.goto(f"{base}/app/operate", wait_until="networkidle")
+    open_page(page, f"{base}/app/operate")
 
     # The Setup health panel is persistent: it shows in every state.
     setup_health = page.locator("div.rounded-panel").filter(has_text="Setup health")

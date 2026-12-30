@@ -277,7 +277,7 @@ describe('Investigations', () => {
     const all = namesOf(lines);
     expect(repeated(all)).toEqual([]);
     expect(all.filter((n) => n.startsWith(`Escalate to case: ${RULE}, investigated `))).toHaveLength(2);
-    expect(all.filter((n) => n.startsWith('Dismiss: '))).toHaveLength(3);
+    expect(all.filter((n) => n.startsWith('Dismiss this action: '))).toHaveLength(3);
     // The description still states the consequence.
     for (const b of within(lines[0]).getAllByRole('button')) expect(b).toHaveAttribute('aria-describedby');
   });
@@ -493,8 +493,10 @@ describe('Needs you', () => {
       return { items: left, total: left.length } as Awaited<ReturnType<typeof getNeedsYouItems>>;
     });
     const press = async (i: number, name: RegExp) => {
+      // A read before the press still lists the item, so the button comes first.
+      const button = await within(rows[i]).findByRole('button', { name });
       pressed.add(i);
-      fireEvent.click(await within(rows[i]).findByRole('button', { name }));
+      fireEvent.click(button);
     };
     for (const i of [4, 5]) {
       fireEvent.click(await within(rows[i]).findByRole('button', { name: /^Dismiss: lead/ }));

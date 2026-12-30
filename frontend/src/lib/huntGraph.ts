@@ -6,13 +6,14 @@
 // host it names is a node, and a line joins the two. An address that only the
 // title of a finding names is a node too, on a neutral line. A finding that names two
 // hosts sits between them, on the link the analyst follows. A threat finding
-// draws its lines in red. A host that several findings name grows, and a line
+// draws its lines in red, unless its verdict is false positive. A host that several findings name grows, and a line
 // grows with the documents its finding cites.
 //
 // The force layout puts hosts that share findings close together. The map draws
 // every host up to MAX_MAP_HOSTS and says when it drew fewer.
 // ---------------------------------------------------------------------------
 
+import { findingInvestigation } from './flowSteps';
 import { entityHref, guessEntityType } from './entityPath';
 import type { GraphEdgeView, GraphNodeView, GraphView, LegendItem } from './graphLayout';
 import { wrapLabel } from './graphLayout';
@@ -26,6 +27,9 @@ export const MAX_MAP_HOSTS = 150;
 
 export const HUNT_COLOR = {
   gap: '#6b7484',
+  // A threat finding with the verdict false positive. The light grey keeps it
+  // apart from the dark grey of a visibility gap.
+  falsePositive: 'rgb(var(--text-2))',
   // The observation wore '#6b87a8', the color of a low threat, so one color
   // carried two meanings on the hunt page (O8). A muted teal is on no ramp.
   observation: '#4f9d98',
@@ -55,6 +59,12 @@ const CATEGORY_WORD: Record<Category, string> = {
   visibility_gap: 'visibility gap',
   observation: 'observation',
 };
+
+/** A threat finding whose investigation gave the verdict false positive. The map
+ *  draws it in the neutral tone: it read "high · threat" with a red edge under
+ *  a page that states "No threat confirmed" (dogfood 2026-12-27, HHC2-17). */
+const isFalsePositive = (f: HuntFinding): boolean =>
+  category(f) === 'threat' && findingInvestigation(f)?.verdict === 'false_positive';
 
 const plural = (n: number, word: string) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
 
@@ -226,8 +236,15 @@ export function huntGraphView(
     const i = ordinals?.[at] ?? at;
     const sev = sevKey(f.severity);
     const cat = category(f);
-    const color =
-      cat === 'threat' ? SEVERITY[sev].color : cat === 'visibility_gap' ? HUNT_COLOR.gap : HUNT_COLOR.observation;
+    const cleared = isFalsePositive(f);
+    const threat = cat === 'threat' && !cleared;
+    const color = cleared
+      ? HUNT_COLOR.falsePositive
+      : threat
+        ? SEVERITY[sev].color
+        : cat === 'visibility_gap'
+          ? HUNT_COLOR.gap
+          : HUNT_COLOR.observation;
     const hosts = [...new Set(f.hosts)];
     const extra = extras[at];
     nodes.push({
@@ -243,13 +260,14 @@ export function huntGraphView(
         // A red "medium · threat" under an amber node gave one finding two
         // colors (review 2026-12-06, hunt-w15).
         ...wrapLabel(f.title || `Finding ${i + 1}`, 28).map((text) => ({ text, tone: 'primary' as const, prose: true })),
-        { text: `${sev} · ${CATEGORY_WORD[cat]}`, tone: 'secondary' as const },
+        { text: `${sev} · ${cleared ? 'false positive' : CATEGORY_WORD[cat]}`, tone: 'secondary' as const },
       ],
       dim: ![...hosts, ...extra].some((h) => onMap.has(h)),
       href: `#${findingCardId(i)}`,
       tooltip: [
         `F${i + 1}: ${f.title}`,
         `${SEVERITY[sev].label} severity. Category: ${CATEGORY_WORD[cat]}.`,
+        ...(cleared ? ['The verdict is false positive.'] : []),
         ...(hosts.length ? [`Names ${plural(hosts.length, 'host')}: ${hosts.join(', ')}.`] : []),
         ...(extra.length ? [`The title${hosts.length ? ' also' : ''} names ${words(extra)}.`] : []),
         ...(hosts.length + extra.length === 0 ? ['Names no host.'] : []),
@@ -259,7 +277,7 @@ export function huntGraphView(
     });
     for (const h of hosts) {
       if (!onMap.has(h)) continue;
-      if (cat !== 'threat') fromList = true;
+      if (!threat) fromList = true;
       edges.push({
         id: `${findingNodeId(i)}->${h}`,
         source: findingNodeId(i),
@@ -268,13 +286,13 @@ export function huntGraphView(
         // in the neutral tone. The width counted the cited documents, and a
         // threat edge of 5 px in full red was the loudest mark of the page
         // (round 3, H11). The hover still counts the documents.
-        width: cat === 'threat' ? 2 : 1,
-        color: cat === 'threat' ? HUNT_COLOR.threat : HUNT_COLOR.line,
-        threat: cat === 'threat',
+        width: threat ? 2 : 1,
+        color: threat ? HUNT_COLOR.threat : HUNT_COLOR.line,
+        threat,
         arrows: 'none',
         tooltip: [
           `F${i + 1} names ${h}.`,
-          `${SEVERITY[sev].label} ${CATEGORY_WORD[cat]}.`,
+          `${SEVERITY[sev].label} ${CATEGORY_WORD[cat]}.${cleared ? ' The verdict is false positive.' : ''}`,
           `The finding cites ${plural(f.citations.length, 'event')}.`,
         ],
       });
@@ -359,8 +377,11 @@ export function huntGraphView(
 
   const legend: LegendItem[] = [];
   const cats = new Set(findings.map(category));
-  if (cats.has('threat')) {
+  if (findings.some((f) => category(f) === 'threat' && !isFalsePositive(f))) {
     legend.push({ kind: 'node', label: 'threat finding · severity color', color: SEVERITY.high.color, shape: 'square' });
+  }
+  if (findings.some(isFalsePositive)) {
+    legend.push({ kind: 'node', label: 'false positive finding', color: HUNT_COLOR.falsePositive, shape: 'square' });
   }
   if (cats.has('visibility_gap')) {
     legend.push({ kind: 'node', label: 'visibility gap', color: HUNT_COLOR.gap, shape: 'square' });

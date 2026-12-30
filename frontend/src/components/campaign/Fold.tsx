@@ -60,9 +60,10 @@ export function Fold({
     >
       {/* The head is the framed SectionHead with a fold: one section recipe
           on every object page (review 2026-12-06, round 4, fC). The name of
-          the button states the action and the fold: "Expand Members". The
-          shared tooltip says a fold stays closed on this browser, and these
-          folds do not, so the button sets its own name and no tooltip. */}
+          the button is the title, and aria-expanded gives the state. The name
+          "Expand Members" said the state a second time (panel of 1.6.2,
+          A.L13). The shared tooltip says a fold stays closed on this browser,
+          and these folds do not, so the button has no tooltip. */}
       <SectionHead
         framed
         title={
@@ -77,7 +78,6 @@ export function Fold({
         }
         open={open}
         onToggle={onToggle}
-        toggleLabel={`${open ? 'Collapse' : 'Expand'} ${title}`}
         controls={open ? bodyId : undefined}
         count={count === null ? undefined : count}
         countTestId={`${testId}-count`}

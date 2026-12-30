@@ -15,6 +15,8 @@ import json
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -47,7 +49,7 @@ def test_the_coverage_of_a_baseline_row_holds_one_line(page: Page, demo_mode_sta
 
     page.route("**/api/v1/hunt-catalog*", coverage)
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/operate", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/operate")
     page.get_by_test_id("catalog-rows-line").click()
     cells = page.get_by_test_id("row-counts").filter(has_text="blind hosts 25")
     expect(cells.first).to_be_visible(timeout=_WAIT_MS)
@@ -64,10 +66,7 @@ def test_no_line_of_the_hits_cell_starts_with_a_separator(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(
-        f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics&range=30d",
-        wait_until="networkidle",
-    )
+    open_page(page, f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics&range=30d")
     cells = page.locator("[data-testid^='week-']")
     expect(cells.first).to_be_visible(timeout=_WAIT_MS)
     for i in range(cells.count()):

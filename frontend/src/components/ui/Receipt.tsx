@@ -76,7 +76,7 @@ export function Receipt({ children, who, at, atLabel, undo, error, testId, class
           There the quiet button pulls left by its padding, so its label
           starts in the column of the sentence (review 2026-12-06,
           decide-f3). */}
-      <span className="min-w-0 max-w-[80ch] break-words text-meta text-text-2">
+      <span className="min-w-0 max-w-[100ch] break-words text-meta text-text-2">
         {who != null && <span className="font-medium text-text">{who} </span>}
         {children}
         {at && atLabel && ' '}

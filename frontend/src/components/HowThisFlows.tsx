@@ -61,11 +61,11 @@ export const FLOW_LINK_LABEL = 'How this flows';
  *  arrows says nothing as "hunting-flow.svg". */
 export const FLOW_ALT =
   'The flow from the grid to your decision, in three rows. On the sweep path an analytic ' +
-  'finds a hit, and hits on one entity form a lead. soc-ai hunts the lead, and the hunt ' +
-  'returns findings. A clean lead hunt closes the lead. Another hunt that reads a lead or a ' +
+  'finds a hit, and hits on a machine, an address, a user or a domain form a lead. ' +
+  'soc-ai hunts the lead, and the hunt returns findings. A clean lead hunt closes the lead. Another hunt that reads a lead or a ' +
   'campaign closes nothing: it writes its answer on the lead or the campaign. ' +
-  'soc-ai investigates each threat finding that names an entity. On the ' +
-  'alert path soc-ai investigates one alert of each group. The investigation ends in a ' +
+  'soc-ai investigates each threat finding that names a machine, an address, a user or a ' +
+  'domain. On the alert path soc-ai investigates one alert of each group. The investigation ends in a ' +
   'verdict. A confirmed attack starts or joins a campaign. A true positive or needs more info ' +
   'verdict of an alert writes an observation that can form a lead. Needs you lists the work ' +
   'that waits on you. A rule with open false positives waits there for one decision. You ' +

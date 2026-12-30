@@ -8,10 +8,11 @@
 // no toast and no pending state.
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ToastProvider } from '../lib/toast';
 import { utcStamp } from '../lib/timeRange';
 import type { AlertEvent, AlertGroup } from '../lib/types';
+import { WIDE_TABLE_QUERY } from '../lib/useMediaQuery';
 
 vi.mock('../lib/api', async (importOriginal) => {
   const orig = await importOriginal<typeof import('../lib/api')>();
@@ -50,6 +51,7 @@ import {
 import { queueOf } from '../test/alertQueue';
 import { Alerts } from './Alerts';
 import { ShellProvider } from '../shell/ShellContext';
+import { openViewMenu } from '../test/viewMenu';
 
 const mkGroup = (o: Partial<AlertGroup> = {}): AlertGroup => ({
   id: 'es-1',
@@ -415,11 +417,18 @@ describe('the owner of a group', () => {
   });
 
   it('lets the compact row wrap when it holds an owner', async () => {
+    // Only the wide table keeps the line whole.
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) =>
+        ({ matches: query === WIDE_TABLE_QUERY, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() }) as unknown as MediaQueryList,
+    );
+    onTestFinished(() => media.mockRestore());
     vi.mocked(getAlerts).mockResolvedValue(
       queueOf([mkGroup({ owner: 'analyst1', state: 'owned', src: '192.0.2.10' }), mkGroup({ id: 'es-2', name: 'Rule B', src: '192.0.2.11' })]),
     );
     renderAlerts();
     await screen.findByText('Rule B');
+    openViewMenu();
     fireEvent.click(screen.getByRole('button', { name: /^Compact/ }));
     const line = (id: string) => within(screen.getByTestId(`alert-row-${id}`)).getByTestId('group-who');
     expect(line('es-1').className).not.toContain('flex-nowrap');
@@ -438,7 +447,7 @@ describe('the owner of a group', () => {
     expect(release).toBeDisabled();
     expect(within(release).getByTestId('button-spinner')).toBeTruthy();
     expect(assignAlert).toHaveBeenCalledTimes(1);
-    expect(assignAlert).toHaveBeenCalledWith('NTLM Session Setup', true);
+    expect(assignAlert).toHaveBeenCalledWith('NTLM Session Setup', true, undefined, 'me');
 
     await act(async () => {
       finish({ rule_name: 'NTLM Session Setup', owner: null });

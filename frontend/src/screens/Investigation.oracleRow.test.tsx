@@ -2,7 +2,7 @@
 // word "Oracle" had no explanation, and the raw model monologue carried the
 // weight of the narrative. The control: the scratch work stays folded until
 // the analyst opens it.
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -14,6 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation, ORACLE_TIP } from './Investigation';
 
 const inv = {

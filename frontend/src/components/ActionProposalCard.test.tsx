@@ -41,7 +41,7 @@ function makeCard(over: Partial<ChatActionCard> = {}): ChatActionCard {
     mine: true,
     proposedFor: 'casey',
     label: 'Archive 21 investigations',
-    note: 'Takes 21 items out of Needs you and out of the lists. Writes nothing to Security Onion.',
+    note: 'Takes 21 items out of the lists. Those that wait leave Needs you too. Writes nothing to Security Onion.',
     lines: [],
     count: 21,
     sample: [
@@ -273,7 +273,7 @@ describe('the words of the card', () => {
     const link = screen.getByTestId('action-console');
     expect(link.getAttribute('href')).toMatch(/^\/investigations\?range=custom/);
     expect(link.textContent).toBe('Open the list with this filter');
-    expect(screen.getByTestId('action-note-line').textContent).toMatch(/^Takes 21 items out of Needs you/);
+    expect(screen.getByTestId('action-note-line').textContent).toMatch(/^Takes 21 items out of the lists. Those that wait leave Needs you too./);
   });
 
   it('shows the warning of a write to Security Onion in the warning tone', async () => {

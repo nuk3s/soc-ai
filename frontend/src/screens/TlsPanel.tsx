@@ -83,7 +83,7 @@ export function TlsPanel({
           <CollapseChevron
             collapsed={collapsed}
             onToggle={onToggleCollapse}
-            label="Toggle TLS"
+            section="TLS"
           />
         )}
       </div>

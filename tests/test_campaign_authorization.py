@@ -787,6 +787,7 @@ async def test_a_revoke_clears_each_mark_and_the_decision_and_forms_no_lead(make
             {
                 "cause": "revoked",
                 "by": "morgan",
+                "reason": "The test ended early.",
                 "was": {
                     "decision": "authorized",
                     "reason": None,
@@ -838,3 +839,28 @@ def test_the_ends_of_a_lookup_follow_the_relay_rule(
     # Negative control: the same flow on port 445 keeps the stored ends.
     other = alert.model_copy(update={"destination_port": 445})
     assert auth._ends(holder, kind, other, hosts) == stored
+
+
+@pytest.mark.parametrize(
+    ("source_port", "destination_port", "want"),
+    [
+        # A remote service call to a high port of the target.
+        (50321, 49670, (_CLIENT, _RESOLVER)),
+        # The answer from a service port.
+        (445, 50321, (_RESOLVER, _CLIENT)),
+    ],
+)
+def test_a_finding_with_no_stored_ends_reads_the_two_ports_of_its_anchor(
+    source_port: int, destination_port: int, want: tuple[str, str]
+) -> None:
+    from soc_ai.so_client.models import SoAlert
+
+    alert = SoAlert(
+        id="flow-0001",
+        source_ip=_CLIENT,
+        source_port=source_port,
+        destination_ip=_RESOLVER,
+        destination_port=destination_port,
+    )
+    holder = SimpleNamespace(report={}, src_ip=None, dest_ip=None, host_name=None)
+    assert auth._ends(holder, KIND_FINDING, alert, (_CLIENT,)) == want

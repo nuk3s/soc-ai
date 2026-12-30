@@ -368,13 +368,13 @@ def test_another_template_rationale_keeps_its_text() -> None:
             {"a": {}, "b": {}},
             {"r1": 1, "r2": 2, "r3": 3},
             "soc-ai loaded the alert. soc-ai enriched 2 indicators. "
-            "The host shows 3 alert types in the window.",
+            "Alerts of 3 rules name the host in the window.",
         ),
         (
             {"a": {}},
             {"r1": 1},
             "soc-ai loaded the alert. soc-ai enriched 1 indicator. "
-            "The host shows 1 alert type in the window.",
+            "Alerts of 1 rule name the host in the window.",
         ),
         ("odd", ["odd"], "soc-ai loaded the alert. soc-ai enriched 0 indicators."),
     ],

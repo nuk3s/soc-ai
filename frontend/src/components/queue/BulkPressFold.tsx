@@ -1,5 +1,6 @@
-// The fold of the bulk presses of Needs you (bulk plan, section 5: the fold
-// lists the presses of 7 days).
+// The fold of the presses of Needs you (bulk plan, section 5: the fold lists
+// the presses of 7 days). It lists the press of one rule row too, so its title
+// does not say "bulk" (visual dogfood, NY2-14, decision E-11).
 //
 // The toast was the only undo of a bulk press. After a reload or a close of
 // the toast, Needs you showed no trace of the press and no undo (dogfood
@@ -27,12 +28,19 @@ export const PRESS_FOLD_DAYS = 7;
 /** The most presses that the fold reads. */
 export const PRESS_FOLD_LIMIT = 50;
 /** The heading of the fold. */
-export const PRESS_FOLD_LABEL = 'Bulk presses of the last 7 days';
+export const PRESS_FOLD_LABEL = 'Presses of the last 7 days';
 export const pressFoldWords = (n: number) => `${PRESS_FOLD_LABEL} · ${n}`;
 
-/** One line of a press: "2026-12-16 01:20 UTC · admin · Archived 1 item." */
-export function pressLineWords(press: BulkPress): string {
-  return `${utcStamp(press.at)} · ${press.by} · ${bulkResultLine(press)}`;
+/** The instruction in the hint of a rule with weak evidence only (`_HINTS` of
+ *  soc_ai/webui/bulk_handlers/rule.py). The bulk bar has that option. The fold
+ *  records a past press, so it leaves the instruction out (NY2-14). */
+export const WEAK_OPTION_HINT = 'Turn on the option for weak evidence to acknowledge them.';
+
+/** One line of a press: "2026-12-16 01:20 UTC · admin · Archived 1 item."
+ *  `undone` is the verb of the press that an undo takes back. */
+export function pressLineWords(press: BulkPress, undone?: string | null): string {
+  const result = bulkResultLine(press, null, undone).replace(` ${WEAK_OPTION_HINT}`, '');
+  return `${utcStamp(press.at)} · ${press.by} · ${result}`;
 }
 
 /** The heading of the closed list of the alerts of each rule. */
@@ -64,7 +72,14 @@ function errorText(e: unknown): string {
   return 'The undo failed. Try again.';
 }
 
-export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void }) {
+export function BulkPressFold({
+  onDone,
+  onUndoable,
+}: {
+  onDone?: (press: BulkPress) => void;
+  /** Says if a line offers Undo, at each change. */
+  onUndoable?: (undoable: boolean) => void;
+}) {
   const { toast } = useToast();
   const demo = useDemo();
   const [reload, setReload] = useState(0);
@@ -89,7 +104,14 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
   // A press on this page or another changes the list: the bar announces it.
   useEffect(() => onNeedsYouChanged(() => setReload((n) => n + 1)), []);
   const rows = read.data?.rows ?? [];
+  const undoable = rows.some((r) => r.can_undo);
+  useEffect(() => onUndoable?.(undoable), [onUndoable, undoable]);
   if (rows.length === 0) return null;
+  // An undo names its press by id. A press older than 7 days is not in the
+  // list, and the line of its undo keeps "Restored".
+  const verbs = new Map(rows.map((r) => [r.press_id, r.verb]));
+  const lineOf = (press: BulkPress) =>
+    pressLineWords(press, press.undo_of == null ? null : verbs.get(press.undo_of));
 
   async function undo(press: BulkPress) {
     const blocked = actionsClosed(demo);
@@ -108,7 +130,7 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
         await new Promise((resolve) => window.setTimeout(resolve, POLL_MS));
         result = await getBulkPress(result.press_id);
       }
-      toast({ message: bulkResultLine(result), tone: bulkTone(result) });
+      toast({ message: bulkResultLine(result, null, press.verb), tone: bulkTone(result) });
       onDone?.(result);
       emitNeedsYouChanged();
     } catch (e) {
@@ -131,14 +153,14 @@ export function BulkPressFold({ onDone }: { onDone?: (press: BulkPress) => void 
             data-testid="needs-you-press"
             className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-t border-border-2 px-4 py-2.5 text-meta text-text-2"
           >
-            <span className="min-w-0 break-words"><TimeText text={pressLineWords(press)} /></span>
+            <span className="min-w-0 break-words"><TimeText text={lineOf(press)} /></span>
             {press.can_undo && (
               <Button
                 variant="quiet"
                 size="sm"
                 loading={busy === press.press_id}
                 disabled={busy !== null}
-                aria-label={`Undo: ${pressLineWords(press)}`}
+                aria-label={`Undo: ${lineOf(press)}`}
                 onClick={() => void undo(press)}
               >
                 Undo

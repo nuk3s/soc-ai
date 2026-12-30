@@ -31,6 +31,7 @@ import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
 import { queueOf } from '../test/alertQueue';
 import { Alerts } from './Alerts';
 import { ShellProvider } from '../shell/ShellContext';
+import { openViewMenu } from '../test/viewMenu';
 
 const mkGroup = (o: Partial<AlertGroup> = {}): AlertGroup => ({
   id: 'es-1',
@@ -148,6 +149,7 @@ describe('the filters live in the URL (P8, RL15)', () => {
   it('seeds the sort from the URL', async () => {
     mount('/alerts?sort=count:asc');
     await screen.findByText('ET SCAN Test Detection');
+    openViewMenu();
     expect((screen.getByLabelText('Sort') as HTMLSelectElement).value).toBe('count');
     expect(screen.getByTestId('alerts-sort-dir').textContent).toBe('↑');
   });

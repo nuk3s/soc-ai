@@ -90,6 +90,30 @@ def is_generic_400(resp: httpx.Response) -> bool:
     return resp.status_code == httpx.codes.BAD_REQUEST and resp.text.startswith(GENERIC_400_TEXT)
 
 
+# Whether a write inside :func:`watch_generic_400` got the generic 400. A retry
+# hides that answer from the tool, and the tool of an acknowledge hides the
+# answer of its narrow range. The last answer alone then looks like a refusal of
+# the whole write (P-13).
+_GENERIC_400_SEEN: ContextVar[list[bool] | None] = ContextVar("so_generic_400_seen", default=None)
+
+
+@contextmanager
+def watch_generic_400() -> Iterator[list[bool]]:
+    """The list gets an entry for each generic 400 that a write inside the block meets."""
+    seen: list[bool] = []
+    token = _GENERIC_400_SEEN.set(seen)
+    try:
+        yield seen
+    finally:
+        _GENERIC_400_SEEN.reset(token)
+
+
+def _note_generic_400(resp: httpx.Response) -> None:
+    seen = _GENERIC_400_SEEN.get()
+    if seen is not None and is_generic_400(resp):
+        seen.append(True)
+
+
 # The cookie the Kratos browser flow sets. The httpx cookie jar holds it and
 # sends it on every later request to the grid.
 _SESSION_COOKIE = "ory_kratos_session"
@@ -681,6 +705,7 @@ class KratosAuth:
                 ):
                     await self._refresh_srv_token()
                 resp = await self._send(method, url, headers=caller_headers, **kwargs)
+                _note_generic_400(resp)
                 # Reactive safety net: an expired srv-token still surfaces as
                 # a generic 400 "The request could not be processed". Refresh
                 # and retry ONCE — SO writes like ack are idempotent, so the
@@ -783,7 +808,9 @@ class ConnectAuth:
         # SO 3.0's CSRF mechanism rejects concurrent writes through one session.
         if method.upper() not in ("GET", "HEAD", "OPTIONS"):
             async with self._write_lock:
-                return await self._send(method, url, **kwargs)
+                resp = await self._send(method, url, **kwargs)
+                _note_generic_400(resp)
+                return resp
         return await self._send(method, url, **kwargs)
 
     async def aclose(self) -> None:

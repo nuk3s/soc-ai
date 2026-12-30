@@ -1,4 +1,4 @@
-import { ChevronRight, Copy, Key, ShieldAlert, Users } from 'lucide-react';
+import { ChevronRight, Copy, Key, Users } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import type { ReactNode } from 'react';
@@ -51,7 +51,7 @@ import {
   parentTitle,
 } from '../lib/configLayout';
 import { utcTimesInText } from '../lib/timeRange';
-import { pageScrollKey, scrollBoxOf, usePageScroll } from '../lib/pageScroll';
+import { jumpTo, pageScrollKey, scrollBoxOf, usePageScroll } from '../lib/pageScroll';
 import { PressError } from '../components/PressError';
 import { hasFocus } from '../lib/useInlineConfirmFocus';
 
@@ -75,6 +75,8 @@ const RAG_MODEL_KEYS = new Set(['rag_embed_model', 'rag_rerank_model']);
 // for a custom model id the gateway doesn't list). Never a real model id.
 const OTHER_MODEL_OPTION = '__other__';
 
+const USER_ROLES = ['analyst', 'admin'];
+
 /**
  * Collapsible section shell — the same chevron + toggle header the settings-group
  * map uses, factored out so every standalone section on the Config page folds the
@@ -97,32 +99,24 @@ function CollapsibleConfigSection({
   className?: string;
   children: ReactNode;
 }) {
-  // The clickable toggle is the title + chevron; any interactive `right` content
-  // (a Scan-now / Mint-token button) sits OUTSIDE the toggle button so we never
-  // nest a <button> inside a <button> (invalid HTML).
+  // The toggle is one button: the chevron and the title, as on a settings group.
+  // Any interactive `right` content (a Scan-now / Mint-token button) sits OUTSIDE
+  // the toggle button so we never nest a <button> inside a <button> (invalid HTML).
   return (
     <div id={id} className={className ?? 'mb-6 scroll-mt-16'}>
-      <SectionTitle
-        right={
-          <>
-            {right}
-            <button
-              type="button"
-              onClick={onToggle}
-              aria-expanded={!collapsed}
-              aria-label={collapsed ? 'Expand section' : 'Collapse section'}
-              className="group flex-none text-faint hover:text-text-2"
-            >
-              <ChevronRight
-                size={15}
-                className="transition-transform"
-                style={{ transform: collapsed ? 'none' : 'rotate(90deg)' }}
-              />
-            </button>
-          </>
-        }
-      >
-        <button type="button" onClick={onToggle} className="text-left">
+      <SectionTitle right={right}>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          className="group inline-flex items-center gap-2 text-left"
+        >
+          <ChevronRight
+            size={15}
+            aria-hidden
+            className="flex-none text-faint transition-transform group-hover:text-text-2"
+            style={{ transform: collapsed ? 'none' : 'rotate(90deg)' }}
+          />
           {title}
         </button>
       </SectionTitle>
@@ -994,10 +988,12 @@ export function Config() {
     const pane = bar && scrollContainerOf(bar);
     if (!pane) return;
     const before = pane.style.scrollPaddingBottom;
-    // The bar stands 16 px (bottom-4) above the padding of the pane. Keep 16 px
-    // above the bar too.
-    const inset = parseFloat(getComputedStyle(pane).paddingBottom) || 0;
-    pane.style.scrollPaddingBottom = `${bar.offsetHeight + inset + 32}px`;
+    // The bar stands 16 px above the edge of the pane. Keep 16 px above the
+    // bar too.
+    pane.style.scrollPaddingBottom = `${bar.offsetHeight + 32}px`;
+    // The notice of an update and a toast float at the bottom right, where the
+    // bar has its buttons. They stand above the bar while it shows.
+    document.documentElement.style.setProperty('--page-bar', `${bar.offsetHeight + 16}px`);
     if (lastStaged.current) {
       document
         .querySelector<HTMLElement>(`[data-setting-key="${CSS.escape(lastStaged.current)}"]`)
@@ -1007,6 +1003,7 @@ export function Config() {
     // The pages share this container, so the padding goes back.
     return () => {
       pane.style.scrollPaddingBottom = before;
+      document.documentElement.style.removeProperty('--page-bar');
     };
   }, [barShown, dirtyKeys.length]);
 
@@ -1286,7 +1283,7 @@ export function Config() {
     if (lastHash.current === hashId) return;
     lastHash.current = hashId;
     const box = scrollBoxOf(pageScrollRef.current);
-    if (box) box.scrollTop = 0;
+    if (box) jumpTo(box, 0);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hashId]);
   // The place of the page on Back, by address (seams Y6). A click in the
@@ -1375,7 +1372,7 @@ export function Config() {
     requestAnimationFrame(() => {
       const el = document.getElementById(id);
       const sc = el ? scrollContainerOf(el) : null;
-      if (sc) sc.scrollTop = 0;
+      if (sc) jumpTo(sc, 0);
     });
   };
 
@@ -2514,7 +2511,7 @@ export function Config() {
           <SectionTitle
             right={<span className="font-mono text-micro text-dim">{g.items.length}</span>}
           >
-            <span className="inline-flex items-center gap-1.5">
+            <span className="inline-flex items-center gap-2">
               <ChevronRight
                 size={15}
                 aria-hidden
@@ -2669,29 +2666,26 @@ export function Config() {
                   )}
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <select
+                  <Select
                     value={u.role}
-                    aria-label={`Role of ${u.username}`}
+                    options={USER_ROLES}
+                    label={`Role of ${u.username}`}
                     id={`user-role-${u.id}`}
-                    onChange={(e) => {
+                    onChange={(role) => {
                       const blocked = demoBlocked(demo);
                       if (blocked) { setUserError(blocked); return; } // demo: no doomed write
                       setUserError('');
                       // An admin can change each setting and each user, so this
                       // role asks first. The list keeps the present role until
                       // the answer (SS-29 of the 1.6.2 dogfood).
-                      if (e.target.value === 'admin') {
+                      if (role === 'admin') {
                         setConfirmResetId(null);
                         setConfirmAdminId(u.id);
                       } else {
-                        doSetRole(u, e.target.value);
+                        doSetRole(u, role);
                       }
                     }}
-                    className="rounded-control border border-border-input bg-bg px-2 py-1 text-meta text-text outline-none focus:border-accent"
-                  >
-                    <option value="analyst">analyst</option>
-                    <option value="admin">admin</option>
-                  </select>
+                  />
                   <Button
                     onClick={() => {
                       if (isLastEnabledAdmin) return;
@@ -2714,7 +2708,9 @@ export function Config() {
                       Change password
                     </Button>
                   ) : (
-                    <Button variant="danger"
+                    // Neutral, as Disable beside it. The question that this
+                    // button opens has the red one (SS-29).
+                    <Button
                       onClick={() => { setUserError(''); setConfirmAdminId(null); setConfirmResetId(u.id); }}
                       disabled={resetPw?.id === u.id || confirmResetId === u.id}
                     >
@@ -2806,15 +2802,12 @@ export function Config() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <select
+            <Select
               value={newUser.role}
-              aria-label="Role of the new user"
-              onChange={(e) => setNewUser((u) => ({ ...u, role: e.target.value }))}
-              className="rounded-control border border-border-input bg-bg px-2 py-1.5 text-body text-text outline-none focus:border-accent"
-            >
-              <option value="analyst">analyst</option>
-              <option value="admin">admin</option>
-            </select>
+              options={USER_ROLES}
+              label="Role of the new user"
+              onChange={(role) => setNewUser((u) => ({ ...u, role }))}
+            />
             <Button
               onClick={() => {
                 const blocked = demoBlocked(demo);
@@ -3142,33 +3135,41 @@ export function Config() {
   // "Danger Zone" is now "Connections". The rows showed only "env" and an
   // empty Edit field, so a fix needed the old value from memory; an optional
   // secret read red "Unset" (dogfood 2026-10-19, H1-D15, H1-I2).
-  // The section is a panel like the others. It wore the red of a threat
-  // and a red header, and nothing in it is a threat (review 2026-12-06,
-  // shell S2). The note of the header states the restart.
+  // The section wore the red of a threat, and nothing in it is a threat
+  // (review 2026-12-06, shell S2). It has the head of each other section, so
+  // the fold arrow has one place on the page (SS-28 of the 1.6.2 dogfood).
+  // The note of the head states the restart.
   const dangerZoneSection = (
-      <div id="danger-zone" className="overflow-hidden rounded-panel border border-border-2 bg-surface-1 scroll-mt-16">
-        {/* Header — its own chevron folds the settings rows (custom colored
-            header, not a SectionTitle, so the toggle lives inline here). */}
+      <div id="danger-zone" className="mb-6 scroll-mt-16">
         <button
           type="button"
           onClick={() => toggleSection('Connections')}
           aria-expanded={!collapsed['Connections']}
-          className="group flex w-full items-center gap-2 border-b border-border-2 px-4 py-3 text-left"
+          className="group w-full text-left"
         >
-          <ShieldAlert size={15} className="text-dim" />
-          <span className="text-body font-semibold text-text">Connections</span>
-          <span className="ml-auto text-meta text-dim">
-            A change to the grid or the model gateway needs a restart
-          </span>
-          <ChevronRight
-            size={15}
-            className="text-faint transition-transform"
-            style={{ transform: collapsed['Connections'] ? 'none' : 'rotate(90deg)' }}
-          />
+          <SectionTitle
+            right={
+              <span className="text-right text-meta text-dim">
+                A change to the grid or the model gateway needs a restart
+              </span>
+            }
+          >
+            <span className="inline-flex items-center gap-2">
+              <ChevronRight
+                size={15}
+                aria-hidden
+                className="flex-none text-faint transition-transform group-hover:text-text-2"
+                style={{ transform: collapsed['Connections'] ? 'none' : 'rotate(90deg)' }}
+              />
+              Connections
+            </span>
+          </SectionTitle>
         </button>
 
         {/* Settings rows */}
-        {collapsed['Connections'] ? null : dangerLoading ? (
+        {!collapsed['Connections'] && (
+        <div className="overflow-hidden rounded-panel border border-border bg-surface-1">
+        {dangerLoading ? (
           <div className="px-4 py-6 text-meta text-text-muted"><LoadingInline>Loading</LoadingInline></div>
         ) : dangerError ? (
           <div className="px-4 py-4 text-meta text-faint">{dangerError}</div>
@@ -3236,7 +3237,7 @@ export function Config() {
                           <input
                             id={`conn-edit-${s.key}`}
                             type={s.type === 'secret' ? 'password' : 'text'}
-                            className="w-full rounded-chip border border-border-input bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
+                            className="w-full rounded-chip border border-border-input bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent"
                             placeholder={s.type === 'secret' ? 'Enter a new value' : s.label}
                             value={dangerEditValue}
                             onChange={e => { setDangerEditValue(e.target.value); setEditTest(null); }}
@@ -3269,7 +3270,7 @@ export function Config() {
                         <input
                           id={`conn-confirm-${s.key}`}
                           type="text"
-                          className="w-full rounded-chip border border-border-input bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:ring-1 focus:ring-danger/[0.5]"
+                          className="w-full rounded-chip border border-border-input bg-surface-2 px-2.5 py-1.5 text-meta font-mono text-text-primary placeholder:text-text-muted focus:outline-none focus:border-accent"
                           value={dangerConfirm}
                           onChange={e => setDangerConfirm(e.target.value)}
                           autoComplete="off"
@@ -3316,6 +3317,8 @@ export function Config() {
               );
             })}
           </div>
+        )}
+        </div>
         )}
       </div>
   );
@@ -3467,7 +3470,7 @@ export function Config() {
               )}
             </div>
             <span className="flex-none text-meta text-faint">
-              {h.parent} / {h.sectionLabel}
+              {parentTitle(h.parent)} / {h.sectionLabel}
             </span>
           </button>
         ))
@@ -3482,7 +3485,8 @@ export function Config() {
     <div ref={pageScrollRef} className={pageFrame('object', 'flex gap-6')}>
       <aside className="hidden w-[190px] flex-none lg:block">
         {searchInput('mb-3 w-full', 'settings-search')}
-        <ConfigNav groups={layout} activeId={effectiveId} onNavigate={navigateToSection} />
+        {/* The results come from more than one section, so no entry is active. */}
+        <ConfigNav groups={layout} activeId={searching ? '' : effectiveId} onNavigate={navigateToSection} />
       </aside>
       <div className="min-w-0 max-w-permalink flex-1">
       <ConfigNavSelect groups={layout} activeId={effectiveId} onNavigate={navigateToSection} />
@@ -3505,9 +3509,13 @@ export function Config() {
       {/* Sticky save/apply bar (FIX #8) — settings above stage locally; nothing
           persists until Apply. The bar is only shown when there are staged edits
           or a fresh apply result to report, removing the "did that save?"
-          ambiguity of the old per-field auto-save. */}
+          ambiguity of the old per-field auto-save. A sticky box stops at the
+          80 px padding of the page (pb-20), so -bottom-16 puts the bar 16 px
+          above the edge. The page ends 128 px under the last row (pb-12 of the
+          frame more), and -mb-28 takes 112 px of that, so the bar keeps its
+          place at the end of the page (SS2-08 of the 1.6.2 dogfood). */}
       {(isDirty || applyResult) && (
-        <div ref={applyBar} data-testid="apply-bar" className="sticky bottom-4 z-20 mt-4 flex flex-wrap items-center gap-3 rounded-panel border border-border-strong bg-surface-2/95 px-4 py-3 shadow-lg backdrop-blur">
+        <div ref={applyBar} data-testid="apply-bar" className="sticky -bottom-16 z-20 -mb-28 mt-4 flex flex-wrap items-center gap-3 rounded-panel border border-border-strong bg-surface-2/95 px-4 py-3 shadow-lg backdrop-blur">
           {/* The chips ask for 16rem. A narrow bar has no room for them beside the
               buttons, so the buttons go to their own line. At 390 px Discard lay
               over the ✕ of a chip, and a press there dropped each edit. */}

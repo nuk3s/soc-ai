@@ -13,15 +13,16 @@ soc-ai uses one word for one thing. The whole pipeline uses these five nouns.
 
 - **Analytic:** one written detection. A shipped analytic is a YAML file in the repository. A local
   analytic is an analytic that the analyst writes in the console. Both use one schema.
-- **Hit:** one match of one analytic on one entity, with the documents behind the match. A hit is
-  stored as an observation. The lead page and the host page call a hit an observation.
-- **Lead:** the observations on one entity that are worth one look.
+- **Hit:** one match of one analytic on a machine, an address, a user or a domain, with the
+  documents behind the match. A hit is stored as an observation. The lead page and the host page
+  call a hit an observation.
+- **Lead:** the observations on a machine, an address, a user or a domain that are worth one look.
 - **Hunt:** one search of the grid for one objective. The model or a catalog query does the search. An analyst, a schedule, a lead or a campaign starts a hunt. A hunt
-  reads the open campaigns. A hunt ends in findings and a narrative. A hunt states no verdict. soc-ai investigates each threat finding that names an entity, unless a campaign holds the finding.
+  reads the open campaigns. A hunt ends in findings and a narrative. A hunt states no verdict. soc-ai investigates each threat finding that names a machine, an address, a user or a domain, unless a campaign holds the finding.
 - **Investigation:** the work of the model on one alert or one hunt finding. An investigation ends in a verdict.
 
-Two more words appear on screen. An **entity** is a host, a user or an address. A **type** is the
-class of an observation or a hunt. The database column is still named `kind`.
+Two more words appear on screen. An **entity** is a machine, an address, a user or a domain. A
+**type** is the class of an observation or a hunt. The database column is still named `kind`.
 
 ## Lead formation
 
@@ -669,20 +670,21 @@ decides where the lead goes.
 
 - The hunt found **no threat**. soc-ai closes the lead with the reason `hunt_clean`. The lead
   moves to the Closed tab with the pill "Closed". The lead page reads "Closed · No threat", and
-  the hover text states "Closed. The lead hunt found no threat." No analyst chose a reason, so
-  the lead quality report counts such a close apart from the dismissals of the analyst. soc-ai
-  closes the lead only if the hunt read the evidence of the lead. A grid failure keeps the lead
-  open: the grid did not answer a tool call, and no later call of that tool got an answer. A
-  grid failure beside a visibility gap finding keeps the lead open too. A degraded hunt, a hunt
-  error and a report from the budget synthesizer keep the lead open. A query error does not: the
-  model wrote a wrong query, and the grid lost nothing. A visibility gap finding with no grid
-  failure does not: the finding states a standing fact, such as a host with no agent. An earlier
-  hunt on the same lead with a threat finding keeps the lead open. A finding that linked this
-  lead to other leads keeps the lead open. A true positive alert that joined the lead after the
-  hunt started keeps the lead open. The lead then waits under Needs decision. The lead page and
-  the lead row state the cause in one sentence, such as "The grid did not answer a query of the
-  hunt. The hunt did not get that answer later.", "An earlier hunt found a threat." or "The hunt
-  linked this lead to other leads."
+  the hover text states "Closed. The lead hunt found no threat." When an alert of the lead has a
+  true positive verdict, the pill reads "Closed · Hunt found no threat" in a neutral tone. The lead
+  page then states how many alerts have that verdict. No analyst chose a reason, so the lead quality
+  report counts such a close apart from the dismissals of the analyst. soc-ai closes the lead only
+  if the hunt read the evidence of the lead. A grid failure keeps the lead open: the grid did not
+  answer a tool call, and no later call of that tool got an answer. A grid failure beside a
+  visibility gap finding keeps the lead open too. A degraded hunt, a hunt error and a report from
+  the budget synthesizer keep the lead open. A query error does not: the model wrote a wrong query,
+  and the grid lost nothing. A visibility gap finding with no grid failure does not: the finding
+  states a standing fact, such as a host with no agent. An earlier hunt on the same lead with a
+  threat finding keeps the lead open. A finding that linked this lead to other leads keeps the lead
+  open. A true positive alert that joined the lead after the hunt started keeps the lead open. The
+  lead then waits under Needs decision. The lead page and the lead row state the cause in one
+  sentence, such as "The grid did not answer a query of the hunt. The hunt did not get that answer
+  later.", "An earlier hunt found a threat." or "The hunt linked this lead to other leads."
 - The hunt found a **threat**. The lead waits on the analyst under Needs decision as "Hunted ·
   Threat found". Read the verdicts that the hunt brought back, or dismiss the lead.
 - The hunt gave **no answer**. The lead waits on the analyst under Needs decision as "Hunted · No
@@ -926,14 +928,15 @@ The outcome of the hunt then reads the verdicts.
 | Outcome | Label | When |
 |---|---|---|
 | `investigating` | Investigating 2 of 3 findings | The investigations of the findings run. |
-| `threats_confirmed` | 2 confirmed · 1 needs more info · of 3 threat findings | At least one investigation reached the verdict true positive. |
+| `threats_confirmed` | 2 confirmed, 1 needs more info, of 3 threat findings | At least one investigation reached the verdict true positive. |
 | `no_threat_confirmed` | No threat confirmed | The investigations reached verdicts. Each threat finding is a false positive. |
 | `not_confirmed` | Did not confirm a threat · 1 finding needs more info | The investigations reached verdicts, and none is a true positive. At least one threat finding has a needs more info or inconclusive verdict, a failed investigation, or no investigation. |
 
 A hunt whose investigations reached no verdict keeps the outcome of the report. So does a hunt with
-no subject finding. The verdicts decide the outcome for every value of the field `assessment`. The bell reads "Hunt finished: 2 confirmed · 1 needs more info · of 3 threat
-findings". A `not_confirmed` hunt does not close a question. The bell shows it with the rows that
-wait on a decision, and the webhook does not fire for it.
+no subject finding. The verdicts decide the outcome for every value of the field `assessment`. The
+bell reads "Hunt finished: 2 confirmed, 1 needs more info, of 3 threat findings". A `not_confirmed`
+hunt does not close a question. The bell shows it with the rows that wait on a decision, and the
+webhook does not fire for it.
 
 ### The lead of the hunt
 
@@ -1372,14 +1375,16 @@ ladder. The graphics use one color for each stage, and each legend holds the mar
   connection between two parties that the engine did not include.
 - The timeline has one lane for each actor, on one time axis in UTC. The axis fits the activity
   of the campaign. A separate lane holds the decisions and the newest hunt that read the
-  campaign. A decision outside the axis has a mark at the edge, and the label of the mark states
-  its time. The timeline counts the alerts of the confirmed rules. A drag across the timeline
+  campaign. A decision outside the axis has a mark at the edge, and the label of the mark states its
+  time. Two or more marks at one edge stand side by side, one place for each color, and one label
+  counts them. The timeline counts the alerts of the confirmed rules. A drag across the timeline
   zooms in.
 
 A campaign of one alert shows the attack graph only. Such a campaign holds one alert
 investigation, one alert event on the grid and at most one stage. On such a campaign, a click on a
 machine or an arrow changes nothing. Open the Alerts fold. A campaign with activity beyond the
-authorization, or with activity since an earlier decision, shows the three graphics.
+authorization, or with activity since an earlier decision, shows the three graphics. A reopen with
+no new activity keeps the attack graph alone.
 
 A click on a machine or an arrow opens the Alerts table for that selection. When each alert of
 the campaign has that machine or that arrow, the click changes nothing. A click on a mark
@@ -1511,9 +1516,10 @@ event of the basis, else the time of the decision. An investigation is new when 
 investigation is after the boundary. The time of the investigation does not count. The banner of
 the campaign page carries the chip "Opened again". The banner states the earlier decision and the
 new investigations: the count for each verdict, the machines, the span of the events, the count
-that an authorization holds and a higher stage. The Needs you row and the bell read the same
-facts. "Show the new investigations" shows only the new investigations,
-and each new investigation carries the chip "New". The timeline marks the span after the boundary.
+that an authorization holds and a higher stage. After "Open again", the banner also states the note
+of the analyst. After a revoke, it states the person and the reason. The Needs you row and the bell
+read the same facts. "Show the new investigations" shows only the new investigations, and each new
+investigation carries the chip "New". The timeline marks the span after the boundary.
 
 A true positive of a campaign that soc-ai opened again does not wait when the event is not after
 the boundary. The earlier decision covers that true positive. After "Open again" by the analyst and
@@ -1601,7 +1607,7 @@ press is `POST /api/v1/campaigns/{id}/case`.
   Security Onion." and offers "Try again". Look in the Cases page of Security Onion first. "Try
   again" writes the audit record `campaign_case_retry` and clears the intent. The route is
   `POST /api/v1/campaigns/{id}/case/retry`.
-- A second press opens no second case. "Reopen the decision" clears the decision. The case stays
+- A second press opens no second case. "Open the campaign again" clears the decision. The case stays
   in Security Onion, and the campaign keeps the case id. The next press records the decision on
   the same case and makes no call.
 - A closed campaign and a campaign with an authorization take no case. Open the campaign again,
@@ -1615,7 +1621,8 @@ press is `POST /api/v1/campaigns/{id}/case`.
   comment names the stage or the machine, the time and the link. A new investigation adds no
   comment. soc-ai comments only on a case that soc-ai opened. The step after each rebuild writes the
   comment, and the refresh loop tries again on each wake. A change with a recorded comment gets no
-  second one. Each comment records one change `case_comment` and the audit record
+  second one. A comment that Security Onion did not confirm does not go again, because the case can
+  hold it. Status names that comment. Each comment records one change `case_comment` and the audit record
   `campaign_case_commented`.
 - A campaign with a case does not open again on new activity. Such a campaign is no item of
   Needs you. A higher stage and a new machine of such a campaign are danger rows in the bell.
@@ -1639,7 +1646,8 @@ of the routes forms a lead.
 
 **The changes.** A rebuild compares each campaign with the stored campaign. The rebuild records a
 change for a new campaign, a higher stage and a new machine. The rebuild also records each new
-investigation beyond an authorization. The decision routes record the decision, the
+investigation beyond an authorization. A lower stage writes the change `stage_lowered`. That change
+starts no hunt, no bell line and no case comment. The decision routes record the decision, the
 acknowledgement, the open again, the revoke, the exclusion, the inclusion and the record of the
 case. The campaign page lists the 50 newest changes. The first rebuild after the upgrade records no
 change for a campaign that exists.
@@ -1652,10 +1660,11 @@ verdict differs keeps a separate item too. An authorized campaign holds only the
 investigations. An investigation beyond the authorization keeps a separate item. That item states
 "Beyond the authorization of the campaign" first. A verdict that needs more info and a waiting
 action stay in Needs you until a person decides. `GET /api/v1/needs-you/items` lists every item,
-the most important first: the campaigns, the true positive investigations, the leads, the other
-investigations, the rules with open false positives, then the alert groups. Inside each group the
-impact, the severity and the newest event decide. Inside the group of the rules, the count of the
-group `confident` decides first, then the newest event. Each item states the verdict, the
+the most important first. The items with an event of the last 7 days come before the older items.
+The threat decisions come before the housekeeping. They sort by severity, then by impact. A true
+positive then comes before a verdict that needs more info, and the newest event decides last. A
+lead has no severity and comes last. The rules with open false positives come next, by the count of
+the group `confident` and then by the newest event. The alert groups end the list. Each item states the verdict, the
 confidence, the impact, the severity, at most three machines and the time of the newest event.
 Each item also states why the item waits, and the action that waits with what the action writes. A
 value that soc-ai does not hold is null. Each rule with open false positives is one item. One item
@@ -1783,13 +1792,15 @@ With `lead_auto_hunt` on, a new lead that waits on the loop is on the All tab on
 prints one more count, as in "2 new leads wait on auto-hunt. The All tab lists them."
 
 Every lead carries a state pill: `New`, `In progress`, `Hunted · <outcome>`, `Dismissed`,
-`Closed. The lead hunt found no threat.`, `Closed. The lead hunt gave no answer.`, `Promoted`,
-`Fleet condition`. A new lead whose hunt the
-loop has taken reads `New · hunt queued`. A lead whose loop hunt could not run twice reads
-`Hunt stopped`. The pill is the state. The tab is a filter. A row shows the pill in one or
-two words, for example `Threat found`, `Hunt stopped`, `Hunt queued` or `Closed`. The lead page
-shows the state and the outcome, for example `Hunted · Threat found` or `Closed · No threat`. The
-hover of the pill on the lead page holds the whole words, for example `Hunted · Threat found`.
+`Closed. The lead hunt found no threat.`, `Closed. The lead hunt confirmed no threat.`, `Closed. The
+lead hunt gave no answer.`, `Promoted`, `Fleet condition`. A new lead whose hunt the loop has taken
+reads `New · hunt queued`. A lead whose loop hunt could not run twice reads `Hunt stopped`. The pill
+is the state. The tab is a filter. A row shows the pill in one or two words, for example `Threat
+found`, `Hunt stopped`, `Hunt queued` or `Closed`. The lead page shows the state and the outcome,
+for example `Hunted · Threat found` or `Closed · No threat`. A lead with a true positive alert reads
+`Hunt found no threat` when its hunt found no threat. It reads `Hunted · No threat confirmed` when
+each threat finding of its hunt is a false positive. The hover of the pill on the lead page holds
+the whole words, for example `Hunted · Threat found`.
 
 The headline of a row is the machine, and it links the lead page. The second line of a hunted
 lead names one observation. The next line is one sentence: the answer of the hunt, or what
@@ -1917,7 +1928,7 @@ soc-ai computes the outcome ledger on read, over one window. The ledger holds th
 - the observations that the analytic wrote
 - the leads that the analytic contributed to
 - how many of those leads were hunted, promoted or dismissed under each reason
-- the documents that the analytic scanned, with the runtime
+- the events that the analytic read, with the runtime
 - the entities that the analytic scored, against the entities that the analytic could not see
 
 Retirement decisions read the ledger.
@@ -2024,12 +2035,12 @@ and read what the analytic produced.
    therefore still fires on the day that the analytic is switched on. Add `--backfill` once, at the
    time that an analytic is added. The backfill seeds the state from history and writes no finding
    for each past occurrence.
-4. **Read the hits with the receipts.** Every shadow hit carries the matched documents and the
-   fields that matched. A hit from a profile analytic also carries the baseline. Every shadow hit
-   carries a 30-day dry run with the fire count and the entities of the dry run. The last receipt
-   is the overlap with any live analytic that saw the same documents. A hit with incomplete
-   receipts reads "could not run" and names the missing part. soc-ai never shows that hit as a
-   hit, and soc-ai never hides that hit.
+4. **Read the hits with the receipts.** Every shadow hit carries the matched events and the fields
+   that matched. A hit from a profile analytic also carries the baseline. Every shadow hit carries a
+   30-day dry run with the fire count and the entities of the dry run. The last receipt is the
+   overlap with any live analytic that saw the same documents. A hit with incomplete receipts reads
+   "could not run" and names the missing part. soc-ai never shows that hit as a hit, and soc-ai
+   never hides that hit.
 5. **Approve or reject.** **Approve analytic** moves the analytic to live and records the receipts
    as the reason. **Reject analytic** retires the analytic, and the analytic stops. Every
    transition records the spec text before and after, who acted, when and why.
@@ -2260,12 +2271,13 @@ Every route sits under `/api/v1`. The console uses these, and an integrator can 
 |---|---|
 | `GET /hunts/hits` | Every analytic hit from the last `days` days, or from the window that `since` and `until` set. Under `all`: unread shadow hits, then live hits, then read shadow hits. `filter` takes `all`, `unread`, `live` or `shadow`. `limit` and `offset` page through the order. Each hit states the machine of the hit in `machine_key` and `machine_name`. `window` holds the hits in the window, the older unread hits, and the three numbers `new`, `seen_again` and `unread_any_age` with their `unit`, `since` and `until`. `groups` holds one row for each analytic, counted over the whole list: `hits`, `new`, `seen_again`, `unread`, `machines` and `accounts`. |
 | `GET /hunts/needs-you` | The counts of the sidebar badges and the tab labels of the Hunts page. `decisions` counts the leads that wait on a decision. `review` counts the unread shadow hits. `total` is the sum of the two. That sum is kept for an older console and is deprecated. |
-| `GET /needs-you` | The Needs-you count of the home page, the bell and the sidebar. Each part has a separate field. `decisions` sums `campaigns`, `investigations_waiting`, `leads_needing_decision`, `untriaged_groups` and `rules_waiting`: each decision once. `needs_more_info` and `pending_actions` stay as detail and are no part of the sum. `pending_actions` counts actions, and one investigation can hold two. `review` counts the unread shadow hits. `total` is the sum of the two. soc-ai keeps `total` for an older console, and `total` is deprecated. `investigations_waiting` counts the investigations that need more info and the true positives that wait, with or without a waiting action. The value is the total of `GET /investigations?needs_you=true` over `verdict_window`. `rules_waiting` counts the rules with one or more open false positives. |
+| `GET /needs-you` | The Needs-you count of the home page, the bell and the sidebar. Each part has a separate field. `decisions` sums `campaigns`, `investigations_waiting`, `leads_needing_decision`, `untriaged_groups` and `rules_waiting`: each decision once. `needs_more_info` and `pending_actions` stay as detail and are no part of the sum. `pending_actions` counts actions, and one investigation can hold two. `review` counts the unread shadow hits. `total` is the sum of the two. soc-ai keeps `total` for an older console, and `total` is deprecated. `investigations_waiting` counts the investigations that need more info and the true positives that wait, with or without a waiting action. The value is the total of `GET /investigations?needs_you=true` over `verdict_window`. soc-ai reads the newest 500 true positives that can wait for this count. `investigations_floor` is true when the store holds more of them. `investigations_waiting`, `decisions` and `total` are then minimums. `rules_waiting` counts the rules with one or more open false positives. |
+| `GET /needs-you/items` | The decisions that wait, in one list, the most important first. `limit` and `offset` page through the list, at most 200 items for one request. `since`, `until`, `type`, `reason` and `archived` set the filter. `total` counts the whole queue, and the filter does not change it. `matching` counts the items under the filter, and `counts_by_type` splits that count by type. `window_total` is the total under a time window, with the alert groups of that window. `total_floor` is true when the store holds more than the 500 true positives that soc-ai reads for this list. `total` and `window_total` are then minimums. `matching_floor` says the same of `matching` and of the investigation count in `counts_by_type`. It is false when `type` leaves out the investigations. With `archived=only`, it speaks of the archived investigations. `unknown` names each type that soc-ai could not read, and each count is then a minimum. |
 | `GET /rule-decisions` | The standing rule decisions in force, the newest first, and the newest 20 that ended. |
 | `GET /rule-decisions/{rule_key}` | The facts of one rule for the decision: the open false positives in the two groups, the machines, the hold reasons, the true positives of the rule and the standing decision in force. An unknown key answers 404 `rule_not_found`. |
 | `POST /rule-decisions/{rule_key}` | Record a decision on the open false positives of one rule. The body names `decision`, `acknowledge` or `standing`, and the optional `includeWeak`, `includeTruePositivePairs` and `note`. The audit record `rule_decision_made` comes first, and the route answers 202. The acknowledges run in the background. The route answers 409 `rule_decision_running` while an earlier decision on the rule runs. An acknowledge with an empty selection answers 409 `rule_nothing_open`. The answer is 409 `rule_feed_hold` when a blocklist or a MISP event lists an indicator of each open false positive. No decision acknowledges such an alert. `heldFeed` counts the alerts that a decision leaves open for this cause, and `heldFeedNote` states them. The optional `countedAlerts` names the only alerts that the decision can acknowledge. The plans of the `GET` route state these ids. `notCounted` counts the open alerts outside the list, and `notCountedNote` states them. A standing decision also answers 409 for a rule with a true positive verdict, for a rule with a standing decision in force and while `auto_ack_fp_enabled` is off. |
 | `POST /rule-decisions/{rule_key}/end` | End the standing decision in force for the rule. The audit record `rule_decision_ended` comes first. The hold `high_stakes` then applies to the rule again. A rule with no standing decision answers 409 `rule_no_standing`. A body with `undo` names the bulk Dismiss whose Undo ends the decision `leave_open` of the press. The end then has the cause `undone`, and the history of the rule marks the record. |
-| `GET /leads` | The lead list, newest first. `status` takes a stored value, `all`, or one of the aliases `new`, `closed`, `needs_decision`, `in_progress` and `open_or_hunting`. `entity` keeps the leads that name one entity, under every key of the machine of that entity. The filter runs before `limit`. `since` and `until` keep the leads whose newest observation is in the window. Each row states the result of the hunt of the lead: `hunt_answer` is the first sentence of the narrative, and `hunt_not_checked` lists the visibility gaps. `hold_reason` and `hold_sentence` state why a finished hunt did not settle the lead. `repeats_after_close` and `last_repeat_at` state the observations that joined a closed lead after the close of the lead. |
+| `GET /leads` | The lead list, newest first. `status` takes a stored value, `all`, or one of the aliases `new`, `closed`, `needs_decision`, `in_progress` and `open_or_hunting`. `entity` keeps the leads that name one entity, under every key of the machine of that entity. The filter runs before `limit`. `since` and `until` keep the leads whose newest observation is in the window. Each row states the result of the hunt of the lead: `hunt_answer` is the first sentence of the narrative, and `hunt_not_checked` lists the visibility gaps. `true_positive_alerts` counts the alerts of the lead with a true positive verdict. `hold_reason` and `hold_sentence` state why a finished hunt did not settle the lead. `repeats_after_close` and `last_repeat_at` state the observations that joined a closed lead after the close of the lead. |
 | `GET /leads/count` | The total for the same `status`, `entity`, `since` and `until` filter. The list stops at `limit`. The count does not. `since` and `until` echo the window of the count. |
 | `GET /leads/quality` | The lead rule, the noise floor rule, and what the rule produced per ISO week and per observation-type pair, with `closed_by_hunt` counted separately from `dismissed`. `weeks` sets the window. |
 | `GET /hunts/leads/{id}` | One lead: the observations, the entities and the related leads of the lead, and whether the investigation of the lead still exists. |

@@ -28,6 +28,7 @@ from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.bar_seed import ACK_RUN
 from tests.browser.held_reads import no_read_limit
+from tests.browser.quiet_page import open_page
 from tests.browser.test_bulk_needs_you import OLD_RULE, _login
 from tests.browser.test_selection_bar import _shots
 
@@ -114,7 +115,7 @@ def test_the_needs_you_row_writes_this_alert_on_one_click(
 ) -> None:
     bodies = _catch_writes(page)
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{logged_in}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{logged_in}/app/needs-you")
     line = page.get_by_test_id(f"waiting-action-{ACK_RUN}-0")
     expect(line).to_be_visible(timeout=_WAIT_MS)
     # The row reads its count when it comes into view.
@@ -152,7 +153,7 @@ def test_the_needs_you_row_writes_this_alert_on_one_click(
 def test_the_investigations_row_writes_the_rule_on_one_click(page: Page, logged_in: str) -> None:
     bodies = _catch_writes(page)
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{logged_in}/app/investigations?view=needs_you&range=all", wait_until="networkidle")
+    open_page(page, f"{logged_in}/app/investigations?view=needs_you&range=all")
     line = page.get_by_test_id(f"waiting-action-{ACK_RUN}-0")
     expect(line).to_be_visible(timeout=_WAIT_MS)
     line.scroll_into_view_if_needed()
@@ -193,7 +194,7 @@ def test_a_changed_count_writes_nothing_and_the_row_states_the_new_count(
         lambda r: answers.append(r.status) if r.url.endswith("/execute") else None,
     )
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{logged_in}/app/investigations?view=needs_you&range=all", wait_until="networkidle")
+    open_page(page, f"{logged_in}/app/investigations?view=needs_you&range=all")
     line = page.get_by_test_id(f"waiting-action-{ACK_RUN}-0")
     expect(line).to_be_visible(timeout=_WAIT_MS)
     rule = line.get_by_test_id("waiting-action-ack-rule")
@@ -215,7 +216,7 @@ def test_a_changed_count_writes_nothing_and_the_row_states_the_new_count(
 def test_the_investigation_page_writes_each_scope_on_one_click(page: Page, logged_in: str) -> None:
     bodies = _catch_writes(page)
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{logged_in}/app/investigation/{ACK_RUN}", wait_until="networkidle")
+    open_page(page, f"{logged_in}/app/investigation/{ACK_RUN}")
     card = page.get_by_test_id("action-card-0")
     rule = card.get_by_test_id("action-ack-rule")
     expect(rule).to_have_text("Acknowledge rule · 12 alerts", timeout=_WAIT_MS)
@@ -377,7 +378,7 @@ def test_a_press_on_a_rule_row_keeps_the_page(page: Page, logged_in: str, query:
     page.route("**/api/v1/bulk/execute", write)
     errors: list[str] = []
     page.on("pageerror", lambda e: errors.append(str(e)))
-    page.goto(f"{logged_in}/app/needs-you{query}", wait_until="networkidle")
+    open_page(page, f"{logged_in}/app/needs-you{query}")
     if not query:
         # The section of the rules is closed by default.
         page.get_by_test_id("needs-you-rules-show").first.click(timeout=_WAIT_MS)

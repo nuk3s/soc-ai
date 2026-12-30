@@ -1395,8 +1395,9 @@ def test_backup_row_names_a_command_that_writes_where_it_reads(tmp_path: Path) -
     [row] = doctor.check_backups(settings)
     commands = re.findall(r"`([^`]+)`", row.hint)
     backups = str(settings.soc_ai_data_dir / "backups")
-    assert commands[0] == f"mkdir -p {backups} && cd {backups} && soc-ai backup"
-    assert any(c.startswith("docker compose exec -T soc-ai") for c in commands)
+    # One command. A second one for Docker repeated the path (dogfood 2, SS-19).
+    assert commands == [f"mkdir -p {backups} && cd {backups} && soc-ai backup"]
+    assert "In Docker, run it in the soc-ai container." in row.hint
 
 
 def test_backup_row_warns_on_an_old_archive_and_passes_a_fresh_one(tmp_path: Path) -> None:

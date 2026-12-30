@@ -1,4 +1,6 @@
+import { plural } from './plural';
 import { citationWords, toolLabel } from './toolLabels';
+import type { CitationCount } from './types';
 import { utcTimesInText } from './timeRange';
 
 // ---------------------------------------------------------------------------
@@ -170,6 +172,15 @@ export function fieldChipTitle(
     return `${raw} soc-ai read this value from the context of the investigation. No grid document holds it.`;
   }
   return `${raw} soc-ai cannot find this field in a stored document, so the chip opens nothing.`;
+}
+
+/** The words of a list row whose verdict rests in part on citations that are
+ *  not in the evidence, or null when each one is there. The investigation page
+ *  states the same fact under its headline (panel 1.6.2, M7). */
+export function missingCitationsLine(count: CitationCount | null | undefined): string | null {
+  const missing = count ? count.total - count.resolved : 0;
+  if (!count || missing <= 0) return null;
+  return `${missing} of ${plural(count.total, 'citation')} ${missing === 1 ? 'is' : 'are'} not in the evidence.`;
 }
 
 /** One citation of a hunt finding, as the page shows it. */

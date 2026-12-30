@@ -20,13 +20,13 @@ describe('chatReadiness', () => {
   it('notes a down grid and keeps the send', () => {
     const r = chatReadiness(health({ es: down }));
     expect(r.blocked).toBeNull();
-    expect(r.note).toBe('The grid does not answer. An answer can use only the records soc-ai stores.');
+    expect(r.note).toBe('Elasticsearch does not answer. An answer can use only the records soc-ai stores.');
   });
 
   it('says both when both are down', () => {
     const r = chatReadiness(health({ es: down, llm: down }));
     expect(r.blocked).toMatch(/model gateway does not answer/);
-    expect(r.note).toMatch(/grid does not answer/);
+    expect(r.note).toMatch(/Elasticsearch does not answer/);
   });
 
   it('notes a slow gateway and keeps the send', () => {

@@ -70,7 +70,7 @@ const SPLIT = row({
   id: 'H22',
   objective: 'Lead 22 hunt',
   outcome: 'threats_confirmed',
-  outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+  outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
   assessment: 'no_malicious_indication',
 });
 
@@ -88,7 +88,7 @@ describe('the status cell of a hunt whose verdicts oppose its answer (N2, round 
     expect(within(status).queryByTestId('hunt-status-verdicts')).toBeNull();
     expect(status.textContent).not.toContain('No malicious indication');
     // The hover keeps the label of the server and names the hunt answer.
-    expect(status.getAttribute('title')).toContain('1 confirmed · 0 need more info · of 1 threat finding');
+    expect(status.getAttribute('title')).toContain('1 confirmed, 0 need more info, of 1 threat finding');
     expect(status.getAttribute('title')).toContain('Hunt answer: No malicious indication.');
   });
 
@@ -109,13 +109,17 @@ describe('the status cell of a hunt whose verdicts oppose its answer (N2, round 
     expect(status.textContent).toBe('No threat confirmed');
   });
 
-  it('NEGATIVE CONTROL: a hunt whose answer agrees keeps the red of the verdicts and the server words', async () => {
+  it('NEGATIVE CONTROL: a hunt whose answer agrees keeps the red of the verdicts and no split', async () => {
     renderHunts([{ ...SPLIT, assessment: 'malicious' }]);
     const status = await screen.findByTestId('hunt-status');
     // The state chip names the tone by its role (hunt-x7).
     expect(status.getAttribute('data-tone')).toBe('threat');
     expect(status.getAttribute('data-split')).toBeNull();
-    expect(status.textContent).toBe('1 confirmed · 0 need more info · of 1 threat finding');
+    // The chip reads as the hunt page chip, and the hover keeps the words of
+    // the server (HHC-28, second pass).
+    expect(status.textContent).toBe('1 threat finding confirmed');
+    expect(status.getAttribute('title')).toContain('1 confirmed, 0 need more info, of 1 threat finding');
+    expect(status.getAttribute('title')).not.toContain('Hunt answer');
   });
 
 });
@@ -208,7 +212,7 @@ describe('the hunt table head', () => {
   it('holds no section head that repeats the tab count (N7)', async () => {
     renderHunts([row({})]);
     await screen.findByText('Objective');
-    expect(screen.queryByRole('button', { name: /^(Collapse|Expand) Hunts$/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /^(Collapse |Expand )?Hunts$/ })).toBeNull();
     // The tab names the list once. The h1 of the page is "Hunts" too
     // (review 2026-12-06, shell-x9), and it is no section head.
     expect(screen.getAllByText(/^Hunts$/).filter((el) => !el.closest('h1')).length).toBe(1);

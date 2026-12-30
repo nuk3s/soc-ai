@@ -22,11 +22,17 @@ from soc_ai.tools.write_exec import GRID_CHECK, SYSTEMIC_AUDIT, SYSTEMIC_GRID
 from soc_ai.webui.no_answer import look_for
 
 # done: each alert that the press took is on a case.
-# part: some alerts are on a case, and others are not.
+# part: some alerts are on a case, and others are not, or soc-ai did not read
+#       every alert of the group.
 # unconfirmed: no alert is on a confirmed case, and a case can exist.
 # failed: no alert is on a case of this press, and one or more need a step.
 # unchanged: no alert needed a case.
 EscalateOutcome = Literal["done", "part", "unconfirmed", "failed", "unchanged"]
+
+# The words of the toast (READ_INCOMPLETE of groupWriteMessages.ts).
+_READ_INCOMPLETE = (
+    "soc-ai did not read every alert of this alert group. Some alerts can still be open."
+)
 
 
 def _alerts(n: int) -> str:
@@ -268,9 +274,14 @@ def escalate_result(answer: Mapping[str, Any]) -> tuple[EscalateOutcome, str]:
     if remaining:
         verb = "is" if remaining == 1 else "are"
         parts.append(f"{_alerts(remaining)} {verb} left. Ask again for the rest.")
+    # A part of the grid did not answer the read of the group, so other alerts
+    # can wait for a case (``EscalateGroupOut.read_incomplete``).
+    incomplete = answer.get("read_incomplete") is True
+    if incomplete:
+        parts.append(_READ_INCOMPLETE)
     outcome: EscalateOutcome
     if escalated:
-        outcome = "part" if failed or waits or remaining else "done"
+        outcome = "part" if failed or waits or remaining or incomplete else "done"
     elif unconfirmed:
         outcome = "unconfirmed"
     elif failed or waits:

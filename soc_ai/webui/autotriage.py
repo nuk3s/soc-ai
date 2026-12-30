@@ -749,9 +749,16 @@ async def _coverage_maps(
 
 def _qualifies_for_inherited_ack(settings: Any, inv: Any) -> bool:
     """Same bar as a direct auto-ack (minus the high-stakes gate, which needs
-    the alert doc and is applied by the worker per event)."""
+    the alert doc and is applied by the worker per event).
+
+    Only a complete run lends the write. The verdict that a person set on a
+    failed run travels along the pair (:func:`inv_svc.latest_for_pairs`), and
+    such a run can hold its evidence: it can fail after its report. Its direct
+    auto-ack never came, so the sweep makes none for the other alerts. A
+    person decides them."""
     return bool(
         getattr(settings, "auto_ack_fp_enabled", False)
+        and inv.status == "complete"
         and inv.verdict == "false_positive"
         and (inv.confidence or 0.0) >= getattr(settings, "auto_ack_fp_threshold", 0.7)
     )
@@ -1013,6 +1020,9 @@ OWN_VERDICT_UNREAD = "own_verdict_unread"
 # The ``inherited_refused`` reason of a candidate whose own false positive the
 # direct path held for a guard (review 2026-12-22, AA-2).
 OWN_HOLD = "own_hold"
+# The ``inherited_refused`` reason of a candidate whose earlier acknowledge has no
+# known result after a restart (P-13).
+WRITE_NOT_KNOWN = "write_not_known"
 # The log sentence of each own hold.
 _OWN_HOLD_WORDS = {
     OWN_VERDICT: "Its own investigation gave a true positive or needs more info.",
@@ -1027,7 +1037,7 @@ async def _own_held_alerts(state: Any, alert_ids: list[str]) -> dict[str, str] |
     An alert of the group can have an investigation of its own. The fan-out
     lent the source verdict over it, while the group acknowledge and the rule
     decision both hold such an alert open. Two holds come from the alert's
-    own complete investigations. A later investigation that failed, runs or
+    own investigations that ended. A later investigation that failed, runs or
     was cancelled hides neither one:
 
     * ``own_verdict``: one of them gave a true positive or needs more info.
@@ -1050,7 +1060,10 @@ async def _own_held_alerts(state: Any, alert_ids: list[str]) -> dict[str, str] |
     try:
         async with state.db_sessionmaker() as db:
             own = await inv_svc.complete_verdicts_for_alerts(db, alert_ids)
-            acks_held = await inv_svc.held_own_acks(db, [runs[0][0] for runs in own.values()])
+            # The newest complete one holds the record of its guard. A verdict of
+            # a person on a later failed one takes back no hold.
+            newest = {aid: run for aid, r in own.items() if (run := inv_svc.newest_complete(r))}
+            acks_held = await inv_svc.held_own_acks(db, list(newest.values()))
     except Exception:
         _LOGGER.exception(
             "auto-triage: could not read the own verdicts. Refusing %d inherited acks",
@@ -1059,9 +1072,9 @@ async def _own_held_alerts(state: Any, alert_ids: list[str]) -> dict[str, str] |
         return None
     held: dict[str, str] = {}
     for aid, runs in own.items():
-        if any(verdict in _OWN_HELD_VERDICTS for _id, verdict in runs):
+        if any(run.verdict in _OWN_HELD_VERDICTS for run in runs):
             held[aid] = OWN_VERDICT
-        elif runs[0][0] in acks_held:
+        elif newest.get(aid) in acks_held:
             held[aid] = OWN_HOLD
     return held
 
@@ -1488,6 +1501,7 @@ async def _ack_inherited_fps(  # noqa: PLR0912, PLR0915 - one ordered chain of g
     from soc_ai.tools.write_exec import (  # noqa: PLC0415
         execute_write_tool,
         grid_write_record,
+        held_after_stop,
         systemic_failure,
     )
 
@@ -1713,6 +1727,15 @@ async def _ack_inherited_fps(  # noqa: PLR0912, PLR0915 - one ordered chain of g
                 cand.alert_es_id,
                 f"not acking the alert {cand.alert_es_id} of rule {cand.rule_name or 'unknown'}. "
                 + _OWN_HOLD_WORDS[own_reason],
+            )
+            continue
+        if held_after_stop(ctx.audit, "ack_alert", {"alert_id": cand.alert_es_id}):
+            _bump(status.inherited_refused, WRITE_NOT_KNOWN)
+            _log_hold_once(
+                WRITE_NOT_KNOWN,
+                cand.alert_es_id,
+                f"not acking the alert {cand.alert_es_id}. The result of an earlier "
+                "acknowledge of it is not known.",
             )
             continue
         if stopped is not None:

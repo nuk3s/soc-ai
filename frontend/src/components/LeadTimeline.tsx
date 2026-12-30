@@ -409,15 +409,16 @@ function ObservationRow({
   return (
     <li className="px-4 py-2.5 text-body" data-testid={`observation-${o.id}`}>
       <div className="flex flex-wrap items-center gap-2">
-        {/* The event time when the row has one. The record time read an
-            event a day old as new on the sweep that found it. */}
+        {/* The time that the rows sort on: the end of the event window, else
+            the event time, else the record time. The row printed the record
+            time under "Newest first" (dogfood 2026-12-27, HHC2-08, P-18). */}
         {/* The row leads with its UTC time, as a decision row does (round
             3, H2). The age follows it. */}
         <When
           testId={`observation-time-${o.id}`}
-          at={o.observed_at ?? o.born_at}
-          what={o.observed_at ? 'Event time' : 'Recorded'}
-          note={o.observed_at ? `Recorded ${utcStamp(o.born_at)}.` : 'No document time is on record.'}
+          at={observationSortTime(o)}
+          what={eventWindow(o) ? 'Newest event' : o.observed_at ? 'Event time' : 'Recorded'}
+          note={eventWindow(o) || o.observed_at ? `Recorded ${utcStamp(o.born_at)}.` : 'No document time is on record.'}
         />
         <span className={CHIP_CLASS} title={CHIP_TYPE}>
           {kindLabel(o.kind, o.kind_label)}

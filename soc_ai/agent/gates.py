@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from ipaddress import ip_address
 from typing import Any, Literal
 
+from soc_ai.agent.budget import SOC_AI_REASONS
 from soc_ai.agent.evidence import (
     _MAX_IDENTITY_WALK_DEPTH,
     _NON_EVIDENCE_RESULT_KEYS,
@@ -31,6 +32,7 @@ from soc_ai.agent.narrative_grounding import _IPV4 as _ASSERTED_IPV4_RE
 from soc_ai.agent.narrative_grounding import NO_REASON_LEFT, is_no_reason_left
 from soc_ai.enrichment.blocklists import BlocklistDB
 from soc_ai.event_time import context_documents
+from soc_ai.sentence_end import first_whole_sentence
 from soc_ai.store.relay import is_documentation
 
 _LOGGER = logging.getLogger(__name__)
@@ -3536,8 +3538,13 @@ def report_text(summary: str | None, change: dict[str, Any] | None) -> dict[str,
 
 
 def _headline_sentence(text: str) -> str:
-    """The first sentence of a summary, by the rule of the recorder."""
-    return text.split(". ", maxsplit=1)[0] if text else ""
+    """The first sentence of a summary, by the rule of :mod:`soc_ai.sentence_end`.
+
+    The full stop goes when more text follows, as in a headline that the
+    recorder stores.
+    """
+    first = first_whole_sentence(text)
+    return first if first == text else first.removesuffix(".")
 
 
 @dataclass(frozen=True)
@@ -3551,6 +3558,25 @@ class RunText:
     # The text of the model when a gate changed its verdict, else None. The page
     # prints it under the label "The model wrote".
     model_text: str | None
+
+
+def _first_action_reason(stored: dict[str, Any]) -> str | None:
+    """The reason that the model wrote for its first action, or None.
+
+    None for a reason of soc-ai, for a reason that the name check emptied, and
+    after an analyst verdict, which replaces the actions.
+    """
+    from soc_ai.store.investigations import ANALYST_RESOLUTIONS  # noqa: PLC0415 - cycle
+
+    resolution = stored.get("resolution")
+    if isinstance(resolution, dict) and resolution.get("resolved_via") in ANALYST_RESOLUTIONS:
+        return None
+    actions = stored.get("recommended_actions")
+    first = actions[0] if isinstance(actions, list) and actions else None
+    reason = str(first.get("rationale") or "").strip() if isinstance(first, dict) else ""
+    if not reason or reason in SOC_AI_REASONS or is_no_reason_left(reason):
+        return None
+    return reason
 
 
 def run_text(report: Any, *, rationale: str | None, summary: str | None) -> RunText:
@@ -3571,6 +3597,10 @@ def run_text(report: Any, *, rationale: str | None, summary: str | None) -> RunT
     - a report with the lead of the host history gate in its summary
       (2026-10-30 to B2): the lead is removed, so the sentence of the model
       is the headline of that needs more info run.
+
+    When the name check left no summary of the model, the reason of its first
+    action is the text of the model. The verdict block then names the author, and
+    the card of the action does not repeat it.
     """
     stored = report if isinstance(report, dict) else {}
     text = str(stored.get("summary") or summary or "").strip()
@@ -3584,7 +3614,10 @@ def run_text(report: Any, *, rationale: str | None, summary: str | None) -> RunT
     if lead is not None:
         alone = _lead_with_no_model_text(lead)
         if text in ("", alone, lead, NO_REASON_LEFT):
-            return RunText(_headline_sentence(lead), alone, None)
+            reason = _first_action_reason(stored)
+            # Beside a text of the model, the page prints the reason of the gate from
+            # the summary, and not in the line "Verdict change".
+            return RunText(_headline_sentence(lead), lead if reason else alone, reason)
         return RunText(_headline_sentence(lead), lead, text)
     headline = strip_stored_gate_lead(rationale) or text
     if is_no_reason_left(headline):

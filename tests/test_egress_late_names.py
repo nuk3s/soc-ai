@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import re
-import time
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -38,6 +37,7 @@ from soc_ai.agent.egress_guard import EgressGuard
 from soc_ai.agent.prompts import oql_primer_block
 from soc_ai.config import Settings
 
+from tests.scaling import LINEAR_BOUND, SCALE_STEP, cpu_seconds, scaling
 from tests.test_egress_field_redaction import (
     HOST,
     USER,
@@ -396,9 +396,12 @@ def test_a_full_name_goes_with_its_domain_after_the_short_name_is_learned() -> N
 def test_a_text_that_repeats_a_field_name_takes_linear_time() -> None:
     guard = _guard()
     guard.learn({"user": {"name": "user"}})
-    started = time.monotonic()
-    _relabelled(guard, UserPromptPart("user." * 20_000))
-    assert time.monotonic() - started < 10
+
+    def run(count: int) -> None:
+        _relabelled(guard, UserPromptPart("user." * count))
+
+    assert scaling(run, 20_000 // SCALE_STEP, 20_000, rounds=3) < LINEAR_BOUND
+    assert cpu_seconds(run, 20_000) < 10
 
 
 def test_a_name_after_an_escaped_line_break_is_replaced() -> None:

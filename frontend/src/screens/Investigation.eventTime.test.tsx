@@ -2,7 +2,7 @@
 // 1.6.3, F4, and panel review of 1.6.2, L1). The server sends an empty event time
 // until it holds the alert. The type is then the default "suricata" of the store,
 // so the page states no event time and names no detector.
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
@@ -15,6 +15,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation } from './Investigation';
 
 const START = '2026-01-02T20:18:00+00:00';

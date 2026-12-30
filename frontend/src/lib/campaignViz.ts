@@ -776,6 +776,9 @@ export function layoutGraph(
 export interface TimePoint {
   id: string;
   t: number;
+  /** Where the point draws, when the exact time is known. `t` stays the
+   *  middle of the bucket, so the span of a mark keeps the bucket. */
+  at?: number;
   stage: CampaignStage | null;
   label: string;
   /** The events that the point stands for. One when absent. */
@@ -798,7 +801,8 @@ export interface TimeCluster {
  *
  *  Two points closer than `gap` pixels join one mark: at the scale of
  *  nineteen days, the alerts of one evening are one mark with their sum. A
- *  closer scale splits it. `scale` maps a time in ms to a pixel. */
+ *  closer scale splits it. `scale` maps a time in ms to a pixel. A mark draws
+ *  at `at` of its points and spans their `t`. */
 export function clusterPoints(
   points: readonly TimePoint[],
   scale: (t: number) => number,
@@ -807,7 +811,7 @@ export function clusterPoints(
   const sorted = [...points].sort((a, b) => a.t - b.t || a.id.localeCompare(b.id));
   const out: TimeCluster[] = [];
   for (const p of sorted) {
-    const x = scale(p.t);
+    const x = scale(p.at ?? p.t);
     const count = p.count ?? 1;
     const last = out[out.length - 1];
     if (last && x - last.x1 < gap) {
@@ -984,7 +988,10 @@ export interface TimelineLane {
   key: string;
   party: CampaignParty | null;
   /** One point for each bucket with alert events. The point sits at the
-   *  middle of its bucket and counts its alerts. */
+   *  middle of its bucket and counts its alerts. A bucket with one alert and
+   *  one alert investigation is one event, so its point draws at the time of
+   *  the investigation (P-06): the mark stood up to half a bucket beside the
+   *  stage mark of the same event. */
   points: TimePoint[];
   /** The highest stage of the alert investigations of the machine. */
   stage: CampaignStage | null;
@@ -1028,10 +1035,19 @@ export function timelineLanes(
   const lanes: TimelineLane[] = [];
   for (const lane of timeline?.lanes ?? []) {
     const points: TimePoint[] = [];
+    const alertTimes = (runsOf.get(lane.machineKey) ?? []).filter((r) => !r.finding).map((r) => r.t);
     for (const b of lane.buckets ?? []) {
       const at = Date.parse(b.at);
       if (Number.isNaN(at) || !(b.alerts > 0)) continue;
-      points.push({ id: `${lane.machineKey}|${b.at}`, t: at + half, stage: null, label: b.at, count: b.alerts });
+      const inside = b.alerts === 1 ? alertTimes.filter((t) => insideSpan(t, { from: at, to: at + 2 * half })) : [];
+      points.push({
+        id: `${lane.machineKey}|${b.at}`,
+        t: at + half,
+        ...(inside.length === 1 ? { at: inside[0] } : {}),
+        stage: null,
+        label: b.at,
+        count: b.alerts,
+      });
     }
     if (points.length === 0) continue;
     const investigations = [...(runsOf.get(lane.machineKey) ?? [])].sort(

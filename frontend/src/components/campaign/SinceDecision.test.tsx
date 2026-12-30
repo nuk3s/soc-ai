@@ -72,8 +72,8 @@ describe('the words of what is new since the earlier decision', () => {
     expect(sinceReopenSentence({ ...SINCE, cause: 'analyst', reopenedBy: 'morgan' })).toBe(
       'Opened again on 2026-11-18 13:02 UTC by morgan.',
     );
-    expect(sinceReopenSentence({ ...SINCE, cause: 'revoked' })).toBe(
-      'Opened again on 2026-11-18 13:02 UTC by a revoke of the authorization.',
+    expect(sinceReopenSentence({ ...SINCE, cause: 'revoked', reopenedBy: 'morgan' })).toBe(
+      'Opened again on 2026-11-18 13:02 UTC. morgan revoked the authorization.',
     );
     expect(
       sinceEarlierSentence({ earlier: { ...SINCE.earlier, decision: 'authorized', label: 'Red team test' } }),
@@ -155,10 +155,10 @@ describe('the authorization and the hunt of a reopen (W1)', () => {
       id: 'hunt-reopen',
       startedAt: '2026-11-18T13:05:00Z',
       status: 'complete',
-      outcome: '1 confirmed · 1 false positive · 0 need more info · of 2 threat findings',
+      outcome: '1 confirmed, 1 false positive, 0 need more info, of 2 threat findings',
     };
     expect(sinceReopenHuntSentence(hunt)).toBe(
-      'The reopen started the hunt of 2026-11-18 13:05 UTC: 1 confirmed · 1 false positive · 0 need more info · of 2 threat findings.',
+      'The reopen started the hunt of 2026-11-18 13:05 UTC: 1 confirmed, 1 false positive, 0 need more info, of 2 threat findings.',
     );
     expect(sinceReopenHuntSentence({ ...hunt, status: 'running', outcome: null })).toBe(
       'The reopen started the hunt of 2026-11-18 13:05 UTC. The hunt runs.',

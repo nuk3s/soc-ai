@@ -172,7 +172,8 @@ def test_redos_adversarial_inputs_complete_fast() -> None:
     it passes on an idle box and fails on a loaded one: this test failed at
     1.21s against a 1.0s bound on 2026-08-07 purely from CPU contention, while
     the healthy path was nowhere near a regression. The growth over a 4x input
-    is the load-invariant discriminator (tests/scaling.py). A doubled input with
+    in CPU time is the load-invariant discriminator (tests/scaling.py). A ratio of
+    wall times read 8.36 for a linear rule under load. A doubled input with
     a bound of 3.0 has only a 1.5x margin over a linear 2.0, and the same check
     elsewhere read 3.16 on a loaded GitHub runner.
 

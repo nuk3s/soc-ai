@@ -48,3 +48,20 @@ describe('the alerts that the button did not count', () => {
     expect(bulkTone(press)).toBe('success');
   });
 });
+
+// The state is partial, and the message read "Acknowledged 4 alerts." with no
+// reason (second visual dogfood, X-05).
+describe('the alert groups that soc-ai read only in part', () => {
+  const PART = 'soc-ai did not read every alert of 1 alert group. Some alerts can still be open.';
+
+  it('states them after the acknowledged alerts', () => {
+    const p: BulkPress = { ...press, state: 'partial', read_incomplete: true, read_incomplete_note: PART };
+    expect(bulkResultLine(p)).toBe(`Acknowledged 4 alerts. ${PART}`);
+    expect(bulkTone(p)).toBe('warn');
+  });
+
+  it('CONTROL: a whole read adds no sentence', () => {
+    const p = { ...press, read_incomplete: false, read_incomplete_note: '' };
+    expect(bulkResultLine(p)).toBe('Acknowledged 4 alerts.');
+  });
+});

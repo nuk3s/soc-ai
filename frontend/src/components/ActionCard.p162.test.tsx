@@ -13,7 +13,7 @@ vi.mock('../lib/api', () => ({
   onNeedsYouChanged: () => () => undefined,
 }));
 
-import { ActionCard, rationaleWithoutScope } from './ActionCard';
+import { ActionCard, ESCALATE_COUNT_FAILED, rationaleWithoutScope } from './ActionCard';
 import { DEMO_ACTION_NOTE, DemoProvider } from '../lib/demo';
 import { DRAWER_ESCALATE_TITLE } from '../lib/escalateScope';
 
@@ -61,8 +61,9 @@ describe('the scope of an escalate before the press (AL-05, CI-07)', () => {
     render(el(esc));
     fireEvent.click(button('Escalate to case'));
     await act(async () => {});
-    // The read failed, so the press writes the one alert.
-    expect(screen.getByTestId('action-confirm')).toHaveTextContent(ONE);
+    // The read failed, so the question says so, and the press writes the one alert.
+    expect(screen.getByTestId('action-confirm')).toHaveTextContent(ESCALATE_COUNT_FAILED);
+    expect(card()).not.toHaveTextContent(ONE);
     expect(card()).not.toHaveTextContent('soc-ai attaches the alerts of this rule');
     fireEvent.click(button('Cancel'));
     expect(screen.getByTestId('action-scope').textContent).toBe(`${SCOPE} ${NEXT}`);

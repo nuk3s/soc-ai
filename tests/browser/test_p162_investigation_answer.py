@@ -11,6 +11,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -51,7 +53,7 @@ def test_no_line_of_the_meta_line_ends_with_a_dot(
     page.set_viewport_size({"width": width, "height": 844})
     for inv_id in _complete(page, base):
         for path in (f"/investigation/{inv_id}", f"/alerts?range=30d&drawer={inv_id}"):
-            page.goto(f"{base}/app{path}", wait_until="networkidle")
+            open_page(page, f"{base}/app{path}")
             meta = page.get_by_test_id("investigation-meta")
             expect(meta).to_be_visible(timeout=_WAIT_MS)
             found = meta.evaluate(_HANGING_DOTS)
@@ -65,7 +67,7 @@ def test_the_verdict_stands_above_the_buttons_on_a_phone(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{base}/app/investigation/{_complete(page, base)[0]}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{_complete(page, base)[0]}")
     bar = page.get_by_test_id("verdict-toolbar")
     expect(bar).to_have_count(1, timeout=_WAIT_MS)
     buttons = bar.bounding_box()
@@ -95,7 +97,7 @@ def test_the_menu_button_and_its_list_stay_in_the_text_column(
     page.set_viewport_size({"width": width, "height": 844})
     inv_id = _complete(page, base)[0]
     path = f"/investigation/{inv_id}" if layout == "page" else f"/alerts?range=30d&drawer={inv_id}"
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}")
     more = page.get_by_test_id("investigation-more")
     expect(more).to_be_visible(timeout=_WAIT_MS)
     text = page.get_by_test_id("investigation-meta").bounding_box()

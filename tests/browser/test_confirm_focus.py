@@ -20,6 +20,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.bar_seed import ACK_RUN
+from tests.browser.quiet_page import open_page
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -44,7 +45,7 @@ def base(page: Page, bar_stack: dict[str, Any]) -> str:
 
 def _drawer(page: Page, base: str) -> Locator:
     """The investigation with a waiting action, in the drawer of Alerts."""
-    page.goto(f"{base}/app/alerts?range=30d&drawer={ACK_RUN}", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d&drawer={ACK_RUN}")
     drawer = page.get_by_role("dialog").filter(has=page.get_by_test_id("action-card-0"))
     expect(drawer).to_be_visible(timeout=_WAIT_MS)
     return drawer
@@ -105,7 +106,7 @@ def test_the_letters_of_a_reason_stay_in_the_form_also_after_a_refusal(
         {"detail": {"reason": "refused", "hint": "The store did not answer."}},
         status=503,
     )
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     row = (
         page.get_by_test_id("needs-you-item")
         .filter(has=page.get_by_test_id("needs-you-item-close"))

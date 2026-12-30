@@ -6,7 +6,9 @@ so the real evidence gates of soc-ai judge the answers.
 
 from __future__ import annotations
 
+import asyncio
 import io
+import itertools
 import json
 import os
 import re
@@ -15,6 +17,7 @@ import sys
 import time
 from collections import Counter
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -22,7 +25,12 @@ from fastapi.testclient import TestClient
 from scripts.demo import mock_es
 from scripts.testbed import mock_llm
 from soc_ai.agent.context import HuntSubject, SubjectFinding
+from soc_ai.agent.gates import _NOT_SUPPORTED
 from soc_ai.agent.prompts import _format_investigator_prompt
+from soc_ai.api.recorder import _first_rationale
+from soc_ai.api.webui._timeline import list_headline
+from soc_ai.api.webui.reason_short import ReasonShort, reason_short
+from soc_ai.api.webui.routes_alerts import _short_reasons
 from soc_ai.config import Settings
 from soc_ai.enrichment.blocklists import BlocklistHit
 from soc_ai.hunting.outcome import public_outcome
@@ -55,7 +63,7 @@ MODEL_FILE = mock_llm.__file__
 RULES = (
     "ET INFO Observed DNS Query to .cloud TLD",
     "ET POLICY Dropbox.com Offsite File Backup in Use",
-    "ET SCAN Potential SSH Scan OUTBOUND",
+    "ET MALWARE Quasar RAT CnC Checkin",
 )
 # Fourteen alerts with their own id, rule and addresses.
 ALERTS = [
@@ -204,6 +212,170 @@ def test_a_script_entry_and_a_recording_win_over_a_varied_answer() -> None:
         assert _report(server, ALERTS[0])[1]["summary"] == "Recorded."
         _, report = _converse(server, _prompt(recorded), _results(recorded))
     assert report["summary"] == recordings[RECORDED[2]].report["summary"]
+
+
+def _ruled(rule: str, severity: str, count: int = 40) -> list[dict[str, Any]]:
+    return [
+        {**ALERTS[n % 14], "id": f"RuledAlert{n:010d}", "rule_name": rule}
+        | {"severity_label": severity}
+        for n in range(count)
+    ]
+
+
+def test_the_verdict_fits_the_severity_and_the_class_of_the_rule() -> None:
+    def first_verdicts(rule: str, severity: str) -> Counter[str]:
+        with _serving(_varied()) as server:
+            return Counter(_report(server, a)[1]["verdict"] for a in _ruled(rule, severity))
+
+    quiet = first_verdicts("ET INFO Observed DNS Query to .cloud TLD", "low")
+    watch = first_verdicts("ET SCAN Potential SSH Scan OUTBOUND", "medium")
+    threat = first_verdicts("ET MALWARE Quasar RAT CnC Checkin", "high")
+    assert quiet["true_positive"] == 0
+    assert quiet["false_positive"] > 20
+    assert 0 < watch["true_positive"] < 20
+    assert threat["true_positive"] > 20
+    assert threat["false_positive"] < 10
+
+
+@pytest.mark.parametrize(
+    ("rule", "severity"),
+    [
+        ("ET INFO Observed DNS Query to .cloud TLD", "low"),
+        ("ET INFO Possible Phishing Landing Page", "low"),
+        ("ET INFO Exploit Kit Test", "medium"),
+    ],
+)
+def test_an_info_rule_gets_no_true_positive_at_a_later_investigation(
+    rule: str, severity: str
+) -> None:
+    with _serving(_varied()) as server:
+        for alert in _ruled(rule, severity, 4):
+            verdicts = [_report(server, alert)[1]["verdict"] for _ in range(6)]
+            assert "true_positive" not in verdicts
+            assert all(a != b for a, b in itertools.pairwise(verdicts))
+
+
+@pytest.mark.parametrize(
+    ("rule", "classtype", "severity", "weight"),
+    [
+        ("ET INFO Packed Executable Download", None, "medium", "quiet"),
+        ("ET INFO Example", None, "high", "watch"),
+        ("ET INFO Possible Phishing Landing Page", None, "low", "quiet"),
+        ("ET INFO Suspected C2 Domain in DNS Lookup", "misc-activity", "low", "quiet"),
+        ("ET INFO Observed DNS Query", "trojan-activity", "low", "quiet"),
+        ("ET INFO Exploit Kit Test", None, "medium", "quiet"),
+        ("ETPRO INFO Observed DNS Query", "trojan-activity", "medium", "quiet"),
+        ("ET INFO Exploit Kit Test", None, "high", "threat"),
+        ("ET MALWARE Example", "misc-activity", "medium", "threat"),
+        ("ET TOR Known Tor Exit Node Traffic group 1", None, "low", "quiet"),
+        ("ET POLICY Dropbox.com Offsite File Backup in Use", None, "high", "watch"),
+        ("ET MALWARE Example", None, "low", "watch"),
+        ("ET WEB_SPECIFIC_APPS Possible SQL Injection UNION SELECT", None, "medium", "threat"),
+        ("A local rule", "trojan-activity", "high", "threat"),
+        ("A local rule", None, None, "watch"),
+    ],
+)
+def test_the_weight_of_a_rule(
+    rule: str, classtype: str | None, severity: str | None, weight: str
+) -> None:
+    alert = {**ALERTS[0], "rule_name": rule, "classtype": classtype, "severity_label": severity}
+    body = {"messages": [{"role": "user", "content": _prompt(alert)}]}
+    assert mock_llm.weight_of(mock_llm.read_request(body)) == weight
+
+
+def test_no_two_neighbours_of_a_plan_share_a_verdict() -> None:
+    for plans, starts in mock_llm.RULE_PLANS.values():
+        verdicts = [verdict for verdict, _ in plans]
+        assert all(a != b for a, b in zip(verdicts, [*verdicts[1:], verdicts[0]], strict=True))
+        assert set(starts) <= set(range(len(plans)))
+
+
+@pytest.mark.parametrize(
+    ("dataset", "fields", "reason"),
+    [
+        ("zeek.http", {"http": {"uri": "/pixel.gif?a=1"}}, "asked {dst} for /pixel.gif over HTTP"),
+        ("zeek.http", {"http": {"uri": "/<b>"}}, "sent an HTTP request to {dst}"),
+        (
+            "zeek.ssl",
+            {"ssl": {"server_name": "status.example.org"}},
+            "opened a TLS session with {dst} for status.example.org",
+        ),
+        (
+            "zeek.dns",
+            {"dns": {"query": {"name": "a.example.org"}}},
+            "sent {dst} a DNS query for a.example.org",
+        ),
+        ("zeek.conn", {}, "sent traffic to port 443 of {dst}"),
+        ("zeek.conn", {"client": {"bytes": 4096}}, "sent 4,096 bytes to port 443 of {dst}"),
+    ],
+)
+def test_a_true_positive_starts_with_a_fact_of_a_cited_record(
+    dataset: str,
+    fields: dict[str, Any],
+    reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(mock_llm.RULE_PLANS, "threat", ((("true_positive", None),), (0,)))
+    [alert] = _ruled("ET MALWARE Quasar RAT CnC Checkin", "high", 1)
+    alert["network_community_id"] = "1:session"
+    src, dst = alert["source_ip"], alert["destination_ip"]
+
+    def row(n: int, destination: str, community: str, more: dict[str, Any]) -> dict[str, Any]:
+        source = {
+            "event": {"dataset": dataset},
+            "source": {"ip": src},
+            "destination": {"ip": destination, "port": 443},
+            "network": {"community_id": community},
+        }
+        return {"_id": f"Record{n:014d}", "_source": source | more}
+
+    # Eight records of another machine come first. They are not the reason.
+    rows = [row(n, "198.51.100.99", "1:other", {}) for n in range(8)]
+    rows.append(row(8, dst, "1:session", fields))
+    with _serving(_varied()) as server:
+        _, report = _converse(server, _prompt(alert), lambda _: {"total": 9, "hits": rows})
+    want = f"{src} {reason.format(dst=dst)}."
+    assert report["summary"].startswith(f"{want} ")
+    assert alert["rule_name"] in report["summary"]
+    assert "Record00000000000008" in report["citations"]
+    [action] = report["recommended_actions"]
+    assert action["rationale"] == want
+    for old in ("is hostile", "A person must examine"):
+        assert old not in json.dumps(report)
+
+
+def test_each_reason_of_the_test_bench_states_a_fact_of_the_activity() -> None:
+    """The reason of the row names a machine of the alert, for each verdict (P-08)."""
+    with _serving(_varied()) as server:
+        reports = [_report(server, alert)[1] for alert in ALERTS]
+    assert {r["verdict"] for r in reports} == set(mock_llm.VERDICTS)
+    for alert, report in zip(ALERTS, reports, strict=True):
+        headline = list_headline(
+            report, rationale=_first_rationale(report), summary=report["summary"], mark=None
+        )
+        text = reason_short(headline, verdict=report["verdict"], report=report).text
+        assert text.endswith("."), text
+        assert text.rstrip(".") in " ".join([headline, report["summary"]]), text
+        assert alert["source_ip"] in text or alert["destination_ip"] in text, text
+        assert " cites " not in text and "no more work" not in text, text
+        if report["verdict"] == "needs_more_info":
+            # What the machine did comes first, and then what is open.
+            assert re.match(rf"{re.escape(alert['source_ip'])} sent .+, but ", text), text
+
+
+def test_a_name_of_another_dns_session_is_not_the_reason() -> None:
+    alert = mock_llm.Alert(
+        *("a rule", "10.20.10.21", "10.20.0.10", "10.20.10.21", "10.20.0.10", "53", "1:session")
+    )
+    row = {
+        "event": {"dataset": "zeek.dns"},
+        "source": {"ip": "10.20.10.21"},
+        "destination": {"ip": "10.20.0.10", "port": 53},
+        "dns": {"query": {"name": "other.example.org"}},
+    }
+    reason = mock_llm._reason(alert, {"DnsRecord": row})
+    assert reason == ("10.20.10.21 sent traffic to port 53 of 10.20.0.10", "DnsRecord")
+    assert mock_llm._reason(alert, {}) == (reason[0], None)
 
 
 # --- the hunts --------------------------------------------------------------
@@ -455,6 +627,46 @@ def test_the_hunts_of_one_lead_share_a_key_when_the_text_of_the_lead_changes() -
     assert call["query"] == '_id:"LeadRecord000000"'
 
 
+def _judged_lead(*verdicts: str) -> str:
+    """A lead with one alert for each verdict, in the words of soc-ai."""
+    return _lead_text(9, [f"ET MALWARE Example: {v}" for v in verdicts], 0)
+
+
+@pytest.mark.parametrize(
+    ("verdicts", "endings"),
+    [
+        (("true positive at 0.85",), ["threat_found", "threat_found", "no_threat"]),
+        (
+            ("needs more info at 0.40", "true positive"),
+            ["threat_found", "threat_found", "no_threat"],
+        ),
+        (("needs more info at 0.40",), ["no_answer"] * 3),
+        (("false positive at 0.90",), ["no_threat"] * 3),
+    ],
+)
+def test_the_hunt_of_a_lead_fits_the_verdicts_of_its_alerts(
+    verdicts: tuple[str, ...], endings: list[str]
+) -> None:
+    hits = _hits("10.73.26.242", "10.73.26.192")
+    for seed in range(4):
+        runs = _asked(_judged_lead(*verdicts), "", lambda _: hits, seed=seed)
+        assert [outcome for _, outcome, _ in runs] == endings
+        # The third hunt differs on purpose, and its text states the difference.
+        stated = ["has the verdict true positive" in report["narrative"] for *_, report in runs]
+        assert stated == [False, False, "threat_found" in endings]
+
+
+def test_the_finding_of_a_lead_with_a_true_positive_starts_as_a_true_positive() -> None:
+    objective = _judged_lead("true positive at 0.85")
+    with _serving(_varied()) as server:
+        for n in range(12):
+            src, dst = f"10.20.10.{20 + n}", f"198.51.100.{40 + n}"
+            alert = {"id": "x", "rule_name": "x", "source_ip": src, "destination_ip": dst}
+            prompt = _finding_prompt(src, dst, objective=objective)
+            verdicts = [_converse(server, prompt, _results(alert))[1]["verdict"] for _ in range(2)]
+            assert verdicts == ["true_positive", "needs_more_info"]
+
+
 def test_a_lead_with_old_documents_reads_the_events_of_its_machines() -> None:
     def hits(query: str) -> dict[str, Any]:
         if "_id:" in query or "10.73.26.242" not in query:
@@ -510,12 +722,18 @@ def test_a_hunt_on_windows_records_names_the_host_of_the_records() -> None:
 # --- the investigations of a hunt finding -----------------------------------
 
 
-def _finding_prompt(source: str, destination: str, *, windows: bool = False) -> str:
+def _finding_prompt(
+    source: str,
+    destination: str,
+    *,
+    windows: bool = False,
+    objective: str = "Hunt for new peers.",
+) -> str:
     """The prompt of soc-ai for the finding of a hunt."""
     ends = {} if windows else {"source_ip": source, "destination_ip": destination}
     subject = HuntSubject(
         hunt_id="hunt-1",
-        objective="Hunt for new peers.",
+        objective=objective,
         findings=[
             SubjectFinding(
                 ordinal=0,
@@ -682,11 +900,18 @@ def _unrecorded(per_rule: int) -> list[str]:
     return [alert_id for ids in by_rule.values() for alert_id in ids[:per_rule]]
 
 
+def _row_reason(client: TestClient, inv: Any) -> ReasonShort:
+    """The reason of the row of ``inv`` in the list of Alerts, from the code of the route."""
+    request: Any = SimpleNamespace(app=client.app)
+    return asyncio.run(_short_reasons(request, [inv], {}))[inv.id]
+
+
 def test_the_real_gates_keep_some_answers_and_lower_others(
     app_client: tuple[TestClient, Settings], model: mock_llm.ScriptedModel
 ) -> None:
     model.set_answers("varied", 1)
     kept, lowered, summaries, stored = Counter[str](), Counter[str](), set(), Counter[str]()
+    by_code = 0
     for alert_id in _unrecorded(3):
         inv, events = _investigate(*app_client, alert_id)
         assert inv.status == "complete", alert_id
@@ -694,6 +919,14 @@ def test_the_real_gates_keep_some_answers_and_lower_others(
         # A gate that changes the verdict moves the text of the model out of the summary (D-38).
         summaries.add((inv.report or {}).get("model_summary") or inv.summary)
         stored[inv.verdict] += 1
+        # The reason that GET /alerts sends for the row names a machine of the alert (P-08).
+        short = _row_reason(app_client[0], inv)
+        if short.label == "why":
+            assert any(m and m in short.text for m in (inv.src_ip, inv.dest_ip, inv.host_name)), (
+                short
+            )
+            assert short.text != _NOT_SUPPORTED
+            by_code += "does not settle the verdict" in short.text
         change = (inv.report or {}).get("verdict_change")
         if change:
             assert inv.verdict == "needs_more_info"
@@ -701,6 +934,7 @@ def test_the_real_gates_keep_some_answers_and_lower_others(
         elif inv.verdict != "needs_more_info":
             kept[inv.verdict] += 1
     assert model.stats()["refused"] == {}
+    assert by_code > 0  # a gate lowered a verdict, and the row names the activity
     assert len(summaries) >= 16
     assert set(stored) == set(mock_llm.VERDICTS), stored
     assert set(kept) == {"true_positive", "false_positive"}, (kept, lowered)
@@ -713,7 +947,8 @@ def test_a_blocklist_hit_keeps_a_true_positive_with_a_defect(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The false citations lower the confidence, and the hit on the blocklist raises it."""
-    monkeypatch.setattr(mock_llm, "PLANS", (("true_positive", "false_citation"),))
+    defect = ((("true_positive", "false_citation"),), (0,))
+    monkeypatch.setattr(mock_llm, "RULE_PLANS", dict.fromkeys(mock_llm.RULE_PLANS, defect))
     model.set_answers("varied", 7)
     client, settings = app_client
     [alert] = [
@@ -783,6 +1018,24 @@ def _finished_hunt(client: TestClient, objective: str) -> dict[str, Any]:
         assert time.monotonic() < deadline, "the hunt did not end"
         time.sleep(0.05)
     return dict(hunt)
+
+
+def test_the_real_hunt_of_a_lead_confirms_its_true_positive(
+    app_client: tuple[TestClient, Settings],
+    model: mock_llm.ScriptedModel,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(mock_es, "MEMORY", object())  # the testbed mode is on
+    model.set_answers("varied", 7)
+    client, _ = app_client
+    objective = _judged_lead("true positive at 0.85").replace("10.73.26.242", "10.20.10.35")
+    hunt = _finished_hunt(client, objective)
+    assert hunt["outcome"] == "threats_confirmed"
+    [finding] = hunt["findings"]
+    done = client.get(f"/api/v1/investigations/{finding['investigationId']}").json()
+    assert done["verdict"] == "true_positive"
+    # The first sentence is a fact from a record of the grid.
+    assert "10.20.10.35 asked 203.0.113.144 for /submit.php over HTTP." in json.dumps(done)
 
 
 def test_the_real_hunts_on_a_range_stay_inside_it(

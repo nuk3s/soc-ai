@@ -48,7 +48,7 @@ describe('the words of the chip and of the panel (CI-15, AL-15)', () => {
     const el = chip({ siblings: [sib(1), sib(2, { signals: ['flow'] })], count: 5, partial: true });
     fireEvent.click(el);
     const box = screen.getByRole('dialog', { name: 'Alert groups between the same two machines' });
-    expect(box.textContent).toContain('3 more alert groups are between the same two machines.');
+    expect(box.textContent).toContain('3 more alert groups are between the same two machines at about the same time.');
     for (const text of [el.textContent, el.title, el.getAttribute('aria-label'), box.textContent]) {
       expect(text).not.toMatch(OLD_WORDS);
     }
@@ -56,9 +56,9 @@ describe('the words of the chip and of the panel (CI-15, AL-15)', () => {
 
   it('has no retired name in the panel', () => {
     const el = panel('false_positive', [sib(1), sib(2, { signals: ['flow'] })], 5);
-    expect(el.textContent).toMatch(/^Same two machines5/);
-    expect(el.textContent).toContain('5 other alert groups are between the two machines of this alert.');
-    expect(el.textContent).toContain('3 more alert groups are between the same two machines.');
+    expect(el.textContent).toMatch(/^Same two machines5 other alert groups are /);
+    expect(el.textContent).toContain('5 other alert groups are between the two machines of this alert at about the same time.');
+    expect(el.textContent).toContain('3 more alert groups are between the same two machines at about the same time.');
     expect(el.textContent).not.toMatch(OLD_WORDS);
   });
 });
@@ -68,20 +68,20 @@ describe('the count of the opposite verdicts (CI-37)', () => {
 
   it('counts each opposite verdict of a whole list', () => {
     expect(oppositeVerdictSentence('false_positive', [sib(1)])).toBe(
-      'A true positive is between the same two machines.',
+      'A true positive is between the same two machines at about the same time.',
     );
     expect(oppositeVerdictSentence('true_positive', [sib(1, fp), sib(2), sib(3, fp)])).toBe(
-      '2 false positives are between the same two machines.',
+      '2 false positives are between the same two machines at about the same time.',
     );
   });
 
   it('writes "At least" on a list that is not whole', () => {
     expect(oppositeVerdictSentence('true_positive', [sib(1, fp), sib(2, fp)], true)).toBe(
-      'At least 2 false positives are between the same two machines.',
+      'At least 2 false positives are between the same two machines at about the same time.',
     );
     // One is proven, and the sentence states no total.
     expect(oppositeVerdictSentence('false_positive', [sib(1)], true)).toBe(
-      'A true positive is between the same two machines.',
+      'A true positive is between the same two machines at about the same time.',
     );
   });
 
@@ -90,30 +90,30 @@ describe('the count of the opposite verdicts (CI-37)', () => {
     ['a list shorter than the count', 4, false],
   ])('the panel writes "At least" for %s', (_label, count, partial) => {
     expect(panel('true_positive', [sib(1, fp), sib(2, fp)], count, partial).textContent).toContain(
-      'At least 2 false positives are between the same two machines.',
+      'At least 2 false positives are between the same two machines at about the same time.',
     );
   });
 
   it('NEGATIVE CONTROL: the panel states the exact number of a whole list', () => {
     const text = panel('true_positive', [sib(1, fp), sib(2, fp)], 2).textContent;
-    expect(text).toContain('2 false positives are between the same two machines.');
+    expect(text).toContain('2 false positives are between the same two machines at about the same time.');
     expect(text).not.toContain('At least');
   });
 });
 
-describe('the count of the chip has its noun (AL-20, WK-14)', () => {
+describe('the counts of the chip (AL-20, WK-14, E-02)', () => {
   it.each([
-    [1, false, 'A true positive is between the same two machines. 1 other alert group in total.'],
-    [9, false, 'A true positive is between the same two machines. 9 other alert groups in total.'],
-    [9, true, 'A true positive is between the same two machines. At least 9 other alert groups in total.'],
-  ])('prints %i with partial %s', (count, partial, text) => {
+    [1, false, 'A true positive is between the same two machines at about the same time.'],
+    [9, false, 'A true positive is between the same two machines at about the same time.'],
+    [9, true, 'A true positive is between the same two machines at about the same time.'],
+  ])('the amber chip states no count of the other groups: %i, partial %s', (count, partial, text) => {
     expect(chip({ count, partial }).textContent).toBe(text);
   });
 
-  it('NEGATIVE CONTROL: the neutral chip keeps the bare number, and its hover has the noun', () => {
+  it('the neutral chip states its count with the noun, and so does its hover', () => {
     const el = chip({ verdict: 'untriaged', count: 9 });
-    expect(el.textContent).toBe('Same two machines9');
+    expect(el.textContent).toBe('Same two machines, about the same time: 9 other alert groups');
     expect(el.title).toBe(shareSentence(9, false));
-    expect(el.title).toBe('9 other alert groups are between the same two machines.');
+    expect(el.title).toBe('9 other alert groups are between the same two machines at about the same time.');
   });
 });

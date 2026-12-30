@@ -7,7 +7,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { HANDLED_ROW_WRITES, NeedsYou } from './NeedsYou';
+import { HANDLED_WRITES } from '../lib/needsYouButtons';
+import { NeedsYou } from './NeedsYou';
 
 vi.mock('../lib/api', async () => {
   const actual = await vi.importActual<typeof import('../lib/api')>('../lib/api');
@@ -125,12 +126,14 @@ afterEach(() => {
 });
 
 describe('Mark as handled on a row of Needs you', () => {
-  it('names the step as the button with the sentence of the write, once', async () => {
+  it('names the step as the button, and describes the write', async () => {
     mount();
     const row = await rowOf(TEXT_TP.title);
     const step = within(row).getByTestId('needs-you-item-action');
     expect(within(step).getByRole('button', { name: /^Mark as handled: / })).toBeEnabled();
-    expect(step).toHaveTextContent(HANDLED_ROW_WRITES);
+    // The write is text for a screen reader (P-06).
+    expect(within(step).getByRole('button', { name: /^Mark as handled: /, description: HANDLED_WRITES })).toBeEnabled();
+    expect(within(step).getByText(HANDLED_WRITES)).toHaveClass('sr-only');
     // The label is the button: the step is not printed twice.
     expect(step.textContent?.match(/Mark as handled/g)).toHaveLength(1);
     expect(forbiddenWords(row)).toEqual([]);
@@ -139,8 +142,8 @@ describe('Mark as handled on a row of Needs you', () => {
   it('states the reason once in one dim sentence, with no sentence of the wait (decide-y1)', async () => {
     mount();
     const row = await rowOf(TEXT_TP.title);
-    const why = within(row).getByTestId('needs-you-item-detail');
-    expect(why).toHaveTextContent(/^soc-ai recommends no action that the console can execute\.$/);
+    const why = within(row).getByTestId('needs-you-item-reason');
+    expect(why).toHaveTextContent(/^Why: soc-ai recommends no action that the console can execute\.$/);
     expect(row).not.toHaveTextContent('waits for a decision');
     expect(row).not.toHaveTextContent('The verdict stays true positive');
     expect(row.textContent?.match(/true positive/gi) ?? []).toHaveLength(1);
@@ -166,7 +169,7 @@ describe('Mark as handled on a row of Needs you', () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [{ ...TEXT_TP, canMarkHandled: false }], total: 1 });
     mount();
     const row = await rowOf(TEXT_TP.title);
-    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent('This true positive waits for a decision.');
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent('This true positive waits for a decision.');
   });
 
   it('writes on one press with no confirm, and the press opens no item', async () => {
@@ -340,7 +343,9 @@ describe('Mark as handled on the row of a promoted lead with a blocked escalate'
     mount();
     const row = await rowOf(LEAD_TP.title);
     const step = within(row).getByTestId('needs-you-item-action');
-    expect(step).toHaveTextContent(HANDLED_ROW_WRITES);
+    // The write is text for a screen reader (P-06).
+    expect(within(step).getByRole('button', { name: /^Mark as handled: /, description: HANDLED_WRITES })).toBeEnabled();
+    expect(within(step).getByText(HANDLED_WRITES)).toHaveClass('sr-only');
     expect(step).not.toHaveTextContent('Dismiss');
     fireEvent.click(within(step).getByRole('button', { name: /^Mark as handled: / }));
     await waitFor(() => expect(markHandled).toHaveBeenCalledWith('run-lead'));

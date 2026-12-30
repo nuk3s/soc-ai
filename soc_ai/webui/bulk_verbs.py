@@ -408,6 +408,9 @@ class ItemResult:
     ``not_counted_capped`` is true when the scan of the rule stopped at its
     limit, so more alerts can be open. ``not_counted_standing`` is true when
     the decision on the rule is standing, so a later sweep can acknowledge them.
+
+    ``read_incomplete`` is true when a part of the grid did not answer the read
+    of the target, so alerts that the press did not see can still be open.
     """
 
     type: ItemType
@@ -424,6 +427,7 @@ class ItemResult:
     not_counted: int = 0
     not_counted_capped: bool = False
     not_counted_standing: bool = False
+    read_incomplete: bool = False
 
     def to_json(self) -> dict[str, Any]:
         out: dict[str, Any] = {"type": self.type, "id": self.id, "status": self.status}
@@ -439,6 +443,8 @@ class ItemResult:
             out["not_counted_capped"] = True
         if self.not_counted and self.not_counted_standing:
             out["not_counted_standing"] = True
+        if self.read_incomplete:
+            out["read_incomplete"] = True
         if self.undo is not None:
             out["undo"] = self.undo
         return out
@@ -457,6 +463,7 @@ class ItemResult:
             not_counted=int(raw.get("not_counted") or 0),
             not_counted_capped=bool(raw.get("not_counted_capped")),
             not_counted_standing=bool(raw.get("not_counted_standing")),
+            read_incomplete=bool(raw.get("read_incomplete")),
             **parts,
         )
 
@@ -1098,6 +1105,18 @@ def _not_counted_note(items: list[dict[str, Any]]) -> str:
     return " ".join(note for note in notes if note)
 
 
+def _read_incomplete_note(items: list[dict[str, Any]]) -> str:
+    """The sentences of a press whose read of alert groups left out a part of the grid.
+
+    A skipped group states the fact in its own hint, so the count leaves it out.
+    """
+    n = sum(1 for i in items if i.get("read_incomplete") and i.get("status") != "skipped")
+    if not n:
+        return ""
+    groups = "alert group" if n == 1 else "alert groups"
+    return f"soc-ai did not read every alert of {n:,} {groups}. Some alerts can still be open."
+
+
 # The key of the results of a press that states the alert parts of its items.
 # A press that the release before round 2 stored holds no parts in its items.
 PARTS_KEY = "alert_parts"
@@ -1178,7 +1197,9 @@ def _final_state(items: list[dict[str, Any]], cause: str | None) -> str:
         return "stopped"
     trouble = counts["failed"] + counts["held_back"] + counts["unconfirmed"]
     if trouble == 0:
-        return "done"
+        # A press that did not read a whole group is no whole press: each row
+        # of Alerts got the green "Acknowledged" (X-05).
+        return "partial" if any(i.get("read_incomplete") for i in items) else "done"
     return "failed" if counts["done"] == 0 else "partial"
 
 
@@ -1273,6 +1294,8 @@ def press_out(row: Any, *, viewer: str | None = None) -> dict[str, Any]:
         "held_feed_note": feed_hold_words(held_feed, rules=True),
         "not_counted": not_counted,
         "not_counted_note": _not_counted_note(items),
+        "read_incomplete": any(i.get("read_incomplete") for i in items),
+        "read_incomplete_note": _read_incomplete_note(items),
         "can_undo": can_undo,
         "undo_of": row.undo_of,
         "undone_at": row.undone_at.replace(tzinfo=UTC) if row.undone_at is not None else None,
@@ -1592,7 +1615,7 @@ async def _work(
         if undo_items is not None and verb == "archive" and cause is None:
             cause = await _sweep(ctx, results)
     except asyncio.CancelledError:
-        await _cancelled(ctx, groups, results)
+        await _cancelled(ctx, verb, groups, results)
         raise
     finally:
         BULK_PRESS.reset(token)
@@ -1600,28 +1623,54 @@ async def _work(
     return results
 
 
-async def _cancelled(ctx: PressCtx, groups: dict[str, list[Any]], results: dict[str, Any]) -> None:
+def _cut_targets(
+    verb: str, items: list[dict[str, Any]], left: list[tuple[ItemType, str]]
+) -> list[dict[str, Any]]:
+    """The results of the targets that a restart left with no result, in the order of the work.
+
+    An Acknowledge works on one target at a time and saves each result. So the
+    first target of ``left`` is the one that the restart cut: Security Onion can
+    hold its acknowledge, and it is ``unconfirmed`` (P-13). The later targets
+    got no write and are ``held_back``. A press that held back a target on a
+    systemic cause sent nothing after it. The other verbs write only to the
+    store of soc-ai, so each target is ``held_back``.
+    """
+    cut = verb == "acknowledge" and not any(i.get("status") == "held_back" for i in items)
+    out: list[dict[str, Any]] = []
+    for n, (item_type, item_id) in enumerate(left):
+        if cut and n == 0:
+            # An investigation has one alert. The alerts of another type have
+            # no count here: some of them can be acknowledged.
+            alerts = 1 if item_type == "investigation" else 0
+            result = ItemResult(
+                item_type, item_id, "unconfirmed", "restart", alerts_unconfirmed=alerts
+            )
+        else:
+            result = ItemResult(item_type, item_id, "held_back", "restart")
+        out.append(result.to_json())
+    return out
+
+
+async def _cancelled(
+    ctx: PressCtx, verb: Verb, groups: dict[str, list[Any]], results: dict[str, Any]
+) -> None:
     """Save a press that a shutdown cancels: each result, and the end as a restart.
 
     asyncio cancels each task at the end of the loop, so a deploy restart
-    ends a press here. Each target that the work did not reach is
-    ``held_back`` with the cause ``restart``. An undo press gives the undo
+    ends a press here. Each target with no result gets one with the cause
+    ``restart`` (:func:`_cut_targets`). An undo press gives the undo
     back to its press. A failed save leaves the row ``running``, and the
     next read or the start of the process ends it.
     """
     items: list[dict[str, Any]] = results.setdefault("items", [])
     reached = {(str(i.get("type")), str(i.get("id"))) for i in items}
-    for item_type, group in groups.items():
-        for each in group:
-            if (item_type, str(each.id)) not in reached:
-                items.append(
-                    {
-                        "type": item_type,
-                        "id": str(each.id),
-                        "status": "held_back",
-                        "reason": "restart",
-                    }
-                )
+    left = [
+        (item_type, str(each.id))
+        for item_type in ITEM_TYPES
+        for each in groups.get(item_type, [])
+        if (item_type, str(each.id)) not in reached
+    ]
+    items.extend(_cut_targets(verb, items, left))
     results["cause"] = "restart"
     try:
         await _end_of_undo(ctx.state, results)
@@ -1988,6 +2037,7 @@ async def _unreached(
         ]
     reached = {(str(i.get("type")), str(i.get("id"))) for i in items}
     left = [t for t in targets if t not in reached]
+    left.sort(key=lambda t: ITEM_TYPES.index(t[0]))  # the order of _work
     missing = max(0, int((row.results or {}).get("count") or 0) - len(items))
     return left[:missing]
 
@@ -2013,8 +2063,8 @@ async def _settled(state: Any, row: Any) -> Any:
 
     A row that reads ``running`` with no work in this process lost its work
     on a restart. It becomes ``stopped`` with the cause ``restart``, each
-    target with no result becomes ``held_back`` (:func:`_unreached`), and an
-    undo press gives the undo back to its press (:func:`_end_of_undo`).
+    target with no result gets one (:func:`_unreached`, :func:`_cut_targets`),
+    and an undo press gives the undo back to its press (:func:`_end_of_undo`).
     Each route that reads a press applies the rule first, so the list, the
     undo and Stop state one fact.
     """
@@ -2031,11 +2081,8 @@ async def _settled(state: Any, row: Any) -> Any:
     row = fresh
     results = dict(row.results or {})
     results["cause"] = results.get("cause") or "restart"
-    # Each target with no result is held back: the record states that the
-    # press did not reach it, and a write of it can have landed.
     items = list(results.get("items") or [])
-    for item_type, item_id in await _unreached(state, row, items):
-        items.append(ItemResult(item_type, item_id, "held_back", "restart").to_json())
+    items.extend(_cut_targets(row.verb, items, await _unreached(state, row, items)))
     results["items"] = items
     if row.undo_of is not None:
         await _end_of_undo(state, {**results, "undo_of": row.undo_of})

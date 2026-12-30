@@ -304,7 +304,8 @@ def _arrival(
                     "case_title": rule.name,
                     "case_description": answer,
                 },
-                "rationale": "The records support the alert, so a person must follow it.",
+                # The first reason is the headline of a row, so it states what the machine did.
+                "rationale": answer,
             }
         ]
     return {

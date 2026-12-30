@@ -205,6 +205,14 @@ def test_a_close_as_a_false_positive_states_the_close_before_the_story() -> None
     )
 
 
+def test_a_close_as_a_false_positive_names_the_person_who_closed() -> None:
+    line = with_close("The story.", datetime(2026, 1, 12, 23, 59), "analyst-2")
+    assert line == (
+        "analyst-2 closed this campaign as a false positive on 2026-01-12. "
+        "soc-ai reported: The story."
+    )
+
+
 def test_a_line_with_no_close_as_a_false_positive_stays_as_it_is() -> None:
     # The negative control: every other decision, and no decision, passes None.
     line = bottom_line(_draft([_actor("actor-a")], [_target(10)]))

@@ -58,9 +58,9 @@ describe('SectionHead', () => {
     expect(screen.getByText('The graph has 2 entities.')).toBeTruthy();
   });
 
-  it('names the fold button with the action when the caller asks', () => {
-    render(<SectionHead title="Members" open={false} onToggle={() => {}} toggleLabel="Expand Members" />);
-    expect(screen.getByRole('button', { name: 'Expand Members' })).toBeTruthy();
+  it('names the fold button with more than the title when the caller asks', () => {
+    render(<SectionHead title="Members" open={false} onToggle={() => {}} toggleLabel="Members: 4 machines" />);
+    expect(screen.getByRole('button', { name: 'Members: 4 machines' })).toBeTruthy();
     // The heading keeps the title as its name.
     expect(screen.getByRole('heading', { name: 'Members' })).toBeTruthy();
   });

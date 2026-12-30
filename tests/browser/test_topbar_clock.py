@@ -37,6 +37,8 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Browser, Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -194,14 +196,14 @@ def test_the_top_bar_holds_both_clocks_whole_at_1100(
     page = chicago_page
     base = demo_mode_stack["base_url"]
     pages = _pages(base)
-    page.goto(f"{base}/app{pages['investigation'][0]}", wait_until="networkidle")
+    open_page(page, f"{base}/app{pages['investigation'][0]}")
     expect(page.get_by_test_id("topbar-clock-utc")).to_have_text("12:00 UTC", timeout=_WAIT_MS)
     expect(page.get_by_test_id("topbar-clock-utc")).to_have_attribute(
         "title", "2026-11-19 12:00 UTC"
     )
     _pick_zone(page, "chatham", _ZONE)
     for name, (path, shown) in pages.items():
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         if shown:
             expect(page.get_by_test_id("topbar-crumb2")).to_have_text(shown, timeout=_WAIT_MS)
         else:
@@ -233,7 +235,7 @@ def test_a_picked_zone_is_the_local_time_of_each_tooltip(
 ) -> None:
     page = chicago_page
     base = demo_mode_stack["base_url"]
-    page.goto(f"{base}/app/campaigns", wait_until="networkidle")
+    open_page(page, f"{base}/app/campaigns")
     times = page.locator('[data-time][title*="Local time:"]')
     expect(times.first).to_be_attached(timeout=_WAIT_MS)
     # Negative control: with "Off" the tooltips state the zone of the browser.
@@ -259,7 +261,7 @@ def test_below_the_smallest_width_the_second_clock_shows_in_its_panel(
     page = chicago_page
     base = demo_mode_stack["base_url"]
     inv_id = _get(base, "/api/v1/investigations?limit=1")["rows"][0]["id"]
-    page.goto(f"{base}/app/investigation/{inv_id}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{inv_id}")
     _pick_zone(page, "chatham", _ZONE)
     expect(page.get_by_test_id("topbar-clock-second")).to_be_visible()
     # 1000 px is below the smallest supported width. The UTC clock stays.

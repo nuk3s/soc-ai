@@ -184,7 +184,7 @@ describe('HostInvestigations: the true positives split', () => {
     });
     mount();
     const line = await screen.findByTestId('host-tp-split');
-    expect(line.textContent).toContain('0 wait.');
+    expect(line.textContent).toContain('No true positive waits on you.');
     expect(line.querySelector('.text-danger')).toBeNull();
     expect(line.querySelector('.text-warn')).toBeNull();
   });

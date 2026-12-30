@@ -19,12 +19,38 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
+from soc_ai.hunting import priors
 from soc_ai.so_client.elastic import EsSearchResult
 
 from tests.es_doubles import composite_page
 
 HOUR = timedelta(hours=1)
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+
+
+@pytest.fixture(autouse=True)
+def weeks_computed_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import this fixture into a test module that replays days of sweeps.
+
+    A sweep computes the expected week of each host from the 720 hours of its
+    profile. The profile changes once a day in a replay and the sweep runs each
+    hour, so most of the replay computed the same weeks again. The real
+    function computes each different input one time. The cache lives for one
+    test, its key holds every value that the function reads, and the result is
+    a frozen dataclass.
+    """
+    real = priors._seasonal_of
+    weeks: dict[str, priors.Seasonal | None] = {}
+
+    def seasonal_of(baseline: Any, *, tz: str, exclude: Any) -> priors.Seasonal | None:
+        key = repr((baseline.get(priors.HOURLY_KEY), tz, list(exclude)))
+        if key not in weeks:
+            weeks[key] = real(baseline, tz=tz, exclude=exclude)
+        return weeks[key]
+
+    monkeypatch.setattr(priors, "_seasonal_of", seasonal_of)
+
 
 # A count per hour, and the outbound ports with their documents per hour.
 Rate = Callable[[datetime], int]

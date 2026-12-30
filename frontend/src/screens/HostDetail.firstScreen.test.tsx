@@ -304,8 +304,8 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
         // Each line that opens an item ends in an arrow link that names it
         // (walk 2026-12-06, objects-w12).
         'Threat foundLead 11 waits on a decision. Its hunt found a threat. at any age Open the lead',
-        'True positive5 true positive alerts, 5 days ago. last 7 days',
-        '1 alert needs more information, 2 days ago. last 7 days',
+        'True positive5 investigated alerts with the verdict True positive, 5 days ago. last 7 days',
+        '1 investigated alert with the verdict Needs more info, 2 days ago. last 7 days',
       ]),
     );
     // The sentence stays in the text color. The arrow link is the one link
@@ -379,7 +379,7 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     mount('/hosts/agent%3Aea2d');
     expect((await screen.findByTestId('hero-events')).textContent).toBe('3,662 events in the last 14 days');
     const table = await screen.findByTestId('host-addresses');
-    expect(within(table).getByRole('columnheader', { name: 'Events, last 14 days' })).toBeTruthy();
+    expect(within(table).getByRole('columnheader', { name: 'Network events, last 14 days' })).toBeTruthy();
   });
 
   it('counts the alert verdicts under the Alerts card', async () => {
@@ -389,7 +389,7 @@ describe('HostDetail: the first screen leads with leads and verdicts', () => {
     const card = await screen.findByTestId('kpi-alerts');
     expect(card.textContent).toMatch(/Alerts raised · Last 7d/);
     expect((await within(card).findByTestId('kpi-alert-verdicts')).textContent).toBe(
-      '6 alerts with the verdict True positive or Needs more info',
+      '6 investigated alerts with the verdict True positive or Needs more info',
     );
     expect(within(card).getByTestId('kpi-alerts-fixed').textContent).toBe('This card counts the last 7 days.');
     expect(card.getAttribute('title')).toMatch(/in the last 7 days\.$/);

@@ -94,7 +94,7 @@ def test_a_record_read_and_a_missing_record(client: TestClient) -> None:
 def test_the_words_and_the_links_of_a_view() -> None:
     since = datetime(2026, 12, 1, 0, 0)
     until = datetime(2026, 12, 8, 12, 30)
-    assert window_label(None, None) == "The window is all time."
+    assert window_label(None, None) == "The filter reads items at any age."
     assert window_label(since, None) == "The window starts at 2026-12-01 00:00 UTC."
     assert window_label(None, until) == "The window ends at 2026-12-08 12:30 UTC."
     assert window_label(since, until) == (

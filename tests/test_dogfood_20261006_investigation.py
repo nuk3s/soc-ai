@@ -597,8 +597,10 @@ def test_a_real_group_ack_states_that_it_covered_the_group(client: TestClient) -
         "write_cause",
         "unconfirmed",
         "case_unconfirmed",
+        "repeated",
     }
     assert body["case_unconfirmed"] is False
+    assert (body["repeated"], again["repeated"]) == (False, True)
     assert body["failed"] == 0
     assert body["failed_cause"] is None
     assert body["failed_no_answer"] is False
@@ -835,7 +837,7 @@ def test_the_words_of_soc_ai_on_a_row_follow_the_mark_and_hold_no_secret() -> No
     )
     assert list_headline({}, **row, mark=None).endswith("No authorization covers this scan.")
     assert list_headline({}, rationale=None, summary="An open port at 10.0.0.5", mark=None) == (
-        "An open port at 10.0.0.5"
+        "An open port at 10.0.0.5."
     )
 
 
@@ -999,7 +1001,9 @@ def test_only_a_reason_that_a_person_wrote_or_applied_replaces_the_sentence_of_t
     report: dict[str, Any] = {"summary": _GATE_SUMMARY, "model_summary": _MODEL_SUMMARY}
     if resolution is not None:
         report["resolution"] = resolution
-    assert list_headline(report, rationale=rationale, summary=None, mark=None) == line
+    # The row ends the sentence, and the page keeps the stored one (AL2-06).
+    row = f"{line.removesuffix('.')}."
+    assert list_headline(report, rationale=rationale, summary=None, mark=None) == row
     inv: Any = SimpleNamespace(rationale=rationale, summary=None)
     if resolution == {"resolved_via": "chat"}:
         # The page has no line for the text of the model after an analyst verdict, so

@@ -11,7 +11,7 @@
 //     and advised a re-run for a cause no re-run can change.
 // P16 "1 steps", the untriaged placeholder card, an FP starter question that
 //     asks the chat to argue against the verdict.
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -26,6 +26,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { FALLBACK_HEADLINE, Investigation, RERUN_BUSY_REASON, starterQuestions } from './Investigation';
 
 const ES_ID = 'UbhH2KABxYz0123456_q';
@@ -130,14 +131,16 @@ describe('one tool-call count (P10)', () => {
     { id: 'e4', group: 'Decision', title: 'Auto-acknowledge skipped: high stakes', time: '', detail: '' },
   ] as Inv['timeline'];
 
-  it('counts the Tool calls rows in the running panel', () => {
+  it('states no count in the running panel, where the steps show the progress', () => {
     // meta says 0: the old drawer printed it while a tool row was on screen.
+    // The second dogfood took the count out (AL-11).
     const meta = { model: 'm', ranBy: 'x', ranAt: '', toolCalls: 0, pivots: 0 };
     const { container } = mount(
       { status: 'investigating', verdict: 'untriaged', conf: 0, timeline, meta },
       'drawer',
     );
-    expect(container.textContent).toMatch(/tool calls\s*2/);
+    expect(screen.getByTestId('running-block').textContent).toContain('Cases: no results');
+    expect(container.textContent).not.toMatch(/tool calls/);
   });
 
   it('counts the same rows in the meta panel', () => {
@@ -191,7 +194,8 @@ describe('a failed run (RL11, RD13, D1)', () => {
       failure: { cause: 'synth timed out', permanent: false },
     });
     expect(container.textContent).toContain('Investigate again to get a verdict.');
-    expect(screen.getAllByRole('button', { name: /^Investigate again$/ })).toHaveLength(2);
+    // The card holds the one button, and the toolbar shows none (AL2-13).
+    expect(screen.getAllByRole('button', { name: /^Investigate again$/ })).toHaveLength(1);
   });
 
   it('links the later run that replaced this one', () => {

@@ -849,8 +849,8 @@ describe('QualityCard freshness (issue #56)', () => {
 
   // "above" named a button that stands at the right (dogfood of 1.6.2, SS-23).
   it.each([
-    [false, /^No quality history\. Select Run now, or turn on the nightly eval in Settings > Quality\./],
-    [true, /^No quality history\. The nightly eval is on and has written no point\. Select Run now to try one\./],
+    [false, /^No eval has run on this deployment\. Select Run now, or turn on the nightly eval in Settings > Quality\./],
+    [true, /^No eval has run on this deployment\. The nightly eval is on and has written no point\. Select Run now to try one\./],
   ])('names Run now with no place, nightly eval on: %s', (scheduled, words) => {
     const { container } = render(
       <QualityCard points={[]} error={null} loading={false} freshness={freshness({ scheduled })} />,
@@ -871,10 +871,10 @@ describe('QualityCard freshness (issue #56)', () => {
   // that has never run the eval at all. They are durable now, so the absence
   // means one thing and the card is allowed to say it.
   it('says an empty trend has never been attempted, rather than saying nothing', () => {
-    render(<QualityCard points={[]} error={null} loading={false} freshness={freshness()} />);
-    expect(screen.getByTestId('quality-freshness')).toHaveTextContent(
-      /No eval has run on this deployment\./i,
-    );
+    // One time, as the first sentence of the card (dogfood 2, SS-23).
+    const { container } = render(<QualityCard points={[]} error={null} loading={false} freshness={freshness()} />);
+    expect(container.textContent).toMatch(/^No eval has run on this deployment\./);
+    expect(screen.queryByTestId('quality-freshness')).toBeNull();
   });
 
   it('does not claim "never attempted" over an attempt that happened', () => {

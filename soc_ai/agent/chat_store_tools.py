@@ -180,8 +180,8 @@ def register_chat_store_tools(
         records. The
         answer holds `window`, `total`, `shown`, `rows`, `more` and
         `console_href`, and `counts_by_type` for Needs you. State the window of
-        the answer and the total. Write "all time" only when the `window` of
-        that read says all time. The alert group list has no read of all time.
+        the answer and the total. Write "at any age" only when the `window` of
+        that read says at any age. The alert group list has no read at any age.
         Take each count from `total` or `counts_by_type`.
         Do not count the rows. For a hunt, state the outcome from `outcome_label`
         and `counts_by_outcome`. The status complete does not say that the hunt

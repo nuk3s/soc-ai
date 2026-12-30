@@ -32,7 +32,7 @@ function mount(changes: CampaignChange[], answer: CampaignHuntAnswer | null = nu
 }
 
 const marks = () => screen.queryAllByTestId('timeline-decision');
-const squareKey = () => screen.queryByTestId('timeline-key-square');
+const squareKeys = () => screen.queryAllByTestId('timeline-key-square');
 const commentKey = () => screen.queryByTestId('timeline-key-comment');
 /** The colors of the marks of one shape on the chart. */
 const fills = (shape: 'rect' | 'circle') =>
@@ -47,16 +47,17 @@ describe('the legend of the timeline', () => {
   });
 
   it.each([
-    ['a close', CLOSED_CHANGES, null, false, 'Decision or case', 'Decisions'],
-    ['a hunt', [], HUNT, false, 'Hunt', 'Decisions and hunts'],
-    ['a close and a hunt', CLOSED_CHANGES, HUNT, false, 'Decision, case or hunt', 'Decisions and hunts'],
-    ['an authorization', CAMPAIGN_AUTHORIZED.changes, null, true, 'Decision, case or expiry', 'Decisions'],
-    ['an authorization and a hunt', CAMPAIGN_AUTHORIZED.changes, HUNT, true, 'Decision, case, hunt or expiry', 'Decisions and hunts'],
+    ['a close', CLOSED_CHANGES, null, false, ['Decision', 'Opened again'], 'Decisions'],
+    ['a hunt', [], HUNT, false, ['Hunt'], 'Decisions and hunts'],
+    ['a close and a hunt', CLOSED_CHANGES, HUNT, false, ['Decision', 'Opened again', 'Hunt'], 'Decisions and hunts'],
+    ['an authorization', CAMPAIGN_AUTHORIZED.changes, null, true, ['Decision or expiry'], 'Decisions'],
+    ['an authorization and a hunt', CAMPAIGN_AUTHORIZED.changes, HUNT, true, ['Decision or expiry', 'Hunt'], 'Decisions and hunts'],
   ] as const)('names the square of %s', (_name, changes, answer, authorized, words, row) => {
     mount([...(changes ?? [])], answer, authorized);
     expect(fills('rect').length).toBeGreaterThan(0);
-    expect(squareKey()?.textContent).toBe(words);
-    expect(fills('rect')).toContain(squareKey()?.querySelector('rect')?.getAttribute('fill'));
+    expect([...squareKeys().map((k) => k.textContent)].sort()).toEqual([...words].sort());
+    // One sample for each color of the chart, and no other (CI2-06).
+    expect(new Set(squareKeys().map((k) => k.querySelector('rect')?.getAttribute('fill')))).toEqual(new Set(fills('rect')));
     expect(screen.getByTestId('timeline-band-decisions').textContent).toBe(row);
     // No comment on the chart, so no entry of one.
     expect(fills('circle')).toEqual([]);
@@ -68,14 +69,14 @@ describe('the legend of the timeline', () => {
     expect(fills('circle').length).toBeGreaterThan(0);
     expect(commentKey()?.textContent).toBe('Comment by soc-ai');
     expect(fills('circle')).toContain(commentKey()?.querySelector('circle')?.getAttribute('fill'));
-    expect(squareKey()?.textContent).toBe('Decision or case');
+    expect(squareKeys().map((k) => k.textContent)).toEqual(['Case']);
   });
 
   it('holds no square and no circle on a campaign with no decision and no hunt', () => {
     // NEGATIVE CONTROL.
     mount([]);
     expect(marks()).toEqual([]);
-    expect(squareKey()).toBeNull();
+    expect(squareKeys()).toEqual([]);
     expect(commentKey()).toBeNull();
   });
 });

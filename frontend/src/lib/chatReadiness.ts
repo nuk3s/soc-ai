@@ -92,8 +92,8 @@ export function chatReadiness(h: Health | null): ChatReadiness {
   if (h.es && !h.es.ok) {
     notes.push(
       kindOf(h.es) === 'slow'
-        ? 'The grid is slow. A query in the answer can take longer.'
-        : 'The grid does not answer. An answer can use only the records soc-ai stores.',
+        ? 'Elasticsearch is slow. A query in the answer can take longer.'
+        : 'Elasticsearch does not answer. An answer can use only the records soc-ai stores.',
     );
   }
   return { blocked, note: notes.length ? notes.join(' ') : null };

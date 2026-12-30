@@ -1,7 +1,7 @@
 // One time form on the investigation page (dogfood 2026-11-17, AA5). One
 // event showed in local time, in UTC and as a raw ISO string on one page. The
 // page now states each time in UTC, the form of its Event timeline.
-import { render, screen } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -13,6 +13,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation } from './Investigation';
 
 const AT = '2026-11-04T15:36:54.000Z';

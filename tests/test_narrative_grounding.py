@@ -11,6 +11,7 @@ answer whose claims all appear in a tool result.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any
 
 import pytest
@@ -310,8 +311,8 @@ def test_domain_regex_scales_linearly_on_dot_dense_text() -> None:
     regrounding retry loop, so quadratic cost multiplies per attempt.
 
     Asserts SCALING, not wall-clock: a stopwatch bound measures the machine and
-    flakes under CPU contention. Both inputs slow together under load, so their
-    ratio holds.
+    flakes under CPU contention. The ratio of two CPU times does not count the
+    time of other processes (tests/scaling.py).
     """
     from soc_ai.agent.narrative_grounding import _DOMAIN
 
@@ -342,6 +343,22 @@ def test_the_scaling_check_catches_a_quadratic_pattern() -> None:
         rounds=3,
     )
     assert ratio > LINEAR_BOUND, f"the check read a quadratic pattern as {ratio:.2f}x"
+
+
+def test_the_scaling_check_does_not_count_the_time_of_other_processes() -> None:
+    """A pause of the large input alone does not change the ratio.
+
+    Under load the small input can end inside one time slice of the scheduler.
+    The large input cannot, so it always holds a pause. The sleep is that pause.
+    """
+
+    def run(size: int) -> None:
+        sum(range(size))
+        if size > 100_000:
+            time.sleep(0.05)
+
+    ratio = scaling(run, 100_000, 100_000 * SCALE_STEP)
+    assert ratio < LINEAR_BOUND, f"the check read a pause as work: {ratio:.2f}x"
 
 
 def test_domain_regex_matching_semantics_preserved() -> None:
@@ -587,6 +604,11 @@ def _alert(raw: dict[str, Any] | None = None, **fields: Any) -> EnrichedAlertCon
     )
 
 
+# The records of these tests hold each address of their texts, because only a held
+# address takes the place of a name. tests/test_machine_name_check.py has the others.
+HELD = "10.20.0.2 10.20.0.9 10.20.0.30 10.20.0.60 10.20.0.61 203.0.113.9 fd00::5"
+
+
 def _grounded(summary: str, *, action: dict[str, Any] | None = None, **records: Any) -> Any:
     actions = (
         [RecommendedAction(tool_name="escalate_to_case", tool_args=action, rationale=summary)]
@@ -597,6 +619,7 @@ def _grounded(summary: str, *, action: dict[str, Any] | None = None, **records: 
         verdict="true_positive", confidence=0.9, summary=summary, recommended_actions=actions
     )
     enriched = records.pop("enriched", None) or _alert()
+    records["known"] = [*records.get("known", []), HELD]
     return ground_machine_names(report, machine_name_records(enriched, **records))[0]
 
 
@@ -1027,7 +1050,7 @@ def test_the_citations_stay_as_the_model_wrote_them() -> None:
         summary="vpn01 (10.20.0.60) sent it.",
         citations=["host.name vpn01 seen"],
     )
-    out, _ = ground_machine_names(report, "")
+    out, _ = ground_machine_names(report, HELD)
     assert (out.summary, out.citations) == ("10.20.0.60 sent it.", ["host.name vpn01 seen"])
 
 
@@ -1061,6 +1084,8 @@ def test_records_that_cannot_be_read_stop_the_check() -> None:
 )
 def test_the_machine_name_patterns_stay_linear(unit: str) -> None:
     ratio = scaling(
-        lambda text: MachineNameCheck("", [text]).text(text), unit * 2000, unit * 2000 * SCALE_STEP
+        lambda text: MachineNameCheck(HELD, [text]).text(text),
+        unit * 2000,
+        unit * 2000 * SCALE_STEP,
     )
     assert ratio < LINEAR_BOUND

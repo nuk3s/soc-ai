@@ -10,7 +10,7 @@ export function makeCard(over: Partial<ChatActionCard> = {}): ChatActionCard {
     mine: true,
     proposedFor: 'casey',
     label: 'Archive 21 investigations',
-    note: 'Takes 21 items out of Needs you and out of the lists. Writes nothing to Security Onion.',
+    note: 'Takes 21 items out of the lists. Those that wait leave Needs you too. Writes nothing to Security Onion.',
     lines: ['The filter names 1 type: investigation.'],
     count: 21,
     sample: [

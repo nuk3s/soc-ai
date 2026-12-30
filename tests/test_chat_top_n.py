@@ -394,11 +394,8 @@ def test_the_top_rules_are_the_rules_with_the_most_open_false_positives(
     row = _row(client, sink[0].id)
     assert [t["id"] for t in row.targets] == [RULE_B, RULE_D]
     assert answer["label"] == "Acknowledge 2 rules · 9 alerts"
-    assert answer["window"] == "The window is all time."
-    assert (
-        answer["filter"][0]
-        == "The card takes the 2 rules with the most open false positives in the window."
-    )
+    assert answer["window"] == "The filter reads items at any age."
+    assert answer["filter"][0] == "The card takes the 2 rules with the most open false positives."
     # The link of a list would show each rule, so the card has none.
     assert row.params["console_href"] is None
 
@@ -517,10 +514,7 @@ def test_a_top_over_the_rules_that_exist_states_the_rules_that_the_card_takes(
     )
     assert answer["recorded"] is True, answer
     assert [t["id"] for t in _row(client, sink[0].id).targets] == [RULE_A]
-    assert (
-        answer["filter"][0]
-        == "The card takes the rule with the most open false positives in the window."
-    )
+    assert answer["filter"][0] == "The card takes the rule with the most open false positives."
 
 
 def test_a_top_with_no_rule_gives_no_card(client: TestClient) -> None:
@@ -591,7 +585,7 @@ def test_a_restore_of_the_top_rules_states_the_archived_false_positives(
     assert [t["id"] for t in _row(client, sink[0].id).targets] == [RULE_C, RULE_A]
     # The line said "with the most open false positives" (review 2026-12-19,
     # finding 5). The server picked the rules by their archived ones.
-    line = "The card takes the 2 rules with the most archived false positives in the window."
+    line = "The card takes the 2 rules with the most archived false positives."
     assert answer["filter"][0] == line
     # The card route renders the line again from the stored parameters. The
     # card of the general chat answers only its operator, the caller "admin"
@@ -602,13 +596,26 @@ def test_a_restore_of_the_top_rules_states_the_archived_false_positives(
 
 
 def test_the_order_line_of_each_verb() -> None:
-    params = {"item_types": ["rule"], "top": 3}
+    params = {"item_types": ["rule"], "top": 3, "older_than_days": 7}
     open_line = "The card takes the 3 rules with the most open false positives in the window."
     assert filter_lines(params)[0] == open_line
     for verb in ("acknowledge", "dismiss", "archive"):
         assert filter_lines(params, verb=verb)[0] == open_line
     assert filter_lines(params, verb="restore")[0] == (
         "The card takes the 3 rules with the most archived false positives in the window."
+    )
+
+
+def test_the_order_line_names_no_window_for_a_read_at_any_age() -> None:
+    """The next line of the card says "at any age" (HHC-33)."""
+    rules = {"item_types": ["rule"], "top": 3}
+    line = "The card takes the 3 rules with the most open false positives"
+    assert filter_lines(rules)[0] == f"{line}."
+    for limit in ("since", "until"):
+        assert filter_lines({**rules, limit: "2026-12-20T00:00:00Z"})[0] == f"{line} in the window."
+    # A read of alert groups always has a window.
+    assert filter_lines({"item_types": ["alert_group"], "top": 3})[0] == (
+        "The card takes the 3 alert groups with the most open alerts in the window."
     )
 
 
@@ -778,11 +785,9 @@ def test_a_turn_for_the_top_rules_gives_one_card_of_the_rules_that_the_server_pi
     assert len(refs) == 1, thread["messages"][-1]
     body = turn_client.get(f"/api/v1/chat/actions/{refs[0]['id']}").json()
     assert body["label"] == "Acknowledge 2 rules · 5 alerts"
-    assert body["lines"][0] == (
-        "The card takes the 2 rules with the most open false positives in the window."
-    )
+    assert body["lines"][0] == ("The card takes the 2 rules with the most open false positives.")
     assert [s["title"] for s in body["sample"]] == [RULE_B, RULE_C]
-    assert body["window"]["label"] == "The window is all time."
+    assert body["window"]["label"] == "The filter reads items at any age."
     assert body["consoleHref"] is None
 
 

@@ -15,7 +15,7 @@
 // ---------------------------------------------------------------------------
 
 import { ChevronRight, Loader2 } from 'lucide-react';
-import { Fragment, type ReactNode, useState } from 'react';
+import { type ReactNode, useState } from 'react';
 import { Link } from 'react-router-dom';
 import type { LeadDetail } from '../../lib/api';
 import { HUNT_IN_CAMPAIGN } from '../../lib/campaignWords';
@@ -27,6 +27,7 @@ import {
   answerSplit,
   clearedLine,
   findingCardId,
+  headlineOverOpening,
   huntMetaParts,
   narrativeOpening,
   newerHuntLine,
@@ -58,6 +59,7 @@ import { Brief, BriefSection, type BriefTone } from '../ui/Brief';
 import { Button } from '../ui/Button';
 import { StateChip, stateTone } from '../ui/Chip';
 import { ToolText } from '../ToolText';
+import { MetaLead, MetaLine, MetaPart } from '../ui/MetaPart';
 import { NavArrow } from '../ui/NavArrow';
 import { TimeText } from '../TimeText';
 
@@ -152,7 +154,7 @@ function WhyBody({ why, campaign }: { why: WhyContent; campaign: HuntDetailData[
             <Link data-testid="hunt-lead-chip" to={`/leads/${why.leadId}`} title={CHIP_LEAD} className={linkClass}>
               {why.head}
             </Link>{' '}
-            {why.seen}
+            {why.newer ? `${why.seen} ${why.newer}` : why.seen}
           </p>
         </>
       );
@@ -360,7 +362,7 @@ function Found({
     !cleared &&
     !personDecided(data.findings);
   const newer = newerHuntLine(data.id, lead);
-  const headline = cleared ?? outcomeHeadline;
+  const headline = cleared ?? headlineOverOpening(outcomeHeadline, opening);
   const supportText = verdict || cleared ? splitSupportLine(data, { confirmed: verdict }) : supportLine(data);
   return (
     <BriefSection label="What the hunt found" testId="hunt-found">
@@ -681,13 +683,19 @@ export function HuntBrief({
       titleTestId="hunt-title"
       titleHint={data.objective}
       metaTestId="hunt-meta"
-      meta={meta.map((p, i) => (
-        <Fragment key={i}>
-          {i > 0 && <span className="text-ghost">{' · '}</span>}
-          {p.label && `${p.label} `}
-          <span className={p.mono ? 'whitespace-nowrap font-mono text-text-2' : 'text-text-2'}><TimeText text={p.value} /></span>
-        </Fragment>
-      ))}
+      meta={
+        <MetaLine>
+          {meta.map((p, i) => {
+            const Part = i > 0 ? MetaPart : MetaLead;
+            return (
+              <Part key={i}>
+                {p.label && `${p.label} `}
+                <span className={p.mono ? 'whitespace-nowrap font-mono text-text-2' : 'text-text-2'}><TimeText text={p.value} /></span>
+              </Part>
+            );
+          })}
+        </MetaLine>
+      }
       chips={chips}
       toolbar={toolbar}
       asideTestId="hunt-next"

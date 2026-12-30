@@ -64,8 +64,8 @@ def test_the_chart_uses_the_console_definitions() -> None:
         "One written detection.",
         "One match of one analytic",
         "One search of the grid",
-        "The top bar, the sidebar and the Needs you page state the same number.",
-        "each threat finding that names an entity",
+        "The sidebar counts the threat decisions. The page counts the housekeeping decisions too.",
+        "each threat finding that names a machine,",
     ):
         assert words in chart, words
     assert "Dashboard" not in chart

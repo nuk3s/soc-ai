@@ -203,6 +203,11 @@ class BulkPressOut(BaseModel):
     # did not count them, and the sentences that state them.
     not_counted: int = 0
     not_counted_note: str = ""
+    # True when a part of the grid did not answer the read of an alert group,
+    # and the sentences that state it. The state of the press is then never
+    # ``done``. A skipped group states the fact in its hint, not in the note.
+    read_incomplete: bool = False
+    read_incomplete_note: str = ""
     can_undo: bool = False
     undo_of: int | None = None
     undone_at: datetime | None = None

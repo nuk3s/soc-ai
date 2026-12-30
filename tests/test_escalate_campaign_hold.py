@@ -81,6 +81,7 @@ def _hold(
             built_at=now,
             decision=decision,
             decided_at=now if decision else None,
+            decided_by="analyst-2" if decision else None,
         )
         db.add(campaign)
         await db.flush()
@@ -120,7 +121,7 @@ def test_a_group_that_the_campaign_holds_opens_no_case(client: TestClient) -> No
     assert (body["escalated"], body["campaign_held"], body["remaining"]) == (0, 1, 0)
     # The campaign has its case, so the note asks for nothing.
     note = body["campaigns"][0]["note"]
-    assert "The analyst opened a case for the campaign" in note
+    assert "analyst-2 opened a case for the campaign" in note
     assert "No action waits." in note
 
     # No claim on the ledger, so the campaign can still take the alert.

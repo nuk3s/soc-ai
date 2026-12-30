@@ -424,13 +424,18 @@ def _clean(text: Any, limit: int) -> str:
     return f"{cut} [{len(plain) - len(cut)} more characters]"
 
 
-def _settled(status: Any, verdict: Any, is_fallback: Any) -> bool:
-    return status == "complete" and is_fallback is not True and bool(verdict)
+def _settled(ended: Any, verdict: Any, is_fallback: Any) -> bool:
+    """Whether an investigation holds a verdict that the block can state.
+
+    ``ended`` is the answer of :func:`inv_svc.ended_with_verdict_sql`: it is
+    complete, or it failed and a person set its verdict.
+    """
+    return bool(ended) and is_fallback is not True and bool(verdict)
 
 
-def _verdict_words(status: Any, verdict: Any, confidence: Any, is_fallback: Any) -> str:
+def _verdict_words(ended: Any, verdict: Any, confidence: Any, is_fallback: Any) -> str:
     """``true positive at 0.72``, ``true positive``, or ``no verdict``."""
-    if not _settled(status, verdict, is_fallback):
+    if not _settled(ended, verdict, is_fallback):
         return "no verdict"
     words = str(verdict).replace("_", " ")
     if confidence is not None:
@@ -587,7 +592,7 @@ async def _for_lead(db: Any, lead_id: int, now: datetime) -> EarlierConclusions 
                 Investigation.summary,
                 Investigation.verdict,
                 Investigation.confidence,
-                Investigation.status,
+                inv_svc.ended_with_verdict_sql().label("ended"),
                 Investigation.is_fallback,
                 *inv_svc.LOWERED_COLUMNS,
             ).where(Investigation.id.in_(wanted))
@@ -620,14 +625,14 @@ async def _for_lead(db: Any, lead_id: int, now: datetime) -> EarlierConclusions 
 
 
 def _true_positive(run: Any) -> bool:
-    return _settled(run.status, run.verdict, run.is_fallback) and run.verdict == "true_positive"
+    return _settled(run.ended, run.verdict, run.is_fallback) and run.verdict == "true_positive"
 
 
 def _investigation_line(run: Any) -> str:
     title = _clean(run.rule_name or "Hunt finding", TITLE_CHARS_MAX)
-    words = _verdict_words(run.status, run.verdict, run.confidence, run.is_fallback)
+    words = _verdict_words(run.ended, run.verdict, run.confidence, run.is_fallback)
     line = f'  - Investigation "{title}": {words}.'
-    if _settled(run.status, run.verdict, run.is_fallback):
+    if _settled(run.ended, run.verdict, run.is_fallback):
         # A gate can lower the verdict of the model. The stored summary is then a
         # sentence of soc-ai, so the line quotes the model and states the change.
         lowered = inv_svc.lowered_of(run)
@@ -774,16 +779,20 @@ async def _for_objective(db: Any, objective: str, now: datetime) -> EarlierConcl
     )
     verdicts: dict[str, Any] = {}
     if wanted:
+        # A failed one gives its place to the one that stands for the finding,
+        # so the line names the verdict that the hunt page shows.
+        stands = await hunt_svc.linked_runs(db, wanted)
         found = await db.execute(
             select(
                 Investigation.id,
-                Investigation.status,
+                inv_svc.ended_with_verdict_sql().label("ended"),
                 Investigation.verdict,
                 Investigation.confidence,
                 Investigation.is_fallback,
-            ).where(Investigation.id.in_(wanted))
+            ).where(Investigation.id.in_({run.id for run in stands.values()}))
         )
-        verdicts = {str(r.id): r for r in found.all()}
+        by_id = {str(r.id): r for r in found.all()}
+        verdicts = {i: by_id[run.id] for i, run in stands.items() if run.id in by_id}
     lines = [_OBJECTIVE_HEADER]
     refs: dict[str, list[str]] = {"hunts": [], "investigations": []}
     for run, carried, cited_count, rest, links in plans:
@@ -796,9 +805,9 @@ async def _for_objective(db: Any, objective: str, now: datetime) -> EarlierConcl
         for ordinal, finding in carried:
             link = links.get(ordinal)
             lines.append(_finding_line(finding, link, verdicts))
-            linked = str(link.investigation_id) if link is not None else ""
-            if linked in verdicts and linked not in refs["investigations"]:
-                refs["investigations"].append(linked)
+            answer = verdicts.get(link.investigation_id or "") if link is not None else None
+            if answer is not None and str(answer.id) not in refs["investigations"]:
+                refs["investigations"].append(str(answer.id))
         if rest == 1:
             lines.append("  - 1 more finding of this run is not shown.")
         elif rest > 1:
@@ -826,7 +835,7 @@ def _finding_line(finding: Mapping[str, Any], link: Any, verdicts: Mapping[str, 
     elif link is not None:
         run = verdicts.get(link.investigation_id or "")
         words = (
-            _verdict_words(run.status, run.verdict, run.confidence, run.is_fallback)
+            _verdict_words(run.ended, run.verdict, run.confidence, run.is_fallback)
             if run is not None
             else "no verdict"
         )
@@ -1073,7 +1082,7 @@ async def _window_verdicts(
         Investigation.confidence,
         ended.label("ended"),
     ).where(
-        Investigation.status == "complete",
+        inv_svc.ended_with_verdict_sql(),
         Investigation.verdict == "true_positive",
         Investigation.is_fallback.isnot(True),
         Investigation.is_synth_eval.is_(False),
@@ -1245,11 +1254,17 @@ async def _window_findings(
                 Investigation.verdict,
                 Investigation.confidence,
                 Investigation.is_fallback,
+                inv_svc.ended_with_verdict_sql().label("ended"),
             ).where(Investigation.id.in_(stored_ids))
         )
         stored_runs = {
             str(r.id): inv_svc.LiveRun(
-                str(r.id), str(r.status or ""), r.verdict, r.confidence, bool(r.is_fallback)
+                str(r.id),
+                str(r.status or ""),
+                r.verdict,
+                r.confidence,
+                bool(r.is_fallback),
+                bool(r.ended),
             )
             for r in rows.all()
         }
@@ -1274,7 +1289,7 @@ def _finding_record(c: _ConfirmedFinding) -> str:
     documents = _document_ids(c.finding)
     if documents:
         parts.append(f"Documents: {_quoted_list(documents, 128)}.")
-    words = _verdict_words(c.run.status, c.run.verdict, c.run.confidence, c.run.is_fallback)
+    words = _verdict_words(c.run.ended, c.run.verdict, c.run.confidence, c.run.is_fallback)
     parts.append(f"Investigation: {words}.")
     if c.oracle:
         parts.append("The Oracle confirmed it.")

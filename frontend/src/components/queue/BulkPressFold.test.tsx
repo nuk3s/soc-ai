@@ -9,7 +9,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BulkPress } from '../../lib/bulkApi';
 import { ToastProvider } from '../../lib/toast';
-import { BulkPressFold, PRESS_FOLD_DAYS, pressFoldWords } from './BulkPressFold';
+import { BulkPressFold, PRESS_FOLD_DAYS, WEAK_OPTION_HINT, pressFoldWords } from './BulkPressFold';
 
 const api = vi.hoisted(() => ({
   previewBulk: vi.fn(),
@@ -113,6 +113,54 @@ describe('BulkPressFold', () => {
     await waitFor(() => expect(onDone).toHaveBeenCalledTimes(1));
     expect(await screen.findByText(/^Restored 1 item\.$/, { selector: '[data-tone] *' })).toBeTruthy();
     await waitFor(() => expect(api.listBulkPresses).toHaveBeenCalledTimes(2));
+  });
+
+  // Visual dogfood 2, NY2-14. The fold also lists the press of one rule row,
+  // which is no bulk press.
+  it('has a title that holds for each press', () => {
+    expect(pressFoldWords(3)).toBe('Presses of the last 7 days · 3');
+  });
+
+  it('names the undo of a Dismiss, and keeps Restore for an Archive', async () => {
+    const undone = { done: 2, count: 2, can_undo: false };
+    api.listBulkPresses.mockResolvedValue({
+      rows: [
+        press({ press_id: 9, verb: 'restore', undo_of: 7, ...undone }),
+        press({ press_id: 8, verb: 'restore', undo_of: 6, ...undone }),
+        press({ press_id: 7, verb: 'dismiss', ...undone }),
+        press({ press_id: 6, verb: 'archive', ...undone }),
+        // The press of this undo is older than 7 days, so its verb is not known.
+        press({ press_id: 5, verb: 'restore', undo_of: 1, ...undone }),
+      ],
+    });
+    mount();
+    const lines = await screen.findAllByTestId('needs-you-press');
+    expect(lines.map((l) => l.textContent?.split(' · ')[2])).toEqual([
+      'Undid the dismissal of 2 items.',
+      'Restored 2 items.',
+      'Dismissed 2 items.',
+      'Archived 2 items.',
+      'Restored 2 items.',
+    ]);
+  });
+
+  it('says the same in the message after the Undo of a Dismiss', async () => {
+    api.listBulkPresses.mockResolvedValue({ rows: [press({ verb: 'dismiss' })] });
+    api.undoBulkPress.mockResolvedValue(press({ press_id: 5, verb: 'restore', undo_of: 4, can_undo: false }));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: /^Undo: / }));
+    expect(await screen.findByText('Undid the dismissal of 1 item.', { selector: '[data-tone] *' })).toBeTruthy();
+  });
+
+  it('leaves out the instruction of a past press', async () => {
+    const hint = `Each open false positive that the press can take has weak evidence. ${WEAK_OPTION_HINT}`;
+    const skipped: BulkPress['skipped'] = [{ type: 'rule', id: 'ET SCAN rule-a', reason: 'weak_only', hint }];
+    api.listBulkPresses.mockResolvedValue({
+      rows: [press({ verb: 'acknowledge', can_undo: false, alerts: 8, done: 1, count: 2, skipped })],
+    });
+    mount();
+    const line = await screen.findByTestId('needs-you-press');
+    expect(line.textContent).toMatch(/has weak evidence\.$/);
   });
 
   it('NEGATIVE CONTROL: no press in 7 days shows no fold', async () => {

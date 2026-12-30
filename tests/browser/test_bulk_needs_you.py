@@ -26,8 +26,10 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
 from tests.browser.stack_servers import (
     PY,
+    RATE_LIMIT,
     REPO,
     running,
     stack_port,
@@ -124,6 +126,7 @@ def seeded_stack(seeds: list[str], *, es_port: int, app_port: int) -> Iterator[d
             "SO_PASSWORD": "demo-password-unused",
             "ES_HOSTS": mock_base,
             "LITELLM_BASE_URL": mock_base,
+            "API_RATE_LIMIT_PER_MIN": RATE_LIMIT,
         }
         log = work / "app.log"
         with log.open("wb") as out, running(log) as servers:
@@ -136,17 +139,27 @@ def seeded_stack(seeds: list[str], *, es_port: int, app_port: int) -> Iterator[d
 
 
 def _login(page: Page, base: str, manifest: dict[str, Any]) -> None:
-    page.goto(f"{base}/app/login", wait_until="networkidle")
-    page.fill("#username", manifest["admin_user"])
-    page.fill("#password", manifest["admin_password"])
-    page.click('button:has-text("Sign in")')
-    page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=_WAIT_MS)
+    """Give the browser a session of the admin of this stack.
+
+    Each stack signs in one time and keeps the cookie beside its credentials, so a stack
+    that starts again signs in again. No test signs this session out. ``test_smoke`` and
+    four other files sign in with the form of the page.
+    """
+    if "session" not in manifest:
+        names = {"username": "admin_user", "password": "admin_password"}
+        answer = page.context.request.post(
+            f"{base}/api/v1/login", data={name: manifest[key] for name, key in names.items()}
+        )
+        assert answer.ok, (answer.status, answer.text())
+        manifest["session"] = page.context.cookies(base)
+        assert manifest["session"], "the sign-in set no cookie"
+    page.context.add_cookies(manifest["session"])
 
 
 def _matching(page: Page) -> int:
-    """The count of the header under the filter: "N of M items, older than 30 days."."""
+    """The count of the header under the filter: "N items, older than 30 days."."""
     text = page.get_by_test_id("needs-you-total").inner_text()
-    found = re.match(r"^([\d,]+) of ([\d,]+) items?, older than 30 days\.$", text)
+    found = re.match(r"^([\d,]+) items?, older than 30 days\.$", text)
     assert found, text
     return int(found.group(1).replace(",", ""))
 
@@ -154,7 +167,7 @@ def _matching(page: Page) -> int:
 def test_archive_every_old_item_and_undo(page: Page, bulk_stack: dict[str, Any]) -> None:
     base = bulk_stack["base_url"]
     _login(page, base, bulk_stack["manifest"])
-    page.goto(f"{base}/app/needs-you?range=older:30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you?range=older:30d")
     expect(page.get_by_test_id("needs-you-total")).to_have_text(
         re.compile(r"older than 30 days\.$"), timeout=_WAIT_MS
     )
@@ -194,7 +207,7 @@ def test_archive_every_old_item_and_undo(page: Page, bulk_stack: dict[str, Any])
     toast.hover()
     expect(page.get_by_role("dialog")).to_have_count(0)
     expect(page.get_by_test_id("needs-you-total")).not_to_have_text(
-        re.compile(rf"^{before:,} of "), timeout=_WAIT_MS
+        re.compile(rf"^{before:,} items?, "), timeout=_WAIT_MS
     )
     after = _matching(page)
     assert after < before, (before, after)
@@ -207,5 +220,5 @@ def test_archive_every_old_item_and_undo(page: Page, bulk_stack: dict[str, Any])
         timeout=_WAIT_MS
     )
     expect(page.get_by_test_id("needs-you-total")).to_have_text(
-        re.compile(rf"^{before:,} of "), timeout=_WAIT_MS
+        re.compile(rf"^{before:,} items?, "), timeout=_WAIT_MS
     )

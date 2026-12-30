@@ -280,7 +280,9 @@ function Toaster({
       // and the verbs (bulk-chat round 2, lane 4).
       data-placement="bottom-right"
       data-beside-ask={askOpen ? '' : undefined}
-      style={{ bottom: `calc(1rem + ${barHeight}px)` }}
+      // A toast with a band stands under the page, and the unsaved bar of
+      // Settings stands above that band. Another toast stands above the bar.
+      style={{ bottom: `calc(1rem + ${barHeight}px)`, marginBottom: toast.persist ? undefined : 'var(--page-bar, 0px)' }}
       className={`pointer-events-none fixed z-[60] flex w-[360px] flex-col ${
         askOpen ? 'right-[calc(440px+1rem)] max-w-[calc(100vw-440px-2rem)]' : 'right-4 max-w-[calc(100vw-2rem)]'
       }`}

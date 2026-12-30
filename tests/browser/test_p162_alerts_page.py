@@ -12,6 +12,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -19,7 +21,7 @@ _WAIT_MS = 15000
 
 def _open(page: Page, base: str, width: int, height: int) -> None:
     page.set_viewport_size({"width": width, "height": height})
-    page.goto(f"{base}/app/alerts?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d")
     expect(page.get_by_test_id("alert-name").first).to_be_visible(timeout=_WAIT_MS)
 
 

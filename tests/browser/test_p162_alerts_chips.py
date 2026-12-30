@@ -16,6 +16,8 @@ import re
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.browser.quiet_page import open_page, reload_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -55,13 +57,13 @@ def _open_alerts(page: Page, stack: dict, width: int, height: int) -> Locator:
     base: str = stack["base_url"]
     manifest: dict = stack["manifest"]
     page.set_viewport_size({"width": width, "height": height})
-    page.goto(f"{base}/app/login", wait_until="networkidle")
+    open_page(page, f"{base}/app/login")
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
     page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
     page.route(_LIST, _with_siblings)
-    page.goto(f"{base}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts")
     chips = page.get_by_test_id("same-flow-chip")
     expect(chips.first).to_be_visible(timeout=_WAIT_MS)
     assert chips.count() >= 3
@@ -148,7 +150,9 @@ def test_the_box_follows_its_chip_on_a_scroll(page: Page, demo_stack: dict) -> N
 @pytest.mark.parametrize("width", [360, 390, 768, 1440])
 def test_the_chip_stays_in_its_cell(page: Page, demo_stack: dict, width: int) -> None:
     chips = _open_alerts(page, demo_stack, width, 844)
-    expect(chips.first).to_contain_text("At least 9 other alert groups in total.")
+    expect(chips.first).to_have_text(
+        "At least 2 true positives are between the same two machines at about the same time."
+    )
     for i in range(chips.count()):
         chip = _box(chips.nth(i))
         cell = _box(chips.nth(i).locator("xpath=ancestor::*[@data-testid='group-who']"))
@@ -169,7 +173,7 @@ def test_a_neutral_chip_is_28_px_high_on_a_phone_only(page: Page, demo_stack: di
     _open_alerts(page, demo_stack, 390, 844)
     page.unroute(_LIST)
     page.route(_LIST, neutral)
-    page.reload(wait_until="networkidle")
+    reload_page(page)
     chips = page.locator('[data-testid="same-flow-chip"][data-tone="neutral"]')
     expect(chips.first).to_be_visible(timeout=_WAIT_MS)
     assert _box(chips.first)["height"] >= 28

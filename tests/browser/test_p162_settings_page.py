@@ -16,6 +16,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.held_reads import no_read_limit
+from tests.browser.key_scroll import leave_in_a_key_scroll, place_at_rest
 from tests.browser.stack_servers import stack_port
 from tests.browser.test_bulk_needs_you import _login, seeded_stack
 
@@ -196,3 +197,18 @@ def test_a_return_during_an_open_apply_shows_the_saved_value(
     row = panel.locator("[data-setting-key='webui_alerts_query']")
     row.get_by_role("button", name="Use the default").click()
     expect(field).to_have_value(before, timeout=_WAIT_MS)
+
+
+def test_a_section_opens_at_the_top_while_a_key_still_scrolls(
+    page: Page, stack: dict[str, Any]
+) -> None:
+    """The rest of the scroll of Space moved the next section (lab pipeline 4428)."""
+    _open(page, stack, "hunting", 1100)
+    page.set_viewport_size({"width": 1100, "height": 420})
+    for section in ("triage-automation", "hunting"):
+        assert place_at_rest(page) == 0
+        left_at = leave_in_a_key_scroll(page, f"main nav a[href='#{section}']")
+        expect(page).to_have_url(f"{stack['base_url']}/app/config#{section}")
+        assert place_at_rest(page) == 0, f"{section}: the scroll was at {left_at} px"
+        room = "(m) => m.scrollHeight - m.clientHeight"
+        assert page.locator("#main-content").evaluate(room) > 300, "the section is too short"

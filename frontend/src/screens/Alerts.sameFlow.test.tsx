@@ -151,9 +151,9 @@ describe('the same-flow chip on the Alerts rows (R2-I9, R2-D9)', () => {
     const ntlm = within(rowOf(NTLM)).getByTestId('same-flow-chip');
     const wmi = within(rowOf(WMI)).getByTestId('same-flow-chip');
     expect(ntlm.getAttribute('data-tone')).toBe('warning');
-    expect(ntlm.textContent).toContain('A true positive is between the same two machines.');
+    expect(ntlm.textContent).toContain('A true positive is between the same two machines at about the same time.');
     expect(wmi.getAttribute('data-tone')).toBe('warning');
-    expect(wmi.textContent).toContain('A false positive is between the same two machines.');
+    expect(wmi.textContent).toContain('A false positive is between the same two machines at about the same time.');
   });
 
   it('NEGATIVE CONTROL: a row with no siblings, or no sibling data, has no chip', async () => {

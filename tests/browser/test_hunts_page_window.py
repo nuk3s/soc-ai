@@ -13,6 +13,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page, reload_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -28,12 +30,9 @@ def test_a_custom_window_on_hunts_survives_a_reload(page: Page, demo_mode_stack:
         "request",
         lambda req: hunts_reads.append(req.url) if "/api/v1/hunts?" in req.url else None,
     )
-    page.goto(
-        f"{base}/app/hunts?tab=hunts&range=custom&from={_FROM}&to={_TO}",
-        wait_until="networkidle",
-    )
+    open_page(page, f"{base}/app/hunts?tab=hunts&range=custom&from={_FROM}&to={_TO}")
     expect(page.get_by_test_id("hunts-window")).to_be_visible(timeout=_WAIT_MS)
-    page.reload(wait_until="networkidle")
+    reload_page(page)
     expect(page.get_by_test_id("hunts-window")).to_be_visible(timeout=_WAIT_MS)
     # The address still holds the window after the reload.
     query = parse_qs(urlparse(page.url).query)
@@ -49,7 +48,7 @@ def test_a_custom_window_on_hunts_survives_a_reload(page: Page, demo_mode_stack:
 def test_the_tabs_of_open_work_state_at_any_age(page: Page, demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1440, "height": 1000})
-    page.goto(f"{base}/app/hunts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts")
     for tab in ("needs_decision", "in_progress"):
         expect(page.get_by_test_id(f"leads-tab-anyage-{tab}")).to_have_text(
             "· at any age", timeout=_WAIT_MS

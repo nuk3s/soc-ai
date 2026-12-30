@@ -73,6 +73,13 @@ from the number of the investigation of that alert. The model uses no clock and 
 random call, so two copies with one seed agree. The next investigation of an alert
 always proposes another verdict. A restart of the model starts the numbers again.
 
+The severity and the class of the rule weigh the verdict. ``RULE_PLANS`` holds the
+weights. A low rule with no hostile class never gives a true positive. An ET INFO rule of
+low or medium severity gives none, also when its name or its class holds a hostile word.
+A malware or exploit rule of medium or high severity gives one most often. A true
+positive starts with one fact from a record that it cites. An answer with a false
+citation takes the fact from a record that the model read.
+
 ``PLANS`` lists the types of answer. Two of them have a defect on purpose. One gives a
 verdict with no tool call. Both cite records that no tool returned. The evidence gates
 of soc-ai lower both. The gates also judge each other answer. A verdict does not
@@ -86,6 +93,12 @@ network range in CIDR form. The hunt then answers about the machines inside it o
 it ends with nothing found when the grid holds no record of one. The investigation of a
 finding takes its choice from the title of the finding. A chat and the Oracle keep
 their fixed answers.
+
+The hunt of a lead reads the verdicts of the alerts in the text of the lead. Its ending
+then fits them: a finding for a true positive, and no answer for "needs more info". The
+finding of such a hunt gets a true positive at its first investigation. One case differs
+on purpose: each third hunt of a lead with a true positive finds nothing
+(``DIFFERENT_HUNT``). A lead with no alert verdict keeps the three endings.
 
 ``GET /__answers`` does not give the seed. The seed of a copy can give the answer key to
 a reader of the repository. Each user of the machine can read a command line, so
@@ -854,26 +867,64 @@ PLANS: tuple[tuple[str, str | None], ...] = (
     ("needs_more_info", None),
     ("true_positive", "false_citation"),
 )
+_FP, _TP, _NMI = "false_positive", "true_positive", "needs_more_info"
+# The answers that fit each weight of a rule, and the places in that list where the first
+# investigation can start. A place that comes more often has more weight. Neighbours never
+# share a verdict, as in ``PLANS``.
+RULE_PLANS: dict[str, tuple[tuple[tuple[str, str | None], ...], tuple[int, ...]]] = {
+    "quiet": (
+        ((_FP, None), (_NMI, None), (_FP, "no_read"), (_NMI, None)),
+        (0, 0, 0, 1, 2),
+    ),
+    "watch": (
+        ((_FP, None), (_TP, None), (_NMI, None), (_FP, "no_read"), (_NMI, None)),
+        (0, 0, 0, 1, 2, 2, 3),
+    ),
+    "threat": (
+        ((_TP, None), (_NMI, None), (_TP, "false_citation"), (_FP, None)),
+        (0, 0, 0, 0, 0, 1, 2, 3),
+    ),
+    # The finding of a hunt has no rule. "confirmed" is one of a lead with a true positive.
+    "finding": (PLANS, tuple(range(len(PLANS)))),
+    "confirmed": (((_TP, None), (_NMI, None), (_FP, None)), (0,)),
+}
+# The words in the name or in the class of a rule for hostile activity.
+_HOSTILE_RULE = re.compile(
+    r"\b(?:malware|trojan|exploit|web_server|web_specific_apps|web application attack|"
+    r"web-application-attack|trojan-activity|command-and-control|ransomware|webshell|"
+    r"cnc|c2|phishing|current_events|drop)\b",
+    re.IGNORECASE,
+)
+# The category of an ET INFO rule. It decides before a hostile word elsewhere in the rule.
+_INFO_RULE = re.compile(r"\bET(?:PRO)? INFO\b", re.IGNORECASE)
+_MISC_CLASS = re.compile(r"\bmisc(?:ellaneous)?[ -]activity\b", re.IGNORECASE)
 HUNT_ENDINGS = ("finding", "nothing", "no_answer")
+# The ending that fits the verdicts of the alerts of a lead. The first verdict here wins.
+LEAD_ENDINGS = ((_TP, "finding"), (_NMI, "no_answer"), (_FP, "nothing"))
+# The one case with a difference on purpose: each third hunt of a lead with a true
+# positive finds nothing, so a tester can see a hunt that differs from a verdict.
+DIFFERENT_HUNT = 3
 
 _OPENINGS = {
     "false_positive": (
         "The traffic of {src} to {dst} that matched {rule} is routine",
         "{src} made an expected contact with {dst}, and {rule} matched it",
-        "The alert of {rule} shows the usual work of {src}",
+        "{src} did its usual work with {dst}, and {rule} matched it",
         "{rule} matched ordinary traffic between {src} and {dst}",
     ),
     "true_positive": (
-        "{src} sent traffic to {dst} that fits {rule}",
-        "The alert of {rule} shows a real attempt by {src} on {dst}",
-        "{src} did the activity that {rule} describes, with {dst} as the other end",
-        "The contact of {src} with {dst} is hostile, and {rule} describes it",
+        # These follow the fact from a record (``_reason``).
+        "{rule} describes this activity",
+        "This activity fits {rule}",
+        "{rule} matched this activity",
     ),
     "needs_more_info": (
-        "The evidence for {src} does not decide the alert of {rule}",
-        "The alert of {rule} on {src} stays open, because its cause is not known",
-        "The role of {dst} in the alert of {rule} is not clear",
-        "The contact of {src} with {dst} needs one more check for {rule}",
+        # These end the sentence that starts with the fact from a record (``_reason``).
+        # The rule comes after it: a row states a sentence of at most 160 characters.
+        ", but the evidence does not decide the alert. The alert comes from {rule}",
+        ", but the cause of the alert is not known. The alert comes from {rule}",
+        ", but the role of {dst} is not clear. The alert comes from {rule}",
+        ", but the alert needs one more check. The alert comes from {rule}",
     ),
 }
 _CLOSINGS = {
@@ -883,8 +934,8 @@ _CLOSINGS = {
         "Tune the rule for {src} when the alert comes back each day.",
     ),
     "true_positive": (
-        "This pattern is not normal for {src}.",
-        "Treat {src} as involved until a person examines it.",
+        "Read the other connections of {src} next.",
+        "Ask the owner of {src} about this activity.",
         "Look for the same contact with {dst} from other machines.",
     ),
     "needs_more_info": (
@@ -901,14 +952,14 @@ _FINDING_OPENINGS = {
         "{finding} describes ordinary activity of {src}",
     ),
     "true_positive": (
-        "The activity of {src} in {finding} is hostile",
-        "{src} did activity that no permitted task explains, as {finding} states",
-        "{finding} describes a real attempt by {src}",
+        "{finding} describes this activity",
+        "This activity fits {finding}",
+        "This activity supports {finding}",
     ),
     "needs_more_info": (
-        "The evidence for {src} does not decide {finding}",
-        "The cause of {finding} on {src} is not known",
-        "The activity of {src} in {finding} needs one more check",
+        ", but the evidence does not decide the finding. This answer is about {finding}",
+        ", but the cause of the finding is not known. This answer is about {finding}",
+        ", but the finding needs one more check. This answer is about {finding}",
     ),
 }
 _FINDING_CLOSINGS = {
@@ -917,8 +968,8 @@ _FINDING_CLOSINGS = {
         "This activity of {src} needs no more work.",
     ),
     "true_positive": (
-        "This pattern is not normal for {src}.",
-        "Treat {src} as involved until a person examines it.",
+        "Read the other activity of {src} next.",
+        "Ask the owner of {src} about this activity.",
     ),
     "needs_more_info": (
         "Find the process on {src} that did this activity.",
@@ -937,6 +988,11 @@ _CITED_DOCUMENTS = "### Cited documents\n"
 # The head sentence of a lead hunt (objective_for in soc_ai/store/leads.py), and the lines of
 # a campaign hunt that name its machines (objective_for in soc_ai/hunting/campaign_hunt.py).
 _LEAD_HEAD = re.compile(r"^\[lead \d+\] Investigate (.+?)\.(?:\s|$)")
+# A line of a lead for an alert with a verdict (observe_alert in soc_ai/hunting/sources.py).
+_LEAD_VERDICT = re.compile(
+    r"^- .+: (true positive|needs more info|false positive)(?: at \d\.\d+)?(?=$|:| \()",
+    re.MULTILINE,
+)
 _CAMPAIGN_HEAD = re.compile(r"^\[campaign \d+\]\s")
 _MACHINE = re.compile(r"^- Machine: ([^,\n]+)(.*)$", re.MULTILINE)
 _LEAD_EVIDENCE = "Evidence documents, by observation:"
@@ -981,6 +1037,7 @@ class Draw:
     seed: int
     key: str
     attempt: int
+    weight: str = "finding"  # a key of RULE_PLANS
 
     def number(self, name: str, *, each_attempt: bool = True) -> int:
         parts = [self.seed, self.key, name, *([self.attempt] if each_attempt else [])]
@@ -993,6 +1050,12 @@ class Draw:
         """The next choice at each attempt, from a start that the key decides."""
         start = self.number("start", each_attempt=False)
         return choices[(start + self.attempt - 1) % len(choices)]
+
+    def plan(self) -> tuple[str, str | None]:
+        """The verdict and the defect of this investigation."""
+        plans, starts = RULE_PLANS[self.weight]
+        start = starts[self.number("start", each_attempt=False) % len(starts)]
+        return plans[(start + self.attempt - 1) % len(plans)]
 
 
 def question_of(req: Request) -> str:
@@ -1147,6 +1210,34 @@ def varied_key(req: Request) -> str | None:
     return f"alert {req.alert_id}" if req.alert_id else None
 
 
+def verdicts_of_lead(text: str) -> set[str]:
+    """The verdicts of the alerts in the text of a lead. Empty for another question."""
+    if not _LEAD_HEAD.match(text):
+        return set()
+    return {found.replace(" ", "_") for found in _LEAD_VERDICT.findall(text)}
+
+
+def weight_of(req: Request) -> str | None:
+    """The key of RULE_PLANS for a request, or None when the request does not name the rule."""
+    if subject_of(req):
+        objective = _SUBJECT_OBJECTIVE.search(req.brief)
+        text = req.brief[objective.start(1) :] if objective else ""
+        return "confirmed" if _TP in verdicts_of_lead(text) else "finding"
+    held = _alert_fields(req)
+    rule = " ".join(str(held.get(k) or "") for k in ("rule_name", "classtype"))
+    severity = str(held.get("severity_label") or "").lower()
+    if not rule.strip() and not severity:
+        return None
+    high = severity in ("high", "critical")
+    if _INFO_RULE.search(rule) and not high:
+        return "quiet"
+    if _HOSTILE_RULE.search(rule):
+        return "watch" if severity == "low" else "threat"
+    if severity == "low" or (_MISC_CLASS.search(rule) and not high):
+        return "quiet"
+    return "watch"
+
+
 def _field(source: dict[str, Any], dotted: str) -> str | None:
     """One value of a record, from nested keys or from one key with dots."""
     value: Any = source.get(dotted)
@@ -1226,6 +1317,7 @@ class Alert:
     source_ip: str | None
     destination_ip: str | None
     port: str | None
+    session: str | None = None  # the community id
     finding: str = ""
 
     def fill(self, template: str) -> str:
@@ -1233,14 +1325,19 @@ class Alert:
         return _sentence(template.format(**names))
 
 
+def _alert_fields(req: Request) -> dict[str, Any]:
+    """The alert of the prompt. A prompt with no such object gives its single values."""
+    for found in _objects_in(req.brief):
+        if isinstance(found.get("alert"), dict):
+            return dict(found["alert"])
+    names = ("rule_name", "source_ip", "destination_ip", "severity_label", "classtype")
+    return {k: req.value(k) for k in names}
+
+
 def alert_of(req: Request) -> Alert:
     if subject := subject_of(req):
         return _alert_of_subject(subject)
-    held = next(
-        (o["alert"] for o in _objects_in(req.brief) if isinstance(o.get("alert"), dict)), None
-    )
-    if held is None:
-        held = {k: req.value(k) for k in ("rule_name", "source_ip", "destination_ip")}
+    held = _alert_fields(req)
     rule, src, dst = (held.get(k) for k in ("rule_name", "source_ip", "destination_ip"))
     port = held.get("destination_port")
     return Alert(
@@ -1250,6 +1347,7 @@ def alert_of(req: Request) -> Alert:
         source_ip=str(src) if src else None,
         destination_ip=str(dst) if dst else None,
         port=str(port) if port else None,
+        session=str(held["network_community_id"]) if held.get("network_community_id") else None,
     )
 
 
@@ -1275,7 +1373,7 @@ def varied_steps(req: Request, draw: Draw) -> list[Step]:
     """The reads of a varied answer. The type of answer decides them."""
     if req.is_hunt:
         return varied_hunt_steps(req)
-    verdict, defect = draw.in_turn(PLANS)
+    verdict, defect = draw.plan()
     if defect == "no_read":
         return []
     alert = alert_of(req)
@@ -1298,8 +1396,12 @@ def varied_steps(req: Request, draw: Draw) -> list[Step]:
     return steps
 
 
-def _facts(req: Request, alert: Alert) -> list[str]:
-    """The sentences that the results of the tools support. Each number is a count."""
+def _facts(req: Request, alert: Alert, verdict: str) -> list[str]:
+    """The sentences that the results of the tools support. Each number is a count.
+
+    A true positive leaves out that no record read holds the destination, because its
+    reason comes from the alert then.
+    """
     facts: list[str] = []
     for result in req.results:
         data = result.data if isinstance(result.data, dict) else {}
@@ -1333,7 +1435,7 @@ def _facts(req: Request, alert: Alert) -> list[str]:
             if sentence := _dataset_sentence(rows):
                 facts.append(sentence)
             same = sum(_field(r, "destination.ip") == alert.destination_ip for r in rows.values())
-            if rows and alert.destination_ip:
+            if rows and alert.destination_ip and (same or verdict != _TP):
                 facts.append(f"{alert.dst} is the destination in {_share(same, len(rows))} read.")
     if alert.port and alert.destination_ip:
         facts.append(f"The alert names port {alert.port} of {alert.dst}.")
@@ -1350,9 +1452,73 @@ def _content_first(rows: dict[str, dict[str, Any]]) -> list[str]:
     return sorted(rows, key=rank)
 
 
+# A value of a record that a sentence can hold whole.
+_PLAIN = re.compile(r"[\w./:-]{1,60}")
+
+
+def _plain(row: dict[str, Any], *names: str) -> str | None:
+    """The first of the fields with a short, plain value. A query string is left out."""
+    values = ((_field(row, name) or "").split("?")[0] for name in names)
+    return next((v for v in values if v != "/" and _PLAIN.fullmatch(v)), None)
+
+
+def _told(row: dict[str, Any], alert: Alert, *, same_session: bool) -> str:
+    """What one record between the two machines of an alert shows."""
+    src, dst = alert.src, alert.dst
+    dataset = _field(row, "event.dataset")
+    if dataset == "zeek.http":
+        path = _plain(row, "http.uri", "zeek.http.uri")
+        if path:
+            return f"{src} asked {dst} for {path} over HTTP"
+        return f"{src} sent an HTTP request to {dst}"
+    if dataset == "zeek.ssl":
+        name = _plain(row, "ssl.server_name", "zeek.ssl.server_name")
+        return f"{src} opened a TLS session with {dst}" + (f" for {name}" if name else "")
+    if dataset == "zeek.dns" and same_session:
+        # A name server gets many queries, and only this session belongs to the alert.
+        name = _plain(row, "dns.query.name", "zeek.dns.query")
+        return f"{src} sent {dst} a DNS query" + (f" for {name}" if name else "")
+    port = _plain(row, "destination.port")
+    size = _field(row, "client.bytes") or _field(row, "zeek.conn_orig_bytes") or ""
+    sent = f"{int(size):,} bytes" if size.isascii() and size.isdigit() else "traffic"
+    return f"{src} sent {sent} to " + (f"port {port} of {dst}" if port else dst)
+
+
+def _reason(alert: Alert, rows: dict[str, dict[str, Any]]) -> tuple[str, str | None]:
+    """The concrete fact of a reason, and the record that shows it.
+
+    The record is of the session of the alert, or else of its two machines. With no such
+    record, the fact comes from the alert, which the answer cites too.
+    """
+    if alert.source_ip and alert.destination_ip:
+        ends = (alert.source_ip, alert.destination_ip)
+        pair = {
+            i: row
+            for i, row in rows.items()
+            if (_field(row, "source.ip"), _field(row, "destination.ip")) == ends
+        }
+        same = {
+            i
+            for i, row in pair.items()
+            if alert.session and _field(row, "network.community_id") == alert.session
+        }
+        if ordered := sorted(_content_first(pair), key=lambda i: i not in same):
+            best = ordered[0]
+            return _told(pair[best], alert, same_session=best in same), best
+        port = f"port {alert.port} of " if alert.port else ""
+        return f"{alert.src} sent traffic to {port}{alert.dst}", None
+    for i, row in rows.items():
+        if _holds(row, [alert.src]) and (process := _plain(row, "process.name")):
+            return f"{alert.src} started the process {process}", i
+    for i, row in rows.items():
+        if _holds(row, [alert.src]) and (dataset := _plain(row, "event.dataset")):
+            return f"A record of {dataset} shows activity of {alert.src}", i
+    return f"The cited record names {alert.src}", None
+
+
 def varied_report(req: Request, draw: Draw) -> dict[str, Any]:
     """The report of an investigation, or the notes of its first stage."""
-    verdict, defect = draw.in_turn(PLANS)
+    verdict, defect = draw.plan()
     fields = (req.schema or {}).get("properties") or {}
     subject = subject_of(req)
     rows = _rows_of(req.read_results)
@@ -1368,7 +1534,7 @@ def varied_report(req: Request, draw: Draw) -> dict[str, Any]:
         summary, ids = notes[1], _NOTED_RECORD.findall(req.brief) or ids
     else:
         alert = alert_of(req)
-        facts = _facts(req, alert) if req.results else []
+        facts = _facts(req, alert, verdict) if req.results else []
         turn = draw.number("facts") % len(facts) if facts else 0
         facts = [*facts[turn:], *facts[:turn]][: 2 + draw.number("length") % 2]
         if defect == "no_read":
@@ -1379,6 +1545,11 @@ def varied_report(req: Request, draw: Draw) -> dict[str, Any]:
             (_FINDING_OPENINGS, _FINDING_CLOSINGS) if subject else (_OPENINGS, _CLOSINGS)
         )
         opening = alert.fill(draw.pick("opening", openings[verdict]))
+        if verdict != "false_positive":
+            reason, shown_by = _reason(alert, rows)
+            opening = f"{_sentence(reason)}{'. ' if verdict == _TP else ''}{opening}"
+            # The answer cites the record of its reason.
+            ids = list(dict.fromkeys([*first, *([shown_by] if shown_by else []), *ids]))[:6]
         closing = alert.fill(draw.pick("closing", closings[verdict]))
         summary = " ".join([f"{opening}.", *map(_sentence, facts), closing])
     if "verdict" not in fields:
@@ -1400,11 +1571,12 @@ def varied_report(req: Request, draw: Draw) -> dict[str, Any]:
     # An action names an alert. The finding of a hunt has none.
     actions: list[dict[str, Any]] = []
     if verdict == "false_positive" and not subject:
-        actions = [_action(req, "ack_alert", "The alert needs no more work.")]
+        # The reason names the machines and the rule, as the first sentence of the summary.
+        actions = [_action(req, "ack_alert", f"{_sentence(summary.split('. ')[0])}.")]
     elif verdict == "true_positive" and not subject:
-        title = _sentence(summary.split(". ")[0])
+        title = _sentence(summary.split(". ")[0])  # the fact from a record
         case = {"case_title": title, "case_description": summary}
-        actions = [_action(req, "escalate_to_case", "A person must examine the source.", **case)]
+        actions = [_action(req, "escalate_to_case", f"{title}.", **case)]
     # Only a record that shows the content of a session supports "succeeded".
     impacts = ("succeeded", "attempted") if content else ("attempted", "unknown")
     return {
@@ -1513,6 +1685,11 @@ def varied_hunt(req: Request, draw: Draw) -> dict[str, Any]:
             "confidence": DEFAULT_CONFIDENCE,
         }
     ending = draw.in_turn(HUNT_ENDINGS)
+    judged = verdicts_of_lead(question_of(req))
+    differs = _TP in judged and draw.attempt % DIFFERENT_HUNT == 0
+    if judged:
+        fits = next(end for verdict, end in LEAD_ENDINGS if verdict in judged)
+        ending = "nothing" if differs else fits
     scene = _range_scene(rows, ranges) if ranges else _scene_of(rows, about)
     subject, hosts, fact, activity = scene.subject, scene.hosts, scene.fact, scene.activity
     records = _count(len(rows), "record")
@@ -1522,7 +1699,8 @@ def varied_hunt(req: Request, draw: Draw) -> dict[str, Any]:
     finding: dict[str, Any] = {"severity": "info", "category": "observation"}
     finding |= {"hosts": hosts, "citations": cited}
     if ending == "finding":
-        severity = draw.pick("severity", ("high", "medium", "low"))
+        levels = ("high", "medium") if judged else ("high", "medium", "low")
+        severity = draw.pick("severity", levels)
         titles = ("Unexplained traffic", "Suspect sessions", "Unusual contact")
         if activity == "activity":
             titles = ("Unexplained activity", "Suspect activity", "Unusual activity")
@@ -1552,6 +1730,11 @@ def varied_hunt(req: Request, draw: Draw) -> dict[str, Any]:
                 f"No malicious indication: the {activity} of {subject} is routine. {fact}",
             ),
         )
+        if differs:
+            narrative += (
+                " An alert of this lead has the verdict true positive, and this hunt found no "
+                "support for it."
+            )
         assessment, confidence = "no_malicious_indication", 0.8
     else:
         sets = " ".join(_field(row, "event.dataset") or "" for row in rows.values())
@@ -1761,17 +1944,22 @@ class ScriptedModel(ThreadingHTTPServer):
         with self._change:
             self.answers, self._seed = answers, seed
             self._attempts: Counter[str] = Counter()
+            self._weights: dict[str, str] = {}
 
     def _draw(self, req: Request, key: str) -> Draw:
         """The choices for this request. A request with no varied call starts an attempt.
 
         The last stage of an investigation offers no read tool. It then belongs to the
-        attempt that started last.
+        attempt that started last. That stage can hold no rule, so the model keeps the
+        weight of the rule from the first stage.
         """
         with self._change:
             if not req.attempt and req.offered:
                 self._attempts[key] += 1
-            return Draw(self._seed, key, req.attempt or max(1, self._attempts[key]))
+            if not req.is_hunt and (weight := weight_of(req)):
+                self._weights[key] = weight
+            attempt = req.attempt or max(1, self._attempts[key])
+            return Draw(self._seed, key, attempt, self._weights.get(key, "watch"))
 
     def mode_view(self) -> dict[str, Any]:
         with self._change:

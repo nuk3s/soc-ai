@@ -13,6 +13,7 @@ dist/
 .mypy_cache/
 .coverage
 .coverage.*
+coverage-data/
 htmlcov/
 coverage.xml
 

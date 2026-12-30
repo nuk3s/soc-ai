@@ -1,5 +1,5 @@
 // The sidebar has seven entries (design refresh 2026-11-22): six pages of the
-// analyst, then one Operator entry. The Operator entry opens Status, shows the
+// analyst, then one Operations entry. The Operations entry opens Status, shows the
 // count of system warnings and folds its pages. The groups were "Analyst" and
 // "Operator" with a Dashboard entry, and a folded Operator group hid each
 // failure (usability study 2026-11-22, E8). Regression coverage for: the
@@ -55,16 +55,16 @@ beforeEach(() => {
 });
 
 describe('Sidebar entries of the operator', () => {
-  it('shows seven entries in the order of the design, with the Operator pages folded', async () => {
+  it('shows seven entries in the order of the design, with the Operations pages folded', async () => {
     renderAt('/alerts');
 
     const operator = await screen.findByTestId('sidebar-operator');
-    expect(operator.textContent).toBe('Operator');
+    expect(operator.textContent).toBe('Operations');
     expect(operator.getAttribute('href')).toBe('/operate');
     // The count read fails in this file, so a badge reads "?". It is a part
     // of the text of its entry.
     const names = screen.getAllByRole('link').map((l) => l.textContent?.trim().replace(/\?$/, '') ?? '');
-    expect(names.slice(0, 7)).toEqual(['Needs you', 'Campaigns', 'Alerts', 'Investigations', 'Hosts', 'Hunts', 'Operator']);
+    expect(names.slice(0, 7)).toEqual(['Needs you', 'Campaigns', 'Alerts', 'Investigations', 'Hosts', 'Hunts', 'Operations']);
     // The Dashboard is gone, and the group heading with it.
     expect(screen.queryByRole('link', { name: 'Dashboard' })).toBeNull();
     expect(screen.queryByText('Analyst')).toBeNull();
@@ -73,10 +73,10 @@ describe('Sidebar entries of the operator', () => {
     expect(screen.queryByRole('link', { name: 'Runbooks' })).not.toBeInTheDocument();
   });
 
-  it('shows the Operator pages on a press of the chevron and stores the choice', async () => {
+  it('shows the Operations pages on a press of the chevron and stores the choice', async () => {
     renderAt('/alerts');
 
-    const chevron = await screen.findByRole('button', { name: 'Show the Operator pages' });
+    const chevron = await screen.findByRole('button', { name: 'Show the Operations pages' });
     expect(screen.queryByRole('link', { name: 'Settings' })).not.toBeInTheDocument();
 
     fireEvent.click(chevron);
@@ -85,10 +85,10 @@ describe('Sidebar entries of the operator', () => {
     // The whole record of notifications is a page of the operator.
     expect(screen.getByRole('link', { name: 'Notifications' }).getAttribute('href')).toBe('/notifications');
     expect(localStorage.getItem(OPERATE_KEY)).toBe('0');
-    expect(screen.getByRole('button', { name: 'Hide the Operator pages' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hide the Operations pages' })).toBeInTheDocument();
   });
 
-  it('shows the Operator pages when the active route is one of them', async () => {
+  it('shows the Operations pages when the active route is one of them', async () => {
     renderAt('/config');
 
     // No press: the current page is a page of the group.
@@ -97,7 +97,7 @@ describe('Sidebar entries of the operator', () => {
   });
 
   // E8: a folded group hid each failure. The entry states the count.
-  it('counts the system warnings on the Operator entry, in the one link to Status', async () => {
+  it('counts the system warnings on the Operations entry, in the one link to Status', async () => {
     vi.mocked(getHealth).mockResolvedValue({
       es: { ok: false, detail: 'connection refused' },
       llm: UP,
@@ -120,12 +120,12 @@ describe('Sidebar entries of the operator', () => {
     expect(mark.closest('a')).toBe(operator);
     expect(operator.getAttribute('href')).toBe('/operate');
     expect(within(screen.getByRole('navigation')).getAllByRole('link').filter((l) => l.getAttribute('href') === '/operate')).toEqual([operator]);
-    expect(operator).toHaveAccessibleName('Operator, 1 system warning');
-    expect(operator.getAttribute('title')).toBe('The grid is not reachable. Setup health lists the checks that fail or warn.');
+    expect(operator).toHaveAccessibleName('Operations, 1 system warning');
+    expect(operator.getAttribute('title')).toBe('Elasticsearch is not reachable. Setup health lists the checks that fail or warn.');
     expect(mark.getAttribute('aria-hidden')).toBe('true');
     expect(mark.getAttribute('title')).toBeNull();
     // The chevron folds the pages, so it stays out of the link.
-    expect(operator.contains(screen.getByRole('button', { name: 'Show the Operator pages' }))).toBe(false);
+    expect(operator.contains(screen.getByRole('button', { name: 'Show the Operations pages' }))).toBe(false);
     // A dependency that is down is a fault, so the mark is red, as the
     // health pill is (walk 2026-12-12).
     expect(mark.className).toContain('text-danger');
@@ -166,7 +166,7 @@ describe('Sidebar entries of the operator', () => {
       renderAt('/alerts');
 
       // The rail shows no label and no entry of the group.
-      await waitFor(() => expect(screen.queryByText('Operator')).not.toBeInTheDocument());
+      await waitFor(() => expect(screen.queryByText('Operations')).not.toBeInTheDocument());
 
       // Operate's own group-collapse state is still default-collapsed here,
       // yet every item — including the ones the group would otherwise fold —
@@ -217,7 +217,7 @@ describe('Sidebar entries of the operator', () => {
 
 describe('Sidebar entries', () => {
   // The bell opens the newest rows. The page of the whole record is a page
-  // of the Operator entry, so it is in no row of the analyst entries.
+  // of the Operations entry, so it is in no row of the analyst entries.
   it('has no Notifications entry among the analyst entries', async () => {
     renderAt('/alerts');
     await screen.findByTestId('sidebar-operator');
@@ -303,7 +303,7 @@ describe('the label tip of the collapsed rail', () => {
 // Item O11 of the panel on 1.6.2: an analyst saw "Settings" in the menu, and
 // the page then refused the read. The warning mark counted setup checks that
 // only an admin can read or repair.
-describe('the Operator group for a role', () => {
+describe('the Operations group for a role', () => {
   const twoSetupWarnings = {
     status: 'green',
     failing: 0,
@@ -386,7 +386,7 @@ describe('the Operator group for a role', () => {
     renderAs('analyst');
     const mark = await screen.findByTestId('sidebar-system-warnings');
     await waitFor(() => expect(mark.textContent).toBe('1'));
-    expect(screen.getByTestId('sidebar-operator').getAttribute('title')).toBe('The grid is not reachable.');
+    expect(screen.getByTestId('sidebar-operator').getAttribute('title')).toBe('Elasticsearch is not reachable.');
     expect(mark.className).toContain('text-danger');
   });
 

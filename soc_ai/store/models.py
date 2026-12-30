@@ -2399,13 +2399,16 @@ class NotificationState(Base):
 class AuditOutboxRow(Base):
     """One audit record that is not in the audit index yet (migration 0083).
 
-    ``state`` is ``waiting``. The column leaves room for ``open_write``, a write
-    to Security Onion that has no result yet. ``event`` holds the record after
+    ``state`` is ``waiting``, ``open_write`` for a write to Security Onion that
+    has no result yet, ``not_known`` for a write that a stop of soc-ai cut and
+    whose closing record is in the index, or ``landed`` for a comment that its
+    campaign did not record yet. ``event`` holds the record after
     the redaction, with no chain fields and no time. ``first_at`` is the time
     of the action. ``tries`` holds the index, the seq and the hash of each
     earlier try that got no answer: such a try can have landed. A row with
     ``if_landed`` closes an intent that stopped its action. It goes to the grid
-    only when the intent of its ``tries`` landed. See
+    only when the intent of its ``tries`` landed. In the row of an open write,
+    ``if_landed`` says that the write leaves only after its intent landed. See
     :mod:`soc_ai.store.audit_outbox`.
     """
 

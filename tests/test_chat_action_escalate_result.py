@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.api.webui import routes_alert_actions as raa
 from soc_ai.config import Settings
+from soc_ai.run_meter import note_partial_read
 from soc_ai.webui.chat_actions.escalate_result import escalate_result
 
 from tests.chat_action_helpers import action_call, app_client, audit, card, confirm
@@ -106,6 +107,25 @@ def test_control_a_card_whose_alert_is_on_a_case_is_done(settings_kratos: Settin
         assert grid.creates == 1
 
 
+def test_a_card_whose_read_left_out_a_part_of_the_grid_is_partial(
+    settings_kratos: Settings,
+) -> None:
+    """The alert is on its case, and the card does not claim that the group is done."""
+    with _app(settings_kratos, {}) as (client, grid):
+        fetch = grid.fetch
+
+        async def cut(*args: Any, **kwargs: Any) -> Any:
+            note_partial_read("1 of 2 clusters did not answer")
+            return await fetch(*args, **kwargs)
+
+        with patch("soc_ai.api.webui_api.aq.fetch_group_events", cut):
+            pressed, line, record = _press(client)
+    assert (pressed["state"], pressed["done"]) == ("partial", 1)
+    assert pressed["results"][0]["reason"] == "partly_escalated"
+    assert raa._READ_INCOMPLETE in line
+    assert record["state"] == "partial"
+
+
 def _body(**fields: Any) -> dict[str, Any]:
     return {"escalated": 0, "failed": 0, "already_escalated": 0, **fields}
 
@@ -185,6 +205,17 @@ def _body(**fields: Any) -> dict[str, Any]:
             "2 alerts are in a campaign. Part of C. soc-ai opened no case.",
         ),
         (_body(), "unchanged", "soc-ai opened no case."),
+        (
+            _body(escalated=1, cases=[{"id": "a"}], read_incomplete=True),
+            "part",
+            f"soc-ai opened 1 case: a. {raa._READ_INCOMPLETE}",
+        ),
+        (
+            _body(already_escalated=1, read_incomplete=True),
+            "unchanged",
+            f"soc-ai opened no case. {raa._READ_INCOMPLETE}",
+        ),
+        (_body(escalated=1, read_incomplete=False), "done", "opened 1 case."),
     ],
 )
 def test_each_answer_has_its_outcome(answer: dict[str, Any], outcome: str, says: str) -> None:

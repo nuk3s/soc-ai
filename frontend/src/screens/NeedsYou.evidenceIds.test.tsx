@@ -63,7 +63,7 @@ describe('the document ids in the open evidence', () => {
       `The server stored the file (id ${A}).`,
       `The server stored the file (id ${A}). The client came over Tor (ids ${A}, ${B}).`,
     );
-    expect(within(row).getByTestId('needs-you-item-headline')).toHaveTextContent('The server stored the file.');
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent('Why: The server stored the file.');
     expect(within(row).getByTestId('needs-you-item-rest').textContent).toBe('The client came over Tor.');
   });
 
@@ -83,16 +83,23 @@ describe('the document ids in the open evidence', () => {
     expect(within(second.row).getByTestId('needs-you-item-rest').textContent).toBe(fact);
   });
 
-  it('shows the first sentence of the summary when the row left a name out of it', async () => {
-    const { row } = await openEvidence('A login succeeded (svc_sql_prod).', 'A login succeeded (svc_sql_prod).');
-    expect(within(row).getByTestId('needs-you-item-headline').textContent).toBe('A login succeeded.');
-    expect(within(row).getByTestId('needs-you-item-rest').textContent).toBe('A login succeeded (svc_sql_prod).');
+  it('shows the first sentence of the summary when the row left a key out of it', async () => {
+    const { row } = await openEvidence('A login succeeded (host_alert_profile).', 'A login succeeded (host_alert_profile).');
+    expect(within(row).getByTestId('needs-you-item-reason').textContent).toBe('Why: A login succeeded.');
+    expect(within(row).getByTestId('needs-you-item-rest').textContent).toBe('A login succeeded (host_alert_profile).');
+  });
+
+  it('keeps an account of three words on the line of the row (CI2-01)', async () => {
+    const text = 'A login succeeded (svc_sql_prod).';
+    const { row } = await openEvidence(text, `${text} The client came over Tor.`);
+    expect(within(row).getByTestId('needs-you-item-reason').textContent).toBe(`Why: ${text}`);
+    expect(within(row).getByTestId('needs-you-item-rest').textContent).toBe('The client came over Tor.');
   });
 
   it('does not repeat the line of the row for a bare id that left it', async () => {
     const text = `Payload ${A} confirms the command.`;
     const { row } = await openEvidence(text, `${text} The client came over Tor.`);
-    expect(within(row).getByTestId('needs-you-item-headline').textContent).toBe('Payload confirms the command.');
+    expect(within(row).getByTestId('needs-you-item-reason').textContent).toBe('Why: Payload confirms the command.');
     expect(within(row).getByTestId('needs-you-item-rest').textContent).toBe('The client came over Tor.');
   });
 });

@@ -38,14 +38,16 @@ CONFIRM_REPLY = (
     "Ask for the change in one message, for example: Archive the investigations older than 30 days."
 )
 
-# The fixed line under an answer that holds cards (F7).
-CARD_LINE_ONE = "Nothing changed yet. Read the card under this answer, then press its button."
-CARD_LINE_MANY = "Nothing changed yet. Read each card under this answer, then press its button."
+# The fixed line under an answer that holds cards (F7). The answer is stored,
+# so the line must stay true after the press: "Nothing changed yet." stood
+# over "Archived 31 investigations." (visual dogfood, HHC2-11).
+CARD_LINE_ONE = "The card under this answer makes the change. Read it, then press its button."
+CARD_LINE_MANY = "Each card under this answer makes one change. Read it, then press its button."
 # The fixed line under a card by filter whose request named records to keep.
 # The line invited the press of a card that held the record which the
 # operator left out (range test of 2026-12-21, CHAT2-01).
 CARD_LINE_EXCLUSION = (
-    "Nothing changed yet. A card takes each record of its filter and leaves no record out. "
+    "A card takes each record of its filter and leaves no record out. "
     "Read the card before you press its button."
 )
 # A sentence of the model that repeats the fixed line: the note of a recorded
@@ -55,8 +57,9 @@ CARD_LINE_EXCLUSION = (
 # that nothing changed goes too, in any wording: "Press the card to apply the
 # acknowledgement.", "Nothing changes until you press it." (recheck of round
 # 2, rc-chat-11).
-# The second sentence of the fixed line goes too: the check reads one
-# sentence at a time.
+# Each sentence of a fixed line goes too, because the check reads one sentence
+# at a time. The lines before HHC2-11 stay here: the model reads them in the
+# stored answers of the thread and repeats them.
 _CARD_LINE_RE = re.compile(
     r"^\W*(?:nothing (?:has )?changed yet\b"
     r"|press (?:the|a) card\b[^.!?]*\bto make (?:the|its|this) change\b)"
@@ -64,7 +67,10 @@ _CARD_LINE_RE = re.compile(
     r"|\buntil (?:you|the operator) press(?:es)?\b"
     r"|\bpress (?:the|a|this|that|each) (?:\w+\s+){0,2}cards?\b"
     r"|\bread (?:the|a|this|that|each) (?:\w+\s+){0,2}cards?\b[^.!?]*"
-    r"\bpress (?:its|the) button\b",
+    r"\bpress (?:its|the) button\b"
+    r"|^\W*(?:the|a|each) card under this answer makes (?:the|its|one) change\W*$"
+    r"|^\W*read it,? then press (?:its|the) button\b"
+    r"|^\W*a card takes each record of its filter and leaves no record out\b",
     re.IGNORECASE,
 )
 # A sentence that states a card in this message. With no card under the

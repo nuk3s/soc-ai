@@ -258,7 +258,7 @@ export function resolveLeadKey(
 
 /** The keys of the lead list, for the help. */
 export const LEAD_ROW_KEY_HELP: ReadonlyArray<{ keys: string; label: string }> = [
-  { keys: 'j / k', label: 'Move the highlight down or up' },
+  { keys: 'j / k', label: 'Move to the next or the previous lead' },
   { keys: 'o  ↵', label: 'Read the hunt of the highlighted lead' },
   { keys: 'd', label: 'Open the Dismiss form' },
   { keys: 'h', label: 'Open the confirm of Hunt again' },

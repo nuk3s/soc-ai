@@ -50,6 +50,8 @@ from soc_ai.eval.report import aggregate
 from soc_ai.store import quality as quality_svc
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 # --------------------------------------------------------------------
 # Shared builders
 # --------------------------------------------------------------------

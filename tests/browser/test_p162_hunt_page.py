@@ -19,6 +19,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+from tests.browser.still_page import HOST_READS, boxes, wait_until_still
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -75,13 +77,13 @@ def test_the_peers_map_fits_its_panel_when_the_size_arrives_late(
     page.set_viewport_size({"width": width, "height": 844})
     rows = page.request.get(f"{base}/api/v1/hosts?limit=200").json()["rows"]
     href = next(r["href"] for r in rows if r["name"] == "ws-it-02")
-    page.goto(f"{base}/app{href}", wait_until="networkidle")
+    open_page(page, f"{base}/app{href}")
     _drawing_fits(page)
+    wait_until_still(page, *HOST_READS)
     # The hint stands under the drawing, not on it.
-    canvas = page.get_by_test_id("graph-canvas").first.bounding_box()
-    hint = page.get_by_text("Drag to move.").first.bounding_box()
-    assert canvas
-    assert hint
+    canvas, hint = boxes(
+        page.get_by_test_id("graph-canvas").first, page.get_by_text("Drag to move.").first
+    )
     assert hint["y"] >= canvas["y"] + canvas["height"], (canvas, hint)
 
 
@@ -99,14 +101,14 @@ def test_the_hunt_map_and_the_investigation_graph_fit_their_panels(
         report = page.request.get(f"{base}/api/v1/hunts/{hunt_id}").json()
         if not any(f["hosts"] for f in report["findings"]):
             continue
-        page.goto(f"{base}/app/hunts/{hunt_id}", wait_until="networkidle")
+        open_page(page, f"{base}/app/hunts/{hunt_id}")
         _drawing_fits(page)
         with_map += 1
         if with_map == 2:
             break
     assert with_map > 0
     investigation = next(iter(demo_mode_stack["fixtures"]["investigations"]))["id"]
-    page.goto(f"{base}/app/investigation/{investigation}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{investigation}")
     # The panel opens itself when the graph holds a compromised host.
     scope = page.get_by_role("button", name="Entity scope").first
     expect(scope).to_be_visible(timeout=_WAIT_MS)
@@ -124,7 +126,7 @@ def test_a_touch_device_reads_the_touch_words(browser: Any, demo_mode_stack: dic
         page = context.new_page()
         rows = page.request.get(f"{base}/api/v1/hosts?limit=200").json()["rows"]
         href = next(r["href"] for r in rows if r["name"] == "ws-it-02")
-        page.goto(f"{base}/app{href}", wait_until="networkidle")
+        open_page(page, f"{base}/app{href}")
         expect(page.get_by_text("Drag to move. Pinch to zoom.")).to_be_visible(timeout=_WAIT_MS)
         expect(page.get_by_text("Hold Ctrl or Cmd")).to_have_count(0)
     finally:
@@ -152,7 +154,7 @@ def test_hunt_again_moves_the_focus_to_the_heading_of_the_new_hunt(
     hunts = page.request.get(f"{base}/api/v1/hunts").json()
     ended = [h["id"] for h in hunts if h["status"] == "complete" and h["kind"] != "lead"]
     first, second = ended[:2]
-    page.goto(f"{base}/app/hunts/{first}", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts/{first}")
     again = page.get_by_role("button", name="Hunt again")
     heading = page.get_by_test_id("hunt-title")
     # NEGATIVE CONTROL: a hunt that a link opens takes no focus.

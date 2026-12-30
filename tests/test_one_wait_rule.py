@@ -574,7 +574,9 @@ def test_an_investigation_of_a_closed_campaign_states_the_decision_on_its_card(
     decided_at = page["campaign"]["decidedAt"]
     assert decided_at is not None
     when = decided_at[:16].replace("T", " ")
-    sentence = f"The analyst closed the campaign on {when} UTC. No action waits."
+    # P-09: the sentence names the person who decided.
+    assert page["campaign"]["decidedBy"] == "analyst"
+    sentence = f"analyst closed the campaign on {when} UTC. No action waits."
     ack, escalate = page["actions"]
     assert escalate["blockedReason"] == sentence
     assert ack["note"] == f"Part of the campaign devbox against mainsrv. {sentence}"
@@ -589,7 +591,7 @@ def test_an_investigation_of_a_campaign_with_no_decision_keeps_open_the_case(
     run = _seed_run(client, "k-1", actions=[_ESCALATE])
     _seed_campaign(client, [run])
     page = client.get(f"/api/v1/investigations/{run}").json()
-    assert page["campaign"]["decidedAt"] is None
+    assert (page["campaign"]["decidedAt"], page["campaign"]["decidedBy"]) == (None, None)
     assert page["actions"][0]["blockedReason"] == "Open the case on the campaign."
     assert page["actions"][0]["note"].endswith("Decide on the campaign.")
 
@@ -607,6 +609,12 @@ def test_the_words_follow_the_decision() -> None:
     assert action_rules.campaign_decided_sentence("case", "2026-11-15T14:02:00+00:00") == (
         "The analyst opened a case for the campaign on 2026-11-15 14:02 UTC. No action waits."
     )
+    assert action_rules.campaign_decided_sentence("case", at, "analyst-2") == (
+        "analyst-2 opened a case for the campaign on 2026-11-15 14:02 UTC. No action waits."
+    )
+    # A console with no sign-in stores a name that names nobody.
+    unnamed = action_rules.campaign_decided_sentence("closed", None, "anonymous")
+    assert unnamed == "The analyst closed the campaign. No action waits."
     # NEGATIVE CONTROL: no decision in force gives no sentence.
     assert action_rules.campaign_decided_sentence(None, at) is None
 

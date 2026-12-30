@@ -15,6 +15,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
+from tests.browser.still_page import HOST_READS, boxes, wait_until_still
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -25,13 +27,45 @@ _WIDTHS = (360, 390, 480, 640, 768, 1024, 1100, 1440)
 
 def _open(page: Page, stack: dict, path: str, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{stack['base_url']}/app{path}", wait_until="networkidle")
+    open_page(page, f"{stack['base_url']}/app{path}")
 
 
 def _open_host(page: Page, stack: dict, name: str, width: int) -> None:
     rows = page.request.get(f"{stack['base_url']}/api/v1/hosts?limit=200").json()["rows"]
     _open(page, stack, next(r["href"] for r in rows if r["name"] == name), width)
     expect(page.get_by_test_id("host-addresses")).to_be_visible(timeout=_WAIT_MS)
+    wait_until_still(page, *HOST_READS)
+
+
+# Holds the read of the observations: the page sends it when ``sendLateRead`` runs.
+_LATE_READ = """
+  const send = window.fetch;
+  let go;
+  const released = new Promise(resolve => { go = resolve; });
+  window.fetch = async (input, init) => {
+    if (String(input?.url ?? input).includes('/hunts/observations')) await released;
+    return send(input, init);
+  };
+  window.sendLateRead = go;
+"""
+
+
+def test_the_measure_waits_for_a_late_read_of_the_host_page(
+    page: Page, demo_mode_stack: dict
+) -> None:
+    """The early place is the place that a check of two reads once took as its first."""
+    page.add_init_script(_LATE_READ)
+    rows = page.request.get(f"{demo_mode_stack['base_url']}/api/v1/hosts?limit=200").json()["rows"]
+    href = next(r["href"] for r in rows if r["name"] == "ws-sales-02")
+    _open(page, demo_mode_stack, href, 360)
+    role = page.get_by_test_id("field-role")
+    expect(role).to_be_visible(timeout=_WAIT_MS)
+    # NEGATIVE CONTROL: the network is idle, and the page still grows or folds a part.
+    [early] = boxes(role)
+    page.evaluate("() => { setTimeout(window.sendLateRead, 500); }")
+    wait_until_still(page, *HOST_READS)
+    [settled] = boxes(role)
+    assert abs(early["y"] - settled["y"]) > 12, (early, settled)
 
 
 def _no_sideways_scroll(page: Page) -> None:
@@ -39,14 +73,8 @@ def _no_sideways_scroll(page: Page) -> None:
     assert over <= 0, over
 
 
-def _box(locator: Locator) -> dict[str, float]:
-    box = locator.bounding_box()
-    assert box
-    return dict(box)
-
-
 def _inside(inner: Locator, outer: Locator) -> None:
-    i, o = _box(inner), _box(outer)
+    i, o = boxes(inner, outer)
     assert i["x"] >= o["x"] - 1, (i, o)
     assert i["x"] + i["width"] <= o["x"] + o["width"] + 1, (i, o)
 
@@ -113,7 +141,7 @@ def test_a_filter_menu_of_the_hosts_table_opens_whole_under_its_button(
     button.click(timeout=_WAIT_MS)
     menu = page.get_by_role("menu")
     expect(menu).to_be_visible()
-    m, b = _box(menu), _box(button)
+    m, b = boxes(menu, button)
     assert abs(m["y"] - (b["y"] + b["height"] + 4)) <= 2, (m, b)
     assert m["x"] >= 0 and m["x"] + m["width"] <= 720, m
     # The point at each corner belongs to the menu, so no box clips it.
@@ -134,11 +162,14 @@ def test_the_sentence_of_an_observation_has_room(
     rows = page.locator("li[data-testid^='observation-']")
     expect(rows.first).to_be_visible(timeout=_WAIT_MS)
     for row in rows.all():
-        text = _box(row.locator("[data-testid^='observation-text-']"))
-        weight = _box(row.get_by_text("weight ", exact=False).last)
+        text, weight, whole = boxes(
+            row.locator("[data-testid^='observation-text-']"),
+            row.get_by_text("weight ", exact=False).last,
+            row,
+        )
         if width < 1024:
             # The sentence has a line of its own at the width of the row.
-            assert text["width"] >= _box(row)["width"] - 34, text
+            assert text["width"] >= whole["width"] - 34, text
             assert weight["y"] >= text["y"] + text["height"], (text, weight)
         else:
             # With room, the row stays one line of columns.
@@ -155,14 +186,15 @@ def test_the_name_of_an_investigation_of_a_host_has_room(
     rows = page.get_by_test_id("host-investigation-row")
     expect(rows.first).to_be_visible(timeout=_WAIT_MS)
     for row in rows.all():
-        name = _box(row.locator("> span").first)
-        when = _box(row.get_by_test_id("host-investigation-when"))
+        name, when, whole = boxes(
+            row.locator("> span").first, row.get_by_test_id("host-investigation-when"), row
+        )
         # The time and the verdict, with its confidence, end inside the row.
         for part in row.locator("> *").all():
             _inside(part, row)
         if width < 1024:
             # The name has a line of its own at the width of the row.
-            assert name["width"] >= _box(row)["width"] - 28, name
+            assert name["width"] >= whole["width"] - 28, name
             assert when["y"] >= name["y"] + name["height"], (name, when)
         else:
             # With room, the row stays one line of columns.
@@ -188,7 +220,8 @@ def test_a_lead_quality_table_shows_its_last_column(
     box.evaluate("e => { e.scrollLeft = e.scrollWidth; }")
     _inside(page.get_by_test_id(table).locator("th").last, box)
     # The box itself is inside the window, so the last column is in reach.
-    assert _box(box)["x"] + _box(box)["width"] <= width
+    [edge] = boxes(box)
+    assert edge["x"] + edge["width"] <= width
     _no_sideways_scroll(page)
 
 
@@ -201,8 +234,7 @@ def test_the_source_of_a_fact_stays_inside_the_panel(
     metas = page.locator("[data-testid^='fact-source-']")
     expect(metas.first).to_be_visible(timeout=_WAIT_MS)
     for meta in metas.all():
-        row = _box(meta.locator("xpath=ancestor::*[@data-field]/div[1]"))
-        box = _box(meta)
+        row, box = boxes(meta.locator("xpath=ancestor::*[@data-field]/div[1]"), meta)
         assert box["x"] + box["width"] <= row["x"] + row["width"] + 1, (box, row)
 
 
@@ -216,10 +248,11 @@ def test_the_value_of_a_fact_stays_on_one_line(
         row = page.get_by_test_id(f"field-{field}").locator("> div").first
         value = row.locator("> div").first
         expect(value).to_be_visible(timeout=_WAIT_MS)
-        assert _box(value)["width"] >= 130, (field, _box(value))
+        label, text = boxes(row.locator("> span").first, value)
+        assert text["width"] >= 130, (field, text)
         assert _lines(value) == 1, (field, value.inner_text())
         # The label stays beside the value.
-        assert _box(row.locator("> span").first)["y"] < _box(value)["y"] + 12
+        assert label["y"] < text["y"] + 12, (field, label, text)
 
 
 @pytest.mark.parametrize("width", [*_WIDTHS, 820])
@@ -234,14 +267,14 @@ def test_the_edit_button_of_a_fact_stays_beside_the_source(
     for meta in metas.all():
         row = meta.locator("xpath=ancestor::*[@data-field]/div[1]")
         edit = row.get_by_role("button", name="Edit")
-        m, e = _box(meta), _box(edit)
+        m, e, value = boxes(meta, edit, row.locator("> div").first)
         assert e["x"] >= m["x"] + m["width"], (m, e)
         assert e["y"] < m["y"] + m["height"], (m, e)
         assert m["y"] < e["y"] + e["height"], (m, e)
         _inside(edit, row)
         if width >= 1024:
             # NEGATIVE CONTROL: with room, the row stays one line.
-            assert m["x"] >= _box(row.locator("> div").first)["x"] + 150, m
+            assert m["x"] >= value["x"] + 150, (m, value)
 
 
 @pytest.mark.parametrize("width", _WIDTHS)
@@ -253,11 +286,10 @@ def test_the_value_of_a_withheld_fact_has_room(
     expect(text).to_have_text("IoT device · low confidence", timeout=_WAIT_MS)
     field = page.get_by_test_id("field-role").locator("> div").first
     # A value beside the label breaks between two words at 360 px and at 390 px.
-    assert _lines(text) <= (1 if width >= 480 else 2), _box(text)
+    assert _lines(text) <= (1 if width >= 480 else 2), boxes(text)
     # The confidence is beside the value or under it, inside the row.
-    value, confidence = (
-        _box(field.locator("> div").first),
-        _box(field.get_by_test_id("withheld-confidence")),
+    value, confidence = boxes(
+        field.locator("> div").first, field.get_by_test_id("withheld-confidence")
     )
     assert (
         confidence["x"] >= value["x"] + value["width"]
@@ -279,9 +311,9 @@ def test_the_name_of_an_account_stays_whole(
     expect(logons).to_be_visible(timeout=_WAIT_MS)
     account = logons.locator("xpath=preceding-sibling::span[1]")
     expect(account).to_have_text(name)
-    assert _lines(account) == 1, _box(account)
+    assert _lines(account) == 1, boxes(account)
     # The count and the time are beside the name or under it, inside the row.
-    a, b = _box(account), _box(logons)
+    a, b = boxes(account, logons)
     assert b["x"] >= a["x"] + a["width"] or b["y"] >= a["y"] + a["height"] - 1, (a, b)
     _inside(logons, logons.locator("xpath=.."))
     if width in (640, 768, 1440):
@@ -300,8 +332,7 @@ def test_an_icon_of_a_campaign_stays_beside_its_text(
     ):
         words = page.get_by_test_id(block).get_by_test_id(text)
         expect(words).to_be_visible(timeout=_WAIT_MS)
-        icon = _box(page.get_by_test_id(block).locator("svg").first)
-        box = _box(words)
+        icon, box = boxes(page.get_by_test_id(block).locator("svg").first, words)
         assert icon["x"] + icon["width"] <= box["x"], (block, icon, box)
         # The icon is on the first line of the text.
         assert box["y"] - 2 <= icon["y"] <= box["y"] + 6, (block, icon, box)
@@ -358,9 +389,11 @@ def test_revoke_does_not_divide_the_record_of_the_authorization(
     bar = page.get_by_test_id("campaign-decision")
     revoke = bar.get_by_test_id("campaign-revoke")
     expect(revoke).to_be_visible(timeout=_WAIT_MS)
-    state = _box(bar.get_by_test_id("campaign-decision-state"))
-    inside = _box(bar.get_by_test_id("campaign-decision-inside"))
-    button = _box(revoke)
+    state, inside, button = boxes(
+        bar.get_by_test_id("campaign-decision-state"),
+        bar.get_by_test_id("campaign-decision-inside"),
+        revoke,
+    )
     if width < 640:
         assert button["y"] >= inside["y"] + inside["height"], (inside, button)
         assert abs(button["x"] - state["x"]) <= 1, (state, button)
@@ -381,4 +414,5 @@ def test_the_first_column_of_a_lead_quality_table_has_room(
     for week in weeks.all():
         assert _lines(week) == 1, week.inner_text()
     for cell in types.all():
-        assert _box(cell)["width"] >= 160, cell.inner_text()
+        [box] = boxes(cell)
+        assert box["width"] >= 160, cell.inner_text()

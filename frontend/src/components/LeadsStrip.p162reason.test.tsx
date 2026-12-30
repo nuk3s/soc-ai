@@ -36,7 +36,7 @@ describe('the line that names the activity (HHC-19)', () => {
   it('stands over the answer of a hunted lead, with no old verdict', async () => {
     const row = await mount(HUNTED);
     const reason = within(row).getByTestId('lead-reason-12');
-    expect(reason.textContent).toBe('One of 2 observations: ET SCAN Nikto Web App Scan in Progress');
+    expect(reason.textContent).toBe('One of the 2 observations that the hunt read: ET SCAN Nikto Web App Scan in Progress');
     const answer = within(row).getByTestId('lead-hunt-result-12');
     expect(reason.compareDocumentPosition(answer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
@@ -74,21 +74,21 @@ describe('the line that names the activity (HHC-19)', () => {
   it('holds on a closed lead', async () => {
     const closed = { status: 'dismissed', dismissed_reason: 'hunt_clean' };
     expect(await line([seen('OpenVAS', 30), seen('passwd', -20), seen('Tilde', -30)], closed)).toBe(
-      'One of 2 observations: passwd',
+      'One of the 2 observations that the hunt read: passwd',
     );
   });
 
   it('takes the order of the objective of the hunt: the event time, then the record time', async () => {
     // The list sends the newest record first. The newest event is "Passwd".
     const catalog = [seen('Nikto', -10, -900), seen('SMB', -20), seen('Passwd', -30, -15)];
-    expect(await line(catalog.map((o) => ({ ...o, source: 'catalog' })))).toBe('One of 3 observations: Passwd');
+    expect(await line(catalog.map((o) => ({ ...o, source: 'catalog' })))).toBe('One of the 3 observations that the hunt read: Passwd');
   });
 
   it.each(['alert', 'hunt'])('orders an observation of the source %s by its record time', async (source) => {
     // The store holds no event time for the two sources. The list route adds
     // the time of the investigation, and the objective does not read it.
     const rows = [seen('Nikto', -10, -900), seen('Tilde', -30, -600)];
-    expect(await line(rows.map((o) => ({ ...o, source })))).toBe('One of 2 observations: Nikto');
+    expect(await line(rows.map((o) => ({ ...o, source })))).toBe('One of the 2 observations that the hunt read: Nikto');
   });
 
   it('states no count when a repeat moved the record time past the start', async () => {

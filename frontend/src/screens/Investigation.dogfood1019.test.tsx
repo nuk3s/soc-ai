@@ -7,9 +7,10 @@
 // resolved one, and a resolved tool citation did not render. R2-D10: every
 // true positive said "lateral movement". R2-D22: the label over an analyst
 // verdict said "soc-ai verdict". Each block has a control beside it.
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { utcStamp } from '../lib/timeRange';
 import type { Investigation as Inv } from '../lib/types';
 
 const startHunt = vi.fn();
@@ -25,6 +26,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   requestMoreInfo: (...args: unknown[]) => requestMoreInfo(...args),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation, SUPERSEDED_LOCK } from './Investigation';
 
 const inv = (over: Partial<Inv> = {}): Inv =>
@@ -236,7 +238,7 @@ describe('R2-D21: the host context states its window', () => {
 });
 
 describe('R2-D21: the alert details count states what it counts', () => {
-  it('names the count as rule fires on the two ends, in the window', () => {
+  it('names the count as the alerts of the rule on the two machines, in the window', () => {
     mount(
       inv({
         hostContextWindowHours: 24,
@@ -254,8 +256,8 @@ describe('R2-D21: the alert details count states what it counts', () => {
         },
       } as Partial<Inv>),
     );
-    expect(screen.getByText('rule fires')).toBeTruthy();
-    expect(screen.getByText('6 on either end within 24 hours of the alert')).toBeTruthy();
+    expect(screen.getByText('alerts of this rule')).toBeTruthy();
+    expect(screen.getByText('6 on either machine within 24 hours of this alert')).toBeTruthy();
   });
 });
 
@@ -283,10 +285,13 @@ const requestInfoButton = () => screen.getByRole('button', { name: 'Investigate 
 
 describe('V1-A3: the analyst verdict on an earlier run stands and is named', () => {
   it('the page names the analyst verdict and links its run', () => {
-    mount(inv(onEarlierRun()));
+    const earlier = onEarlierRun();
+    mount(inv(earlier));
     const note = screen.getByTestId('standing-analyst-verdict');
     expect(note.textContent).toContain(
-      'alice set the verdict of this alert to true positive on another investigation. That verdict stands.',
+      `alice set the verdict of this alert to true positive on another investigation at ${utcStamp(
+        earlier.standingAnalystVerdict!.at,
+      )}. That verdict stands.`,
     );
     expect(within(note).getByRole('link', { name: 'Open that investigation' }).getAttribute('href')).toBe(
       '/investigation/INV-0',

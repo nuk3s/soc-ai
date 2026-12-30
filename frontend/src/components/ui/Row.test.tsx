@@ -38,7 +38,6 @@ describe('Row', () => {
     expect(link.getAttribute('href')).toBe('/investigation/INV-1');
     expect(screen.getByTestId('head').className).toContain('font-medium');
     expect(screen.getByText('True positive')).toBeInTheDocument();
-    expect(screen.getByText('Waits 3 days').className).toContain('text-warn');
     expect(screen.getByText('2026-12-01 04:00 UTC').className).toContain('font-mono');
     // One link: no separate open button.
     expect(within(row).getAllByRole('link')).toHaveLength(1);
@@ -51,6 +50,35 @@ describe('Row', () => {
     expect(screen.getByText('Waits for less than a minute').className).not.toContain('whitespace-nowrap');
     // NEGATIVE CONTROL: the event time is one datum and does not wrap.
     expect(screen.getByText('2026-12-01 04:00 UTC').className).toContain('whitespace-nowrap');
+  });
+
+  // P-07 of 1.7.0-rc2: each wait was amber, so the color marked nothing.
+  it('shows the wait in amber only when it is old', () => {
+    const { unmount } = list(<Row {...base} />);
+    expect(screen.getByText('Waits 3 days').className).not.toContain('text-warn');
+    unmount();
+    list(<Row {...base} waitOld />);
+    expect(screen.getByText('Waits 3 days').className).toContain('text-warn');
+  });
+
+  it('puts the wait on line 1 and the decision on line 2 in the layout of two lines', () => {
+    list(
+      <Row
+        {...base}
+        lines="two"
+        decisionLabel="Actions"
+        decision={<Button>Escalate to case</Button>}
+        toggle={<Button>Show the evidence</Button>}
+        notes={<p>A note.</p>}
+      />,
+    );
+    const one = screen.getByTestId('row-line-1');
+    expect(one).toHaveTextContent(`${base.headline}192.0.2.10Waits 3 days2026-12-01 04:00 UTC`);
+    const lineTwo = screen.getByTestId('row-line-2');
+    expect(lineTwo).toHaveTextContent(`${base.sentence}Escalate to caseShow the evidence`);
+    // The control that opens the detail is no action of the item.
+    expect(screen.getByRole('group', { name: 'Actions' })).not.toHaveTextContent('Show the evidence');
+    expect(lineTwo.nextElementSibling).toHaveTextContent('A note.');
   });
 
   it('shows line 3 only when a decision is possible, as a group with no box', () => {
@@ -211,6 +239,11 @@ describe('Row of a list with bulk actions and a drawer', () => {
     const { container } = list(<Row {...base} stateWidth="wide" />);
     expect(container.innerHTML).toContain('md:grid-cols-[128px_minmax(0,1fr)_140px]');
     expect(container.innerHTML).not.toContain('md:grid-cols-[96px_minmax(0,1fr)_140px]');
+  });
+
+  it('gives the state column of two lines the width of two marks', () => {
+    const { container } = list(<Row {...base} stateWidth="wide" lines="two" />);
+    expect(container.innerHTML).toContain('md:grid-cols-[192px_minmax(0,1fr)]');
   });
 
   it('NEGATIVE CONTROL: a row with no stateWidth keeps the 96 px column', () => {

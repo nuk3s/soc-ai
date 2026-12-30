@@ -403,6 +403,38 @@ def _feed_gap(records: list[Any], total: int, place: str = "") -> str:
     return head + (f" {cause.format(them='it' if n == 1 else 'them')}" if cause else "")
 
 
+def _is_address(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return False
+    return True
+
+
+def reputation_unchecked(enrichments: dict[str, Any]) -> bool:
+    """True when no malware feed was loaded for the addresses of an investigation.
+
+    The page then states that soc-ai did not check their reputation, so no
+    reader takes the silence for a clean result (P-10). The fact is the stored
+    enrichment of each address. A record of an older release that makes no
+    claim gives False. So does a stale feed or a failed lookup, because the
+    graph note names its own cause. The Tor exit list is not a malware feed, so
+    neither a miss nor a match on it alone is a check of the reputation.
+    """
+    records = [e for v, e in enrichments.items() if isinstance(e, dict) and _is_address(str(v))]
+    if any(
+        _names_malicious(e)
+        or _malware_feeds(e, "feeds_checked")
+        or _malware_feeds(e, "feeds_stale")
+        for e in records
+    ):
+        return False
+    return any(
+        (_reputation_unchecked(e) or _only_tor_answered(e)) and _gap_reason(e) == "no_feed"
+        for e in records
+    )
+
+
 def _on_tor_list(enr: dict[str, Any]) -> bool:
     """True when the Tor exit list names the indicator."""
     return any(
@@ -1675,7 +1707,7 @@ def _detail_for(kind: str, p: dict[str, Any] | None, result: Any = None) -> str:
         gap = _feed_gap(list(enr.values()), n_enr) if isinstance(enr, dict) else ""
         # One fact per sentence, and a count with its own plural (V1-A5).
         types = (
-            f" The host shows {_times(len(prof), 'alert type', 'alert types')} in the window."
+            f" Alerts of {_times(len(prof), 'rule name', 'rules name')} the host in the window."
             if isinstance(prof, dict) and prof
             else ""
         )
@@ -1838,6 +1870,10 @@ class RecommendedActionOut(BaseModel):
     # the case of an earlier escalate that got no answer from Security Onion
     # (soc_ai.webui.no_answer.claim_note).
     pendingNote: str | None = None
+    # A pending escalate: the time in UTC until which soc-ai opens no case for
+    # the alert, because an earlier escalate got no answer. The card offers no
+    # write before it. None when nothing holds the alert.
+    heldUntil: datetime | None = None
     # Who or what carried the action out, and when (dogfood 2026-10-06, S3).
     # "auto-ack" for the unattended ack, else the caller the execute route
     # recorded. ``appliedAt`` is ISO UTC. Both stay set on an ack the grid
@@ -2809,7 +2845,25 @@ def list_headline(
             return scrub_secrets(
                 f"Before {set_by.group(1)} set the verdict, soc-ai wrote: {first}{end}"
             )
-    return scrub_secrets(authorized_svc.run_text_for_mark(text.headline, mark))
+    return scrub_secrets(_as_sentence(authorized_svc.run_text_for_mark(text.headline, mark)))
+
+
+# The end of a sentence: an end mark, also in front of a closing quote. The
+# ellipsis comes from its code point, because the ellipsis gate reads each
+# string constant of the backend (tests/test_no_ellipsis.py). The pattern
+# reads a text of the model and sends no ellipsis.
+_ENDS = re.compile("[.!?" + chr(0x2026) + "][\"'\u201d\u2019]*$")
+
+
+def _as_sentence(text: str) -> str:
+    """``text`` with a full stop at its end, when it has no end mark.
+
+    The headline of a run is the first sentence of its summary, and the split
+    drops the stop. The row then showed "The evidence does not support the
+    answer of the model" above a note with its stop (second visual dogfood,
+    AL2-06). The stored headline stays, because the page and the store read it.
+    """
+    return text if not text.strip() or _ENDS.search(text.rstrip()) else f"{text.rstrip()}."
 
 
 def _verdict_change_of(report: dict[str, Any], events: list[Any]) -> dict[str, Any] | None:
@@ -3202,6 +3256,9 @@ class InvestigationOut(BaseModel):
     alert: dict[str, Any] | None = None
     hostContext: list[dict[str, Any]] = []
     graphNote: str | None = None
+    # True when no malware feed was loaded, so soc-ai checked the reputation of
+    # no address. The page states it beside the cited evidence (P-10).
+    reputationUnchecked: bool = False
     # The direction of the alert's flow: "lateral" (internal to internal),
     # "inbound", "outbound" or "external". None when an end is unknown. The page
     # names lateral movement only on "lateral" (R2-D10).

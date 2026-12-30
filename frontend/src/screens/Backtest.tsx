@@ -121,11 +121,11 @@ function backtestBlockedReason(h: Health | null): string | null {
   if (!grid && !model) return null;
   const which =
     grid && model
-      ? 'The grid and the model gateway are down.'
+      ? 'Elasticsearch and the model gateway are down.'
       : grid
-        ? 'The grid is down.'
+        ? 'Elasticsearch is down.'
         : 'The model gateway is down.';
-  return `${which} A backtest needs the grid and the model gateway.`;
+  return `${which} A backtest needs Elasticsearch and the model gateway.`;
 }
 
 /** The cost of the next run, in the words of the confirm (R5-I9). The server

@@ -219,7 +219,7 @@ describe('the words of the list (p162)', () => {
     t.entries = Array.from({ length: 200 }, (_, i) => entry({ id: `docMany${i}`, at: iso(BASE + i * 1000) }));
     renderPanel({ ...t, omitted: 1 });
     expect(screen.getByText('This list stops at 200 events. 1 later event is not on it.')).toBeInTheDocument();
-    expect(eventTimelineMeta(t)).toBe('200 events · 1 wave · UTC');
+    expect(eventTimelineMeta(t)).toBe('200 events · UTC');
   });
 
   it('prints the dataset one time when the label is the dataset', () => {
@@ -238,11 +238,12 @@ describe('the words of the list (p162)', () => {
 });
 
 describe('eventTimelineMeta', () => {
-  it('counts the events and the waves and names the zone', () => {
+  // One wave groups nothing, so the header states no wave (CI-17).
+  it('counts the events, and the waves when there are two or more, and names the zone', () => {
     expect(eventTimelineMeta(timeline())).toBe('2 events · 2 waves · UTC');
     const one = timeline();
     one.entries = [one.entries[0]];
     one.waves = [one.waves[0]];
-    expect(eventTimelineMeta(one)).toBe('1 event · 1 wave · UTC');
+    expect(eventTimelineMeta(one)).toBe('1 event · UTC');
   });
 });

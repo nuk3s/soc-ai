@@ -828,7 +828,7 @@ async def check_elasticsearch(settings: Settings) -> list[CheckResult]:
                     "FAIL",
                     f"the ping answered in {ping_s:.2f} s, but {what}",
                     hint=(
-                        "The grid is overloaded. Check the Elasticsearch load and the "
+                        "Elasticsearch is overloaded. Check its load and the "
                         "shard health. The address and the network route work."
                         if timed_out
                         else "Elasticsearch answers on the base URL. Check the Elasticsearch "
@@ -2691,10 +2691,9 @@ def check_backups(settings: Settings, *, now: datetime | None = None) -> list[Ch
     # 2026-11-12 found the warning with no command on any page.
     command = f"mkdir -p {backups_dir} && cd {backups_dir} && soc-ai backup"
     hint = (
-        f"Run `{command}` from a nightly host cron job. In Docker, run "
-        f"`docker compose exec -T soc-ai sh -c '{command}'`. See docs/DOCKER.md, "
-        "Backup schedule and retention. soc-ai reads this directory only. A job that "
-        "writes to another directory does not show here."
+        f"Run `{command}` from a nightly host cron job. In Docker, run it in the "
+        "soc-ai container. See docs/DOCKER.md, Backup schedule and retention. soc-ai reads "
+        "this directory only. A job that writes to another directory does not show here."
     )
     try:
         archives = [p for p in backups_dir.glob("soc-ai-backup-*.tar.gz") if p.is_file()]

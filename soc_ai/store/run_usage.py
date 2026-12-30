@@ -43,8 +43,8 @@ ENTRY_ORDER: tuple[str, ...] = (
     "Auto-triage, analyst sweep",
     "Rule prior",
     "Analyst first run",
-    "Analyst re-run",
-    "Analyst deep re-run",
+    "Analyst, investigated again",
+    "Analyst, investigated again with the read tools",
     "Promotion",
     "Hunt finding investigation",
     "Backtest",
@@ -204,8 +204,8 @@ def investigation_entry(inv: Investigation, *, earlier_run: bool) -> str:
     if started_by.startswith(SWEEP_PREFIX):
         return "Auto-triage, analyst sweep"
     if inv.run_class == "deep":
-        return "Analyst deep re-run"
-    return "Analyst re-run" if earlier_run else "Analyst first run"
+        return "Analyst, investigated again with the read tools"
+    return "Analyst, investigated again" if earlier_run else "Analyst first run"
 
 
 def hunt_entry(hunt: Hunt) -> str:

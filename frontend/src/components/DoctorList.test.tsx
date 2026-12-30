@@ -84,10 +84,10 @@ describe('DoctorList', () => {
     render(<DoctorList />);
     const fix = within(await screen.findByTestId('doctor-row-blocklists')).getByTestId('doctor-fix');
     expect(fix.textContent).toBe(
-      'Run soc-ai blocklists refresh to fetch the Tor feed. Or remove tor from blocklist_sources.',
+      // The command stands under the line with its Copy button (dogfood 2, SS-19).
+      'Run the command below to fetch the Tor feed. Or remove tor from blocklist_sources.',
     );
     expect([...fix.querySelectorAll('code')].map((c) => c.textContent)).toEqual([
-      'soc-ai blocklists refresh',
       'tor',
       'blocklist_sources',
     ]);

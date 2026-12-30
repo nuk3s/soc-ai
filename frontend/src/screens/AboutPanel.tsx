@@ -64,7 +64,7 @@ export function AboutPanel({
       <div className="mb-1 flex items-center gap-2">
         <div className="text-lead font-semibold">About</div>
         {onToggleCollapse && (
-          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle About" />
+          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="About" />
         )}
       </div>
       {!collapsed && (

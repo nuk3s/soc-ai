@@ -53,8 +53,10 @@ export interface SectionHeadProps {
   controls?: string;
   /** The line under the head while the fold is closed. */
   summary?: ReactNode;
-  /** The name of the fold button when the title alone does not say the
-   *  action, such as "Expand Members". */
+  /** The name of the fold button when the title alone does not name the
+   *  section, such as "Host context: workstation 10.20.30.5". The name holds
+   *  no "Expand", "Collapse" or "Toggle", because aria-expanded gives the
+   *  state (A.L13). */
   toggleLabel?: string;
   /** The level of the heading. A head inside a section of h2 is an h3. */
   level?: 2 | 3;

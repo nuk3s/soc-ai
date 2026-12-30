@@ -27,14 +27,14 @@ import { CLOSE_RULE_CLAUSE } from './leadDecisions';
 import { plural } from './plural';
 
 export const DEFINE_HIT =
-  'A hit is one match of one analytic on one entity: an observation with the events behind ' +
-  'it. A live hit adds weight to a lead. A shadow hit adds no weight, and you review it to ' +
-  'approve or reject the analytic that wrote it.';
+  'A hit is one match of one analytic on a machine, an address, a user or a domain: an ' +
+  'observation with the events behind it. A live hit adds weight to a lead. A shadow hit ' +
+  'adds no weight, and you review it to approve or reject the analytic that wrote it.';
 
 export const DEFINE_LEAD =
-  'A lead is a set of observations on one entity that are worth one look. soc-ai hunts each ' +
-  'new lead that is not a shadow lead. A clean lead hunt or a verdict on each threat it found ' +
-  'closes the lead. Another hunt that reads the lead closes nothing: it writes its answer on ' +
+  'A lead is a set of observations on a machine, an address, a user or a domain that are ' +
+  'worth one look. soc-ai hunts each new lead that is not a shadow lead. A clean lead hunt ' +
+  'or a verdict on each threat it found closes the lead. Another hunt that reads the lead closes nothing: it writes its answer on ' +
   'the lead. A lead of a campaign holds only observations of the investigations of one ' +
   'campaign. It waits on that campaign, and a close or an authorization of the campaign ' +
   'dismisses it. Any other lead waits on you.';
@@ -42,9 +42,9 @@ export const DEFINE_LEAD =
 export const DEFINE_HUNT =
   'A hunt is one search of the grid for one objective, and a lead, a campaign, a schedule or ' +
   'you start it. It reads the open campaigns and reports only new activity on their machines. ' +
-  'It returns findings and takes no action. When the hunt ends, soc-ai investigates each ' +
-  'threat finding that names an entity, up to 20 for each hunt, unless a campaign holds the ' +
-  'finding.';
+  'It returns findings and takes no action. After the hunt, soc-ai investigates each ' +
+  'threat finding that names a machine, an address, a user or a domain, unless a campaign ' +
+  'holds the finding. It investigates up to 20 findings for each hunt.';
 
 export const DEFINE_SCHEDULE =
   'A schedule starts a hunt on its interval. Each hunt shows in the list above.';
@@ -87,8 +87,8 @@ export const DEFINE_CAMPAIGN_DECISION =
 export const DEFINE_NEEDS_YOU =
   'Needs you lists the work that waits on you, the most important first. The work is the campaigns ' +
   'with no decision, the investigations that wait, the leads that need a decision, the rules ' +
-  'with open false positives and the alert groups with no verdict. The top bar, the sidebar ' +
-  'and the Needs you page state the same number.';
+  'with open false positives and the alert groups with no verdict. The sidebar counts the ' +
+  'threat decisions. The page counts the housekeeping decisions too.';
 
 /** The two groups of an open false positive of a rule, and the hold. The
  *  words had no help in the console: the guide alone defined them (review
@@ -229,14 +229,6 @@ export function leadsQueuedNote(n: number): string {
   return n === 1
     ? '1 new lead waits on auto-hunt. The All tab lists it.'
     : `${n.toLocaleString()} new leads wait on auto-hunt. The All tab lists them.`;
-}
-
-/** The leads that an active campaign holds. They wait on no hunt and on no
- *  decision of their own: the analyst decides on the campaign. */
-export function leadsOfCampaignNote(n: number): string {
-  return n === 1
-    ? '1 lead waits on its campaign. The All tab lists it.'
-    : `${n.toLocaleString()} leads wait on their campaign. The All tab lists them.`;
 }
 
 // ── The analytic chips ──────────────────────────────────────────────────────

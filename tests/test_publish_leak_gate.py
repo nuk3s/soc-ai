@@ -26,6 +26,7 @@ file itself passes the scan it enforces.
 
 from __future__ import annotations
 
+import functools
 import json
 import re
 import subprocess
@@ -42,6 +43,7 @@ pytestmark = pytest.mark.skipif(
     reason="mirror build script not in this tree (public clone) — no leak-pattern source",
 )
 
+from scripts import encoded_leaks  # noqa: E402
 from scripts.demo.build_fixtures import leak_patterns  # noqa: E402
 from scripts.encoded_leaks import scan_file, scan_text  # noqa: E402
 
@@ -240,8 +242,20 @@ def test_a_lab_name_in_a_base64_frame_is_caught() -> None:
     assert any("the decoded text matches" in f for f in scan_text(value, leak_patterns()))
 
 
-def test_no_encoded_lab_value_reaches_the_publishable_tree() -> None:
-    """The demo alerts held frames of the lab in base64, and the text arm passed them."""
+def test_no_encoded_lab_value_reaches_the_publishable_tree(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The demo alerts held frames of the lab in base64, and the text arm passed them.
+
+    An identifier or a word of 7 characters is a base64 run too, so the tree holds 641,000
+    runs and only 180,000 different ones. The scan of a file checks each run of that file
+    one time. The cache does the same for the tree: the check reads the run and the
+    patterns alone, and each run still goes through the real check.
+    """
+    check = functools.cache(encoded_leaks._check_run)
+    monkeypatch.setattr(
+        encoded_leaks,
+        "_check_run",
+        lambda encoding, raw, patterns, nesting=0: check(encoding, raw, tuple(patterns), nesting),
+    )
     patterns = leak_patterns()
     files = [REPO / rel for rel in _publishable_files() if (REPO / rel).is_file()]
     assert len(files) > 100

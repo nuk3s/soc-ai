@@ -234,7 +234,7 @@ describe('CI-17: the words of the page', () => {
     ['avery', 'avery'],
   ])('names the stored actor %s "%s" in the title line of the drawer', (ranBy, words) => {
     const { container } = mount({ meta: { ...META, ranBy } } as Partial<Inv>, 'drawer');
-    expect(screen.getByText(`· started by ${words}`)).toBeInTheDocument();
+    expect(screen.getByText(`started by ${words}`)).toBeInTheDocument();
     if (ranBy !== words) expect(container.textContent).not.toContain(ranBy);
   });
 });

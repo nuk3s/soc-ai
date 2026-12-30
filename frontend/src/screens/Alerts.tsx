@@ -4,9 +4,9 @@ import { BATCH_PLANS, apartCounts, batchPlans, lastFinishOf, priorCoveredSentenc
 import { AlertTriangle, ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, Filter, Info, ShieldAlert, Sparkles, X, Zap } from 'lucide-react';
 import { KeyHelpOverlay } from '../components/KeyHelpOverlay';
 import { chipProps, confidenceText, verdictLabel, verdictMeta } from '../lib/labels';
-import { type Dispatch, type ReactNode, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, type Dispatch, type ReactNode, type RefObject, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { PipelineErrorChip, SeverityTag, VerdictPill } from '../components/Badges';
+import { KindBadge, PipelineErrorChip, SeverityTag, VerdictPill } from '../components/Badges';
 import { StateChip as UiStateChip, stateTone } from '../components/ui/Chip';
 import { Button } from '../components/ui/Button';
 import { NavArrow } from '../components/ui/NavArrow';
@@ -84,6 +84,9 @@ import {
   failedNextWords,
 } from '../lib/groupWriteMessages';
 import { hostLabelText, hostNamesRead, hostOf, keepHostNames, useHostNames } from '../lib/hostNames';
+import { GroupWho, groupActs } from '../components/GroupWho';
+import { bulkOwnerAsk, ownerAsk, ownerDiffers, ownsSince, stateAsk, takeGroup, type OwnerPress } from '../lib/groupOwner';
+import { missingCitationsLine } from '../lib/citations';
 import { personWords } from '../lib/personWords';
 import { SET_BY_ANALYST, SET_BY_ANALYST_TITLE, personOfEvent, setByLead, verdictPerson } from '../lib/verdictPerson';
 import { plural } from '../lib/plural';
@@ -118,12 +121,13 @@ import type {
   Verdict,
 } from '../lib/types';
 import { useShell } from '../shell/ShellContext';
-import { Investigation } from './Investigation';
+import { Investigation, standingAnalystOf } from './Investigation';
 import { useChatActionRefresh } from '../lib/chatActions';
 import { TimeText } from '../components/TimeText';
 
 type ViewId = 'mine' | 'inreview' | 'critical' | 'decision' | 'all';
 type Density = 'comfortable' | 'compact';
+const DENSITY_LABELS: Record<Density, string> = { comfortable: 'Comfortable', compact: 'Compact' };
 type SortKey = 'count' | 'detection' | 'sev' | 'verdict' | 'conf' | 'latest';
 
 /** The tags column of an alert group. A group row holds the type chip and the
@@ -139,6 +143,8 @@ const ALERT_TAGS_COLUMN = '112px';
  *  broke onto a second line (review round 3, T5). The wider column takes 44
  *  px from the detection cell, so it is for a list with a campaign only. */
 const ALERT_TAGS_COLUMN_CAMPAIGN = '156px';
+/** The width of the column with its gap of 8 px. */
+const TAGS_WIDTH = Number.parseInt(ALERT_TAGS_COLUMN, 10) + 8;
 const TAGS_EXTRA = Number.parseInt(ALERT_TAGS_COLUMN_CAMPAIGN, 10) - Number.parseInt(ALERT_TAGS_COLUMN, 10);
 
 // checkbox  DETECTION (name + flow, subtle count)  sev  verdict  conf  last-seen  actions
@@ -165,10 +171,13 @@ const TAGS_EXTRA = Number.parseInt(ALERT_TAGS_COLUMN_CAMPAIGN, 10) - Number.pars
 // and analyst2 both read "AN", and a group with no owner showed an empty circle
 // (panel 1.6.2, U1). The name now stands at the end of the flow line, and the
 // detection column has the width.
-const gridOf = (tags: string) => `28px minmax(160px,1fr) 76px 128px 44px 72px ${tags} 150px`;
+// The confidence column fits its title, "Confidence", with the sort caret. The
+// title was "Conf", a cut label (CI2-17).
+// `tags` is empty for a list with no tag. The name column then takes the width.
+const gridOf = (tags: string) => `28px minmax(160px,1fr) 76px 128px 92px 72px ${tags} 150px`;
 const GRID = gridOf(ALERT_TAGS_COLUMN);
 /** The sum of the column floors, the gaps and the row padding. */
-const GRID_MIN_WIDTH = 854;
+const GRID_MIN_WIDTH = 902;
 // Under 1280 px the row folds the Tags column into the detection cell. At 1100 px the row was 998 px wide in an 866 px card, the
 // actions sat off the right edge and a rule name wrapped to six lines (prod
 // review 2026-11-12, ui-core 12). The narrow row also stacks the severity
@@ -181,13 +190,14 @@ const GRID_MIN_WIDTH = 854;
 // 800 px (review round 3, T7). The narrow row needs 600 px.
 const GRID_NARROW = '28px minmax(160px,1fr) 136px 72px 144px';
 const GRID_NARROW_MIN_WIDTH = 600;
-// Under 720 px the narrow row is wider than its card: 14 px at 700. At 390 px
+// Under 820 px the row has one column. At 768 px the text column was 214 px
+// wide, and the first three rows were 260, 273 and 255 px high (WK2-10). At 390 px
 // the row was 600 px in a card of 340 px, the confidence was cut and "Open
 // investigation" was off the screen (AL-13). The row of a phone has one column
 // with no floor: the name, the severity with the verdict, the reason, the flow
 // and the action.
 const GRID_PHONE = '28px minmax(0,1fr)';
-const COLUMNS_QUERY = '(min-width: 720px)';
+const COLUMNS_QUERY = '(min-width: 820px)';
 
 // Per-alert (expanded) event row: checkbox | alert time (abs+rel) | sev |
 // src→dst:port | host (+ its address) | verdict provenance (+ when) |
@@ -260,6 +270,10 @@ function sweepHead(severities: readonly string[] | undefined, own: boolean): str
   const kinds = [list && `${list} alerts`, read.includes('unknown') && 'alerts with no severity'].filter(Boolean);
   return `A sweep of Alerts${own ? ` for the ${SWEEP_WORDS}` : ''} is in progress${part ? ` on ${kinds.join(' and on ')}` : ''}.`;
 }
+
+/** The first line of the band for a selection of this page. The page names no
+ *  sweep there, because the analyst picked the alerts (AL2-04). */
+const SELECTION_HEAD = 'soc-ai investigates the selected alerts.';
 
 /** The most alerts that one press of the selection bar sends (_ALERT_IDS_CAP in
  *  soc_ai/api/webui/routes_autotriage.py). Change both together. */
@@ -514,7 +528,8 @@ const SORT_LABELS: Record<SortKey, string> = {
   latest: 'Last seen',
   count: 'Count',
   conf: 'Confidence',
-  detection: 'Detection',
+  // The key stays, because links and saved views hold it.
+  detection: 'Alert group',
 };
 
 /** `?sort=latest:asc`. Anything else is ignored and the default applies. */
@@ -691,10 +706,11 @@ function deletedBy(g: AlertGroup): string | null {
 export const COUNTS_UNKNOWN =
   'Security Onion cannot count the acknowledged and escalated alerts of this alert group. The index of these alerts cannot search the flags. Expand the row to see what each event says.';
 
-// The triage states with a chip (E2.3). In review waits on the analyst, and Done
-// is done. Owned has none: "Owner: analyst1" on the row says it.
-const STATE_CHIP: Partial<Record<TriageState, { label: string; tone: 'waits' | 'ok' }>> = {
-  in_review: { label: 'In review', tone: 'waits' },
+// The triage states with a chip (E2.3). In review is neutral: a person already
+// works on the alert group, and amber made it a second "Needs more info"
+// (AL2-07, decision E-03). Done is done. Owned has none: "Owner: analyst1" on the row says it.
+const STATE_CHIP: Partial<Record<TriageState, { label: string; tone: 'neutral' | 'ok' }>> = {
+  in_review: { label: 'In review', tone: 'neutral' },
   done: { label: 'Done', tone: 'ok' },
 };
 
@@ -793,13 +809,16 @@ function ProvenanceBadge({ ev, g, name, onOpen }: {
   const verdict = ev.verdict ? verdictMeta(ev.verdict) : null;
   // A verdict that a person set has no confidence of a model, on the event as on
   // the row of the group (AL-01).
-  const byPerson = !!verdict && !!personOfEvent(g, ev);
-  const conf = byPerson ? SET_BY_ANALYST : ev.conf != null ? confidenceText(ev.conf) : null;
+  // The name takes the place of the confidence.
+  const person = verdict ? personOfEvent(g, ev) : null;
+  const conf = person ?? (ev.conf != null ? confidenceText(ev.conf) : null);
   // The age has the word "verdict": the time of the event stands on the same
   // row, and an age with no label read as a second time of it (AL-24). The age
   // is the age of the investigation, and a person can set the verdict hours
-  // later, so such an event says "investigated".
-  const age = when && `${byPerson ? 'investigated' : 'verdict'} ${when}`;
+  // later. The server gives the time of that act. An older server gives none,
+  // and such an event says "investigated".
+  const setAt = person ? (ev.verdictSetAt ?? null) : null;
+  const age = setAt ? `verdict ${ago(setAt)}` : when && `${person ? 'investigated' : 'verdict'} ${when}`;
   const tail = verdict
     ? [conf, age].filter(Boolean).join(' · ')
     : when
@@ -828,10 +847,12 @@ function ProvenanceBadge({ ev, g, name, onOpen }: {
         <span aria-hidden={named && verdict ? true : undefined} className="break-words text-meta text-faint">
           {/* No dot in front: the tail wraps under a wide chip, and the line
               then started with the separator (AL-22, AL-24). */}
-          {byPerson ? (
+          {person ? (
             <>
-              <span title={SET_BY_ANALYST_TITLE}>{SET_BY_ANALYST}</span>
-              {tail.slice(SET_BY_ANALYST.length)}
+              <span title={`${person} set this verdict${setAt ? ` at ${utcStamp(setAt)}` : ''}. It has no model confidence.`}>
+                {person}
+              </span>
+              {tail.slice(person.length)}
             </>
           ) : (
             tail
@@ -983,6 +1004,36 @@ export function rowReason(g: AlertGroup): string | null {
   return plainReason(text) || null;
 }
 
+/** A text with no stop at its end. The server closes a sentence that has none. */
+const noStop = (text: string): string => text.replace(/\.$/, '');
+
+/** The one line that a closed row states (P-08): the words in front of it, the
+ *  text, and whether the whole reason says more. The server sends one whole
+ *  sentence, and a long one wraps. An older server sends none, and the row
+ *  then states the first sentence of the whole reason. */
+export function rowReasonLine(g: AlertGroup): { lead: string; text: string; more: boolean } | null {
+  const person = verdictPerson(g);
+  const reason = rowReason(g);
+  const { verdict, invId } = outcomeOf(g);
+  const settled = !g.triaging && !!verdict && verdict !== 'untriaged' && !!invId;
+  const short = settled ? plainReason(g.reasonShort) : '';
+  if (!short) {
+    // Null, and not absent: the server says that no verdict has a reason, as
+    // for an investigation that failed.
+    if (g.reasonShort === null && !person) return null;
+    // A verdict of a person with no sentence names the person alone.
+    if (!reason) return person ? { lead: '', text: `${person} set the verdict.`, more: false } : null;
+    const { line, rest } = firstSentence(reason);
+    return { lead: setByLead(person, reason), text: line, more: !!rest };
+  }
+  const more = !!reason && noStop(reason) !== noStop(short);
+  if (!person) return { lead: g.reasonShortLabel === 'open' ? 'Open: ' : 'Why: ', text: short, more };
+  // The note of a person that is too long gives way to the name. A sentence
+  // from the facts of the report is not the reason of that person.
+  if (!reason?.startsWith(noStop(short))) return { lead: '', text: `${person} set the verdict.`, more };
+  return { lead: setByLead(person, short), text: short, more };
+}
+
 /** The citation counts and the lead of the run behind the pill. The
  *  verdict of the window and the standing verdict can come from two runs. */
 function rowMarks(g: AlertGroup): { citations: CitationCount | null; lead: RowLead | null } {
@@ -995,13 +1046,12 @@ function rowMarks(g: AlertGroup): { citations: CitationCount | null; lead: RowLe
   return none;
 }
 
-/** The line of a row whose verdict rests in part on citations that are not in
- *  the evidence (panel 1.6.2, M7), or null. The page states the same fact
- *  under its headline. */
-function citationLine(count: CitationCount | null): string | null {
-  const missing = count ? count.total - count.resolved : 0;
-  if (!count || missing <= 0) return null;
-  return `${missing} of ${plural(count.total, 'citation')} ${missing === 1 ? 'is' : 'are'} not in the evidence.`;
+/** The campaign of the investigation behind the pill (P-08). The row showed the
+ *  campaign of the newest investigation, and the true positive of the window
+ *  had none. An older server names the campaign of the newest one only. */
+function rowCampaign(g: AlertGroup): AlertGroup['campaign'] {
+  const invId = rowPill(g).invId;
+  return g.windowCampaign !== undefined && invId && invId === g.windowInvId ? g.windowCampaign : g.campaign;
 }
 
 /** A page of the events of a group. The names of its machines come with it, so
@@ -1010,6 +1060,19 @@ async function readGroupEvents(...ask: Parameters<typeof getAlertGroupEvents>): 
   const events = await getAlertGroupEvents(...ask);
   keepHostNames(Object.fromEntries(events.flatMap((ev) => [[ev.src, ev.srcMachine], [ev.dst, ev.dstMachine]])));
   return events;
+}
+
+/** True when the tags cell of a row shows something. `repeated` says that the rule
+ *  name stands on two types of detection, so the row names its type. */
+function rowHasTags(g: AlertGroup, repeated: boolean): boolean {
+  const counts = [g.ackedCount, g.escalatedCount];
+  return (
+    (repeated && !!g.kind) ||
+    !!rowCampaign(g) ||
+    !!rowMarks(g).lead ||
+    counts.some((n) => n === null || (n ?? 0) > 0) ||
+    (g.unconfirmedEscalations ?? 0) > 0
+  );
 }
 
 /** The hosts of a row: the source and the target of the run behind the pill
@@ -1034,6 +1097,13 @@ export function rowFlow(
         : [null, null];
   if (ends[0] || ends[1]) return { src: ends[0] ?? null, dst: ends[1] ?? null };
   return { src: g.src ?? null, dst: g.dst ?? null };
+}
+
+/** The sources of the group besides the one of the flow: "2 more sources". The
+ *  count was "+2" with no noun (WK2-13). */
+function moreSources(g: AlertGroup): string {
+  const n = (g.srcCount ?? 1) - 1;
+  return `${n.toLocaleString()} more ${n === 1 ? 'source' : 'sources'}`;
 }
 
 /** The flow of a group. One end alone prints with no arrow and no dash (AL-23,
@@ -1099,9 +1169,31 @@ export function isThreatRow(g: AlertGroup): boolean {
 }
 
 /** True when the group counts under a true positive, also while a new
- *  investigation of it runs. An acknowledge of such a group asks first. */
+ *  investigation of it runs. */
 function isTruePositive(g: AlertGroup): boolean {
   return groupOutcome(g) === 'true_positive';
+}
+
+/** True when a person set true positive and a newer investigation of soc-ai
+ *  gives another verdict. The row names that person beside the newer verdict,
+ *  and the key a wrote with no question (P-11). */
+function analystSaysThreat(g: AlertGroup): boolean {
+  return g.analystVerdict === 'true_positive' && !isTruePositive(g);
+}
+
+/** True when an acknowledge of the group asks first. An untriaged group of any
+ *  severity asks nothing. */
+export function ackAsksFirst(g: AlertGroup): boolean {
+  return isTruePositive(g) || analystSaysThreat(g);
+}
+
+/** Why the acknowledge of one group asks, in words. */
+function ackReason(g: AlertGroup): string {
+  if (!analystSaysThreat(g)) return 'The alert group has a true positive verdict.';
+  const who = g.analystBy ? personWords(g.analystBy) : 'An analyst';
+  const now = groupOutcome(g);
+  const other = now && now !== 'untriaged' ? ` Another investigation of the alert group gives ${verdictLabel(now).toLowerCase()}.` : '';
+  return `${who} set the verdict to true positive.${other}`;
 }
 
 /** The window verdict of a group as a chip that opens its run, when the pill
@@ -1146,11 +1238,23 @@ function VerdictMix({
         <span
           data-testid="verdict-mix-line"
           className="min-w-0 break-words text-micro text-faint"
-          title="The verdict of each alert of this alert group with an investigation in this window."
+          title="The verdict of the newest investigation of each alert in this window. One investigation can cover more alerts of this alert group."
         >
-          {/* The line counts each investigated alert one time. With no noun,
-              "1, 1" under a group of 5 read as a wrong count (AL-25). */}
-          Investigated alerts: {line}
+          {/* One investigation covers the alerts of its flow. "Investigated
+              alerts: 1 true positive" stood over 4 alerts with that verdict
+              (AL-25). */}
+          Investigations:{' '}
+          {/* A line break parts two counts, and no count from its words
+              (AL2-14). */}
+          {line.split(', ').map((part, i, parts) => (
+            <Fragment key={part}>
+              <span className="whitespace-nowrap">
+                {part}
+                {i < parts.length - 1 ? ',' : ''}
+              </span>
+              {i < parts.length - 1 ? ' ' : ''}
+            </Fragment>
+          ))}
         </span>
       )}
     </span>
@@ -1165,20 +1269,23 @@ function VerdictMix({
  *  another run. A newer model run hid it: the row read "False positive"
  *  while the analyst true positive stood (V1-A3). */
 export function analystHint(
-  g: Pick<AlertGroup, 'analystVerdict' | 'analystBy' | 'analystInvId'>,
+  g: Pick<AlertGroup, 'analystVerdict' | 'analystBy' | 'analystSetAt' | 'analystInvId'>,
   shownInvId: string | null,
 ): { text: string; title: string; invId: string } | null {
   if (!g.analystVerdict || !g.analystInvId || g.analystInvId === shownInvId) return null;
   const word = verdictLabel(g.analystVerdict).toLowerCase();
   return {
-    text: `analyst: ${word}`,
-    title: `${g.analystBy || 'An analyst'} set the verdict of this alert to ${word} on another investigation. Open that investigation.`,
+    text: `${g.analystBy ? personWords(g.analystBy) : 'analyst'}: ${word}`,
+    title: `${g.analystBy ? personWords(g.analystBy) : 'An analyst'} set the verdict of this alert to ${word} on another investigation${
+      g.analystSetAt ? ` at ${utcStamp(g.analystSetAt)}` : ''
+    }. Open that investigation.`,
     invId: g.analystInvId,
   };
 }
 
 /** A note of a row that opens an investigation. It reads as text and wraps
- *  in its column. The press does not open the row under it. */
+ *  in its column. The lines of a note have a like width, so no line holds one
+ *  word alone (AL2-14). The press does not open the row under it. */
 function NoteLink({
   onPress,
   title,
@@ -1199,7 +1306,7 @@ function NoteLink({
         onPress();
       }}
       title={title}
-      className="min-w-0 break-words text-left text-meta text-dim hover:text-accent hover:underline max-sm:min-h-7"
+      className="min-w-0 text-balance break-words text-left text-meta text-dim hover:text-accent hover:underline max-sm:min-h-7"
     >
       {children}
     </button>
@@ -1236,7 +1343,7 @@ function LastRetryHint({
       title={`The newest investigation of this alert group ${outcome} ${when}. The standing verdict comes from an earlier investigation.`}
       className="flex min-w-0 items-center flex-wrap text-meta text-dim"
     >
-      <span className="break-words">last retry {state} {when}</span>
+      <span className="text-balance break-words">last retry {state} {when}</span>
     </span>
   );
 }
@@ -1729,7 +1836,7 @@ function GroupAckChip({ mark }: { mark: Pick<GroupAckMark, 'state' | 'wrote'> })
       <span aria-hidden="true" className="mt-1 flex flex-none">
         {state === 'pending' ? <Spinner size={10} /> : warn ? <AlertTriangle size={11} /> : <Check size={11} />}
       </span>
-      <span className="min-w-0">{words.text}</span>
+      <span className="min-w-0 text-balance">{words.text}</span>
     </span>
   );
 }
@@ -2030,23 +2137,10 @@ export function Alerts() {
   const [density, setDensity] = useState<Density>('comfortable');
   // Under 1280 px the row folds the tags into the detection cell.
   const wideTable = useMediaQuery(WIDE_TABLE_QUERY);
-  // Under 720 px the row is one column.
+  // Under 820 px the row is one column.
   const phone = !useMediaQuery(COLUMNS_QUERY);
   const tableRef = useRef<HTMLDivElement>(null);
   const tableOver = useOverflowsX(tableRef);
-  // A list with a campaign chip gives the tags column the width of the chip
-  // on one line (review round 3, T5).
-  const campaignTags = wideTable && !!groups?.some((g) => !!g.campaign);
-  const grid = phone
-    ? GRID_PHONE
-    : !wideTable
-      ? GRID_NARROW
-      : campaignTags
-        ? gridOf(ALERT_TAGS_COLUMN_CAMPAIGN)
-        : GRID;
-  const gridMinWidth = phone
-    ? undefined
-    : (wideTable ? GRID_MIN_WIDTH : GRID_NARROW_MIN_WIDTH) + (campaignTags ? TAGS_EXTRA : 0);
 
   // ---- keyboard-first triage (E2.5) --------------------------------------
   // Index of the keyboard-focused group row within the visible list; -1 = none.
@@ -2065,6 +2159,16 @@ export function Alerts() {
   // The row whose drawer is open, read on close. A getter so it resolves the
   // row element at close time: a reload can replace the element.
   const drawerRowKeyRef = useRef<string | null>(null);
+  // The investigation of that row. Back and a link change the drawer with no
+  // press on a row, and the key above then names the row of another drawer.
+  const drawerRowIdRef = useRef<string | null>(null);
+  // The row of the investigation that the drawer read, by its type and rule. A
+  // link can name an older investigation, and no row holds its id (CI2-14).
+  const [readRow, setReadRow] = useState<{ id: string; key: string } | null>(null);
+  const onDrawerRead = useCallback((id: string, inv: Inv) => {
+    const key = groupKey(drawerGroup(inv));
+    setReadRow((was) => (was?.id === id && was.key === key ? was : { id, key }));
+  }, []);
   const drawerReturnRef = useMemo<RefObject<HTMLElement | null>>(
     () => ({
       get current() {
@@ -2361,8 +2465,9 @@ export function Alerts() {
           else endBatch(s.total ? bulkInvestigateSummary(s, sweep) : scoped('Nothing to investigate'));
           return;
         }
-        // Surface the backend's start note up-front (e.g. "triaging 6 selected
-        // (2 already triaged)") so a partial selection isn't a mystery.
+        // Show the start note of the server at once: "soc-ai investigates 4
+        // selected alerts. soc-ai skipped 2 alerts. They are already triaged or
+        // in progress."
         if (s.note) showTriageMsg(s.note);
         // Refresh the list ~1.5 s after start so rows flip to "Triaging…"
         // before investigations have completed (the endBatch() bump handles verdicts).
@@ -2408,6 +2513,8 @@ export function Alerts() {
   const bandStatus = bandPlans ? null : triageStatus;
   const bandNotes = [
     bandPlans ? BATCH_PLANS : '',
+    // The reasons of the count "2 skipped" (AL-11).
+    ...(bandStatus?.skipped ? triageSkipSentences(bandStatus) : []),
     triageSweep ? sweepCapSentence(sweepCap) : '',
     (triageSweep || triageFound) && triageStatus ? sweepGapSentence(triageStatus, triageFound) : '',
     triageUnread
@@ -2503,7 +2610,10 @@ export function Alerts() {
     if (!drawerId || fromRow) {
       const byInv = groups?.find((g) => g.invId === id || g.lastAttempt?.id === id);
       drawerRowKeyRef.current = fromRow ?? focusedKey ?? (byInv ? groupKey(byInv) : null);
+    } else {
+      drawerRowKeyRef.current = drawerRowKey;
     }
+    drawerRowIdRef.current = id;
     // The highlight goes with the press. It stayed on the row of the last key,
     // and the next j went on from there (AL-06).
     if (fromRow) setFocusedKey(fromRow);
@@ -2887,13 +2997,13 @@ export function Alerts() {
     if (prior?.out) return; // the activity strip shows the write
     if (prior?.row === ackRowOf(g)) { showAckMsg(`soc-ai already acknowledged ${g.name}.`, 'info'); return; }
     const plan = pressPlan([g], [g], ACK_CAP);
-    if (!sure && isTruePositive(g)) {
+    if (!sure && ackAsksFirst(g)) {
       // A read that left out a cluster gives no count of the write.
       const n = queue?.incomplete || !plan?.press ? 'the alerts' : `${plan.upTo ? 'at most ' : ''}${plural(plan.press, 'alert')}`;
       const owner = otherOwner(g, me);
       setAckAsk({
         title: 'Acknowledge a true positive',
-        text: `The press acknowledges ${n} of ${g.name}. The alert group has a true positive verdict.${ownedSentence(1, owner ? [owner] : [])}`,
+        text: `The press acknowledges ${n} of ${g.name}. ${ackReason(g)}${ownedSentence(1, owner ? [owner] : [])}`,
         go: () => ackOneGroup(g, true),
       });
       return;
@@ -3253,19 +3363,37 @@ export function Alerts() {
   // One press assigns or releases. Each press reports its outcome in a toast
   // and holds its button until the write answers, so a
   // slow grid does not read as a click that did nothing (RL9).
-  const changeOwner = (g: AlertGroup, kind: 'assign' | 'release') => {
+  // A press on the mark of another person asks first, with the name and the
+  // time of the owner (P-09). `sure` is the owner that the analyst said yes
+  // to. The server refuses the press when the owner is another person by now,
+  // and the question then comes again with the present owner.
+  const showOwnerNow = (g: AlertGroup, owner: string | null) =>
+    showAckMsg(owner ? `You own ${g.name} now. The press changed nothing.` : `Nobody owns ${g.name} now.`, 'info');
+  const changeOwner = (g: AlertGroup, kind: OwnerPress, sure?: string) => {
     const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; }
     const gk = groupKey(g);
     if (ownerPending[gk]) return;
+    const ask = (owner: string, at: string | null | undefined) =>
+      setAckAsk({ ...ownerAsk(kind, g.name, owner, at), go: () => changeOwner(g, kind, owner) });
+    if (sure === undefined && g.owner && g.owner !== me) {
+      ask(g.owner, g.ownedAt);
+      return;
+    }
+    const expected = sure ?? g.owner ?? null;
     setOwnerPending((m) => ({ ...m, [gk]: true }));
-    assignAlert(g.name, kind === 'release')
+    (kind === 'release' ? assignAlert(g.name, true, undefined, expected) : takeGroup(g.name, expected))
       .then(() => {
         showAckMsg(kind === 'release' ? `Released ${g.name}.` : `Assigned ${g.name} to you.`);
         setReloadKey((k) => k + 1);
       })
       .catch((err: unknown) => {
-        if (isRequestTimeout(err)) noteTimedOut(g, kind, err);
+        const now = ownerDiffers(err);
+        if (now) {
+          setReloadKey((k) => k + 1);
+          if (now.owner && now.owner !== me) ask(now.owner, now.ownedAt);
+          else showOwnerNow(g, now.owner);
+        } else if (isRequestTimeout(err)) noteTimedOut(g, kind, err);
         else showAckMsg(demoRefusal(err) ?? `Could not ${kind} ${g.name}`, 'danger');
       })
       .finally(() =>
@@ -3278,12 +3406,70 @@ export function Alerts() {
   };
   const assignToMe = (g: AlertGroup) => changeOwner(g, 'assign');
   const release = (g: AlertGroup) => changeOwner(g, 'release');
-  const setTriage = (g: AlertGroup, state: TriageState) => {
+  // The bulk take. It states how many groups belong to a colleague and asks
+  // one time (P-09). A group whose owner changed after the read of the page
+  // keeps its owner and stays selected, and the message names that owner.
+  const takeGroups = (targets: AlertGroup[]) => {
+    const n = targets.length;
+    // allSettled: a single assign failing must not silently drop the rest.
+    // Keep failed groups selected so the analyst can retry them.
+    void Promise.allSettled(targets.map((g) => takeGroup(g.name, g.owner ?? null))).then((outcomes) => {
+      const failedIds: string[] = [];
+      const changed: string[] = [];
+      let timedOut = 0;
+      outcomes.forEach((o, i) => {
+        if (o.status === 'fulfilled') return;
+        if (isRequestTimeout(o.reason)) {
+          timedOut += 1;
+          noteTimedOut(targets[i], 'assign', o.reason);
+          return;
+        }
+        const now = ownerDiffers(o.reason);
+        // The press of another window gave the group to this person.
+        if (now?.owner && now.owner === me) return;
+        failedIds.push(groupKey(targets[i]));
+        if (now?.owner) changed.push(ownsSince(now.owner, targets[i].name, now.ownedAt));
+      });
+      const ok = n - failedIds.length - timedOut;
+      sel.select(failedIds);
+      dropEventsOutside(targets, failedIds);
+      if (failedIds.length) {
+        const owned = changed.length ? ` ${changed.join('. ')}.` : '';
+        showAckMsg(`Assigned ${ok} of ${plural(n, 'alert group')} · ${failedIds.length} failed.${owned} The failed alert groups stay selected. Select Assign to me to try again.`, 'danger');
+      } else if (ok > 0) {
+        showAckMsg(`Assigned ${plural(ok, 'alert group')} to you`);
+      }
+      setReloadKey((k) => k + 1);
+    });
+  };
+  const assignSelected = () => {
+    if (!selectedGroups.length) return;
+    const blocked = actionsClosed(demo);
+    if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
+    const targets = selectedGroups;
+    const ask = bulkOwnerAsk(targets, me);
+    if (ask) setAckAsk({ ...ask, go: () => takeGroups(targets) });
+    else takeGroups(targets);
+  };
+  // Review and Done name the owner that the page shows, as a take and a release
+  // do. `sure` is the owner that the analyst said yes to.
+  const setTriage = (g: AlertGroup, state: TriageState, sure?: string) => {
     const blocked = actionsClosed(demo);
     if (blocked) { showAckMsg(blocked); return; }
-    assignAlert(g.name, false, state)
+    assignAlert(g.name, false, state, sure ?? g.owner ?? null)
       .then(() => setReloadKey((k) => k + 1))
-      .catch((err: unknown) => showAckMsg(demoRefusal(err) ?? `Could not update ${g.name}`, 'danger'));
+      .catch((err: unknown) => {
+        const now = ownerDiffers(err);
+        if (!now) {
+          showAckMsg(demoRefusal(err) ?? `Could not update ${g.name}`, 'danger');
+          return;
+        }
+        setReloadKey((k) => k + 1);
+        const { owner } = now;
+        if (owner && owner !== me) {
+          setAckAsk({ ...stateAsk(state, g.name, owner, now.ownedAt), go: () => setTriage(g, state, owner) });
+        } else showOwnerNow(g, owner);
+      });
   };
 
   // The Verdict filter carries a synthetic 'pipeline_error' value (E1.2): a
@@ -3326,6 +3512,28 @@ export function Alerts() {
     const names = visible.map((g) => g.name);
     return new Set(names.filter((n, i) => names.indexOf(n) !== i));
   }, [visible]);
+  // A list with a campaign chip gives the tags column the width of the chip
+  // on one line (review round 3, T5).
+  const campaignTags = wideTable && visible.some((g) => !!rowCampaign(g));
+  // A list with no tag gives the width of the column to the name. The detector is
+  // in the open row (P-14), so the column was often empty.
+  const tagsColumn = wideTable && visible.some((g) => rowHasTags(g, repeatedNames.has(g.name)));
+  const grid = phone
+    ? GRID_PHONE
+    : !wideTable
+      ? GRID_NARROW
+      : !tagsColumn
+        ? gridOf('')
+        : campaignTags
+          ? gridOf(ALERT_TAGS_COLUMN_CAMPAIGN)
+          : GRID;
+  const gridMinWidth = phone
+    ? undefined
+    : !wideTable
+      ? GRID_NARROW_MIN_WIDTH
+      : !tagsColumn
+        ? GRID_MIN_WIDTH - TAGS_WIDTH
+        : GRID_MIN_WIDTH + (campaignTags ? TAGS_EXTRA : 0);
   // The muted rules that the list hides, counted through the same facets and
   // the same tab as the rows. The server counts the muted rules of the whole
   // window. A count from there named a rule that this view shows with no mute
@@ -3466,12 +3674,40 @@ export function Alerts() {
         onAck: () => ackOneGroup(peekGroup),
       }
     : undefined;
+  const drawerRowKey =
+    (drawerRowIdRef.current === drawerId ? drawerRowKeyRef.current : null) ??
+    (readRow?.id === drawerId ? readRow.key : null);
   const walkIndex = peekGroup
     ? visible.indexOf(peekGroup)
     : drawerId
-      ? drawerRowIndex(visible, drawerId, drawerRowKeyRef.current)
+      ? drawerRowIndex(visible, drawerId, drawerRowKey)
       : -1;
-  const walk = rowWalk(visible, walkIndex);
+  // The alert group of the drawer, for the lines about who acted on it. A filter,
+  // a view or a mute can hide its row, and the list read holds it all the same.
+  const readGroups = queue ? [...queue.groups, ...(queue.mutedGroups ?? [])] : [];
+  const whoRow =
+    walkIndex >= 0
+      ? visible[walkIndex]
+      : drawerId
+        ? (readGroups[drawerRowIndex(readGroups, drawerId, drawerRowKey)] ?? null)
+        : null;
+  // The order of the list while it held the row of the drawer. An acknowledge
+  // takes the row out, and Previous and Next go on from its place (AL2-10).
+  const walkOrder = useRef<{ key: string; keys: string[] } | null>(null);
+  useEffect(() => {
+    if (!drawerId || walkIndex < 0) return;
+    const keys = visible.map(groupKey);
+    drawerRowKeyRef.current = keys[walkIndex];
+    drawerRowIdRef.current = drawerId;
+    walkOrder.current = { key: keys[walkIndex], keys };
+  }, [drawerId, visible, walkIndex]);
+  const leftOrder =
+    drawerId && groups && walkIndex < 0 && drawerRowKey && walkOrder.current?.key === drawerRowKey
+      ? walkOrder.current.keys
+      : null;
+  const walk = leftOrder && drawerRowKey ? rowWalkFrom(visible, leftOrder, drawerRowKey) : rowWalk(visible, walkIndex);
+  // Before the read of the investigation, its row is not known.
+  const walkNote = leftOrder ? ROW_LEFT : groups && walkIndex < 0 && readRow?.id === drawerId ? ROW_ABSENT : null;
   const openRow = (g: AlertGroup | null) => {
     if (!g) return;
     const key = groupKey(g);
@@ -3480,7 +3716,9 @@ export function Alerts() {
     const invId = g.invId ? reportRunId(g) ?? g.invId : null;
     if (invId) {
       setPeekKey(null);
-      openDrawer(invId);
+      // The row by its key: the focus is in the drawer, and the highlight of
+      // this render is on the row before. Next then opened that row again.
+      openDrawer(invId, key);
     } else {
       // The group shows in the drawer. Nothing starts until Investigate.
       setStarting(null);
@@ -3668,15 +3906,11 @@ export function Alerts() {
   // drawer as its keyboard position: Back from the investigation page, or a
   // shared link. The position stays after the drawer closes, so j goes to
   // the next row. After a Back, j marked row 1 (review 2026-12-06,
-  // triage-y1). The ref is read here, outside a state updater.
+  // triage-y1).
   useEffect(() => {
-    if (!drawerId || focusedKey) return;
-    const i = drawerRowIndex(visible, drawerId, drawerRowKeyRef.current);
-    if (i < 0) return;
-    const key = groupKey(visible[i]);
-    drawerRowKeyRef.current = key;
-    setFocusedKey(key);
-  }, [drawerId, visible, focusedKey]);
+    if (!drawerId || focusedKey || walkIndex < 0) return;
+    setFocusedKey(groupKey(visible[walkIndex]));
+  }, [drawerId, visible, focusedKey, walkIndex]);
 
   // Scroll the keyboard-focused row into view as focus moves.
   useEffect(() => {
@@ -4212,6 +4446,7 @@ export function Alerts() {
           {...rangeBounds(filterTime, customRange)}
           windowLabel={pageWindow(filterTime, customRange).label}
           truncated={floored}
+          wholeWindow={view !== 'all' || filterSevs.length > 0 || filterVerdicts.length > 0}
           showCount={false}
           onVerdict={(v) => setFilterVerdicts([v])}
           onSeverity={(sv) => setFilterSevs([sv])}
@@ -4282,7 +4517,7 @@ export function Alerts() {
                 <span className="mt-1 flex flex-none"><Spinner size={15} /></span>
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 pt-0.5">
                   <div data-testid="bulk-investigate-progress" className="min-w-0 text-body font-semibold">
-                    {sweepHead(bandStatus?.severities, triageSweep)}
+                    {triageSweep || triageFound ? sweepHead(bandStatus?.severities, triageSweep) : SELECTION_HEAD}
                   </div>
                   <div className="min-w-0 break-words font-mono text-meta text-dim">
                     {(() => {
@@ -4367,9 +4602,6 @@ export function Alerts() {
         // Nobody on such a deployment can save a view (triage-13).
         saveViewUnavailable={views.unavailable === AUTH_OFF ? null : views.unavailable}
         viewsTrailing={
-          // The density toggle and the sort wrap as one group, on the row of
-          // the views. With a custom window the sort alone dropped to a line
-          // of its own, and then the group did (review 2026-12-05, triage-f9).
           <div data-testid="alerts-view-controls" className="flex flex-none items-center gap-3 max-sm:min-w-0 max-sm:flex-auto max-sm:flex-wrap max-sm:gap-y-2">
             {/* A filter that is on shows the accent selection state, the look
                 of the shared Toggle. Green said "healthy" (B2). The toggle
@@ -4392,58 +4624,69 @@ export function Alerts() {
             >
               Hide acknowledged
             </Button>
-            {/* density toggle. The density, the sort and its direction are
-                32 px tall at weight 500, the height of the filter controls.
-                They were 27, 29 and 26 px (review 2026-12-06, shell-y4). */}
-            <div data-testid="alerts-density" className="flex h-8 overflow-hidden rounded-control border border-border-2">
-              <button
-                onClick={() => setDensity('comfortable')}
-                title="Comfortable"
-                aria-label="Comfortable density"
-                aria-pressed={density !== 'compact'}
-                className={cn('flex items-center px-2 focus-visible:-outline-offset-2', density !== 'compact' ? 'bg-surface-3 text-text' : 'text-faint')}
+          </div>
+        }
+        viewMenu={
+          // The density, the sort and Save view stood on the row of the views.
+          // 13 testers of the candidate asked for fewer controls there (P-14).
+          <>
+            <div className="flex items-center justify-between gap-3 text-body text-dim">
+              <span id="alerts-density-label">Density</span>
+              <div
+                data-testid="alerts-density"
+                role="group"
+                aria-labelledby="alerts-density-label"
+                className="flex h-8 overflow-hidden rounded-control border border-border-2"
               >
-                <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
-              </button>
-              <button
-                onClick={() => setDensity('compact')}
-                title="Compact"
-                aria-label="Compact density"
-                aria-pressed={density === 'compact'}
-                className={cn('flex items-center border-l border-border-2 px-2 focus-visible:-outline-offset-2', density === 'compact' ? 'bg-surface-3 text-text' : 'text-faint')}
-              >
-                <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round"><path d="M4 5h16M4 9h16M4 13h16M4 17h16M4 21h16" /></svg>
-              </button>
+                {(['comfortable', 'compact'] as const).map((d, i) => (
+                  <button
+                    key={d}
+                    type="button"
+                    onClick={() => setDensity(d)}
+                    aria-label={`${DENSITY_LABELS[d]} density`}
+                    aria-pressed={density === d}
+                    className={cn(
+                      'flex items-center px-2 font-medium focus-visible:-outline-offset-2',
+                      i > 0 && 'border-l border-border-2',
+                      density === d ? 'bg-surface-3 text-text' : 'text-dim hover:text-text',
+                    )}
+                  >
+                    {DENSITY_LABELS[d]}
+                  </button>
+                ))}
+              </div>
             </div>
             {/* A real control. The line read "Sort sev ↓", the internal key
                 with no way to change it (prod review 2026-11-12, ui-core 11). */}
-            <div className="flex items-center gap-1.5 text-body text-dim">
+            <div className="flex items-center justify-between gap-3 text-body text-dim">
               <label htmlFor="alerts-sort" className="flex-none">Sort</label>
-              <select
-                id="alerts-sort"
-                data-testid="alerts-sort"
-                value={sort.key}
-                onChange={(e) => setSort({ key: e.target.value as SortKey, dir: 'desc' })}
-                className="h-8 rounded-control border border-border-2 bg-surface-1 px-1.5 text-body font-medium text-text"
-              >
-                {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
-                  <option key={k} value={k}>
-                    {SORT_LABELS[k]}
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                data-testid="alerts-sort-dir"
-                onClick={() => setSort({ key: sort.key, dir: sort.dir === 'asc' ? 'desc' : 'asc' })}
-                aria-label={sort.dir === 'asc' ? 'Sort ascending. Select to sort descending.' : 'Sort descending. Select to sort ascending.'}
-                title={sort.dir === 'asc' ? 'Ascending' : 'Descending'}
-                className="flex h-8 w-8 items-center justify-center rounded-control border border-border-2 font-mono text-text hover:border-accent"
-              >
-                {sort.dir === 'asc' ? '↑' : '↓'}
-              </button>
+              <span className="flex items-center gap-1.5">
+                <select
+                  id="alerts-sort"
+                  data-testid="alerts-sort"
+                  value={sort.key}
+                  onChange={(e) => setSort({ key: e.target.value as SortKey, dir: 'desc' })}
+                  className="h-8 rounded-control border border-border-2 bg-surface-1 px-1.5 text-body font-medium text-text"
+                >
+                  {(Object.keys(SORT_LABELS) as SortKey[]).map((k) => (
+                    <option key={k} value={k}>
+                      {SORT_LABELS[k]}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  data-testid="alerts-sort-dir"
+                  onClick={() => setSort({ key: sort.key, dir: sort.dir === 'asc' ? 'desc' : 'asc' })}
+                  aria-label={sort.dir === 'asc' ? 'Sort ascending. Select to sort descending.' : 'Sort descending. Select to sort ascending.'}
+                  title={sort.dir === 'asc' ? 'Ascending' : 'Descending'}
+                  className="flex h-8 w-8 flex-none items-center justify-center rounded-control border border-border-2 font-mono text-text hover:border-accent"
+                >
+                  {sort.dir === 'asc' ? '↑' : '↓'}
+                </button>
+              </span>
             </div>
-          </div>
+          </>
         }
       >
         <TimeRangeFilter
@@ -4542,9 +4785,9 @@ export function Alerts() {
         // An acknowledge has no undo, so the bar does not recommend it for a
         // true positive or for a group with no verdict (visual dogfood,
         // decision D-01).
-        noFilledVerb={selectedGroups.some((g) => isTruePositive(g) || hasNoVerdict(g))}
+        noFilledVerb={selectedGroups.some((g) => ackAsksFirst(g) || hasNoVerdict(g))}
         askFirst={(_verb, alerts, go) => {
-          const threats = selectedGroups.filter(isTruePositive).map((g) => g.name);
+          const threats = selectedGroups.filter(ackAsksFirst).map((g) => g.name);
           const owners = selectedGroups.map((g) => otherOwner(g, me)).filter((o) => o !== null);
           const ask = bulkAckAsk(selectedGroups.length, threats, alerts, owners);
           const sent = { groups: selectedGroups, queryKey };
@@ -4652,42 +4895,7 @@ export function Alerts() {
                 here made a group that only the row Release can free
                 (review 2026-12-06, parity-r2). */}
             {selectedGroups.length > 0 && !authOff && (
-            <Button
-                onClick={() => {
-                if (!selectedGroups.length) return;
-                const blocked = actionsClosed(demo);
-                if (blocked) { showAckMsg(blocked); return; } // demo: no doomed write
-                const targets = selectedGroups;
-                const n = targets.length;
-                // allSettled: a single assign failing must not silently drop the rest.
-                // Keep failed groups selected so the analyst can retry them.
-                Promise.allSettled(targets.map((g) => assignAlert(g.name)))
-                  .then((outcomes) => {
-                    const failedIds: string[] = [];
-                    let timedOut = 0;
-                    outcomes.forEach((o, i) => {
-                      if (o.status === 'fulfilled') return;
-                      if (isRequestTimeout(o.reason)) {
-                        timedOut += 1;
-                        noteTimedOut(targets[i], 'assign', o.reason);
-                      } else {
-                        failedIds.push(groupKey(targets[i]));
-                      }
-                    });
-                    const ok = n - failedIds.length - timedOut;
-                    sel.select(failedIds);
-                    dropEventsOutside(targets, failedIds);
-                    if (failedIds.length) {
-                      showAckMsg(`Assigned ${ok} of ${plural(n, 'alert group')} · ${failedIds.length} failed. The failed alert groups stay selected. Select Assign to me to try again.`, 'danger');
-                    } else if (ok > 0) {
-                      showAckMsg(`Assigned ${plural(ok, 'alert group')} to you`);
-                    }
-                    setReloadKey((k) => k + 1);
-                  });
-              }}
-            >
-              Assign to me
-            </Button>
+            <Button onClick={assignSelected}>Assign to me</Button>
             )}
             {selectedGroups.length > 0 && (
               // Plain, although a case has no undo here: the question that
@@ -4789,7 +4997,7 @@ export function Alerts() {
               <Checkbox checked={allSelected} onClick={toggleSelectAll} title="Select all" aria-label="Select all alert groups" />
             </div>
             <div className={hdrCls('detection')} onClick={() => toggleSort('detection')}>
-              Detection{caret('detection')}
+              Alert group{caret('detection')}
             </div>
             {wideTable ? (
               <>
@@ -4814,13 +5022,13 @@ export function Alerts() {
             )}
             {wideTable && (
               <div className={`text-right ${hdrCls('conf')}`} onClick={() => toggleSort('conf')}>
-                Conf{caret('conf')}
+                Confidence{caret('conf')}
               </div>
             )}
             <div className={`text-right ${hdrCls('latest')}`} onClick={() => toggleSort('latest')}>
               Last seen{caret('latest')}
             </div>
-            {wideTable && <TagsHeader className="pl-3" />}
+            {tagsColumn && <TagsHeader className="pl-3" />}
             <div />
           </div>
         )}
@@ -4971,17 +5179,16 @@ export function Alerts() {
           // A verdict of a person with no sentence names the person alone.
           const reason = rowReason(g) ?? (person ? `${person} set the verdict.` : null);
           const lead = reason ? setByLead(person, reason) : '';
-          // The row states the first whole sentence of the reason. The
-          // expanded row states the whole text (review 2, finding 3). A
-          // row with no rationale printed a summary of 1,072 characters.
-          const reasonLine = reason ? firstSentence(reason) : null;
+          // The row states one short whole sentence. The expanded row states
+          // the whole reason (review 2, finding 3; P-08).
+          const reasonLine = rowReasonLine(g);
           const compact = density === 'compact';
           // One rule name can stand on two types of detection.
           const name = rowName(g.name, repeatedNames.has(g.name) && g.kind);
           const flow = rowFlow(g, { filtered: !!filterQ });
           const later = laterRun(g);
           const marks = rowMarks(g);
-          const citationNote = citationLine(marks.citations);
+          const citationNote = missingCitationsLine(marks.citations);
           const hiddenVerdict = hiddenVerdictLine(g);
           const countChip =
             g.count > 1 ? (
@@ -4992,11 +5199,23 @@ export function Alerts() {
                 ×{g.count.toLocaleString()}
               </span>
             ) : null;
+          const shieldInName = threat && !countChip && !g.muted;
+          const threatMark = threat && (
+            <ShieldAlert
+              size={13}
+              strokeWidth={2.4}
+              data-testid="threat-mark"
+              role="img"
+              aria-label="True positive"
+              className={cn('inline-block align-[-2px] text-text-2', countChip && 'ml-1', shieldInName && '-ml-4 max-w-none')}
+            />
+          );
           // Plain text: a name that released the group on a press was a trap.
           // Release and Assign to me are in the open row.
           const ownerText = owner ? (
             <span data-testid="alert-owner" className="min-w-0 text-text-2 [overflow-wrap:anywhere]">
-              Owner: {personWords(owner)}
+              Owner:{' '}
+              <span title={g.ownedAt ? `${ownsSince(owner, 'this alert group', g.ownedAt)}.` : undefined}>{personWords(owner)}</span>
             </span>
           ) : null;
           // The controls of a group of another person name the owner: a press
@@ -5012,8 +5231,10 @@ export function Alerts() {
           const tagsCell = (
             <RowTags
               testId={`alert-tags-${g.id}`}
-              kind={g.kind}
-              campaign={g.campaign}
+              // The detector is in the open row (P-14). It stays here only
+              // where one rule name stands on two types of detection.
+              kind={repeatedNames.has(g.name) ? g.kind : undefined}
+              campaign={rowCampaign(g)}
               campaignTestId={`alert-campaign-${g.id}`}
               lead={marks.lead}
               leadTestId={`alert-lead-${g.id}`}
@@ -5053,7 +5274,9 @@ export function Alerts() {
               }
             />
           );
-          const hasWho = !!(flow.src || flow.dst || g.host || (g.siblingCount ?? 0) > 0);
+          const siblingsOf = g.fallback ? null : pill.verdict;
+          const hasFlowChip = !!g.siblings && (g.siblingCount ?? 0) > 0;
+          const hasWho = !!(flow.src || flow.dst || (g.host && !compact) || (g.siblingCount ?? 0) > 0);
           // A narrow row folds the tags into the
           // detection cell, at the end of the line of the flow. On a line of
           // their own they made each row 24 px taller, and at 1100 by 800 px
@@ -5167,7 +5390,7 @@ export function Alerts() {
                   the window verdict as a chip when the pill shows something
                   else. The row said "False positive" over a group that held
                   a true positive (dogfood 2026-10-06, S5). */}
-              {/* A narrow row has no Conf column. The confidence sits
+              {/* A narrow row has no Confidence column. The confidence sits
                   beside the verdict chip, and wraps under it when the
                   chip is wide (review round 3, T7). */}
               {!wideTable && !g.triaging && (() => {
@@ -5208,10 +5431,19 @@ export function Alerts() {
               {deletedBy(g) && (
                 <span data-testid={`alert-deleted-${g.id}`} className="min-w-0 text-meta text-dim [overflow-wrap:anywhere]">
                   {deletedBy(g)} deleted the investigation
+                  {/* A server from before the field states no time. */}
+                  {g.deletedAt && <> <RelTime iso={g.deletedAt} /></>}
                 </span>
               )}
               {/* E2.3: the human triage state, once it is past owned. */}
               {g.owner && <StateChip state={g.state} by={stateSetBy(g)} />}
+              {/* The line of an escalate in progress stands at the top of the
+                  page, out of view for a row low in the list (AL2-03). */}
+              {escalating[gk] && (
+                <UiStateChip tone="info" pulse testId="group-escalate-mark" role="status" className="whitespace-nowrap">
+                  Opening cases
+                </UiStateChip>
+              )}
               {groupAck[gk] && <GroupAckChip mark={{ ...groupAck[gk], wrote: wroteNow(groupAck[gk].wrote, g) }} />}
             </div>
           );
@@ -5456,7 +5688,7 @@ export function Alerts() {
                         threat ? 'font-semibold' : 'font-medium',
                       )}
                     >
-                      <span data-testid="alert-name">{g.name}</span>
+                      <span data-testid="alert-name" className={shieldInName ? 'pr-5' : undefined}>{g.name}</span>
                       {g.muted && (
                         <>
                           {' '}
@@ -5478,31 +5710,25 @@ export function Alerts() {
                       {/* The mark of a true positive comes after the name, so
                           each name starts at one left edge (AL-22). In front
                           of it, the mark moved the name 17 px to the right.
-                          It stays with the count when the line breaks. */}
-                      {(countChip || threat) && (
+                          It stays with the count when the line breaks. With
+                          no count it stands in the space after the last word,
+                          so it is never alone on a line (AL2-09). The box of
+                          the mark has no width, so it adds none to the name. */}
+                      {shieldInName && <span className="inline-block w-0 whitespace-nowrap">{threatMark}</span>}
+                      {(countChip || threat) && !shieldInName && (
                         <>
                           {' '}
                           <span className="whitespace-nowrap">
                             {countChip}
-                            {threat && (
-                              <ShieldAlert
-                                size={13}
-                                strokeWidth={2.4}
-                                data-testid="threat-mark"
-                                role="img"
-                                aria-label="True positive"
-                                className={cn('inline-block align-[-2px] text-text-2', countChip && 'ml-1')}
-                              />
-                            )}
+                            {threatMark}
                           </span>
                         </>
                       )}
                     </div>
                     {phone && <div className="w-full min-w-0">{verdictCell}</div>}
-                    {/* The reason: the first sentence of the headline of the
-                        run behind the verdict. The sentence shows whole and
-                        wraps. A two-line clip ended it mid-sentence on
-                        production. The compact row leaves it out. */}
+                    {/* The reason of the verdict in one short sentence. No text
+                        is cut, and a narrow row wraps it. The compact row
+                        leaves it out. */}
                     {reasonLine && !compact && (
                       <div
                         data-testid="alert-reason"
@@ -5510,8 +5736,8 @@ export function Alerts() {
                           threat ? 'text-text-2' : 'text-faint'
                         }`}
                       >
-                        {lead}
-                        {reasonLine.line}
+                        {reasonLine.lead}
+                        {reasonLine.text}
                       </div>
                     )}
                     {/* A limit of the verdict, so it stands under the reason.
@@ -5611,9 +5837,13 @@ export function Alerts() {
                         data-testid="group-who"
                         className={cn(
                           'flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-meta text-faint max-sm:gap-2',
-                          // The name of an owner wraps to the next line.
-                          // A phone has no room for one line.
-                          compact && !owner && !phone && 'flex-nowrap',
+                          // The name of an owner wraps to the next line. Only
+                          // the wide table has room for one line. The chip of the
+                          // same two machines is a sentence in both tones, and it
+                          // broke the flow after its arrow (AL2-05, AL-20). The
+                          // count of the other sources has a noun, so it needs
+                          // the room too.
+                          compact && wideTable && !owner && (g.srcCount ?? 0) <= 1 && !hasFlowChip && 'flex-nowrap',
                         )}
                       >
                         {/* The compact row prints the addresses alone. The
@@ -5621,33 +5851,24 @@ export function Alerts() {
                         <GroupFlow flow={flow} labels={!compact} />
                         {(g.srcCount ?? 0) > 1 && (
                           <span
-                            className="flex-none"
+                            className="flex-none whitespace-nowrap"
                             title={`The alert group holds ${g.srcCount} source addresses. Expand the row to see each event.`}
                           >
-                            +{(g.srcCount ?? 1) - 1}
+                            {moreSources(g)}
                           </span>
                         )}
-                        {/* The sensor, when it is not the one end already
-                            named. */}
-                        {g.host && !compact && (flow.src && flow.dst ? true : (flow.src ?? flow.dst) !== g.host) && (
+                        {/* A host log has no flow, so its machine is who the
+                            row is about. With a flow the name is the sensor,
+                            and the open row states it (P-14). */}
+                        {g.host && !compact && !flow.src && !flow.dst && (
                           <span className="min-w-0 break-all">
-                            {flow.src || flow.dst ? (
-                              // The gap of the line parts the two. A dot
-                              // here started the line when it wrapped (AL-22).
-                              <>
-                                on <span className="font-mono">{g.host}</span>
-                              </>
-                            ) : (
-                              <>
-                                on <span className="font-mono">{g.host}</span> · host log
-                              </>
-                            )}
+                            on <span className="font-mono">{g.host}</span> · host log
                           </span>
                         )}
                         {/* The other detections on this flow (R2-I9, R2-D9). */}
-                        {g.siblings && (g.siblingCount ?? 0) > 0 && (
+                        {g.siblings && hasFlowChip && (
                           <SameFlowChip
-                            verdict={g.fallback ? null : pill.verdict}
+                            verdict={siblingsOf}
                             siblings={g.siblings}
                             count={g.siblingCount ?? g.siblings.length}
                             partial={!!g.siblingsPartial}
@@ -5681,7 +5902,7 @@ export function Alerts() {
                   </div>
                 )}
                 {!phone && <div className="text-right font-mono text-body font-medium text-text-2">{lastSeen}</div>}
-                {wideTable && <div className="min-w-0 pl-3">{tagsCell}</div>}
+                {tagsColumn && <div className="min-w-0 pl-3">{tagsCell}</div>}
                 {/* On a phone the action stands under the text, with the age. No
                     column title stands over the age there, so it has words. */}
                 {phone ? (
@@ -5700,9 +5921,9 @@ export function Alerts() {
               {/* expanded events (lazy-loaded on first open) */}
               {isExp && (
                 <div className="animate-fadeUp-slow border-b border-border-faint bg-bg pb-1.5 pt-1">
-                  {/* The whole reason, when the row states its first
-                      sentence alone or the compact row leaves it out. */}
-                  {reason && reasonLine && (reasonLine.rest || compact) && (
+                  {/* The whole reason, when the row states a part of it or
+                      the compact row leaves it out. */}
+                  {reason && (!reasonLine || reasonLine.more || compact) && (
                     <p
                       data-testid="alert-reason-full"
                       className="max-w-[80ch] break-words py-1.5 pl-12 pr-3.5 text-meta leading-[1.5] text-text-2"
@@ -5713,11 +5934,12 @@ export function Alerts() {
                   )}
                   {/* The rule link: the page of the rule holds the decision and
                       the mute (RU2). It stood on every closed row, where few
-                      people use it (panel 1.6.2, O7). The compact row states
-                      its sensor here too. */}
+                      people use it (panel 1.6.2, O7). The detector and the
+                      sensor stand here too (P-14). */}
                   <div data-testid="alert-row-more" className="flex flex-wrap items-center gap-x-3 py-1 pl-12 pr-3.5 text-meta text-faint">
-                    {compact && g.host && (
-                      <span>
+                    <KindBadge kind={g.kind} />
+                    {g.host && (
+                      <span data-testid="alert-row-sensor" className="min-w-0 break-all">
                         on <span className="font-mono">{g.host}</span>
                       </span>
                     )}
@@ -5785,7 +6007,9 @@ export function Alerts() {
                         <span>Time, UTC</span>
                         <span>Severity</span>
                         <span>Flow</span>
-                        <span>Host</span>
+                        {/* A network alert names the sensor that saw it. A host
+                            log alert names the machine (AL-24). */}
+                        <span>{g.kind === 'suricata' || g.kind === 'notice' ? 'Sensor' : 'Host'}</span>
                         <span>Verdict</span>
                         <span />
                       </div>
@@ -5924,6 +6148,8 @@ export function Alerts() {
       <AlertDrawer
         drawerId={drawerId}
         loadingRow={walkIndex >= 0 ? visible[walkIndex] ?? null : null}
+        whoRow={whoRow}
+        whoAbsent={!!queue && !switchingWindow && !whoRow && readRow?.id === drawerId}
         starting={starting}
         onClose={() => {
           if (!keyOverDialog.current) closeDrawer();
@@ -5969,6 +6195,8 @@ export function Alerts() {
         prevName={walk.prev?.name ?? null}
         onPrev={() => openRow(walk.prev)}
         place={walk.place}
+        walkNote={walkNote}
+        onRead={onDrawerRead}
         peek={peekGroup}
         peekPending={peekGroup ? !!huntGroupPending[groupKey(peekGroup)] : false}
         peekFeed={
@@ -6024,11 +6252,14 @@ export function Alerts() {
   );
 }
 
-/** The index of the drawer's row in the list, or -1. */
+/** The index of the drawer's row in the list, or -1. The row of the key comes
+ *  first when it shows the investigation: two rows can share one, and Next then
+ *  opened the second row again and again. */
 function drawerRowIndex(list: AlertGroup[], drawerId: string, rowKey: string | null): number {
-  let i = list.findIndex((g) => g.invId === drawerId);
-  if (i < 0 && rowKey) i = list.findIndex((g) => groupKey(g) === rowKey);
-  return i;
+  const own = rowKey ? list.findIndex((g) => groupKey(g) === rowKey) : -1;
+  if (own >= 0 && (list[own].invId === drawerId || reportRunId(list[own]) === drawerId)) return own;
+  const i = list.findIndex((g) => g.invId === drawerId);
+  return i >= 0 ? i : own;
 }
 
 /** The row before the drawer's row that has a report to open. */
@@ -6085,6 +6316,25 @@ export function rowWalk(
   };
 }
 
+/** Why the drawer has no place in the list, in the bar and in the hover of
+ *  Previous and Next. */
+const ROW_LEFT = 'This alert group left the list.';
+/** The place of the acts of persons, for a group that the list read lacks. */
+export const WHO_ABSENT =
+  'The list does not hold this alert group now, so the drawer cannot state who acted on it. To see it, select a longer time range, or turn off "Hide acknowledged".';
+const ROW_ABSENT = 'This alert group is not in the list of this page.';
+
+/** The rows beside `key` after its row left the list: the nearest rows of the
+ *  old `order` on each side that the list still holds. An end of the list has
+ *  no row, because the walk does not turn to the other side. */
+export function rowWalkFrom(list: AlertGroup[], order: readonly string[], key: string): ReturnType<typeof rowWalk> {
+  const at = order.indexOf(key);
+  if (at < 0) return { prev: null, next: null, place: null };
+  const byKey = new Map(list.map((g) => [groupKey(g), g]));
+  const nearest = (keys: string[]) => byKey.get(keys.find((k) => byKey.has(k)) ?? '') ?? null;
+  return { prev: nearest(order.slice(0, at).reverse()), next: nearest(order.slice(at + 1)), place: null };
+}
+
 /** The per-press caps of the group writes, as the server enforces them
  *  (routes_alert_actions.py: _ACK_CAP, _ESCALATE_CAP). ack-events takes at
  *  most ACK_CAP ids too. */
@@ -6133,7 +6383,9 @@ function hasNoVerdict(g: AlertGroup): boolean {
 }
 
 /** True when the one alert of the row is the alert of its investigation, and a
- *  campaign holds that investigation. An escalate of the row then opens no case. */
+ *  campaign holds that investigation. An escalate of the row then opens no case.
+ *  The window verdict can come from another alert, so `windowCampaign` says
+ *  nothing of the one alert of the row. */
 export function campaignHoldsRow(g: AlertGroup): boolean {
   return g.count === 1 && !g.inherited && campaignHolds(g.campaign);
 }
@@ -6172,8 +6424,8 @@ export function pressPlan(targets: GroupRef[], groups: AlertGroup[], cap: number
     const known = g.ackedCount !== null && g.escalatedCount !== null;
     const onCase = known ? Math.min(g.count, g.escalatedCount ?? 0) : 0;
     const handled = known ? Math.min(g.count, Math.max(onCase, g.ackedCount ?? 0)) : 0;
-    const byCampaign = escalate && campaignHolds(g.campaign);
-    const held = byCampaign && campaignHoldsRow(g) ? g.count - handled : 0;
+    const holding = escalate ? [g.campaign, g.windowCampaign].filter((c) => campaignHolds(c)) : [];
+    const held = escalate && campaignHoldsRow(g) ? g.count - handled : 0;
     const open = g.count - handled - held;
     plan.total += g.count;
     if (groupOutcome(g) === 'false_positive') plan.falsePositives += 1;
@@ -6187,10 +6439,12 @@ export function pressPlan(targets: GroupRef[], groups: AlertGroup[], cap: number
       if (!plan.cases.some((x) => x.id === c.id)) plan.cases.push(c);
     }
     plan.held += held;
-    plan.heldSome = plan.heldSome || (byCampaign && open > 0);
-    const campaign = byCampaign ? g.campaign : null;
-    if (campaign && !plan.campaigns.some((c) => c.id === campaign.id)) {
-      plan.campaigns.push({ id: campaign.id, title: campaign.title });
+    plan.heldSome = plan.heldSome || (holding.length > 0 && open > 0);
+    for (const c of holding) {
+      // A campaign whose alerts are all handled takes nothing from the press.
+      if (c && held + open > 0 && !plan.campaigns.some((x) => x.id === c.id)) {
+        plan.campaigns.push({ id: c.id, title: c.title });
+      }
     }
     if (onCase > 0 && !g.casesComplete) plan.casesComplete = false;
   }
@@ -6338,7 +6592,7 @@ export function escalateConfirmText(targets: GroupRef[], plan: PressPlan | null,
   } else {
     s.push(
       one
-        ? `Open ${most}1 Security Onion case for 1 of the ${plural(plan.total, 'alert')} of ${what}.`
+        ? `Open ${most}1 Security Onion case for ${plan.total === 1 ? 'the alert' : `1 of the ${plural(plan.total, 'alert')}`} of ${what}.`
         : `${PAIR_CASES} ${most}${plan.press.toLocaleString()} of the ${plural(plan.total, 'alert')} of ${what}.`,
     );
     if (plan.escalated > 0) s.push(`${alertsAre(plan.escalated)} already ${onCaseWords(plan)}.`);
@@ -6360,10 +6614,14 @@ export function escalateConfirmText(targets: GroupRef[], plan: PressPlan | null,
   // that a pair has none.
   details.push(JOIN_SENTENCE);
   if (plan.campaigns.length > 0) {
+    // The line had no count, so the counts of the question did not add up
+    // (AL2-01). A row that cannot count its held alerts makes the count a minimum.
+    const some = plan.heldSome || plan.held === 0;
+    const count = plan.held === 0 ? 'alerts' : `${some ? 'at least ' : ''}${plural(plan.held, 'alert')}`;
     s.push(
       many
-        ? `${plural(plan.campaigns.length, 'campaign')} ${plan.campaigns.length === 1 ? 'holds' : 'hold'} alerts of these alert groups. soc-ai opens no case for those alerts.`
-        : `The campaign ${plan.campaigns[0].title} holds alerts of this alert group. soc-ai opens no case for them.`,
+        ? `${plural(plan.campaigns.length, 'campaign')} ${plan.campaigns.length === 1 ? 'holds' : 'hold'} ${count} of these alert groups. soc-ai opens no case for ${some ? 'those alerts' : plan.held === 1 ? 'it' : 'them'}.`
+        : `${plan.campaigns.length === 1 ? 'The campaign' : 'The campaigns'} ${plan.campaigns.map((c) => c.title).join(', ')} ${plan.campaigns.length === 1 ? 'holds' : 'hold'} alerts of this alert group. soc-ai opens no case for them.`,
     );
   }
   return { lines: s, details };
@@ -6645,6 +6903,7 @@ export function GroupPeek({
 }) {
   const flow = rowFlow(g);
   const settingsLinks = useSettingsLinks();
+  const acts = groupActs(g);
   // A poll can give the group an investigation while the peek is open: a
   // sweep or another analyst started one. The peek then said "soc-ai has not
   // investigated this alert group" beside Investigate, whose press started a
@@ -6733,10 +6992,10 @@ export function GroupPeek({
             {(g.srcCount ?? 0) > 1 && (
               <span
                 data-testid="group-peek-more-sources"
-                className="font-mono"
+                className="whitespace-nowrap"
                 title={`The alert group holds ${g.srcCount} source addresses. The events show each address.`}
               >
-                +{(g.srcCount ?? 1) - 1}
+                {moreSources(g)}
               </span>
             )}
             {g.host && (
@@ -6747,8 +7006,13 @@ export function GroupPeek({
           </div>
         </BriefSection>
         {feed && (
-          <BriefSection label="The events">
+          <BriefSection label="The alerts">
             <PeekEvents key={groupKey(g)} feed={feed} />
+          </BriefSection>
+        )}
+        {acts.length > 0 && (
+          <BriefSection label="Who acted">
+            <GroupWho acts={acts} />
           </BriefSection>
         )}
         <BriefSection label="soc-ai verdict">
@@ -6818,6 +7082,8 @@ function AlertDrawer({
   prevName = null,
   onPrev,
   place = null,
+  walkNote = null,
+  onRead,
   onShowSibling,
   peek = null,
   peekPending = false,
@@ -6827,12 +7093,18 @@ function AlertDrawer({
   onOpenPeek,
   tuneHref,
   loadingRow = null,
+  whoRow = null,
+  whoAbsent = false,
   escalatesDone = 0,
 }: {
   /** Goes up with each escalate of the page that got an answer. */
   escalatesDone?: number;
-  /** The row of the walk, which the drawer shows while its read runs. */
+  /** The row of the walk. The drawer shows it while its read runs. */
   loadingRow?: AlertGroup | null;
+  /** The alert group of the report. The drawer states who acted on it. */
+  whoRow?: AlertGroup | null;
+  /** The list read holds no such alert group. */
+  whoAbsent?: boolean;
   drawerId: string | null;
   starting: AlertGroup | null;
   onClose: () => void;
@@ -6855,6 +7127,10 @@ function AlertDrawer({
   onPrev?: () => void;
   /** The place of the report among the rows that have a report. */
   place?: { at: number; of: number } | null;
+  /** Why the list has no row for the drawer. Null when it has one. */
+  walkNote?: string | null;
+  /** The investigation of an address arrived. */
+  onRead?: (id: string, inv: Inv) => void;
   /** Show a same-flow sibling of the report on the list. */
   onShowSibling?: (sibling: AlertSibling) => void;
   /** A row with no investigation that the walk shows (triage-5). */
@@ -6900,7 +7176,19 @@ function AlertDrawer({
   useEffect(() => {
     if (error) landed(writeKey);
   }, [error, writeKey, landed]);
+  useEffect(() => {
+    if (drawerId && inv) onRead?.(drawerId, inv);
+  }, [drawerId, inv, onRead]);
   const cancelling = !!inv && !!cancellingOn[inv.id];
+  const noRow = (end: string) => (place ? end : (walkNote ?? undefined));
+  // The report states the person and the time of the verdict that stands, on this
+  // investigation or on another one, so the lines above it leave that act out.
+  // The link to a newer investigation names no person, so the act stays then.
+  const stands = inv ? standingAnalystOf(inv)?.investigationId : undefined;
+  const inReport = stands === inv?.supersededBy ? undefined : stands;
+  const acts = whoRow ? groupActs(whoRow).filter((a) => !a.invId || a.invId !== inReport) : [];
+  // A hunt has no alert group.
+  const noActs = whoAbsent && inv?.kind !== 'hunt';
 
   // Poll a running investigation until it lands a verdict; refresh the alert
   // list once it completes so the verdict badge updates without a manual reload.
@@ -6958,7 +7246,7 @@ function AlertDrawer({
               title={
                 prevName
                   ? `Open the previous alert: ${prevName}. Keys: k or the up arrow.`
-                  : 'This is the first alert group of the list.'
+                  : noRow('This is the first alert group of the list.')
               }
             >
               {/* A phone has no room for the words: 5 px of Close was
@@ -6972,6 +7260,11 @@ function AlertDrawer({
               <span className="font-mono tabular-nums">{place.of}</span>
             </span>
           )}
+          {walkNote === ROW_LEFT && (
+            <span data-testid="drawer-left-list" className="min-w-0 text-meta text-dim">
+              {walkNote}
+            </span>
+          )}
           {onNext && (
             <Button
               variant="quiet"
@@ -6981,7 +7274,7 @@ function AlertDrawer({
               title={
                 nextName
                   ? `Open the next alert: ${nextName}. Keys: j or the down arrow.`
-                  : 'This is the last alert group of the list.'
+                  : noRow('This is the last alert group of the list.')
               }
             >
               <span className="max-[439px]:sr-only">Next</span> <ChevronRight size={13} aria-hidden />
@@ -7026,6 +7319,13 @@ function AlertDrawer({
         <div className="px-4 pt-4">
           <StaleNotice since={lastUpdated} onRefresh={refetch} reason="refresh-failed" retrying={inv.status === 'investigating'} />
         </div>
+      )}
+      {/* Who acted on the alert group of the report, and when (P-09). The report
+          states its own verdict, and it knows nothing of the group. */}
+      {inv && (acts.length > 0 || noActs) && (
+        <section data-testid="drawer-who" aria-label="Who acted on the alert group" className="border-b border-border-faint px-4 py-2.5">
+          {noActs ? <p className="max-w-[80ch] text-meta text-dim">{WHO_ABSENT}</p> : <GroupWho acts={acts} />}
+        </section>
       )}
       {inv && (
         <Investigation

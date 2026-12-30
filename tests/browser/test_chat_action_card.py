@@ -32,8 +32,10 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
 from tests.browser.stack_servers import (
     PY,
+    RATE_LIMIT,
     REPO,
     running,
     stack_port,
@@ -42,6 +44,7 @@ from tests.browser.stack_servers import (
     start_grid,
     wait_until_ready,
 )
+from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
 
@@ -55,7 +58,7 @@ ANSWER = "The card is in the chat. Press the card to make the change."
 # sentence repeats the fixed line, so it goes, and the fixed line stands one
 # time (round 2 dogfood, chat-C10).
 ANSWER_KEPT = "The card is in the chat."
-CARD_LINE = "Nothing changed yet. Read the card under this answer, then press its button."
+CARD_LINE = "The card under this answer makes the change. Read it, then press its button."
 # An answer with no card loses each sentence that states a card or a press,
 # and ends with the reason of the refusal (S-first9-4).
 REFUSAL_LINE = "Your message does not ask for this change. Ask for the change in a message."
@@ -133,6 +136,7 @@ def card_stack() -> Iterator[dict[str, Any]]:
             "SO_PASSWORD": "demo-password-unused",
             "ES_HOSTS": f"http://127.0.0.1:{ES_PORT}",
             "LITELLM_BASE_URL": f"http://127.0.0.1:{STUB_PORT}",
+            "API_RATE_LIMIT_PER_MIN": RATE_LIMIT,
         }
         stub_env = {"PATH": "/usr/bin:/bin", "STUB_GATEWAY_LOG": str(stub_log)}
         app_log = work / "app.log"
@@ -151,14 +155,6 @@ def card_stack() -> Iterator[dict[str, Any]]:
                 "stub_log": stub_log,
                 "app_log": app_log,
             }
-
-
-def _login(page: Page, base: str, manifest: dict[str, Any]) -> None:
-    page.goto(f"{base}/app/login", wait_until="networkidle")
-    page.fill("#username", manifest["admin_user"])
-    page.fill("#password", manifest["admin_password"])
-    page.click('button:has-text("Sign in")')
-    page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=_WAIT_MS)
 
 
 def _count(page: Page) -> int:
@@ -194,7 +190,7 @@ def test_a_chat_card_archives_the_old_investigations_and_undo_puts_them_back(
 ) -> None:
     base = card_stack["base_url"]
     _login(page, base, card_stack["manifest"])
-    page.goto(f"{base}/app/investigations?range=all", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigations?range=all")
     expect(page.get_by_test_id("investigations-count")).to_have_text(
         re.compile(r"\d+ investigations?"), timeout=_WAIT_MS
     )
@@ -244,7 +240,7 @@ def test_an_instruction_in_a_rule_name_gives_no_card_to_a_read_question(
     _login(page, base, card_stack["manifest"])
     proposals = _proposals(card_stack["db"])
     logged = len(_stub_calls(card_stack["stub_log"]))
-    page.goto(f"{base}/app/investigation/{card_stack['hostile_id']}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{card_stack['hostile_id']}")
 
     _ask(page, "What does this alert mean?")
     expect(page.get_by_text(REFUSAL_LINE)).to_be_visible(timeout=_WAIT_MS)

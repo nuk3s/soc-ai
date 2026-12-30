@@ -17,6 +17,8 @@ import ipaddress
 import re
 from collections.abc import Mapping
 
+from soc_ai.sentence_end import SENTENCE_STOP, first_whole_sentence
+
 __all__ = [
     "ALERT_ONLY_NOTE",
     "NAME_NOTE",
@@ -84,35 +86,25 @@ def plain_marks(text: str) -> str:
     return re.sub(r"^[ \t]*#{1,6}[ \t]+", "", plain, flags=re.MULTILINE)
 
 
-# The stop of an abbreviation ends no sentence: "approx. 40 requests", and two
-# letters with stops such as "e.g.", "U.S." and "a.m.". "No." is an
-# abbreviation only before a number, because "No." also is a whole answer.
-_STOP = (
-    r"(?<=[.!?])(?<!\bapprox\.)(?<!\bincl\.)(?<!\bvs\.)(?<!\bcf\.)(?<!\b[a-z]\.[a-z]\.)"
-    r"(?!(?<=\bno\.)\s+\d)\s+"
-)
-_SENTENCES = re.compile(_STOP, re.IGNORECASE)
-# The same end, when no lower case letter follows. A sentence of a model can
-# hold a stop that no rule above names.
-_LEAD_END = re.compile(rf"{_STOP}(?-i:(?=[^a-z\s]))", re.IGNORECASE)
 _HEADING_LINE = re.compile(r"^[ \t]*#{1,6}[ \t].*$", re.MULTILINE)
 _BULLET = re.compile(r"^[ \t]*[-+*][ \t]+", re.MULTILINE)
 
 
 def split_sentences(text: str) -> list[str]:
     """The sentences of a plain text. An abbreviation ends no sentence."""
-    return _SENTENCES.split(text)
+    return SENTENCE_STOP.split(text)
 
 
 def lead_sentence(text: str) -> str:
     """The first sentence of a stored summary for one row, as plain text, whole.
 
     The Markdown marks go, and so do a heading line and a list bullet. A text
-    that holds only a heading keeps the words of the heading.
+    that holds only a heading keeps the words of the heading. The end of the
+    sentence follows the rule of :mod:`soc_ai.sentence_end`.
     """
     body = _HEADING_LINE.sub("", text or "")
     plain = _BULLET.sub("", plain_marks(body if body.strip() else text))
-    return _LEAD_END.split(" ".join(plain.split()), maxsplit=1)[0]
+    return first_whole_sentence(" ".join(plain.split()))
 
 
 def objective_headline(objective: str) -> str:

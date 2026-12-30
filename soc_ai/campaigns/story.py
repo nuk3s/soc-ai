@@ -18,10 +18,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
 from soc_ai.campaigns.types import STAGES
-from soc_ai.campaigns.words import stage_words
+from soc_ai.campaigns.words import sides, stage_words
 
 
 def _utc(at: datetime) -> datetime:
@@ -63,11 +64,18 @@ def _party_names(parties: Iterable[Any]) -> dict[str, str]:
     return names
 
 
-def _ends(proof: Any, names: dict[str, str]) -> str:
+def _machines(proof: Any, names: dict[str, str]) -> tuple[str | None, str | None]:
+    """The two ends of the investigation that proves a stage, by name or address."""
     if proof is None:
-        return ""
-    source = (proof.source_key and names.get(proof.source_key)) or proof.source_address
-    target = (proof.target_key and names.get(proof.target_key)) or proof.target_address
+        return None, None
+    return (
+        (proof.source_key and names.get(proof.source_key)) or proof.source_address,
+        (proof.target_key and names.get(proof.target_key)) or proof.target_address,
+    )
+
+
+def _ends(proof: Any, names: dict[str, str]) -> str:
+    source, target = _machines(proof, names)
     if source and target:
         return f", from {source} to {target}"
     if source:
@@ -111,3 +119,73 @@ def story_line(ladder: Sequence[Any], members: Sequence[Any], parties: Sequence[
     last = reached[-1]
     late = any(STAGES.index(s.stage) > STAGES.index(last.stage) for s in reached[:-1])
     return f"{line} {text(last, gap_words(first.first_at, last.first_at), late)}"
+
+
+# What the machines did at each stage. The words follow the stages of the
+# report (``TriageReport.stage``).
+_STAGE_FACTS = {
+    "reconnaissance": "{source} probed {target}.",
+    "attempt": "{source} attacked {target}, and no record shows that the attack worked.",
+    "access": "{source} got access to {target}.",
+    "action": "{source} ran a command, or read or wrote a file, on {target}.",
+    "movement": "{source}, a target of the attack, acted against {target}.",
+}
+
+
+def stage_proof(view: Any) -> Any | None:
+    """The member of ``view`` that proves the stage that the campaign reached, or None."""
+    run_id = next((s.proof_run_id for s in view.ladder if s.stage == view.stage), None)
+    return next((m for m in view.members if m.run_id == run_id), None) if run_id else None
+
+
+def machine_names(view: Any, member: Any) -> tuple[str, ...]:
+    """The names and the addresses of the two ends of one member of the campaign."""
+    if member is None:
+        return ()
+    found = (*_machines(member, _party_names(view.parties)), member.source_address)
+    return tuple(dict.fromkeys(value for value in (*found, member.target_address) if value))
+
+
+def proof_machines(view: Any) -> tuple[str, ...]:
+    """The names and the addresses of the two ends of the proof of the stage."""
+    return machine_names(view, stage_proof(view))
+
+
+def _unnamed(party: Any) -> Any:
+    """``party`` with no name, so its first address stands for it."""
+    return SimpleNamespace(
+        machine_key=party.machine_key,
+        name=None,
+        addresses=party.addresses,
+        role=party.role,
+        beyond=party.beyond,
+    )
+
+
+def stage_fact(view: Any, limit: int) -> str | None:
+    """What the machines did at the stage that the campaign reached, or None for no stage.
+
+    ``view`` is the campaign with its ``stage``, ``ladder``, ``members`` and
+    ``parties``. The machines are those of the investigation that proves the
+    stage. With no such investigation, they are the parties of the campaign.
+
+    The text has at most ``limit`` characters. When the names of the machines
+    are too long for it, their addresses stand, and no name is cut. When the
+    addresses are too long too, the text names no machine: line 1 of the row does.
+    """
+    fact = _STAGE_FACTS.get(view.stage or "")
+    if fact is None:
+        return None
+    proof = stage_proof(view)
+    for names, parties in (
+        (_party_names(view.parties), view.parties),
+        ({}, [_unnamed(party) for party in view.parties]),
+    ):
+        source, target = _machines(proof, names)
+        if not (source and target):
+            actors, targets = sides(parties)
+            source, target = source or actors, target or targets
+        text = fact.format(source=source, target=target)
+        if len(text) <= limit:
+            return text
+    return fact.format(source="The source", target="the target")

@@ -25,6 +25,7 @@ import { isBacktestReplay } from "../components/BacktestReplayChip";
 import { FlowBadge } from "../components/FlowBadge";
 import { AuthorizedActivityCards, type CardsWindow } from "../components/AuthorizedActivityCards";
 import { ImpactChip } from "../components/ConfirmedThreats";
+import { MemberImpact } from "../components/campaign/MemberImpact";
 import { RowTags, TAGS_COLUMN, TagsHeader } from "../components/RowTags";
 import { WaitingActions, waitingKey } from "../components/WaitingActions";
 import { MARK_HANDLED_ACTION } from "../components/MarkHandled";
@@ -39,6 +40,7 @@ import {
   TimeRangeFilter,
   type CustomRange,
 } from "../components/TimeRangeFilter";
+import { missingCitationsLine } from "../lib/citations";
 import { confidenceText, noVerdictText, statusDetail, statusMeta, verdictLabel } from "../lib/labels";
 import {
   ago,
@@ -87,6 +89,7 @@ import {
   NEEDS_YOU_PAGE,
   decisionCount,
   decisionFloor,
+  investigationsFloor,
   investigationsWaiting,
   useNeedsYouCount,
 } from "../lib/needsYou";
@@ -199,7 +202,7 @@ function latestRunFailure(
 // and the Source → Dest column 194 px: a name wrapped to two lines, the flow
 // wrapped to three, and the Tags and delete columns held a blank band of about
 // 190 px (polish review 2026-11-13). The fixed columns now fit their content:
-// the detection cell is 520 px wide at 1440 px, so a rule name of 60
+// the detection cell is 472 px wide at 1440 px, so a rule name of 60
 // characters and a flow each fit on one line. The chips of a row sit in the
 // tags column before the delete gutter, so every name starts at the same x
 // (owner, 2026-10-07). The table fits a 1280px window and scrolls sideways
@@ -207,10 +210,11 @@ function latestRunFailure(
 // The Event column holds the event time and, under it, "investigated 10d ago"
 // when soc-ai investigated the event more than one hour later (owner,
 // 2026-11-15). 124 px holds that second line on one line. The narrow row
-// gives it 96 px, and the second line wraps after "investigated".
-const GRID = `28px minmax(240px,1fr) 132px 44px 88px 124px ${TAGS_COLUMN} 32px`;
+// gives it 96 px, and the second line wraps after "investigated". The confidence
+// column fits its title, "Confidence", with the sort caret (CI2-17).
+const GRID = `28px minmax(240px,1fr) 132px 92px 88px 124px ${TAGS_COLUMN} 32px`;
 /** The sum of the column floors, the gaps and the row padding. */
-const GRID_MIN_WIDTH = 936;
+const GRID_MIN_WIDTH = 984;
 // Under 1280 px the row folds the Tags column into the detection cell and
 // shows two lines of a name. At 1100 px the row was 996 px wide in an 866 px
 // card: the Escalate button and Dismiss sat off the right edge (prod review
@@ -218,12 +222,12 @@ const GRID_MIN_WIDTH = 936;
 // of 12 by 16 px and a gap of 8 px. At 1100 px the detection cell was 191 px
 // beside a Source and Dest column of 137 px, and a headline wrapped to five
 // lines. The detection cell takes two parts of the free width now (review
-// round 3, T12). The narrow row needs 780 px.
+// round 3, T12). The narrow row needs 748 px.
 // The narrow row holds the flow in the detection cell, as the wide row does.
 // A Source and Dest column of its own left the detection text 218 px at
 // 1100 px, and a headline took five lines (review 2026-12-06, triage-x10).
-const GRID_NARROW = "28px minmax(200px,1fr) 124px 44px 88px 104px 32px";
-const GRID_NARROW_MIN_WIDTH = 700;
+const GRID_NARROW = "28px minmax(200px,1fr) 124px 92px 88px 104px 32px";
+const GRID_NARROW_MIN_WIDTH = 748;
 // Under 720 px the row is one column, as the row of Alerts is: the verdict,
 // the confidence, the status and the time stand under the name. The narrow
 // row was 700 px wide in a list of 340 px, and it cut each verdict.
@@ -237,6 +241,19 @@ function RowFacts({ phone, testId, children }: { phone: boolean; testId?: string
   return (
     <div data-testid={testId} className="flex w-full min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
       {children}
+    </div>
+  );
+}
+
+/** The limit of a confidence: how many citations of the verdict are not in the
+ *  evidence. The list showed the confidence alone (panel 1.6.2, M7). */
+function MissingCitations({ r }: { r: InvestigationRow }) {
+  const line = r.conf == null ? null : missingCitationsLine(r.citations);
+  if (!line) return null;
+  return (
+    <div data-testid={`inv-citations-${r.id}`} className="break-words font-sans text-meta leading-[1.45] text-text-2">
+      <AlertTriangle size={11} className="mr-1 inline-block align-[-1px] text-warn" aria-hidden />
+      {line}
     </div>
   );
 }
@@ -546,13 +563,20 @@ export function needsYouChipWindowTitle(range: string, pressRange: string): stri
  *  "0 in 30 days · 5 at any age". The chip read "Needs you 0" beside a badge
  *  of 5, and only the two hovers named the windows (review N3, range
  *  R2C-04). */
-export function needsYouChipBothWords(inWindow: number, badge: number, range: string, badgeWindow: string): string {
+export function needsYouChipBothWords(
+  inWindow: number,
+  badge: number,
+  range: string,
+  badgeWindow: string,
+  /** The badge count is a minimum: more investigations can wait than soc-ai read. */
+  badgeFloor = false,
+): string {
   const span = (r: string) => {
     if (r === ALL_TIME) return "at any age";
     const phrase = windowPhrase(r);
     return phrase.startsWith("the last ") ? `in ${phrase.slice("the last ".length)}` : `in ${phrase}`;
   };
-  return `${inWindow.toLocaleString()} ${span(range)} · ${badge.toLocaleString()} ${span(badgeWindow)}`;
+  return `${inWindow.toLocaleString()} ${span(range)} · ${badgeFloor ? "at least " : ""}${badge.toLocaleString()} ${span(badgeWindow)}`;
 }
 
 /** The figures over the list, with the backtest replays they leave out or
@@ -578,6 +602,9 @@ export function countLine(p: {
    *  investigations match started in the last 30 days" did not parse
    *  (review 2026-12-06, triage-y4). */
   failed?: boolean;
+  /** More true positives can match than soc-ai read, so the total and the count
+   *  of the true positives are minimums. */
+  floor?: boolean;
 }): string {
   const span =
     p.range === ALL_TIME
@@ -594,8 +621,8 @@ export function countLine(p: {
   const joint = p.clock === "investigated" ? ", " : " ";
   const window = p.narrowed ? (span ? `${match}${joint}${span}` : match) : span || "in total";
   const base =
-    `${plural(p.total, "investigation")} ${window} · ` +
-    `${p.running.toLocaleString()} in progress · ${plural(p.truePositives, "true positive")}`;
+    `${p.floor ? "At least " : ""}${plural(p.total, "investigation")} ${window} · ` +
+    `${p.running.toLocaleString()} in progress · ${p.floor ? "at least " : ""}${plural(p.truePositives, "true positive")}`;
   if (p.replays <= 0) return base;
   return p.includesReplays
     ? `${base} · includes ${plural(p.replays, "backtest replay")}`
@@ -705,10 +732,13 @@ function VerdictCell({ r }: { r: InvestigationRow }) {
   if (r.verdict !== "untriaged") {
     const impact = r.impact && STATED_IMPACTS.has(r.impact) ? (r.impact as ThreatImpact) : null;
     if (!impact) return <VerdictPill verdict={r.verdict} />;
+    // The stage of the investigation, as the campaign page reads it. An
+    // earlier server sends the stage of the campaign only.
+    const stage = r.campaign?.investigationStage === undefined ? r.campaign?.stage : r.campaign.investigationStage;
     return (
       <span className="flex flex-wrap items-center gap-1">
         <VerdictPill verdict={r.verdict} />
-        <ImpactChip impact={impact} />
+        {impact === "succeeded" ? <MemberImpact impact={impact} stage={stage ?? null} /> : <ImpactChip impact={impact} />}
       </span>
     );
   }
@@ -1749,6 +1779,7 @@ export function Investigations() {
       ? undefined
       : null;
   const badgeWindow = needsYou.data?.verdict_window ?? ALL_TIME;
+  const badgeFloor = investigationsFloor(needsYou.data);
   const needsYouChipCount: number | null | undefined =
     view === "needs_you"
       ? countRead && data
@@ -1769,8 +1800,13 @@ export function Investigations() {
   const windowsDiffer = range !== ALL_TIME && range !== badgeWindow;
   const needsYouChipShown: number | string | null | undefined =
     windowsDiffer && typeof needsYouChipCount === "number" && typeof badgeChipCount === "number"
-      ? needsYouChipBothWords(needsYouChipCount, badgeChipCount, range, badgeWindow)
-      : needsYouChipCount;
+      ? needsYouChipBothWords(needsYouChipCount, badgeChipCount, range, badgeWindow, badgeFloor)
+      : badgeFloor && !windowsDiffer && typeof needsYouChipCount === "number"
+        ? `at least ${needsYouChipCount.toLocaleString()}`
+        : needsYouChipCount;
+  // The list of the Needs you view is that same query, so its total has the
+  // limit of the badge.
+  const listFloor = badgeFloor && view === "needs_you" && !windowsDiffer;
   // The chip counts the window of the page under a bounded window, and its
   // hover then names that window.
   const needsYouChipTitle =
@@ -1960,11 +1996,11 @@ export function Investigations() {
           <div role="columnheader" aria-sort={ariaSort("conf")}>
             <button
               type="button"
-              aria-label={sortName("conf", "Conf")}
+              aria-label={sortName("conf", "Confidence")}
               className={`text-left uppercase ${headerCls("conf")}`}
               onClick={() => toggleSort("conf")}
             >
-              Conf{caret("conf")}
+              Confidence{caret("conf")}
             </button>
           </div>
           <div role="columnheader" aria-sort={ariaSort("status")}>
@@ -2035,6 +2071,7 @@ export function Investigations() {
                 includesReplays: data?.includesBacktest ?? showReplays,
                 clock,
                 failed: view === "failed",
+                floor: listFloor,
                 narrowed:
                   view !== null ||
                   debouncedQ.trim() !== "" ||
@@ -2340,7 +2377,7 @@ export function Investigations() {
           }}
           title="Show the investigations that a backtest ran. A replay measures the model on an alert that an analyst closed before. The figures then count the replays."
         >
-          Show backtest replays
+          Show replays
         </Button>
         {pendingOnly && (
           <button
@@ -2376,7 +2413,7 @@ export function Investigations() {
       </ListToolbar>
 
       {/* The Needs you view holds the investigations. The Needs you page
-          holds every decision, the campaigns first, and states the number
+          holds every decision, the most severe first, and states the number
           of the top bar. The number has its own read. The note waited for it,
           and it pushed each row down by 32 px when that read landed after the
           list. The note now stands from the first paint, at the height of its
@@ -2417,6 +2454,7 @@ export function Investigations() {
           matching: matchFilter
             ? {
                 total: data?.total ?? 0,
+                floor: listFloor,
                 active: sel.matching,
                 allVisibleSelected: sel.allVisibleSelected,
                 onSelectAll: sel.selectMatching,
@@ -2683,7 +2721,7 @@ export function Investigations() {
                 ? "No recommended action waits on you."
                 : `No recommended action waits on you in ${windowPhrase(range)}.`
               : !showReplays && replays > 0
-              ? `Only ${plural(replays, "backtest replay")} ${replays === 1 ? "matches" : "match"}. Turn on "Show backtest replays" to see ${replays === 1 ? "it" : "them"}.`
+              ? `Only ${plural(replays, "backtest replay")} ${replays === 1 ? "matches" : "match"}. Turn on "Show replays" to see ${replays === 1 ? "it" : "them"}.`
               : debouncedQ
                 ? range === ALL_TIME
                   ? "No investigation matches the search."
@@ -2815,6 +2853,7 @@ export function Investigations() {
               </div>
               <div className={cn("font-mono text-body text-text-2", phone && "empty:hidden")}>
                 {confidenceText(r.conf, "")}
+                <MissingCitations r={r} />
               </div>
               <div>
                 <StatusCell status={r.status} fallback={!!r.fallback} />
@@ -2993,7 +3032,7 @@ export function Investigations() {
                         onClick={() => setPendingDelete(r.id)}
                         title="Delete investigation"
                         aria-label={`Delete investigation: ${name}`}
-                        className="flex text-faint opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                        className="flex text-faint opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                       >
                         <Trash2 size={13} />
                       </button>
@@ -3078,6 +3117,7 @@ export function Investigations() {
                       </div>
                       <div className={cn("font-mono text-meta text-faint", phone && "empty:hidden")}>
                         {confidenceText(rt.conf, "")}
+                        <MissingCitations r={rt} />
                       </div>
                       <div>
                         <StatusCell status={rt.status} small fallback={!!rt.fallback} />
@@ -3148,7 +3188,7 @@ export function Investigations() {
                                 onClick={() => setPendingDelete(rt.id)}
                                 title="Delete this investigation"
                                 aria-label={`Delete investigation: ${rtName}`}
-                                className="flex text-faint opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100"
+                                className="flex text-faint opacity-0 transition-opacity hover:text-danger focus-visible:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
                               >
                                 <Trash2 size={12} />
                               </button>
@@ -3177,7 +3217,7 @@ export function Investigations() {
         {!loading && !error && total > PAGE_SIZE && (
           <div className="flex items-center justify-between border-t border-border px-3.5 py-2.5">
             <span className="font-mono text-meta text-faint">
-              {`${total === 0 ? 0 : offset + 1} to ${Math.min(offset + PAGE_SIZE, total)} of ${total.toLocaleString()}`}
+              {`${total === 0 ? 0 : offset + 1} to ${Math.min(offset + PAGE_SIZE, total)} of ${listFloor ? "at least " : ""}${total.toLocaleString()}`}
             </span>
             <div className="flex items-center gap-1.5">
               <Button

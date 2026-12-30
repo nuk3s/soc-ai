@@ -78,13 +78,18 @@ def test_the_why_states_the_reopen_and_the_earlier_close() -> None:
         ({"cause": "stage"}, "by a higher stage."),
         ({"cause": "party"}, "by a new machine."),
         ({"cause": "analyst", "reopened_by": "morgan"}, "by morgan."),
-        ({"cause": "revoked", "reopened_by": "morgan"}, "by a revoke of the authorization."),
     ],
 )
 def test_the_reopen_words_follow_the_cause(over: dict[str, Any], reopen: str) -> None:
     assert (
         since_svc.reopened_sentence(_since(**over))
         == f"Opened again on 2026-11-18 13:02 UTC {reopen}"
+    )
+
+
+def test_the_reopen_of_a_revoke_names_the_person() -> None:
+    assert since_svc.reopened_sentence(_since(cause="revoked", reopened_by="morgan")) == (
+        "Opened again on 2026-11-18 13:02 UTC. morgan revoked the authorization."
     )
 
 
@@ -319,7 +324,7 @@ def test_open_again_by_the_analyst_states_the_analyst_and_no_new_event(client: T
     assert since["investigations"] == 0
     item = _item(client, campaign_id)
     assert item is not None
-    assert " by anonymous. anonymous closed it on " in item["why"]
+    assert " by anonymous. Note of anonymous: Check again. anonymous closed it on " in item["why"]
     assert item["newFacts"].startswith("No investigation of the campaign has an event after ")
     # A new event after the close is new, also after an open again by the analyst.
     new = _seed(client, "alert-n", event_hours_ago=0.5)

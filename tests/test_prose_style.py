@@ -24,6 +24,9 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BASELINE_PATH = REPO_ROOT / "tests" / "prose_style_baseline.json"
 DASHES = re.compile("[—–]")
+# How Python source writes a dash: the character itself, or one of the escapes
+# that can name it. Source with none of them makes no string with a dash.
+DASH_SOURCE = re.compile(r"[—–]|\\[uUN]")
 
 PROSE_FILES = (
     "README.md",
@@ -64,7 +67,10 @@ def _docstring_ids(tree: ast.AST) -> set[int]:
 
 
 def _backend_count(path: Path) -> int:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    source = path.read_text(encoding="utf-8")
+    if not DASH_SOURCE.search(source):
+        return 0  # the parse of a large file is slow, and it would find nothing
+    tree = ast.parse(source, filename=str(path))
     skip = _docstring_ids(tree)
     total = 0
     for node in ast.walk(tree):

@@ -43,7 +43,11 @@ from soc_ai.agent.models import build_synthesizer_model
 from soc_ai.oracle.identifiers import effective_internal_identifiers
 from soc_ai.store import chat_memory
 from soc_ai.store import runbooks as runbooks_svc
-from soc_ai.store.investigations import override_counts_by_rule, rationale_digest
+from soc_ai.store.investigations import (
+    ended_with_verdict_sql,
+    override_counts_by_rule,
+    rationale_digest,
+)
 from soc_ai.store.models import Investigation, Runbook
 from soc_ai.store.runbooks import _rule_link_match
 from soc_ai.triage_models import is_pipeline_fallback
@@ -148,6 +152,10 @@ async def _completed_non_fallback(
 ) -> list[Investigation]:
     """The rule's newest completed, verdict-bearing, NON-fallback investigations.
 
+    A failed one whose verdict a person set is read too
+    (:func:`~soc_ai.store.investigations.ended_with_verdict_sql`): the draft
+    learned the older verdict that the analyst had replaced.
+
     Pipeline-fallback rows (synth failures that landed the honest low-confidence
     NMI shape, E1.2) are model-failure noise, not institutional knowledge — the
     shared :func:`is_pipeline_fallback` predicate drops them in Python (the
@@ -159,7 +167,7 @@ async def _completed_non_fallback(
             select(Investigation)
             .where(
                 Investigation.rule_name == rule_name,
-                Investigation.status == "complete",
+                ended_with_verdict_sql(),
                 Investigation.verdict.is_not(None),
             )
             .order_by(Investigation.created_at.desc(), Investigation.id.desc())
@@ -192,7 +200,7 @@ async def promotable_rules(
         await db.scalars(
             select(Investigation)
             .where(
-                Investigation.status == "complete",
+                ended_with_verdict_sql(),
                 Investigation.verdict.is_not(None),
                 Investigation.rule_name.is_not(None),
             )

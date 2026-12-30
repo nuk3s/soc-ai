@@ -21,7 +21,7 @@ import {
 import { VerdictPill } from '../Badges';
 import { UNKNOWN } from '../Kpi';
 import { Panel, PanelHeader } from '../Panel';
-import { LEAD_STATUS_LABEL, leadStatusLabel } from '../LeadsStrip';
+import { leadStateWord } from './CampaignLeadsHunts';
 import { useFormInPlace } from '../../lib/useInlineConfirmFocus';
 import { RowConfirm } from './RowWrite';
 import { Button } from '../ui/Button';
@@ -74,9 +74,7 @@ export function CampaignRelated({
             <li key={`lead-${l.id}`} data-testid={`related-lead-${l.id}`} className={ROW}>
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
                 <span className="min-w-0 break-words text-text-2">{l.title}</span>
-                <span className="text-dim">
-                  {l.state === 'dismissed' || l.state === 'promoted' ? LEAD_STATUS_LABEL[l.state] : leadStatusLabel(l.state)}
-                </span>
+                <span className="text-dim">{leadStateWord(l)}</span>
                 <span className="text-dim">{RELATED_LEAD_NOTE}</span>
                 <Link to={`/leads/${l.id}`} className="ml-auto font-semibold text-accent hover:underline">
                   {OPEN_LEAD}

@@ -21,6 +21,12 @@ describe('the glossary after the dogfood of 1.6.2', () => {
     expect(of('Run by')).toBeUndefined();
   });
 
+  it('says that only a record that waits leaves Needs you at an Archive (HHC-24)', () => {
+    expect(of('Archive')).toBe(
+      'Archive takes a record out of the default lists, and a record that waits also leaves Needs you. Restore puts it back.',
+    );
+  });
+
   it('names each subject of a threat finding', () => {
     expect(of('Finding')).toContain('names a machine, an address, a user or a domain.');
   });

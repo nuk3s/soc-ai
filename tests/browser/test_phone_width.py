@@ -13,6 +13,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page, wait_until_quiet
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -33,7 +35,7 @@ def test_the_title_of_each_list_page_stays_on_one_line(page: Page, demo_mode_sta
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
     for title, path in _PAGES:
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         h1 = page.locator("main h1").first
         expect(h1).to_have_text(title, timeout=_WAIT_MS)
         box = h1.bounding_box()
@@ -49,7 +51,7 @@ def test_each_control_of_the_top_bar_is_inside_the_window(
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
     for title, path in _PAGES:
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         bar = page.get_by_test_id("topbar")
         expect(bar).to_be_visible(timeout=_WAIT_MS)
         ask = bar.locator("[data-tour='ask']")
@@ -93,12 +95,12 @@ def test_each_control_of_the_top_bar_is_inside_the_window_on_a_detail_page(
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 844})
     for title, path in _DETAIL_PAGES:
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         bar = page.get_by_test_id("topbar")
         ask = bar.locator("[data-tour='ask']")
         expect(ask).to_be_visible(timeout=_WAIT_MS)
-        # The name of the page lands after the first paint.
-        page.wait_for_timeout(500)
+        # The name of the page lands after the first paint, with a read of the page.
+        wait_until_quiet(page)
         over = bar.evaluate("e => e.scrollWidth - e.clientWidth")
         assert over <= 1, (title, over)
         for control in (ask, bar.locator("[data-tour='bell']")):
@@ -112,7 +114,7 @@ def test_a_wide_bar_names_the_address_and_a_phone_keeps_it_in_the_hover(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{base}/app/entity/203.0.113.10", wait_until="networkidle")
+    open_page(page, f"{base}/app/entity/203.0.113.10")
     # NEGATIVE CONTROL: with room the address stays in the bar.
     expect(page.get_by_test_id("topbar-crumb2")).to_have_text("203.0.113.10", timeout=_WAIT_MS)
     page.set_viewport_size({"width": _WIDTH, "height": 844})
@@ -128,7 +130,7 @@ def test_the_count_sentence_of_hosts_keeps_its_words_whole(
     with no sweep schedule, and it took about 900 px of height."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
-    page.goto(f"{base}/app/hosts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hosts")
     count = page.get_by_test_id("hosts-count")
     expect(count).to_contain_text("machines", timeout=_WAIT_MS)
     box = count.bounding_box()
@@ -143,7 +145,7 @@ def test_a_wide_bar_keeps_the_clock_and_the_words(page: Page, demo_mode_stack: d
     base = demo_mode_stack["base_url"]
     for width in (768, 1280):
         page.set_viewport_size({"width": width, "height": 900})
-        page.goto(f"{base}/app/investigations", wait_until="networkidle")
+        open_page(page, f"{base}/app/investigations")
         bar = page.get_by_test_id("topbar")
         expect(bar.get_by_test_id("topbar-clock")).to_be_visible(timeout=_WAIT_MS)
         words = bar.locator(".topbar-ask-words")
@@ -162,7 +164,7 @@ def test_the_sidebar_is_a_drawer_under_640_px(page: Page, demo_mode_stack: dict)
     base = demo_mode_stack["base_url"]
     page.add_init_script("localStorage.setItem('soc-ai:navCollapsed', '0')")
     page.set_viewport_size({"width": _WIDTH, "height": 844})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     menu = page.get_by_test_id("topbar-menu")
     expect(menu).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_test_id("sidebar")).to_have_count(0)
@@ -197,7 +199,7 @@ def test_the_sidebar_starts_as_the_rail_under_900_px(
     """Between 640 and 900 px the sidebar starts as the rail of 64 px."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts")
     sidebar = page.get_by_test_id("sidebar")
     expect(sidebar).to_have_attribute("data-mode", mode, timeout=_WAIT_MS)
     page.wait_for_timeout(300)
@@ -211,7 +213,7 @@ def test_the_demo_banner_grows_with_its_text(page: Page, demo_mode_stack: dict, 
     """Review G3: the banner was 36 px high, and a second line was cut."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     banner = page.get_by_test_id("demo-banner")
     expect(banner).to_be_visible(timeout=_WAIT_MS)
     assert banner.evaluate("e => e.scrollHeight - e.clientHeight") <= 0
@@ -233,7 +235,7 @@ def test_the_campaign_timeline_and_stage_ladder_fit_a_phone(
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
     for campaign in (1, 2):
-        page.goto(f"{base}/app/campaigns/{campaign}", wait_until="networkidle")
+        open_page(page, f"{base}/app/campaigns/{campaign}")
         chart = page.get_by_test_id("campaign-timeline")
         expect(chart).to_be_visible(timeout=_WAIT_MS)
         cut = chart.evaluate(
@@ -248,7 +250,7 @@ def test_the_campaign_timeline_and_stage_ladder_fit_a_phone(
         assert len(lefts) == 1, (campaign, lefts)
     # NEGATIVE CONTROL: a desktop keeps the five steps in one row.
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{base}/app/campaigns/1", wait_until="networkidle")
+    open_page(page, f"{base}/app/campaigns/1")
     steps = page.get_by_test_id("stage-ladder").locator(":scope > li")
     expect(steps.first).to_be_visible(timeout=_WAIT_MS)
     lefts = {round((steps.nth(i).bounding_box() or {}).get("x", -1)) for i in range(5)}
@@ -280,7 +282,7 @@ def test_the_time_filter_stays_inside_a_phone(
     Investigations ended past the edge too."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
-    page.goto(f"{base}/app{path}?{query}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}?{query}")
     group = page.get_by_test_id("time-segments").first
     expect(group).to_be_visible(timeout=_WAIT_MS)
     box = group.bounding_box()
@@ -316,7 +318,7 @@ def test_a_list_page_is_no_wider_than_a_phone(page: Page, demo_mode_stack: dict,
     Runbooks ran past the right edge, and the whole page scrolled sideways."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}")
     expect(page.locator("main h1").first).to_be_visible(timeout=_WAIT_MS)
     assert page.locator("main").evaluate("e => e.scrollWidth - e.clientWidth") <= 1, path
 
@@ -329,7 +331,7 @@ def test_the_stage_ladder_keeps_its_words_and_times_in_each_step(
     time ran up to 72 px over the text of the next step."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/campaigns/2", wait_until="networkidle")
+    open_page(page, f"{base}/app/campaigns/2")
     ladder = page.get_by_test_id("stage-ladder")
     expect(ladder).to_be_visible(timeout=_WAIT_MS)
     past = ladder.evaluate(
@@ -355,7 +357,7 @@ def test_the_campaign_timeline_keeps_the_lane_names_and_names_its_scroll(
     lanes left the view, so a mark had no name."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": _WIDTH, "height": 844})
-    page.goto(f"{base}/app/campaigns/1", wait_until="networkidle")
+    open_page(page, f"{base}/app/campaigns/1")
     box = page.get_by_test_id("campaign-timeline-scroll")
     expect(box).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_test_id("timeline-scroll-cue")).to_be_visible()

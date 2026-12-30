@@ -797,6 +797,21 @@ def test_the_close_route_takes_each_reason_of_the_store() -> None:
     assert get_args(CloseIn.model_fields["reason"].annotation) == tuple(decisions.REASONS)
 
 
+def test_the_bottom_line_names_the_person_who_closed_the_campaign(client: TestClient) -> None:
+    campaign_id = _seed_campaign(client)
+    with patch(_ACK_PATH, AsyncMock()):
+        assert _close(client, campaign_id, reason="false_positive").status_code == 200
+
+    async def sign(db: Any) -> None:
+        row = await db.get(Campaign, campaign_id)
+        row.decided_by = "analyst-2"
+        await db.commit()
+
+    _do(client, sign)
+    line = client.get(f"/api/v1/campaigns/{campaign_id}").json()["bottomLine"]
+    assert line.startswith("analyst-2 closed this campaign as a false positive on ")
+
+
 def test_a_close_as_a_false_positive_states_the_close_before_the_story(
     client: TestClient,
 ) -> None:

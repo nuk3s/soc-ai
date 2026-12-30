@@ -42,6 +42,7 @@ from soc_ai.dossier.profile import _CATEGORICAL
 from soc_ai.hunting.priors import DEFAULT_MIN_KNOWN_DAYS, known_members
 from soc_ai.hunting.roles import CONFIDENT_ROLE, name_keys, role_for, roles
 from soc_ai.store import estate_model as learned_store
+from soc_ai.store import investigations as inv_svc
 from soc_ai.store.entity_profiles import (
     ProfileRow,
     load_dimension,
@@ -198,7 +199,8 @@ async def confirmed_windows(
 
     Keyed by every address and name the investigation names: the source, the
     destination and the host name, folded to lower case with its short label.
-    A synthetic evaluation run and a pipeline fallback confirm nothing.
+    A synthetic evaluation run and a pipeline fallback confirm nothing. A
+    failed run confirms it when a person set its verdict.
     """
     at = (now or datetime.now(UTC)).astimezone(UTC).replace(tzinfo=None)
     rows = (
@@ -211,7 +213,7 @@ async def confirmed_windows(
                 Investigation.finished_at,
             ).where(
                 Investigation.verdict == "true_positive",
-                Investigation.status == "complete",
+                inv_svc.ended_with_verdict_sql(),
                 Investigation.is_synth_eval.is_(False),
                 Investigation.is_fallback.isnot(True),
                 Investigation.created_at >= at - timedelta(days=_TP_LOOKBACK_DAYS),

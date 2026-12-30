@@ -13,7 +13,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getLeadCounts, getLeads, getNeedsYou, type Lead } from '../lib/api';
 import { HUNTED, WAITS } from '../test/leadRow';
 import { onRow } from '../test/rowNames';
-import { LeadQueueDecision } from './queue/LeadQueueDecision';
+import { LeadQueueDecision, leadQueueFacts } from './queue/LeadQueueDecision';
 import { LeadsStrip } from './LeadsStrip';
 
 const mount = async (lead: Lead) => {
@@ -62,7 +62,9 @@ describe('the filled button of a hunted lead of a campaign (HHC-37)', () => {
       );
     const first = show(WAITS);
     expect(screen.getByRole('link', { name: 'Open campaign 3: lead 12' })).toHaveAttribute('data-variant', 'primary');
-    expect(screen.getByTestId('needs-you-lead-campaign-12')).toBeInTheDocument();
+    // The row holds the button alone. The open row states the campaign (P-14).
+    expect(first.container.textContent).toBe('Open campaign 3');
+    expect(leadQueueFacts({ ...HUNTED, campaign: WAITS })[0]).toContain(WAITS!.title);
     first.unmount();
     // NEGATIVE CONTROL: a campaign with a decision asks for no act.
     show({ ...WAITS, decision: 'case', state: 'case' });

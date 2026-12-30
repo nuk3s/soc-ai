@@ -100,7 +100,7 @@ describe('Investigations: the true positives that wait', () => {
     await waitFor(() => expect(lastQuery().tpParts).toBe(true));
     const line = await screen.findByTestId('inv-tp-parts');
     // The count line states the total, so the parts line does not repeat it.
-    expect(line.textContent).toBe('0 wait. 12 are in a decided campaign. 2 are superseded.');
+    expect(line.textContent).toBe('No true positive waits on you. 12 are in a decided campaign. 2 are superseded.');
     expect(partsSentence(PARTS)).toBe(`14 true positives. ${line.textContent}`);
     // Nothing waits, so no part wears the danger color.
     expect(line.querySelector('.text-danger')).toBeNull();

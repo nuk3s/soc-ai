@@ -294,7 +294,7 @@ describe('Sidebar needs-you badges on the collapsed rail', () => {
   });
 
   // Review 2026-12-05, system-21: the rail keeps the group structure.
-  it('draws a divider above the Operator icons on the collapsed rail only', async () => {
+  it('draws a divider above the Operations icons on the collapsed rail only', async () => {
     localStorage.setItem('soc-ai:navCollapsed', '1');
     vi.mocked(getNeedsYouCount).mockResolvedValue(count({}));
     const view = mount();
@@ -360,6 +360,24 @@ describe('Sidebar Needs you entry', () => {
     });
     mount();
     expect((await screen.findByTestId('sidebar-needs-you-total')).textContent).toBe('1+');
+  });
+
+  // soc-ai reads at most 500 true positives that wait, and the badge stated
+  // 500 as the whole number.
+  it('marks both counts of the investigations when more can wait than soc-ai read', async () => {
+    const cut = { ...count({}), investigations_waiting: 500, decisions: 500, threat_decisions: 500 };
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...cut, investigations_floor: true });
+    const { unmount } = mount();
+    expect((await screen.findByTestId('sidebar-needs-you-total')).textContent).toBe('500+');
+    expect(screen.getByTestId('sidebar-needs-you-investigations').textContent).toBe('500+');
+    expect(screen.getByRole('link', { name: 'Needs you, 500 or more decisions wait on you' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Investigations, 500 or more need you' })).toBeInTheDocument();
+    unmount();
+    // NEGATIVE CONTROL: the whole count has no mark.
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...cut, investigations_floor: false });
+    mount();
+    expect((await screen.findByTestId('sidebar-needs-you-total')).textContent).toBe('500');
+    expect(screen.getByTestId('sidebar-needs-you-investigations').textContent).toBe('500');
   });
 });
 

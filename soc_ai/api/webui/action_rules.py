@@ -156,18 +156,20 @@ def campaign_sentence(title: str, decided: str | None = None) -> str:
 
 
 # The words of a decision in force, by its type (round "decide once" part 2,
-# OW4). The words of the lead page (leadCampaignDecisionSentence in the
-# console) are the same.
+# OW4). The name of the person stands before them, or "The analyst" when the
+# campaign holds no name (P-09).
 _DECIDED_WORDS = {
-    "closed": "The analyst closed the campaign",
-    "authorized": "The analyst authorized the activity of the campaign",
-    "case": "The analyst opened a case for the campaign",
+    "closed": "closed the campaign",
+    "authorized": "authorized the activity of the campaign",
+    "case": "opened a case for the campaign",
 }
 NO_ACTION_WAITS = "No action waits."
 
 
-def campaign_decided_sentence(decision: str | None, decided_at: Any = None) -> str | None:
-    """ "The analyst closed the campaign on {date}. No action waits.", or None.
+def campaign_decided_sentence(
+    decision: str | None, decided_at: Any = None, decided_by: str | None = None
+) -> str | None:
+    """ "{name} closed the campaign on {date}. No action waits.", or None.
 
     None when no decision is in force. An investigation of a decided
     campaign showed "Open the case on the campaign." and a next step that
@@ -175,11 +177,21 @@ def campaign_decided_sentence(decision: str | None, decided_at: Any = None) -> s
     naive UTC datetime or an ISO string. The time reads in UTC, the form of
     the investigation page.
     """
+    from soc_ai.campaigns.service import decider_words  # noqa: PLC0415 - heavy package
+
     head = _DECIDED_WORDS.get(decision or "")
     if head is None:
         return None
     when = _utc_words(decided_at)
-    return f"{head}{f' on {when}' if when else ''}. {NO_ACTION_WAITS}"
+    on = f" on {when}" if when else ""
+    return f"{decider_words(decided_by)} {head}{on}. {NO_ACTION_WAITS}"
+
+
+def _decided_of(facts: ActionFacts) -> str | None:
+    """:func:`campaign_decided_sentence` for the campaign that holds the run."""
+    return campaign_decided_sentence(
+        facts.campaign_decision, facts.campaign_decided_at, facts.campaign_decided_by
+    )
 
 
 def _utc_words(at: Any) -> str | None:
@@ -248,9 +260,10 @@ class ActionFacts:
     demo: bool = False
     campaign_id: int | None = None
     campaign_title: str | None = None
-    # The decision in force on that campaign and its time, else None (OW4).
+    # The decision in force on that campaign, its time and its person, else None (OW4).
     campaign_decision: str | None = None
     campaign_decided_at: Any = None
+    campaign_decided_by: str | None = None
     # The case that soc-ai opened for that campaign, else None. Set only with
     # ``campaign_id``: a campaign that does not hold the run gives no case.
     campaign_case_id: str | None = None
@@ -296,6 +309,7 @@ def with_campaign(
         campaign_title=str(link.title),
         campaign_decision=decision if isinstance(decision, str) and decision else None,
         campaign_decided_at=getattr(link, "decided_at", None) or getattr(link, "decidedAt", None),
+        campaign_decided_by=getattr(link, "decided_by", None) or getattr(link, "decidedBy", None),
         campaign_case_id=case_id if isinstance(case_id, str) and case_id and not excluded else None,
         campaign_excluded=excluded,
     )
@@ -363,7 +377,7 @@ def no_case_block(facts: ActionFacts) -> ActionBlock:
         if facts.alert_case_id:
             return ActionBlock(CODE_NO_CASE, alert_on_case_sentence(facts.alert_case_id))
         return ActionBlock(CODE_NO_CASE, NO_CASE)
-    decided = campaign_decided_sentence(facts.campaign_decision, facts.campaign_decided_at)
+    decided = _decided_of(facts)
     return ActionBlock(CODE_NO_CAMPAIGN_CASE, f"{NO_CAMPAIGN_CASE} {decided or CAMPAIGN_CASE}")
 
 
@@ -413,7 +427,7 @@ def action_block(facts: ActionFacts, tool_name: str | None) -> ActionBlock | Non
         # One campaign gets one case. An investigation beyond an
         # authorization and one in no campaign carry no campaign here. A
         # campaign with a decision in force asks for nothing.
-        decided = campaign_decided_sentence(facts.campaign_decision, facts.campaign_decided_at)
+        decided = _decided_of(facts)
         return ActionBlock(CODE_CAMPAIGN, decided or CAMPAIGN_CASE)
     if tool_name is not None:
         needs_alert = tool_name in ("ack_alert", "escalate_to_case") and not finding_case
@@ -550,8 +564,10 @@ def run_requests(run: object) -> bool:
     from soc_ai.store import investigations as inv_svc  # noqa: PLC0415 - light import
 
     return (
-        getattr(run, "status", None) == "complete"
-        and getattr(run, "verdict", None) == WAITING_VERDICT
+        # The verdict comes first: a finding card holds no report, and only a
+        # true positive that failed needs one here.
+        getattr(run, "verdict", None) == WAITING_VERDICT
+        and (getattr(run, "status", None) == "complete" or inv_svc.failed_with_analyst_verdict(run))
         and getattr(run, "is_fallback", None) is not True
         and getattr(run, "is_synth_eval", None) is not True
         and not inv_svc.is_backtest(run)
@@ -699,5 +715,5 @@ def action_note(facts: ActionFacts) -> ActionBlock | None:
     """
     if facts.campaign_id is None:
         return None
-    decided = campaign_decided_sentence(facts.campaign_decision, facts.campaign_decided_at)
+    decided = _decided_of(facts)
     return ActionBlock(CODE_CAMPAIGN, campaign_sentence(facts.campaign_title or "", decided))

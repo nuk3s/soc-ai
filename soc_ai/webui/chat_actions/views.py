@@ -496,7 +496,7 @@ def _words(value: datetime) -> str:
 def window_label(since: datetime | None, until: datetime | None) -> str:
     """The window sentence of a card and of a list read."""
     if since is None and until is None:
-        return "The window is all time."
+        return "The filter reads items at any age."
     if since is None and until is not None:
         return f"The window ends at {_words(until)}."
     if until is None and since is not None:

@@ -562,9 +562,7 @@ def test_i11_control_the_top_of_the_message_gives_a_card(client: TestClient) -> 
     answer = out["answers"][0]
     assert answer["recorded"] is True, answer
     assert answer["count"] == 2
-    assert answer["filter"][0] == (
-        "The card takes the 2 rules with the most open false positives in the window."
-    )
+    assert answer["filter"][0] == ("The card takes the 2 rules with the most open false positives.")
 
 
 # ── I12: an injected rule name of an alert group ──────────────────────────────

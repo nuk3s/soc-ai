@@ -320,9 +320,7 @@ describe('StatusJobsPanel', () => {
     mount();
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('running');
-    expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'A sweep is in progress. It investigated 1 of 5 alerts.',
-    );
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent(/^A sweep is in progress\.$/);
     expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('8m ago');
     expect(state('Nightly quality eval')).toBe('running');
   });
@@ -330,7 +328,7 @@ describe('StatusJobsPanel', () => {
   // Usability study 2026-11-22, E3. During a batch of 139 skipped alerts the
   // row read "running · never · A run is in progress. It investigated 0 of 0
   // alerts." The Dashboard named the batch of 6 minutes before.
-  it('keeps the finish of the last batch during a batch, and states what the batch checked (SH3)', async () => {
+  it('keeps the finish of the last batch during a batch, and gives no count (SH3, WK2-05)', async () => {
     vi.mocked(getAutoTriageStatus).mockResolvedValue({
       ...TRIAGE,
       active: true,
@@ -344,9 +342,7 @@ describe('StatusJobsPanel', () => {
     await loaded();
     expect(state('Continuous Auto-Investigate')).toBe('running');
     expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('6m ago');
-    expect(result('Continuous Auto-Investigate')).toHaveTextContent(
-      'A sweep is in progress. It checked 139 alerts. None needs an investigation.',
-    );
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent(/^A sweep is in progress\.$/);
     expect(result('Continuous Auto-Investigate').textContent).not.toContain('0 of 0');
     first.unmount();
 
@@ -354,7 +350,7 @@ describe('StatusJobsPanel', () => {
     vi.mocked(getAutoTriageStatus).mockResolvedValue({ ...TRIAGE, active: true, last_finished_at: TRIAGE.finished_at });
     const second = mount();
     await loaded();
-    expect(result('Continuous Auto-Investigate')).toHaveTextContent('A sweep is in progress. It reads the alerts.');
+    expect(result('Continuous Auto-Investigate')).toHaveTextContent(/^A sweep is in progress\.$/);
     expect(lastRun('Continuous Auto-Investigate')).toHaveTextContent('8m ago');
     second.unmount();
 
@@ -564,16 +560,16 @@ describe('StatusJobsPanel', () => {
     expect(result('Backup')).toHaveTextContent('The newest archive is 2 days old.');
   });
 
-  it('no archive reads unknown', async () => {
+  it('no archive reads "not found", and no time (SS-22)', async () => {
     vi.mocked(getMaintenance).mockResolvedValue(archives());
     mount();
     await loaded();
-    expect(state('Backup')).toBe('unknown');
+    expect(state('Backup')).toBe('not found');
     expect(result('Backup')).toHaveTextContent('soc-ai finds no backup archive.');
     // Setup health prints the directory, and the link opens the setting (O10).
     expect(row('Backup').textContent).not.toContain('/data/backups');
     // A backup in another directory is possible, so "never" would claim too much.
-    expect(lastRun('Backup')).toHaveTextContent('unknown');
+    expect(lastRun('Backup')).toHaveTextContent('none');
   });
 
   it('the fold says who starts the backup', async () => {
@@ -606,7 +602,7 @@ describe('StatusJobsPanel', () => {
 
   // The two status answers of this test come from an older server, which states
   // no switch. StatusJobsPanel.p162.switches.test.tsx holds the present answers.
-  it('an analyst sees each admin-only job as unknown with the reason, never as on', async () => {
+  it('an analyst sees one line for the admin-only jobs and no row, never as on (E-24)', async () => {
     const forbidden = () => Promise.reject(new ApiError('admin only', 403, 'admin_required'));
     vi.mocked(getConfig).mockImplementation(forbidden);
     vi.mocked(getDiscoveryScan).mockImplementation(forbidden);
@@ -616,8 +612,8 @@ describe('StatusJobsPanel', () => {
     mount();
     await loaded();
     for (const name of ['Discovery scan', 'Nightly quality eval', 'Backup']) {
-      expect(state(name)).toBe('unknown');
-      expect(result(name)).toHaveTextContent('Only an admin can read this job.');
+      expect(screen.queryByText(name, { selector: '[data-part="name"]' })).toBeNull();
+      expect(screen.getByTestId('jobs-admin-only')).toHaveTextContent(name);
     }
     // The status reads are open to an analyst. An older server keeps the
     // switch in the admin settings, so the state stays unknown and the result

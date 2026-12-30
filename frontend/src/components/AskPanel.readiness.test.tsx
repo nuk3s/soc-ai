@@ -47,7 +47,7 @@ describe('a dead model gateway', () => {
     mount();
     const state = await screen.findByTestId('ask-card-state');
     expect(state).toHaveTextContent('The model gateway does not answer.');
-    expect(state).toHaveTextContent('The grid does not answer.');
+    expect(state).toHaveTextContent('Elasticsearch does not answer.');
     const card = screen.getByTestId('ask-card');
     for (const chip of card.querySelectorAll('button[title]')) expect(chip).toBeDisabled();
   });

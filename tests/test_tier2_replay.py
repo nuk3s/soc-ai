@@ -43,7 +43,12 @@ from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from soc_ai.store.models import EntityObservation, HostDossier, HostDossierField, Lead
 from sqlalchemy import select
 
-from tests.replay_grid import HOUR, SyntheticGrid, SyntheticHost
+from tests.replay_grid import (  # noqa: F401 - the fixture is autouse
+    HOUR,
+    SyntheticGrid,
+    SyntheticHost,
+    weeks_computed_once,
+)
 
 pytestmark = pytest.mark.asyncio
 

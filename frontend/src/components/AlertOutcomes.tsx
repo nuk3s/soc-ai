@@ -336,6 +336,7 @@ export function AlertOutcomes({
   to,
   windowLabel,
   truncated = false,
+  wholeWindow = false,
   onVerdict,
   onSeverity,
   showCount = true,
@@ -350,6 +351,9 @@ export function AlertOutcomes({
   windowLabel: string;
   /** The grid stopped at its group limit: each count is a floor. */
   truncated?: boolean;
+  /** A view, a severity or a verdict narrows the list and not the chart, which
+   *  sets these filters. The title then says so (AL2-12). */
+  wholeWindow?: boolean;
   onVerdict: (v: Verdict) => void;
   onSeverity: (s: Severity) => void;
   /** The counts in the header of the panel. The Alerts page states them in
@@ -407,7 +411,7 @@ export function AlertOutcomes({
               />
               )}
               <span data-testid="alert-outcomes-title" title="Alert groups by the time of the newest alert. Times are in UTC.">
-                {`Volume and outcomes · ${windowLabel}`}
+                {`Volume and outcomes · ${windowLabel}${wholeWindow ? ' · every view, severity, and verdict' : ''}`}
               </span>
             </span>
           }

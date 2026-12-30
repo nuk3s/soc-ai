@@ -208,7 +208,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
         'This machine has no open lead. 4 investigations at any age name this machine. None reached a true positive verdict. ' +
-          'The last 24 hours hold no true positive alert and no alert that needs more information on this machine.',
+          'The last 24 hours hold no investigated alert with the verdict True positive or Needs more info on this machine.',
       ),
     );
     expect(row.textContent).not.toMatch(/no investigation|no verdict|no alert verdict|on record/);
@@ -268,7 +268,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await waitFor(() => expect(screen.getByTestId('host-no-work')).toHaveAttribute('data-state', 'failed'));
     expect(screen.getByTestId('host-no-work')).toHaveTextContent(
       'soc-ai could not read the open leads and the investigations of this machine. ' +
-        'The last 24 hours hold no true positive alert and no alert that needs more information on this machine.',
+        'The last 24 hours hold no investigated alert with the verdict True positive or Needs more info on this machine.',
     );
     expect(row.textContent).not.toMatch(/no open lead|no investigation/);
   });
@@ -279,7 +279,7 @@ describe('HostDetail: the Work row states what the reads answered', () => {
     await work('/hosts/agent%3Aea2d?range=7d');
     await waitFor(() =>
       expect(screen.getByTestId('host-no-work')).toHaveTextContent(
-        'This machine has no open lead and no investigation. The last 7 days hold no true positive alert and no alert that needs more information on this machine.',
+        'This machine has no open lead and no investigation. The last 7 days hold no investigated alert with the verdict True positive or Needs more info on this machine.',
       ),
     );
     expect(screen.getByTestId('host-no-work')).toHaveAttribute('data-state', 'read');

@@ -3,7 +3,7 @@ import { StateChip as UiStateChip } from './ui/Chip';
 
 import { seesAdminControls } from '../lib/adminRead';
 import { type Health } from '../lib/api';
-import { DEP_TONE, depRows, type DepState, type HealthRead } from '../lib/depRows';
+import { DEP_TONE, depRows, healthPanelRows, type DepState, type HealthRead } from '../lib/depRows';
 import { agoWords, timeTitle } from '../lib/timeRange';
 import { useSystemState } from '../lib/systemState';
 import { useSession } from '../shell/Session';
@@ -66,7 +66,13 @@ export function StatusDependenciesPanel() {
   const data: HealthRead | null = system.healthFailed
     ? { ok: false }
     : system.health && { ok: true, health: system.health };
-  const rows = data ? depRows(data) : null;
+  // A read that waits too long ends the claim "up", as it ends "connected" on
+  // the pill. A fault that soc-ai named before stays, as it does on the pill.
+  const late =
+    system.healthLate === true &&
+    system.health !== null &&
+    healthPanelRows(system.health).every((r) => r.state === 'up');
+  const rows = data && !late ? depRows(data) : null;
   const checked = data && data.ok ? checkedLine(data.health) : null;
   const checkedAt = data && data.ok ? (data.health as Health & { checked_at?: string }).checked_at : null;
   return (

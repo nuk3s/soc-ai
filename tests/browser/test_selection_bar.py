@@ -31,6 +31,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page, wait_until_quiet
+from tests.browser.still_page import wait_until_still
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -51,6 +53,17 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "hunts": ("/hunts?tab=hunts&range=30d", "hunts-bulk", "bar"),
     "leads": ("/hunts?tab=leads&leads=all&range=all", "leads-bulk-bar", "demo"),
     "notifications": ("/notifications", "notifications-bulk", "bar"),
+}
+
+# The reads of each list that can put a part above its rows, by the start of its address.
+_READS: dict[str, tuple[str, ...]] = {
+    "/needs-you": ("needs-you/items", "grid/gaps", "health$", "bulk/presses", "rule-decisions"),
+    "/investigations": (r"investigations\?", "authorized-activity"),
+    "/alerts": (r"alerts\?", "grid/gaps", "auto-triage"),
+    "/campaigns": ("campaigns$",),
+    "/hunts?tab=hunts": (r"hunts\?", "grid/gaps"),
+    "/hunts?tab=leads": (r"leads\?", "leads/counts$", r"leads/counts\?", r"hunts\?", "grid/gaps"),
+    "/notifications": (r"notifications\?limit=200",),
 }
 
 # The check boxes of the rows of the page, with the top of each. A box that
@@ -112,17 +125,18 @@ def _shots() -> Path | None:
 
 def _open(page: Page, base: str, path: str, width: int) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
-    # A poll of evaluate: wait_for_function evaluates a string, and the
-    # policy of the console refuses eval. On a narrow window the first row
-    # is under the fold, so the page scrolls it to the middle first.
+    open_page(page, f"{base}/app{path}")
+    # The counts and the chips land after the list, so the measure waits for them.
+    reads = next(reads for start, reads in _READS.items() if path.startswith(start))
+    patterns = [f"/api/v1/{read}" for read in reads]
+    wait_until_still(page, *patterns)
+    # On a narrow window the first row is under the fold, so the page scrolls
+    # it to the middle first.
     for _ in range(_WAIT_MS // 250):
         if page.evaluate(_FIRST_ROW_TO_MIDDLE):
             break
         page.wait_for_timeout(250)
-    # The counts and the chips land after the list. Let them land, so the
-    # measure reads the page at rest.
-    page.wait_for_timeout(600)
+    wait_until_still(page, *patterns)
 
 
 def _tick_first_row(page: Page, bar_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -130,7 +144,7 @@ def _tick_first_row(page: Page, bar_id: str) -> tuple[list[dict[str, Any]], list
     assert before, "no row with a check box on screen"
     page.mouse.click(before[0]["x"], before[0]["y"])
     expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(400)
+    wait_until_quiet(page)
     after = page.evaluate(_ROW_BOXES)
     return before, after
 
@@ -217,7 +231,7 @@ def test_the_bar_wraps_on_a_narrow_window_and_the_last_row_scrolls_clear(
     if width == 390:
         assert height > 90, height
     page.evaluate("document.getElementById('main-content').scrollTo(0, 1e9)")
-    page.wait_for_timeout(300)
+    wait_until_quiet(page)
     last = page.evaluate(
         """() => { const rows = [...document.querySelectorAll(
              'main input[type=checkbox], main [role=checkbox]')]
@@ -335,17 +349,12 @@ _ON_THE_BOX_COLUMN = """([id, left, right]) => {
 
 
 def _settled(page: Page, bar_id: str) -> None:
-    """Wait until the text of the bar stays the same for 600 ms: the preview
-    of the server landed and the labels have their counts."""
-    last = None
-    still = 0
-    for _ in range(_WAIT_MS // 200):
-        text = page.get_by_test_id(bar_id).inner_text()
-        still = still + 1 if text == last else 0
-        if still >= 3:
-            return
-        last = text
-        page.wait_for_timeout(200)
+    """Wait until the plan of the server landed and the labels have their counts.
+
+    The bar asks for the plan 250 ms after the last change of the selection.
+    """
+    expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
+    wait_until_quiet(page)
 
 
 @pytest.mark.parametrize("width", WIDTHS)
@@ -448,7 +457,7 @@ def test_a_second_click_at_the_point_of_the_tick_writes_nothing(
         if point is None:
             continue
         tried += 1
-        page.wait_for_timeout(300)
+        wait_until_quiet(page)
         page.mouse.click(point["x"], point["y"])
         expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
         _settled(page, bar_id)
@@ -515,7 +524,7 @@ def test_each_control_of_the_bar_takes_a_click_beside_the_open_ask_panel(
     page.get_by_role("button", name="Ask soc-ai").first.click()
     expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
     # The slide of the panel ends, and the bar wraps in its new width.
-    page.wait_for_timeout(800)
+    wait_until_quiet(page)
     controls = page.evaluate(_BAR_CONTROLS, bar_id)
     names = [c["name"] for c in controls]
     assert "Stop" in names and "Clear" in names, names
@@ -640,7 +649,7 @@ def test_no_row_moves_when_the_bar_closes_at_the_end_of_the_list(
     path, bar_id, _stack = PAGES[name]
     _open(page, logged_in, path, width)
     page.evaluate("document.getElementById('main-content').scrollTo(0, 1e9)")
-    page.wait_for_timeout(300)
+    wait_until_quiet(page)
     boxes = page.evaluate(_ROW_BOXES)
     assert boxes, "no row box on screen at the end of the list"
     # The page scrolls up by the height of the bar once it opens, and the bar
@@ -659,7 +668,7 @@ def test_no_row_moves_when_the_bar_closes_at_the_end_of_the_list(
     # The page ends above the bar, so it now scrolls further by the height of
     # the bar. The operator scrolls to the end again.
     page.evaluate("document.getElementById('main-content').scrollTo(0, 1e9)")
-    page.wait_for_timeout(300)
+    wait_until_quiet(page)
     before = page.evaluate(_ALL_BOX_TOPS)
     ticked = page.evaluate(
         """() => { const el = [...document.querySelectorAll(

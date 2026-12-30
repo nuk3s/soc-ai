@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from datetime import UTC, datetime, time, timedelta
 from time import monotonic
 from typing import Any, NamedTuple
@@ -524,8 +524,12 @@ def _run_answers(inv: Investigation) -> bool:
 
 
 def _run_failed(inv: Investigation) -> bool:
-    """Whether a run failed with no verdict, so that it replaces no earlier run."""
-    return inv.status not in hunt_svc.STANDING_STATUSES and not _run_answers(inv)
+    """Whether a run failed, so that the run that stands is read for its finding.
+
+    A failed run with a verdict counts too: a verdict that the model left on it
+    does not replace the verdict of a person (:func:`hunt_svc.takes_the_finding`).
+    """
+    return inv.status not in hunt_svc.STANDING_STATUSES
 
 
 def _run_group(inv: Investigation) -> tuple[str, int] | None:
@@ -662,7 +666,7 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
     true_positives = [
         inv.id
         for _link, inv in chosen.values()
-        if inv is not None and action_rules.run_requests(inv)
+        if inv is not None and inv.verdict == action_rules.WAITING_VERDICT
     ]
     pending: dict[str, int] = {}
     if true_positives:
@@ -675,7 +679,9 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
                 .execution_options(populate_existing=True)
             )
         ).all()
-        pending = await pending_actions_by_run(db, full, state=state)
+        # The card columns hold no report, and the rule reads one for a failed run.
+        standing = [inv for inv in full if action_rules.run_requests(inv)]
+        pending = await pending_actions_by_run(db, standing, state=state)
     authors = await _verdict_authors(
         db, {inv.id for _link, inv in chosen.values() if inv is not None and inv.verdict}
     )
@@ -717,7 +723,7 @@ async def _finding_runs(db: Any, hunt: Hunt, *, state: Any = None) -> dict[int, 
         if inv is not None and inv.id != answered.get(ordinal):
             return None
         latest = live.get(hunt_svc.restated_group(link))
-        settled = latest is not None and latest.status == "complete" and not latest.is_fallback
+        settled = latest is not None and latest.ended and not latest.is_fallback
         return HuntFindingRestatesOut(
             huntId=str(link.restates["hunt_id"]),
             ordinal=int(link.restates["ordinal"]),
@@ -1231,6 +1237,8 @@ _SYNTH_TOOL = "final_result"
 _SYNTH_TITLE = "Findings synthesis"
 _SYNTH_STATE: dict[str, str] = {
     "complete": "done",
+    # The report has landed, and soc-ai investigates its findings.
+    "investigating": "done",
     "cancelled": "stopped by a cancel request",
     "interrupted": "stopped by a service restart",
     "error": "did not finish",
@@ -3032,12 +3040,14 @@ def promoted_finding_out(inv: Investigation, hunt: Hunt | None) -> dict[str, Any
     """The finding an investigation was promoted from, for its page.
 
     ``label`` is the number the hunt page prints ("F2"). ``attacker`` and
-    ``victim`` read the finding: the host the finding names is the victim,
-    and the other end of the anchor document's flow is the attacker. The
-    investigations list read "10.99.0.30 → 10.99.0.40" with the victim first,
-    because the anchor alert was the server's response. A finding that names
-    no end of the flow leaves the attacker out. None when no finding promoted
-    the run. When the hunt is gone, the stored subject names the finding.
+    ``victim`` are the ends of :func:`first_line_svc.finding_ends`. The report
+    stores them, and the run decided them with the two ports of the anchor.
+    The row holds no port, so a run with no stored ends takes the ends that
+    the two addresses of the row give. The list read "10.99.0.30 → 10.99.0.40"
+    with the victim first, because the anchor alert was the server's response.
+    A finding that names no end of the flow leaves the attacker out. None when
+    no finding promoted the run. When the hunt is gone, the stored subject
+    names the finding.
     """
     ordinal = getattr(inv, "finding_ordinal", None)
     if ordinal is None:
@@ -3049,18 +3059,11 @@ def promoted_finding_out(inv: Investigation, hunt: Hunt | None) -> dict[str, Any
         return None
     finding = findings[ordinal]
     hosts = [str(h) for h in (finding.get("hosts") or []) if str(h).strip()]
-    src = str(inv.src_ip or "").strip() or None
-    dst = str(inv.dest_ip or "").strip() or None
-    attacker: str | None = None
-    victim: str | None = None
-    named = [ip for ip in (src, dst) if ip and ip in hosts]
-    if len(named) == 1:
-        victim = named[0]
-        attacker = dst if victim == src else src
-    elif len(named) == 2:
-        attacker, victim = src, dst
-    elif hosts:
-        victim = hosts[0]
+    report = getattr(inv, "report", None)
+    if isinstance(report, dict) and isinstance(report.get(first_line_svc.ENDS_KEY), dict):
+        attacker, victim = first_line_svc.run_ends(inv)
+    else:
+        attacker, victim = first_line_svc.finding_ends(inv.src_ip, inv.dest_ip, hosts)
     return {
         "ordinal": int(ordinal),
         "label": f"F{int(ordinal) + 1}",
@@ -4003,6 +4006,9 @@ class LeadOut(BaseModel):
     # The pill compares it with the hunts on record, and a label is words to
     # print.
     hunt_outcome: str | None = None
+    # How many alerts of the lead have a true positive verdict. A hunt that
+    # found no threat gives no green pill above 0 (E-18).
+    true_positive_alerts: int = 0
     # The result of the attached hunt, as the lead page states it: the first
     # sentence of the narrative, and one sentence for each visibility gap.
     # Both are empty until the hunt is complete. Eight production leads
@@ -4082,10 +4088,11 @@ class LeadRelatedOut(BaseModel):
     ``reason`` is the analyst's sentence for the share. It names the thing:
     the analytic, the network or the technique.
 
-    The two hunt fields are the ones :class:`LeadOut` carries, for the same
-    reason: a lead whose hunt finished keeps the stored status ``hunting``,
-    so a row that reads the status alone says In progress for ever. The panel
-    and the strip must read the same state for the same lead.
+    The fields after ``status`` are the ones :class:`LeadOut` carries, for
+    the same reason: a lead whose hunt finished keeps the stored status
+    ``hunting``, so a row that reads the status alone says In progress for
+    ever. The panel, the strip and the page of the lead must read the same
+    state for the same lead, so the row holds each fact that the pill reads.
     """
 
     lead_id: int
@@ -4098,6 +4105,13 @@ class LeadRelatedOut(BaseModel):
     status: str
     hunt_status: str | None = None
     hunt_outcome_label: str | None = None
+    hunt_outcome: str | None = None
+    hunt_answer: str = ""
+    hunt_threat_count: int = 0
+    true_positive_alerts: int = 0
+    hunt_queued: bool = False
+    reopened: bool = False
+    campaign: CampaignLinkOut | None = None
 
 
 class LeadObservationDetailOut(LeadObservationOut):
@@ -4865,6 +4879,7 @@ async def list_leads(
             hunt_outcome=_lead_hunt_outcome(
                 hunts_by_id.get(lead.hunt_id or ""), verdicts.get(lead.hunt_id or "")
             ),
+            true_positive_alerts=true_positive_alerts(by_lead.get(lead.id, [])),
             hunt_answer=_lead_hunt_answer(hunts_by_id.get(lead.hunt_id or "")),
             hunt_not_checked=_lead_hunt_gaps(hunts_by_id.get(lead.hunt_id or "")),
             hold_reason=leads_store.hold_reason_of(lead),
@@ -4921,6 +4936,25 @@ def _event_window(evidence: Any) -> dict[str, Any] | None:
     if not isinstance(evidence, Mapping) or not all(evidence.get(k) for k in keys):
         return None
     return {k: evidence[k] for k in keys}
+
+
+def true_positive_alerts(observations: Iterable[Any]) -> int:
+    """How many alerts among the observations of a lead have a true positive verdict.
+
+    One alert writes one observation for each internal host, under one
+    fingerprint, and it counts once. An observation that an analyst marked
+    benign does not count.
+    """
+    return len(
+        {
+            o.fingerprint
+            for o in observations
+            if o.spec_id == related_svc.ALERT_SPEC_ID
+            and o.dismissed_at is None
+            and isinstance(o.evidence_json, Mapping)
+            and o.evidence_json.get("verdict") == "true_positive"
+        }
+    )
 
 
 async def _investigations_that_exist(db: Any, ids: Sequence[str | None]) -> set[str]:
@@ -5069,6 +5103,105 @@ async def lead_end_labels(db: Any, leads: Sequence[Any]) -> dict[int, str | None
         label = _lead_hunt_state(hunt, verdicts.get(str(lead.hunt_id or "")))[1] if hunt else None
         out[int(lead.id)] = lead_end_label(lead, label)
     return out
+
+
+# The short words of the pill of a lead, by the outcome of its hunt: SHORT_OUTCOME,
+# EARLIER_THREAT_SHORT and HUNT_FOUND_NO_THREAT of frontend/src/lib/leadState.ts.
+# tests/test_hunts_and_leads.py pins the two word tables equal.
+LEAD_PILL_WORDS: dict[str, str] = {
+    "threat_found": "Threat found",
+    "threats_confirmed": "Threat confirmed",
+    "no_threat": "No threat",
+    "no_threat_confirmed": "No threat",
+    "not_confirmed": "Not confirmed",
+    "no_answer": "No answer",
+    "suspicious": "Suspicious",
+    "could_not_run": "Hunt stopped",
+}
+LEAD_PILL_EARLIER_THREAT = "Earlier threat"
+LEAD_PILL_HUNT_NO_THREAT = "Hunt found no threat"
+# A clean result over a true positive alert of the lead (E-18). A hunt whose threat
+# findings are all false positives did state a threat, so it reads its own label.
+LEAD_PILL_OVER_THREAT: dict[str, str] = {
+    "no_threat": LEAD_PILL_HUNT_NO_THREAT,
+    "no_threat_confirmed": OUTCOME_LABEL["no_threat_confirmed"],
+}
+# The word of a lead whose hunt is in progress or in the queue, as Related
+# objects print it.
+_LEAD_PILL_HUNTING = "Hunting"
+# The word of a finished hunt whose outcome has no short words of its own.
+_LEAD_PILL_HUNTED = "Hunted"
+# The codes of the lead store in the words of the hunt page.
+_LEAD_CODE_OUTCOME = {
+    "threats": "threat_found",
+    "clean": "no_threat",
+    "failed": "could_not_run",
+}
+
+
+def lead_pill_label(
+    lead: Any,
+    hunts: Sequence[Hunt],
+    verdicts: Mapping[str, _outcome.FindingVerdicts],
+    observations: Iterable[Any],
+) -> str | None:
+    """The short words of an open lead with a hunt, or None for a lead with no hunt.
+
+    A hunt that investigates its findings is in progress, as on the tab In
+    progress. ``hunts`` holds every hunt on the lead. The order of the rules
+    is the one of LeadStatePill: an open hunt first, then an earlier threat,
+    then a true positive alert under a hunt with a clean result.
+    """
+    from soc_ai.store.leads import HUNT_RUNNING_STATUSES  # noqa: PLC0415 - lazy
+
+    hunt = next((h for h in hunts if h.id == lead.hunt_id), None)
+    if hunt is None:
+        return None
+    if hunt.status in HUNT_RUNNING_STATUSES:
+        return _LEAD_PILL_HUNTING
+    code = _lead_hunt_outcome(hunt, verdicts.get(hunt.id)) or ""
+    outcome = _LEAD_CODE_OUTCOME.get(code, code)
+    if outcome not in ("threat_found", "threats_confirmed") and _hunt_tally(hunts, verdicts)[1]:
+        return LEAD_PILL_EARLIER_THREAT
+    if outcome in LEAD_PILL_OVER_THREAT and true_positive_alerts(observations):
+        return LEAD_PILL_OVER_THREAT[outcome]
+    return LEAD_PILL_WORDS.get(outcome, _LEAD_PILL_HUNTED)
+
+
+async def lead_pill_labels(db: Any, leads: Sequence[Any]) -> dict[int, str]:
+    """The short words of each open lead with a hunt, in one batch read."""
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import EntityObservation  # noqa: PLC0415 - lazy
+
+    hunted = [
+        lead for lead in leads if lead.hunt_id and lead.status not in leads_store.CLOSED_STATUSES
+    ]
+    if not hunted:
+        return {}
+    ids = [int(lead.id) for lead in hunted]
+    hunts = (
+        await db.scalars(
+            select(Hunt).where(
+                or_(Hunt.id.in_([str(lead.hunt_id) for lead in hunted]), Hunt.lead_id.in_(ids))
+            )
+        )
+    ).all()
+    verdicts = await hunt_svc.finding_verdicts(db, [h.id for h in hunts])
+    alerts: dict[int, list[EntityObservation]] = {}
+    for o in await db.scalars(
+        select(EntityObservation).where(
+            EntityObservation.lead_id.in_(ids),
+            EntityObservation.spec_id == related_svc.ALERT_SPEC_ID,
+        )
+    ):
+        alerts.setdefault(int(o.lead_id or 0), []).append(o)
+    words = {
+        int(lead.id): lead_pill_label(
+            lead, _hunts_of(lead, hunts), verdicts, alerts.get(int(lead.id), [])
+        )
+        for lead in hunted
+    }
+    return {lead_id: label for lead_id, label in words.items() if label}
 
 
 def _lead_hunt_outcome(
@@ -5422,6 +5555,75 @@ def _machine_names(entities: Any, labels: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+async def _related_leads_out(
+    db: Any, related: Sequence[Any], *, auto_hunt: bool, settings: Any
+) -> list[LeadRelatedOut]:
+    """The rows of the panel Related leads, each with every fact of the pill of its lead.
+
+    The row held the status and the label of the hunt alone. So it read "No
+    threat found" over a lead that its own page named "Hunt found no threat"
+    (HHC2-02, E-18). Each table is read one time for the panel.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - lazy
+    from soc_ai.store.models import EntityObservation, Lead  # noqa: PLC0415 - lazy
+
+    if not related:
+        return []
+    ids = [int(r.lead_id) for r in related]
+    # The host names of the related leads.
+    values = [v for r in related for v in leads_store.lead_title_values(r.entities)]
+    labels = await first_line_svc.labels_for_settings(db, values, settings) if values else {}
+    leads = {int(x.id): x for x in await db.scalars(select(Lead).where(Lead.id.in_(ids)))}
+    hunts = (
+        await db.scalars(
+            select(Hunt).where(
+                or_(Hunt.id.in_([r.hunt_id for r in related if r.hunt_id]), Hunt.lead_id.in_(ids))
+            )
+        )
+    ).all()
+    hunts_by_id = {h.id: h for h in hunts}
+    verdicts = await hunt_svc.finding_verdicts(db, list(hunts_by_id))
+    alerts: dict[int, list[Any]] = {}
+    for o in await db.scalars(
+        select(EntityObservation).where(
+            EntityObservation.lead_id.in_(ids),
+            EntityObservation.spec_id == related_svc.ALERT_SPEC_ID,
+        )
+    ):
+        alerts.setdefault(int(o.lead_id or 0), []).append(o)
+    campaigns = await leads_store.campaign_leads(db, ids)
+    links = await campaign_svc.links_by_id(db, campaigns.values())
+    out: list[LeadRelatedOut] = []
+    for r in related:
+        lead_id = int(r.lead_id)
+        lead = leads[lead_id]
+        hunt = hunts_by_id.get(r.hunt_id or "")
+        found = verdicts.get(r.hunt_id or "")
+        hunt_status, hunt_label = _lead_hunt_state(hunt, found)
+        out.append(
+            LeadRelatedOut(
+                lead_id=lead_id,
+                entities=[list(e) for e in (r.entities or [])],
+                machine_names=_machine_names(r.entities, labels),
+                reason=r.reason,
+                formed_at=_iso(r.formed_at),
+                status=r.status,
+                hunt_status=hunt_status,
+                hunt_outcome_label=hunt_label,
+                hunt_outcome=_lead_hunt_outcome(hunt, found),
+                hunt_answer=_lead_hunt_answer(hunt),
+                hunt_threat_count=_hunt_tally(_hunts_of(lead, hunts), verdicts)[1],
+                true_positive_alerts=true_positive_alerts(alerts.get(lead_id, [])),
+                hunt_queued=leads_store.hunt_is_queued(
+                    lead, auto_hunt=auto_hunt, of_campaign=lead_id in campaigns
+                ),
+                reopened=lead_reopened(lead),
+                campaign=link_out(links.get(campaigns.get(lead_id, -1))),
+            )
+        )
+    return out
+
+
 async def _lead_detail_from_db(
     db: Any, lead: Any, lead_id: int, *, auto_hunt: bool = False, settings: Any = None
 ) -> LeadDetailOut:
@@ -5434,21 +5636,6 @@ async def _lead_detail_from_db(
     live = await _investigations_that_exist(db, [lead.investigation_id])
     cat = await effective_catalog(db)
     related = await leads_store.related_leads(db, lead)
-    # The host names of the related leads, one read for the panel.
-    related_values = [v for r in related for v in leads_store.lead_title_values(r.entities)]
-    related_labels = (
-        await first_line_svc.labels_for_settings(db, related_values, settings)
-        if related_values
-        else {}
-    )
-    # One query for every related lead's hunt, never one per row.
-    related_hunt_ids = [r.hunt_id for r in related if r.hunt_id]
-    related_hunts: dict[str, Hunt] = {}
-    if related_hunt_ids:
-        related_hunts = {
-            h.id: h
-            for h in (await db.scalars(select(Hunt).where(Hunt.id.in_(related_hunt_ids)))).all()
-        }
     from soc_ai.store.leads import derived_hold_reason  # noqa: PLC0415 - lazy
 
     # Every hunt on the lead, newest first, with the steps the hunt page lists.
@@ -5476,9 +5663,7 @@ async def _lead_detail_from_db(
         hunt,
         investigation_exists=lead.investigation_id in live,
         analytics={sid: spec.title for sid, spec in cat.listed.items()},
-        related=related,
-        related_hunts=related_hunts,
-        related_labels=related_labels,
+        related=await _related_leads_out(db, related, auto_hunt=auto_hunt, settings=settings),
         auto_hunt=auto_hunt,
         hold_reason=await derived_hold_reason(db, lead),
         lead_hunts=[_lead_hunt_out(h, steps.get(h.id, 0), verdicts.get(h.id)) for h in on_lead],
@@ -5538,9 +5723,7 @@ def _lead_detail(
     *,
     investigation_exists: bool = False,
     analytics: Mapping[str, str] | None = None,
-    related: Sequence[Any] | None = None,
-    related_hunts: dict[str, Hunt] | None = None,
-    related_labels: Mapping[str, Any] | None = None,
+    related: Sequence[LeadRelatedOut] | None = None,
     auto_hunt: bool = False,
     hold_reason: str | None = None,
     lead_hunts: Sequence[LeadHuntOut] | None = None,
@@ -5640,23 +5823,6 @@ def _lead_detail(
         for row in weight_by_kind(pairs)
     ]
     hunt_status, hunt_outcome_label = _lead_hunt_state(hunt, hunt_verdicts)
-    related_out: list[LeadRelatedOut] = []
-    for r in related or []:
-        # The related lead's OWN hunt, read once. The panel says Hunted where
-        # the strip says Hunted.
-        r_status, r_label = _lead_hunt_state((related_hunts or {}).get(r.hunt_id or ""))
-        related_out.append(
-            LeadRelatedOut(
-                lead_id=int(r.lead_id),
-                entities=[list(e) for e in (r.entities or [])],
-                machine_names=_machine_names(r.entities, related_labels or {}),
-                reason=r.reason,
-                formed_at=_iso(r.formed_at),
-                status=r.status,
-                hunt_status=r_status,
-                hunt_outcome_label=r_label,
-            )
-        )
     hold = hold_reason if hold_reason is not None else hold_reason_of(lead)
     return LeadDetailOut(
         id=lead.id,
@@ -5664,6 +5830,7 @@ def _lead_detail(
         hunt_status=hunt_status,
         hunt_outcome_label=hunt_outcome_label,
         hunt_outcome=_lead_hunt_outcome(hunt, hunt_verdicts),
+        true_positive_alerts=true_positive_alerts(rows),
         hunt_answer=_lead_hunt_answer(hunt),
         hunt_not_checked=_lead_hunt_gaps(hunt),
         repeats_after_close=repeats_after_close(lead, rows)[0],
@@ -5693,8 +5860,8 @@ def _lead_detail(
         decisions=_decisions_out(lead),
         hold_reason=hold,
         hold_sentence=hold_sentence_of(lead, hold),
-        related=related_out,
-        related_count=len(related_out),
+        related=list(related or []),
+        related_count=len(related or []),
         hunts=list(lead_hunts or []),
         newest_hunt=lead_hunts[0] if lead_hunts else None,
         reopened=lead_reopened(lead),

@@ -6,6 +6,7 @@ import { cancelHunt, deleteInvestigation, getInvestigation, isNotFound, type Inv
 import { demoRefusal, useActionsClosed } from '../lib/demo';
 import { useToast } from '../lib/toast';
 import { useAsync } from '../lib/useAsync';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { useChatActionRefresh } from '../lib/chatActions';
 import { useTabTitle } from '../lib/useTabTitle';
 import { TOPBAR_NAME_CHARS } from '../lib/huntBrief';
@@ -170,6 +171,7 @@ export function InvestigationPage() {
   // a reload. With neither, the way out is the list of investigations, which
   // holds every run, a run that does not exist included.
   const shell = useOptionalShell();
+  const wide = useMediaQuery('(min-width: 640px)');
   const previousPage = shell?.previousPage ?? null;
   // The top bar names the investigation with its rule, as the title does,
   // and keeps the id in the hover text. It read "Investigation / <ULID>"
@@ -183,7 +185,12 @@ export function InvestigationPage() {
   }, [setCrumbName, id, crumbName]);
   const missing = !inv && !!error && isNotFound(error);
   const backTo = previousPage?.path ?? fromHunt ?? '/investigations';
-  const backLabel = previousPage?.label ?? (fromHunt ? 'Hunt' : 'Investigations');
+  // Between two investigations the link named the page that is open. It names
+  // the previous one, and each other back link names its page only (E-13).
+  const fromInvestigation = previousPage?.path.startsWith('/investigation/') ?? false;
+  const backLabel = fromInvestigation
+    ? 'Previous investigation'
+    : previousPage?.label ?? (fromHunt ? 'Hunt' : 'Investigations');
   // The confirm of Delete holds the id of the investigation that the analyst
   // opened it on. The confirm is no modal, the page body links other
   // investigations, and the route keeps this page for each of them. The
@@ -282,6 +289,23 @@ export function InvestigationPage() {
       </div>
     ) : undefined;
 
+  // The campaign leads the page: the campaign is the unit of work, and this
+  // investigation is one part of it (owner, 2026-11-14). Under 640 px the
+  // strip follows the brief, because it pushed the verdict to 64 percent of
+  // the first screen of a phone (CI-42, decision E-14).
+  const campaignEl = (space: string) => (
+    <>
+      <InvestigationCampaignStrip campaign={stripCampaign} className={`mx-auto max-w-workstation ${space}`} />
+      {leftCampaign && (
+        <InvestigationCampaignLeft
+          campaign={leftCampaign}
+          verdictChanged={frozenStrip?.verdict !== inv?.verdict}
+          className={`mx-auto max-w-workstation ${space}`}
+        />
+      )}
+    </>
+  );
+
   return (
     <div ref={pageScrollRef} className={pageFrame('object')}>
       {/* The way back. The title of the page is the title of the brief, so
@@ -299,7 +323,8 @@ export function InvestigationPage() {
           className="flex flex-none items-center gap-1.5 whitespace-nowrap text-body text-dim transition-colors duration-120 ease-out hover:text-text"
         >
           {/* The back link names the page and no more, as on the hunt, the
-              lead and the host page (seams 2026-12-06, S8). */}
+              lead and the host page (seams 2026-12-06, S8). The link to
+              another investigation adds "Previous" (E-13). */}
           <ChevronLeft size={13} /> {backLabel}
         </Link>
         {!inv && (
@@ -330,16 +355,7 @@ export function InvestigationPage() {
       {delErr && (
         <PressError text={delErr} className="mx-auto mb-3 max-w-workstation text-meta text-danger" />
       )}
-      {/* The campaign leads the page: the campaign is the unit of work, and
-          this investigation is one part of it (owner, 2026-11-14). */}
-      <InvestigationCampaignStrip campaign={stripCampaign} className="mx-auto mb-3 max-w-workstation" />
-      {leftCampaign && (
-        <InvestigationCampaignLeft
-          campaign={leftCampaign}
-          verdictChanged={frozenStrip?.verdict !== inv?.verdict}
-          className="mx-auto mb-3 max-w-workstation"
-        />
-      )}
+      {wide && campaignEl('mb-3')}
 
 
       {/* Only on the first load — never on a poll refresh (it would remount the
@@ -364,7 +380,7 @@ export function InvestigationPage() {
               what="investigation"
               id={id}
               backTo={backTo}
-              backLabel={`Back to ${backLabel}`}
+              backLabel={fromInvestigation ? 'Back to the previous investigation' : `Back to ${backLabel}`}
             />
           ) : (
             // A genuine outage is the one failure the analyst can act on: wait
@@ -407,6 +423,7 @@ export function InvestigationPage() {
           <Investigation
             inv={inv}
             layout="page"
+            afterBrief={wide ? undefined : campaignEl('mt-4')}
             onReHunt={(newId) => {
               if (newId !== id) startedId = newId;
               navigate(`/investigation/${newId}`);

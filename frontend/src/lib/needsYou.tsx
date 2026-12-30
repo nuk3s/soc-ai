@@ -216,11 +216,11 @@ export function threatDecisionCount(data: NeedsYouCount): number {
   return decisionCount(data);
 }
 
-/** True when a part of the threat decisions could not be read: the red
- *  number is then a floor. */
+/** True when a part of the threat decisions could not be read, or when more
+ *  investigations can wait than soc-ai read: the red number is then a floor. */
 export function threatDecisionFloor(data: NeedsYouCount): boolean {
   if (typeof data.threat_decisions !== 'number') return decisionFloor(data);
-  return data.unknown.some((key) => (THREAT_PART_KEYS as ReadonlyArray<string>).includes(key));
+  return investigationsFloor(data) || data.unknown.some((key) => (THREAT_PART_KEYS as ReadonlyArray<string>).includes(key));
 }
 
 /** True when a part of the number could not be read: the count is then a
@@ -230,7 +230,13 @@ export function threatDecisionFloor(data: NeedsYouCount): boolean {
  *  the sum with no "+" (review 2026-11-23, Y3). */
 export function decisionFloor(data: NeedsYouCount): boolean {
   const keys = decisionKeys(data) as ReadonlyArray<string>;
-  return data.unknown.some((key) => keys.includes(key)) || alertGroupFloor(data);
+  return data.unknown.some((key) => keys.includes(key)) || alertGroupFloor(data) || investigationsFloor(data);
+}
+
+/** True when the count of the investigations that wait is a floor: soc-ai reads
+ *  a limited number of true positives, and more can wait. */
+export function investigationsFloor(data: NeedsYouCount | null): boolean {
+  return data?.investigations_floor === true && typeof data.investigations_waiting === 'number';
 }
 
 /** True when the count of the alert groups is a floor: the grid stopped at
@@ -510,17 +516,17 @@ function allNeedsYouLines(data: NeedsYouCount | null): NeedsYouLine[] {
       return {
         ...line,
         to: needsYouPartLink(line.key, data),
-        text: line.count === null ? '' : lineText(line.key, line.count, alertCountLow(data)),
+        text: line.count === null ? '' : lineText(line.key, line.count, alertCountLow(data), investigationsFloor(data)),
       };
     });
 }
 
-function lineText(key: PartKey, n: number, alertsLow: boolean): string {
+function lineText(key: PartKey, n: number, alertsLow: boolean, investigationsLow: boolean): string {
   switch (key) {
     case 'campaigns':
       return `${n} ${plural(n, 'campaign waits', 'campaigns wait')} on your decision`;
     case 'investigations_waiting':
-      return `${n} ${plural(n, 'investigation waits', 'investigations wait')} on your decision`;
+      return `${investigationsLow ? 'At least ' : ''}${n} ${plural(n, 'investigation waits', 'investigations wait')} on your decision`;
     case 'leads_needing_decision':
       return `${n} ${plural(n, 'lead waits', 'leads wait')} on a decision`;
     case 'unread_shadow_hits':

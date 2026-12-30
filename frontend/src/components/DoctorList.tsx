@@ -3,7 +3,7 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
 
 import { ApiError, getApiKeys, getPreflightDetail, refreshPreflight } from '../lib/api';
-import { type DoctorFix, doctorFix, rowsByGrade } from '../lib/doctorFix';
+import { type DoctorFix, checkName, doctorFix, hintBesideCommand, rowsByGrade } from '../lib/doctorFix';
 import { emitPreflightChanged } from '../lib/systemState';
 import type { PreflightDetail, PreflightRow } from '../lib/types';
 import { ago, timeTitle, utcTimesInText } from '../lib/timeRange';
@@ -364,6 +364,7 @@ export function DoctorList({
         <ul className="divide-y divide-border-faint border-t border-border-faint">
           {shown.map((r, i) => {
             const grade = gradeOf(r.status);
+            const fix = doctorFix(r);
             return (
               <li
                 key={`${r.name}-${i}`}
@@ -374,28 +375,25 @@ export function DoctorList({
                   <span data-testid="doctor-status">{gradeLabel(r.status)}</span>
                 </StateChip>
                 <div className="min-w-0 flex-1">
-                  <span className="font-semibold text-text-2">{r.name}</span>
+                  <span className="font-semibold text-text-2">{checkName(r.name)}</span>
                   <span className="text-dim">: <TimeText text={utcTimesInText(r.detail)} /></span>
                   {r.hint && (
                     // A remedy names a command in backticks. HelpText renders
                     // it as code (dogfood round 2, V2-3).
                     <div data-testid="doctor-fix" className="mt-0.5 max-w-[80ch] text-faint">
-                      <HelpText text={r.hint} />
+                      <HelpText text={hintBesideCommand(r.hint, fix?.command ?? null)} />
                     </div>
                   )}
-                  {(() => {
-                    const fix = doctorFix(r);
-                    return fix ? (
-                      <FixControls
-                        fix={fix}
-                        settingTarget={resolveSetting}
-                        onChangePassword={() => {
-                          passwordReturn.current = document.activeElement as HTMLElement | null;
-                          setPasswordOpen(true);
-                        }}
-                      />
-                    ) : null;
-                  })()}
+                  {fix && (
+                    <FixControls
+                      fix={fix}
+                      settingTarget={resolveSetting}
+                      onChangePassword={() => {
+                        passwordReturn.current = document.activeElement as HTMLElement | null;
+                        setPasswordOpen(true);
+                      }}
+                    />
+                  )}
                 </div>
               </li>
             );

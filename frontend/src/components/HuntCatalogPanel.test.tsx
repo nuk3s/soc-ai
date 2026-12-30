@@ -105,6 +105,19 @@ describe('HuntCatalogPanel', () => {
   });
 });
 
+// HHC2-20 with term T-17: a count of what a sweep read is a count of events.
+it.each([
+  ['undecided', { undecided_docs: 40 }, 'found 40 events that match'],
+  ['unattributed', { unattributed_docs: 40 }, 'matched 40 events that it could not group'],
+  ['truncated', { truncated_docs: 40 }, '40 events are in scopes'],
+])('names events in the hover of the %s chip', async (word, over, words) => {
+  vi.mocked(getHuntCatalog).mockResolvedValue({ ...CATALOG, specs: [{ ...SPEC, ...over }] });
+  mount();
+  const title = (await screen.findByText(`40 ${word}`)).closest('[title]')!.getAttribute('title');
+  expect(title).toContain(words);
+  expect(title).not.toMatch(/document/i);
+});
+
 // F2, RH14, H5. The Operate panel said "live" on analytics no sweep had run,
 // showed "live" and "shadow" on one profile row, and printed "blind 489" on a
 // 336-host estate with no word on the cap.

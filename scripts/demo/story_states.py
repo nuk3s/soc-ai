@@ -54,6 +54,7 @@ from scripts.demo import build_story as bs
 from scripts.demo import story as st
 from scripts.demo.frames import flow_id, transport_of
 from soc_ai.agent.context import HuntSubject, _id_shaped, _subject_findings
+from soc_ai.so_client.models import SoAlert
 
 ago, iso, at_iso = st.ago, st.iso, bs.at_iso
 demo_id, es_id = bs.demo_id, bs.es_id
@@ -369,7 +370,10 @@ def activity(out: States, by_id: dict[str, dict[str, Any]]) -> None:
                 {
                     "tool_name": "ack_alert",
                     "tool_args": {"alert_id": ACT_FP_ALERT},
-                    "rationale": "No record shows a file of this connection.",
+                    "rationale": (
+                        f"ws-sales-02 ({sales02}) opened a connection to {st.DROPPER_HOST}, "
+                        "and no record shows a file."
+                    ),
                 }
             ],
         )
@@ -556,7 +560,7 @@ def queue(out: States) -> None:
                 "The backup server bkp01 read a page of its backup provider with curl. The "
                 "nightly backup of bkp01 goes to the same address."
             ),
-            why="The backup server reads a page of its provider",
+            why=f"bkp01 ({st.ip_of('bkp01')}) read a page of its backup provider with curl",
         )
     )
     out.investigations.append(
@@ -569,7 +573,7 @@ def queue(out: States) -> None:
             started=ago(hours=20),
             confidence=0.8,
             summary="build01 downloads packed release tools from its package mirror.",
-            why="The build server downloads its release tools",
+            why=f"build01 ({st.ip_of('build01')}) downloaded its release tools from its package mirror",
             # The connections of the spike, the first one of the pair, and the alert.
             seen=bs.SPIKES[10].count + 2,
         )
@@ -587,7 +591,7 @@ def queue(out: States) -> None:
                 "scan01 is the vulnerability scanner of the IT team. Its scan of web01 sends "
                 "the Nmap user agent."
             ),
-            why="The alert comes from a scan of the IT team",
+            why=f"scan01 ({st.ip_of('scan01')}), the scanner of the IT team, scanned web01 ({st.ip_of('web01')})",
             classtype="Attempted Information Leak",
         )
     )
@@ -1306,6 +1310,23 @@ def _row_documents(run: dict[str, Any]) -> list[dict[str, Any]]:
     return docs
 
 
+def _hold_rows(run: dict[str, Any]) -> list[dict[str, Any]]:
+    """Put the records of the steps in the alert context, and return their grid documents.
+
+    The prefetch of an investigation reads the records of the flow and of the hosts of the
+    alert. The page joins each cited id to a record of that context, so a cited row that no
+    list holds shows its bare id.
+    """
+    docs = _row_documents(run)
+    [context] = [e["payload"] for e in run["events"] if e["kind"] == "enriched_alert_context"]
+    flow = context["alert"]["network_community_id"]
+    for doc in docs:
+        record = SoAlert.from_es_hit(doc).model_dump(mode="json", exclude_none=True)
+        same_flow = record["network_community_id"] == flow
+        context["community_id_events" if same_flow else "host_events"].append(record)
+    return docs
+
+
 def _machine_keys(tables: dict[str, list[dict[str, Any]]]) -> dict[str, str]:
     return {str(m["name"]): str(m["machine_key"]) for m in tables["host_machine"] if m.get("name")}
 
@@ -1468,7 +1489,7 @@ def campaigns(out: States, tables: dict[str, list[dict[str, Any]]]) -> None:
         opening="The request holds an OGNL expression. I check the answer of web01.",
     )
     out.investigations += [b1, b1b, b2, b3, c1]
-    out.documents += [doc for run in (b1, b2, b3) for doc in _row_documents(run)]
+    out.documents += [doc for run in (b1, b2, b3) for doc in _hold_rows(run)]
 
     parties = [
         {

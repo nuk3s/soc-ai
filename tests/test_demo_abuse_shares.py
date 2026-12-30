@@ -40,7 +40,22 @@ from sqlalchemy import text
 from starlette.datastructures import Headers
 
 from tests.demo_abuse import assert_caches_in_bounds, read_different_pages
-from tests.demo_app import ORIGIN, RESET, STATUS, Clock, Demo, refused, running_demo, touch
+from tests.demo_app import (
+    ORIGIN,
+    REQUEST_SECONDS,
+    RESET,
+    STATUS,
+    Clock,
+    Demo,
+    LimitedTransport,
+    all_places,
+    holding,
+    own_sweep,
+    refused,
+    running_demo,
+    touch,
+    until,
+)
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -82,10 +97,9 @@ async def come(demo: Demo, address: str | None = None) -> AsyncIterator[httpx.As
 def _direct(demo: Demo, address: str) -> httpx.AsyncClient:
     """A visitor whose own address is the peer."""
     return httpx.AsyncClient(
-        transport=httpx.ASGITransport(app=demo.app, client=(address, 4711)),
+        transport=LimitedTransport(app=demo.app, client=(address, 4711)),
         base_url=ORIGIN,
         headers={"Origin": ORIGIN, "Sec-Fetch-Site": "same-origin"},
-        timeout=60,
     )
 
 
@@ -390,7 +404,7 @@ async def test_a_file_that_waits_too_long_beside_a_free_place_gives_no_error(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The same step for the files, through the door, with its real time limit."""
-    monkeypatch.setattr(limits, "FILE_WAIT_SECONDS", 0.2)
+    monkeypatch.setattr(limits, "FILE_WAIT_SECONDS", 1.0)
     door = _door(demo)
     monkeypatch.setattr(door.files, "free", 0)
     loop = asyncio.get_running_loop()
@@ -400,7 +414,7 @@ async def test_a_file_that_waits_too_long_beside_a_free_place_gives_no_error(
             while door.files.waiting < 3:  # noqa: ASYNC110 - the gate has no event
                 await asyncio.sleep(0.001)
         # The loop is busy past the limit, so each wait ends in one step with the place.
-        ends = loop.time() + 0.3
+        ends = loop.time() + 1.1
         errors: list[Exception] = []
 
         def free() -> None:
@@ -410,7 +424,7 @@ async def test_a_file_that_waits_too_long_beside_a_free_place_gives_no_error(
                 errors.append(error)
 
         loop.call_at(ends, free)
-        loop.call_soon(time.sleep, 0.4)
+        loop.call_soon(time.sleep, 1.2)
         answers = [answer.status_code for answer in await asyncio.gather(*files)]
     assert not errors
     assert 500 not in answers
@@ -440,22 +454,22 @@ async def test_one_visitor_with_many_slow_reads_does_not_hold_the_others(
     """One cookie has a share of the gate in both cases."""
     if addresses[0]:
         monkeypatch.setattr(demo.settings, "proxy_trusted_ips", [PROXY])
-    release = asyncio.Event()
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
-
-    async with come(demo, addresses[0]) as attacker, come(demo, addresses[1]) as other:
-        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
-        reads = [
-            asyncio.create_task(attacker.get("/api/v1/campaigns", params={"x": n}))
-            for n in range(60)
-        ]
-        await asyncio.sleep(0.5)
+    async with (
+        come(demo, addresses[0]) as attacker,
+        come(demo, addresses[1]) as other,
+        holding() as held,
+    ):
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
+        reads = [held.start(attacker.get("/api/v1/campaigns", params={"x": n})) for n in range(60)]
+        most = limits.REQUESTS_IN_GATE_PER_COOKIE
+        await until(
+            lambda: sum(task.done() for task in reads) == 60 - most, "the refusals of the reads"
+        )
+        assert demo.edge._gate.waiting == most - limits.REQUESTS_AT_WORK_PER_COOKIE
         assert demo.edge._gate.free >= limits.REQUESTS_AT_WORK - limits.REQUESTS_AT_WORK_PER_COOKIE
         async with asyncio.timeout(20):
             assert (await other.get("/api/v1/me?x=1")).status_code == 200
-        release.set()
+        held.release.set()
         answers = await asyncio.gather(*reads)
         assert sum(answer.status_code == 200 for answer in answers) == (
             limits.REQUESTS_IN_GATE_PER_COOKIE
@@ -468,25 +482,23 @@ async def test_one_visitor_with_many_slow_reads_does_not_hold_the_others(
 async def test_one_address_with_many_cookies_has_a_share_of_the_gate(
     proxied: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    release = asyncio.Event()
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
-
     async with contextlib.AsyncExitStack() as stack:
         cookies = [await stack.enter_async_context(come(proxied, ATTACKER)) for _ in range(6)]
         other = await stack.enter_async_context(come(proxied, OTHER))
-        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
+        held = await stack.enter_async_context(holding())
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
         reads = [
-            asyncio.create_task(cookies[n % 6].get("/api/v1/campaigns", params={"x": n}))
-            for n in range(120)
+            held.start(cookies[n % 6].get("/api/v1/campaigns", params={"x": n})) for n in range(120)
         ]
-        await asyncio.sleep(0.5)
+        most = limits.REQUESTS_IN_GATE_PER_ADDRESS
+        await until(
+            lambda: sum(task.done() for task in reads) == 120 - most, "the refusals of the reads"
+        )
         gate = proxied.edge._gate
         assert gate.free == limits.REQUESTS_AT_WORK - limits.REQUESTS_AT_WORK_PER_ADDRESS
         async with asyncio.timeout(20):
             assert (await other.get("/api/v1/me?x=1")).status_code == 200
-        release.set()
+        held.release.set()
         answers = await asyncio.gather(*reads)
         done = sum(answer.status_code == 200 for answer in answers)
         assert done == limits.REQUESTS_IN_GATE_PER_ADDRESS
@@ -496,28 +508,27 @@ async def test_a_shared_read_does_not_wait_in_the_queue_of_another_visitor(
     proxied: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The attacker asks for the shared page first, behind its own slow reads."""
-    release = asyncio.Event()
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
-
-    async with come(proxied, ATTACKER) as attacker, come(proxied, OTHER) as other:
-        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
+    async with (
+        come(proxied, ATTACKER) as attacker,
+        come(proxied, OTHER) as other,
+        holding() as held,
+    ):
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
         reads = [
-            asyncio.create_task(attacker.get("/api/v1/campaigns", params={"x": n}))
+            held.start(attacker.get("/api/v1/campaigns", params={"x": n}))
             for n in range(limits.REQUESTS_AT_WORK_PER_COOKIE)
         ]
-        await asyncio.sleep(0.2)
+        gate = proxied.edge._gate
+        await until(lambda: gate.free == limits.REQUESTS_AT_WORK - len(reads), "the reads at work")
         # More pages than the visitor has places, so some of them wait in both queues.
         pages = ["me", "leads", "hunts", "threats", "hosts", "rule-decisions"]
-        shared = [asyncio.create_task(attacker.get(f"/api/v1/{page}")) for page in pages]
+        shared = [held.start(attacker.get(f"/api/v1/{page}")) for page in pages]
+        await until(lambda: gate.waiting == len(pages), "the shared reads in the queue")
         async with asyncio.timeout(20):
-            while len(proxied.edge._gate._queue) < len(pages):  # noqa: ASYNC110 - the gate has no event
-                await asyncio.sleep(0.01)
             answers = await asyncio.gather(*(other.get(f"/api/v1/{page}") for page in pages))
         assert [answer.status_code for answer in answers] == [200] * len(pages)
         assert not any(task.done() for task in shared)
-        release.set()
+        held.release.set()
         assert [answer.content for answer in await asyncio.gather(*shared)] == [
             answer.content for answer in answers
         ]
@@ -562,33 +573,36 @@ async def test_requests_that_wait_for_a_body_hold_no_place(
 ) -> None:
     monkeypatch.setattr(limits, "REQUESTS_HELD", 3)
     monkeypatch.setattr(limits, "BODIES_AWAITED", 8)
-    release = asyncio.Event()
+    # The number ends the waits here. On a loaded machine, the time could end them first.
+    monkeypatch.setattr("soc_ai.demo.edge._BODY_SECONDS", REQUEST_SECONDS)
+    door = _door(demo)
 
-    async def never() -> AsyncIterator[bytes]:
-        yield b"{"
-        await release.wait()
-        yield b"}"
+    async with come(demo) as attacker, come(demo) as other, holding() as held:
 
-    async with come(demo) as attacker, come(demo) as other:
+        async def never() -> AsyncIterator[bytes]:
+            yield b"{"
+            await held.release.wait()
+            yield b"}"
+
+        def settled() -> bool:
+            """Each request waits for its body or has its refusal."""
+            return len(door.bodies) + sum(task.done() for task in held.tasks) == len(held.tasks)
+
         path = "/api/v1/alerts/assign"
-        held = []
         for _ in range(12):
-            held.append(asyncio.create_task(attacker.post(path, content=never())))
-            await asyncio.sleep(0.05)  # a request holds a place on its way to the edge
-        async with asyncio.timeout(20):
-            while len(_door(demo).bodies) < 8 or sum(task.done() for task in held) < 4:  # noqa: ASYNC110 - the register has no event
-                await asyncio.sleep(0.01)
-        door = _door(demo)
+            held.start(attacker.post(path, content=never()))
+            await until(settled, "the wait for the body")
+        assert (len(door.bodies), sum(task.done() for task in held.tasks)) == (8, 4)
         assert door.held == 0
         for page in ("/api/v1/me", "/app/"):
             assert (await other.get(page)).status_code != 503
         # An action works too: its body comes at once, so its wait is not the oldest.
         assert (await touch(other)).status_code == 200
-        ended = [task for task in held if task.done()]
+        ended = [task for task in held.tasks if task.done()]
         assert all(refused(task.result(), REFUSE_SLOW_BODY) for task in ended)
-        release.set()
-        await asyncio.gather(*held)
-        assert door.held == len(_door(demo).bodies) == 0
+        held.release.set()
+        await asyncio.gather(*held.tasks)
+        assert door.held == len(door.bodies) == 0
         assert not door.by_address
 
 
@@ -596,13 +610,22 @@ async def test_270_connections_with_no_body_do_not_stop_the_pages(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The attack of the review on real sockets, with 6 cookies."""
+    # On a loaded machine, the first waits could end before the last connection comes.
+    monkeypatch.setattr("soc_ai.demo.edge._BODY_SECONDS", REQUEST_SECONDS)
     listener = socket.create_server(("127.0.0.1", 0))
     port = listener.getsockname()[1]
     monkeypatch.setattr(
         egress, "_allowed", frozenset({*(egress._allowed or ()), listener.getsockname()})
     )
     server = uvicorn.Server(
-        uvicorn.Config(demo.app, loop="asyncio", lifespan="off", ws="none", log_config=None)
+        uvicorn.Config(
+            demo.app,
+            loop="asyncio",
+            lifespan="off",
+            ws="none",
+            log_config=None,
+            timeout_graceful_shutdown=30,
+        )
     )
     served = asyncio.create_task(server.serve([listener]))
     origin = f"http://127.0.0.1:{port}"
@@ -642,21 +665,17 @@ async def test_one_address_has_a_share_of_the_door(
     proxied: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(limits, "REQUESTS_HELD_PER_ADDRESS", 2)
-    release = asyncio.Event()
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
-
-    async with come(proxied, ATTACKER) as attacker, come(proxied, OTHER) as other:
-        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
-        reads = [
-            asyncio.create_task(attacker.get("/api/v1/campaigns", params={"x": n}))
-            for n in range(2)
-        ]
-        await asyncio.sleep(0.2)
+    async with (
+        come(proxied, ATTACKER) as attacker,
+        come(proxied, OTHER) as other,
+        holding() as held,
+    ):
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
+        reads = [held.start(attacker.get("/api/v1/campaigns", params={"x": n})) for n in range(2)]
+        await until(lambda: _door(proxied).held == 2, "the two reads in the door")
         assert refused(await attacker.get("/api/v1/me"), REFUSE_SHARE)
         assert (await other.get("/api/v1/me")).status_code == 200
-        release.set()
+        held.release.set()
         assert [answer.status_code for answer in await asyncio.gather(*reads)] == [200, 200]
 
 
@@ -702,27 +721,33 @@ async def test_files_that_nobody_takes_do_not_stop_the_other_visitors(
         monkeypatch.setattr(demo.settings, "proxy_trusted_ips", [PROXY])
     monkeypatch.setattr(limits, "FILE_WAIT_SECONDS", 0.3)
     door = _door(demo)
-    release = asyncio.Event()
     real = door.app
 
-    async def stuck(scope: Any, receive: Any, send: Any) -> None:
-        if scope["path"].endswith("/stuck.js"):
-            await release.wait()
-        await real(scope, receive, send)
+    async with (
+        come(demo, ATTACKER) as attacker,
+        come(demo, OTHER) as other,
+        holding() as held,
+    ):
 
-    async with come(demo, ATTACKER) as attacker, come(demo, OTHER) as other:
+        async def stuck(scope: Any, receive: Any, send: Any) -> None:
+            if scope["path"].endswith("/stuck.js"):
+                await held.release.wait()
+            await real(scope, receive, send)
+
         monkeypatch.setattr(door, "app", stuck)
-        files = [asyncio.create_task(attacker.get("/app/assets/stuck.js")) for _ in range(300)]
-        await asyncio.sleep(0.1)
+        files = [held.start(attacker.get("/app/assets/stuck.js")) for _ in range(300)]
         places = limits.FILES_HELD_PER_ADDRESS
-        assert limits.FILES_HELD - door.files.free == places
+        await until(lambda: limits.FILES_HELD - door.files.free == places, "the share of files")
         assert (await other.get("/api/v1/me")).status_code == 200
         assert (await other.get("/app/")).status_code != 503
         assert (await other.get("/app/assets/none.js")).status_code != 503
-        await asyncio.sleep(0.4)
         # A file that waits too long gets a refusal, so the register does not stay full.
+        await until(
+            lambda: sum(task.done() for task in files) == 300 - places, "the refusals of the files"
+        )
         assert not door.files._queue
-        release.set()
+        assert limits.FILES_HELD - door.files.free == places
+        held.release.set()
         answers = [answer.status_code for answer in await asyncio.gather(*files)]
         assert answers.count(503) == 300 - places
     assert door.files.free == limits.FILES_HELD
@@ -763,11 +788,7 @@ async def test_a_client_with_two_addresses_leaves_room_for_the_others(
     proxied: Demo, monkeypatch: pytest.MonkeyPatch, addresses: tuple[str, str]
 ) -> None:
     """The copies, the investigations, and the queue. The victim opens two pages at once."""
-    release = asyncio.Event()
     alert = {"alert_id": proxied.app.state.demo_fixtures["replays"][0]["alert_es_id"]}
-
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        await release.wait()
 
     async with contextlib.AsyncExitStack() as stack:
         cookies = [
@@ -782,23 +803,33 @@ async def test_a_client_with_two_addresses_leaves_room_for_the_others(
             for client in (cookies[1], cookies[7]):
                 assert refused(await client.post(HUNT, json=alert), REFUSE_ADDRESS_BUSY)
             assert (await other.post(HUNT, json=alert)).status_code == 200
-        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
+        held = await stack.enter_async_context(holding())
+        monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
         reads = [
-            asyncio.create_task(client.get("/api/v1/campaigns", params={"x": n}))
+            held.start(client.get("/api/v1/campaigns", params={"x": n}))
             for n in range(20)
             for client in cookies
         ]
-        await asyncio.sleep(0.5)
+        most = 2 * limits.REQUESTS_IN_GATE_PER_ADDRESS
+        await until(
+            lambda: sum(task.done() for task in reads) == len(reads) - most,
+            "the refusals of the reads",
+        )
         gate = proxied.edge._gate
         assert sum(gate._present[key] for key in gate._present if key.startswith("address")) == (
-            2 * limits.REQUESTS_IN_GATE_PER_ADDRESS
+            most
         )
         pages = [
-            asyncio.create_task(other.get("/api/v1/me", params={"x": n}))
+            held.start(other.get("/api/v1/me", params={"x": n}))
             for n in range(limits.REQUESTS_IN_GATE_PER_COOKIE)
         ]
-        await asyncio.sleep(0.2)
-        release.set()
+        await until(
+            lambda: (
+                gate._present[f"address {OTHER}"] + sum(task.done() for task in pages) == len(pages)
+            ),
+            "the pages of the other visitor in the gate",
+        )
+        held.release.set()
         assert {answer.status_code for answer in await asyncio.gather(*pages)} == {200}
         await asyncio.gather(*reads)
 
@@ -932,6 +963,40 @@ async def test_a_savepoint_of_a_reader_leaves_the_template_as_it_is(demo: Demo) 
     assert template.stat().st_mode & 0o777 == 0o400, "nothing writes it after the build"
 
 
+# -- the tests of this file share one demo ------------------------------------------------
+
+
+async def test_a_test_that_fails_leaves_no_request_in_the_gate(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The defect: the reads of a failed test kept their places, and the next test hung."""
+    gate = demo.edge._gate
+
+    async def fails() -> None:
+        async with come(demo) as visitor, holding() as held:
+            monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", held.slow)
+            for number in range(10):
+                held.start(visitor.get("/api/v1/campaigns", params={"x": number}))
+            await until(lambda: gate.waiting == 7, "the reads in the queue")
+            raise AssertionError("planted")
+
+    with pytest.raises(AssertionError, match="planted"):
+        await fails()
+    assert (gate.free, gate.waiting) == (limits.REQUESTS_AT_WORK, 0)
+    assert not gate._present
+
+
+async def test_a_request_with_no_answer_ends_at_the_limit(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """httpx ignores its own time limit for an app in the same process."""
+    async with come(demo) as visitor, all_places(demo.edge._gate):
+        monkeypatch.setattr("tests.demo_app.REQUEST_SECONDS", 0.2)
+        with pytest.raises(httpx.ReadTimeout, match="/api/v1/me"):
+            await visitor.get("/api/v1/me")
+        assert demo.edge._gate.waiting == 0
+
+
 # -- A-3: a copy that ends while its request waits ----------------------------------------
 
 
@@ -940,17 +1005,16 @@ async def test_a_request_whose_copy_ended_in_the_queue_gets_the_ended_refusal(
     demo: Demo, page: str
 ) -> None:
     gate = demo.edge._gate
-    async with demo.with_copy() as (client, copy):
-        for _ in range(limits.REQUESTS_AT_WORK):
-            assert await gate.enter()
-        late = asyncio.create_task(client.get(f"/api/v1/{page}"))
-        state = asyncio.create_task(client.get(STATUS))
-        async with asyncio.timeout(10):
-            while len(gate._queue) < 2:  # noqa: ASYNC110 - the gate has no event
-                await asyncio.sleep(0.01)
+    async with (
+        demo.with_copy() as (client, copy),
+        holding() as held,
+        all_places(gate) as give_back,
+    ):
+        late = held.start(client.get(f"/api/v1/{page}"))
+        state = held.start(client.get(STATUS))
+        await until(lambda: gate.waiting == 2, "the two requests in the queue")
         await demo.registry.end(copy, "test")
-        for _ in range(limits.REQUESTS_AT_WORK):
-            gate.leave()
+        give_back()
         assert refused(await late, REFUSE_ENDED)
         assert (await state).json()["copy"] == "ended"
 
@@ -961,27 +1025,28 @@ async def test_the_press_after_the_ended_refusal_works(
 ) -> None:
     """The copy ends while its request waits in the queue, or while its route works."""
     gate = demo.edge._gate
-    entered, release = asyncio.Event(), asyncio.Event()
+    entered = asyncio.Event()
 
-    async def slow(*_args: Any, **_kwargs: Any) -> None:
-        entered.set()
-        await release.wait()
+    async with contextlib.AsyncExitStack() as stack:
+        client, copy = await stack.enter_async_context(demo.with_copy())
+        held = await stack.enter_async_context(holding())
 
-    async with demo.with_copy() as (client, copy):
+        async def slow(*_args: Any, **_kwargs: Any) -> None:
+            entered.set()
+            await held.release.wait()
+
         if queued:
-            for _ in range(limits.REQUESTS_AT_WORK):
-                assert await gate.enter()
+            give_back = await stack.enter_async_context(all_places(gate))
         else:
             monkeypatch.setattr("soc_ai.campaigns.service.ensure_fresh", slow)
-        late = asyncio.create_task(touch(client) if press else client.get("/api/v1/campaigns"))
-        async with asyncio.timeout(10):
-            while not (gate._queue if queued else entered.is_set()):  # noqa: ASYNC110 - the gate has no event
-                await asyncio.sleep(0.01)
+        late = held.start(touch(client) if press else client.get("/api/v1/campaigns"))
+        await until(
+            lambda: gate.waiting if queued else entered.is_set(), "the request in the queue or work"
+        )
         await demo.registry.end(copy, "test")
-        release.set()
+        held.release.set()
         if queued:
-            for _ in range(limits.REQUESTS_AT_WORK):
-                gate.leave()
+            give_back()
         assert refused(await late, REFUSE_ENDED)
         assert (await touch(client)).status_code == 200
         assert (await client.get(STATUS)).json()["copy"] == "active"
@@ -1091,6 +1156,7 @@ async def test_a_view_that_the_grid_makes_late_goes_too(
 ) -> None:
     """The PUT times out and the grid still serves it, after the DELETE of the app."""
     registry = demo.registry
+    sweep = own_sweep(demo, monkeypatch)
     real = registry._http
     assert real is not None
     late: list[Callable[[], Any]] = []
@@ -1105,16 +1171,16 @@ async def test_a_view_that_the_grid_makes_late_goes_too(
     monkeypatch.setattr(registry, "_http", Http())
     async with come(demo) as client:
         assert refused(await touch(client), REFUSE_FULL)
-        await registry.sweep()
+        await sweep()
         assert demo.grid.views == {}
         await late[0]()
         assert len(demo.grid.views) == 1
-        await registry.sweep()
+        await sweep()
         assert demo.grid.views == {}
         assert not registry._lost_views
         # A view that never comes leaves the list too.
         demo.clock.now += 60
         assert refused(await touch(client), REFUSE_FULL)
         demo.clock.now += 60
-        await registry.sweep()
+        await sweep()
         assert not registry._lost_views

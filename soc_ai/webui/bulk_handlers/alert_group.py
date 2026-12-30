@@ -28,6 +28,8 @@ acknowledge (``routes_alert_actions._scan_group``) and writes them through
 :func:`~soc_ai.webui.bulk_writes.ack_bounded`, the one bounded fan-out. A
 group that the cap cut states the alerts that remain, and a group that the
 cap did not reach is skipped with ``alert_cap``: press again for the rest.
+A group whose read left out a part of the grid carries ``read_incomplete``, and
+the press ends as ``partial``.
 The first failure that each next write meets too holds back the other
 groups, so a grid outage costs at most ``ACK_CONCURRENCY`` writes.
 
@@ -68,6 +70,7 @@ SKIP_ALERT_CAP = "alert_cap"
 SKIP_OVER_CAP = "over_cap"
 SKIP_SEVERITIES = "many_severities"
 SKIP_SCAN_BOUND = "scan_bound"
+SKIP_READ_INCOMPLETE = "read_incomplete"
 
 # A window with no lower bound reaches back this far: the longest absolute
 # window that the alert queries take (alerts_query._MAX_ABS_WINDOW).
@@ -368,13 +371,21 @@ class AlertGroupHandler:
         )
 
     async def _count(self, state: Any, body: Any) -> int | None:
-        """The open alerts of one group under the filter, or None when the grid did not answer."""
-        from soc_ai.api.webui.routes_alert_actions import _count_group  # noqa: PLC0415 - cycle
+        """The open alerts of one group under the filter, or None when the count is not known.
+
+        A count of 0 from a grid with a part that did not answer is not known
+        either: the plan left the group out as one with no open alert.
+        """
+        from soc_ai.api.webui.routes_alert_actions import (  # noqa: PLC0415 - cycle
+            _count_group,
+            _with_gaps,
+        )
 
         settings = state.settings
         try:
             async with asyncio.timeout(settings.webui_grid_timeout_s):
-                return int(await _count_group(state.elastic, settings, body))
+                n, gaps = await _with_gaps(_count_group(state.elastic, settings, body))
+                return None if gaps and not n else int(n)
         except Exception as exc:  # the count stays unknown
             _LOGGER.warning("bulk plan: the count of %s failed: %r", body.rule_name, exc)
             return None
@@ -461,6 +472,7 @@ class AlertGroupHandler:
             _count_group,
             _remaining,
             _scan_group,
+            _with_gaps,
         )
         from soc_ai.webui.bulk_writes import ack_bounded, refused_hint  # noqa: PLC0415 - lazy
 
@@ -470,7 +482,9 @@ class AlertGroupHandler:
         since = time.monotonic()
         try:
             async with asyncio.timeout(settings.webui_grid_timeout_s):
-                events, handled, more = await _scan_group(elastic, settings, body, cap=budget)
+                (events, handled, more), gaps = await _with_gaps(
+                    _scan_group(elastic, settings, body, cap=budget)
+                )
         except Exception as exc:  # the grid did not answer the read: no write
             _LOGGER.warning("bulk acknowledge: the read of %s failed: %r", rule, exc)
             failed = ItemResult(
@@ -514,6 +528,17 @@ class AlertGroupHandler:
             SKIP_NO_ALERTS,
             "Security Onion holds no open alert of the group in the window.",
         )
+        if gaps:
+            # A part of the grid did not answer: this is no all-clear.
+            empty = ItemResult(
+                "alert_group",
+                target.id,
+                "skipped",
+                SKIP_READ_INCOMPLETE,
+                "soc-ai found no open alert of the group. It did not read every alert of the "
+                "group. Some alerts can still be open.",
+                read_incomplete=True,
+            )
         if not events:
             return empty, 0, None, False
         # The time of each alert narrows the search of its write.
@@ -550,6 +575,7 @@ class AlertGroupHandler:
                 alerts_failed=len(report.failed),
                 alerts_unconfirmed=len(report.unconfirmed),
                 alerts_no_write=len(report.held_back),
+                read_incomplete=gaps,
             )
             return partial, used, report.cause, report.answered
         # A cause with each write landed: a write with no answer that the read
@@ -562,7 +588,15 @@ class AlertGroupHandler:
             # Another press wrote each alert after this one read the group.
             return empty, used, None, False
         if not more:
-            done = ItemResult("alert_group", target.id, "done", None, stop_note, alerts=landed)
+            done = ItemResult(
+                "alert_group",
+                target.id,
+                "done",
+                None,
+                stop_note,
+                alerts=landed,
+                read_incomplete=gaps,
+            )
             return done, used, report.cause, report.answered
         hint = (
             f"{remaining:,} alerts of the group remain. Press again for the rest."
@@ -571,7 +605,15 @@ class AlertGroupHandler:
         )
         if stop_note is not None:
             hint = f"{stop_note} {hint}"
-        cut = ItemResult("alert_group", target.id, "done", SKIP_ALERT_CAP, hint, alerts=landed)
+        cut = ItemResult(
+            "alert_group",
+            target.id,
+            "done",
+            SKIP_ALERT_CAP,
+            hint,
+            alerts=landed,
+            read_incomplete=gaps,
+        )
         return cut, used, report.cause, report.answered
 
     async def undo(

@@ -380,7 +380,7 @@ describe('the time filter', () => {
   it('states the filter in the empty list and offers every item', async () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue(EMPTY as never);
     mount('/needs-you?range=24h&type=investigation');
-    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toContain('of 137'));
+    await waitFor(() => expect(screen.getByTestId('needs-you-total').textContent).toContain('0 items, of the type investigation'));
     const panel = screen.getByTestId('needs-you-empty-read').parentElement!;
     expect(panel.textContent).toContain('No item matches the filter.');
     expect(panel.textContent).not.toContain('No investigation waits on you.');
@@ -416,14 +416,14 @@ describe('the time filter', () => {
       items: [RULE],
       total: 106,
       matching: 9,
+      counts_by_type: { investigation: 0, rule: 9, lead: 0, campaign: 0, alert_group: 0 },
       unknown: ['investigation'],
       older: null,
     } as never);
     mount('/needs-you?range=older:30d');
     await screen.findAllByTestId('needs-you-item');
-    expect(screen.getByTestId('needs-you-total').textContent).toBe(
-      'At least 9 of at least 106 items, older than 30 days.',
-    );
+    // The total is the sum of the chips (decision E-04 of 2026-12-27).
+    expect(screen.getByTestId('needs-you-total').textContent).toBe('At least 9 items, older than 30 days.');
     expect(screen.getByTestId('needs-you-unread').textContent).toContain('investigations');
   });
 

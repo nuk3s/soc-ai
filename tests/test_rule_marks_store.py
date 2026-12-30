@@ -60,8 +60,10 @@ async def test_the_newest_act_stays_and_the_window_reads_the_time_of_the_alert(
         past = await rule_marks.names_for_rules(
             db, [RULE], old - timedelta(hours=1), old + timedelta(hours=1)
         )
-    assert day == {RULE: RuleNames(acked_by="analyst-2")}
-    assert week == past == {RULE: RuleNames(acked_by="analyst-3")}
+    assert day == {RULE: RuleNames(acked_by="analyst-2", acked_at=now)}
+    assert (
+        week == past == {RULE: RuleNames(acked_by="analyst-3", acked_at=now + timedelta(seconds=5))}
+    )
 
 
 async def test_an_investigation_of_the_alert_ends_the_mark_of_a_delete(maker: Maker) -> None:
@@ -73,7 +75,9 @@ async def test_an_investigation_of_the_alert_ends_the_mark_of_a_delete(maker: Ma
         await inv_svc.delete(db, inv.id)
         await _seed(db, "alert-2", now)
         names = await rule_marks.names_for_rules(db, [RULE], since)
-        assert names == {RULE: RuleNames(deleted_by="admin")}
+        deleted_at = await db.scalar(select(RuleMark.marked_at))
+        assert deleted_at is not None
+        assert names == {RULE: RuleNames(deleted_by="admin", deleted_at=deleted_at)}
         inv = await _seed(db, "alert-1", now)
         assert await rule_marks.names_for_rules(db, [RULE], since) == {}
         # Any investigation of the alert ends the mark, also one that started before the delete.

@@ -247,7 +247,8 @@ async def _waits_after(
     found = await db.scalar(
         select(Investigation.id).where(
             *stable,
-            Investigation.status == "complete",
+            # The apply is a verdict of a person, so it counts on a failed run too.
+            Investigation.status != "running",
             Investigation.is_synth_eval.isnot(True),
             not_(campaign_svc.held_sql()),
         )

@@ -505,7 +505,7 @@ describe('The case of a campaign', () => {
     expect(within(bar).getByTestId('campaign-case-comments')).toHaveTextContent('2 comments by soc-ai');
     expect(within(bar).getByTestId('campaign-decision-note')).toHaveTextContent('Note: Ticket IR-7.');
     // "Open again" beside "Open the case" read as "open the case again" (walk 2026-11-22, w14).
-    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Reopen the decision']);
+    expect(within(bar).getAllByRole('button').map((b) => b.textContent)).toEqual(['Open the campaign again']);
     expect(banned(bar)).toEqual([]);
   });
 
@@ -522,7 +522,7 @@ describe('The case of a campaign', () => {
   it('names the sample case of the copy at a reopen and after it', () => {
     setDemoCopy({ mode: 'open', copy: 'active', endsAt: null });
     mount(CAMPAIGN_CASE, { demo: true });
-    fireEvent.click(screen.getByRole('button', { name: 'Reopen the decision' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open the campaign again' }));
     expect(screen.getByTestId('campaign-reopen-confirm')).toHaveTextContent(DEMO_CASE_REOPEN_CONFIRM);
     cleanup();
     mount({ ...CAMPAIGN_CASE_READY, changes: CASE_CHANGES }, { demo: true });
@@ -539,15 +539,15 @@ describe('The case of a campaign', () => {
     expect(within(bar).getByTestId('campaign-case-comments')).toHaveTextContent('1 comment by soc-ai');
   });
 
-  it('states what Reopen the decision writes on a case before the press, then sends it', async () => {
+  it('states what the press writes on a case before the press, then sends it', async () => {
     vi.mocked(reopenCampaign).mockResolvedValue(CAMPAIGN_CASE_READY);
     const { onDecided } = mount(CAMPAIGN_CASE);
     expect(screen.queryByRole('button', { name: 'Open again' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: 'Reopen the decision' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open the campaign again' }));
     const confirm = screen.getByTestId('campaign-reopen-confirm');
     expect(confirm).toHaveTextContent('The press clears the decision. The case stays in Security Onion');
     expect(reopenCampaign).not.toHaveBeenCalled();
-    fireEvent.click(within(confirm).getByRole('button', { name: 'Reopen the decision' }));
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Open the campaign again' }));
     await waitFor(() => expect(onDecided).toHaveBeenCalledWith(CAMPAIGN_CASE_READY));
     expect(reopenCampaign).toHaveBeenCalledWith(CAMPAIGN_CASE.id, { note: '' });
   });

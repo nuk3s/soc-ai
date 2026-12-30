@@ -128,7 +128,7 @@ describe('BulkBar', () => {
       'No selected item has a request of soc-ai to dismiss.',
     );
     expect(screen.getByTestId('bulk-line')).toHaveTextContent(
-      'Takes 21 items out of Needs you and out of the lists. Writes nothing to Security Onion.',
+      'Takes 21 items out of the lists. Those that wait leave Needs you too. Writes nothing to Security Onion.',
     );
   });
 
@@ -210,7 +210,7 @@ describe('BulkBar', () => {
       options: {},
     });
     expect(await screen.findByText('Archived 21 items.')).toBeInTheDocument();
-    expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ press_id: 7 }));
+    expect(onDone).toHaveBeenCalledWith(expect.objectContaining({ press_id: 7 }), TARGETS);
     fireEvent.click(screen.getByText('Undo'));
     await waitFor(() => expect(api.undoBulkPress).toHaveBeenCalledWith(7));
     expect(await screen.findByText('Restored 21 items.')).toBeInTheDocument();

@@ -29,6 +29,8 @@ import urllib.request
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 # Playwright per-action / assertion timeout — a broken selector fails fast.
 _WAIT_MS = 15000
 
@@ -194,7 +196,7 @@ def _stream_investigate_sse(
 def test_banner_and_alerts_queue(page: Page, demo_mode_stack: dict) -> None:
     """Honesty banner on the alerts list + the seeded mock-ES alert queue is non-empty."""
     base: str = demo_mode_stack["base_url"]
-    page.goto(f"{base}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts")
 
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
 
@@ -216,7 +218,7 @@ def test_investigation_detail_verdict_and_recorded_chip(page: Page, demo_mode_st
     fixtures: dict = demo_mode_stack["fixtures"]
     inv = _first_investigation(fixtures, "true_positive")
 
-    page.goto(f"{base}/app/investigation/{inv['id']}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{inv['id']}")
 
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
     # Verdict pill renders the recorded verdict's label.
@@ -237,7 +239,7 @@ def test_investigation_detail_verdict_and_recorded_chip(page: Page, demo_mode_st
 def test_banner_on_backtest(page: Page, demo_mode_stack: dict) -> None:
     """The seeded backtest renders its headline numbers, under the banner."""
     base: str = demo_mode_stack["base_url"]
-    page.goto(f"{base}/app/backtest", wait_until="networkidle")
+    open_page(page, f"{base}/app/backtest")
 
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
 
@@ -267,7 +269,7 @@ def test_banner_on_config(page: Page, demo_mode_stack: dict) -> None:
     alarm-red outage card that made the demo's Config look broken.
     """
     base: str = demo_mode_stack["base_url"]
-    page.goto(f"{base}/app/config", wait_until="networkidle")
+    open_page(page, f"{base}/app/config")
 
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
     # Policy, not incident: the calm demo notice, and no outage card.
@@ -346,7 +348,7 @@ def test_hunt_console_lists_hunts_and_detail_renders(page: Page, demo_mode_stack
     # Any other row shows the first sentence of the objective with no leading
     # verb, as the hunt page heading does, and its hover holds the whole
     # objective (review 2026-12-05, hunt-12).
-    page.goto(f"{base}/app/hunts?tab=hunts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts?tab=hunts")
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
     rows = page.get_by_test_id("hunt-row-objective")
     for hunt in hunts:
@@ -361,7 +363,7 @@ def test_hunt_console_lists_hunts_and_detail_renders(page: Page, demo_mode_stack
     # Opening a hunt shows its recorded narrative and the execution timeline.
     hunt = _seeded_hunt(fixtures)
     narrative_probe = " ".join((hunt["narrative"]).split())[:48]
-    page.goto(f"{base}/app/hunts/{hunt['id']}", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts/{hunt['id']}")
     expect(page.get_by_text(_BANNER, exact=False).first).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_text(hunt["objective"], exact=False).first).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_text(narrative_probe, exact=False).first).to_be_visible(timeout=_WAIT_MS)

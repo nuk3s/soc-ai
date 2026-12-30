@@ -392,9 +392,8 @@ and the databases arrive as a tarball. Download the two files by hand:
 
 
 1. Create a free MaxMind account and generate a license key at
-   <https://www.maxmind.com/en/geolite2/signup>. Put the key in `.env` as
-   `MAXMIND_LICENSE_KEY=`. soc-ai does not use the key. The Data sources page in
-   Settings only shows whether a key is on file.
+   <https://www.maxmind.com/en/geolite2/signup>. soc-ai does not use the key. A
+   `MAXMIND_LICENSE_KEY` line in `.env` has no effect.
 2. Download the **GeoLite2 City** and **GeoLite2 ASN** databases in `.mmdb` format
    from the GeoLite2 download page of the MaxMind account. MaxMind's `geoipupdate` tool
    with the same key also downloads the databases. Each tarball unpacks to a dated

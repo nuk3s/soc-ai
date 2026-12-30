@@ -72,6 +72,9 @@ coverage gate applies to the full suite.
 uv run pytest tests/test_prose_style.py --no-cov
 ```
 
+Each backend test has a time limit of 600 seconds. A test that waits with no end fails with
+its name, and the session goes on. `tests/hang_limit.py` states the reason for the method.
+
 Frontend unit tests use vitest and Testing Library. The tests live in
 `frontend/src/**/*.test.{ts,tsx}` and run in the happy-dom environment.
 `npm run test:watch` gives the watch mode.
@@ -91,7 +94,12 @@ CI also runs these commands. Run the ones that your change touches.
 uv run pytest -m postgres -n auto --dist loadfile --no-cov
 
 # Scale harness: 2,000 hosts
-uv run pytest --override-ini "addopts=" --no-header -v -s -m scale tests/scale/
+uv run pytest --override-ini "addopts=" --no-header -v -s -m scale tests/scale/ \
+  --ignore=tests/scale/test_demo_isolation.py --ignore=tests/scale/test_demo_caches.py
+
+# Demo with many visitors: about 5 minutes in 3 processes
+uv run pytest --override-ini "addopts=" --no-header -v -n 3 -m scale \
+  tests/scale/test_demo_caches.py tests/scale/test_demo_isolation.py
 
 # Docs site
 uv run --group docs mkdocs build --strict
@@ -108,6 +116,55 @@ The store tests need an empty PostgreSQL server and a role that can create a dat
 Without that variable, most of these tests use SQLite, and the tests that need PostgreSQL
 skip.
 
+### Load check
+
+Some tests pass on an idle machine and fail on a busy CI runner. `scripts/loaded-gate.sh`
+finds them. Run the load check before a release, and after a change to shared fixtures. The
+check needs Linux with unprivileged user namespaces.
+
+```bash
+scripts/loaded-gate.sh                                 # whole backend suite, 3 repeats
+scripts/loaded-gate.sh --cpus 0-3 --repeats 1 tests/test_config.py tests/test_oql.py
+```
+
+The check splits the test files into shards and runs all shards at one time. Each shard has
+two CPUs with one busy process on each of them. Each shard also has its own network namespace,
+so no test reaches a network. The coverage gate is off.
+
+In that namespace, each shard runs as the user with uid 0. A test that skips for root is
+skipped in the load check. The usual run of the suite, as another user, covers that test.
+
+`--cpus` sets the CPUs to use. Without it, the check uses all of them. `--times` reads a table
+of seconds for each file, and balances the shards of the first repeat with it. Each repeat
+writes such a table to its results folder. `--help` lists all options.
+
+The summary gives the counts of passed, failed, and skipped tests, and the count that the
+collection expects. It names each failed test and the slowest shard. The exit code is 0 only
+when no test failed and each expected test has a result.
+
+### Backend shards
+
+CI runs the backend suite as several jobs, called shards. The list `shard` of the job
+`backend` in `.github/workflows/ci.yml` sets the count of shards. Each test file is in
+exactly one shard. The file `tests/backend_weights.json` holds the seconds of each long test
+file, and `tests/backend_shard.py` divides the files by these times.
+
+One shard covers a part of the code. The job `coverage` combines the data of all shards.
+Then it applies the coverage gate to the full suite. This example runs the two halves of the
+suite and the gate. It stops at the first shard that fails:
+
+```bash
+run_shard() {
+  CI_NODE_INDEX=$1 CI_NODE_TOTAL=2 COVERAGE_FILE=coverage-data/shard-$1 \
+    uv run pytest -n auto --dist loadfile -p tests.backend_shard --cov-fail-under=0
+}
+run_shard 1 && run_shard 2 &&
+  uv run coverage combine coverage-data/* &&
+  uv run coverage report --show-missing --fail-under=80
+```
+
+The docstring of `tests/backend_shard.py` gives the commands that measure the times again.
+
 ### Browser smoke test
 
 The Playwright smoke test drives the seeded demo stack against the app that
@@ -119,7 +176,8 @@ job. To run the smoke test locally:
 ```bash
 cd frontend && npm ci && npm run build && cd ..   # the app serves frontend/dist
 uv run playwright install chromium                 # one-time (CI adds --with-deps)
-uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
+uv run pytest --override-ini "addopts=" -p tests.hang_limit --timeout=600 --timeout-method=signal \
+  --no-header -v -m browser tests/browser/
 ```
 
 CI runs these tests as several jobs, called shards. The list `shard` in
@@ -129,7 +187,8 @@ first of two shards:
 
 ```bash
 CI_NODE_INDEX=1 CI_NODE_TOTAL=2 \
-  uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
+  uv run pytest --override-ini "addopts=" -p tests.hang_limit --timeout=600 --timeout-method=signal \
+    --no-header -v -m browser tests/browser/
 ```
 
 Each run prints the count of tests in its shard and in the other shards. Without the two

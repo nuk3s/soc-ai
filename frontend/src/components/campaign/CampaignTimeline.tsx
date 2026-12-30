@@ -32,7 +32,6 @@ import {
 } from '../../lib/campaignWords';
 import {
   LISTED_COLOR,
-  NO_STAGE_COLOR,
   TIMELINE_GUTTER,
   TIMELINE_RIGHT,
   bucketMs,
@@ -53,6 +52,7 @@ import {
   type TimeCluster,
   type TimelineLane,
 } from '../../lib/campaignViz';
+import { plural } from '../../lib/plural';
 import { utcStamp, utcWindow, withLocalTime } from '../../lib/timeRange';
 import { useElementWidth } from '../../lib/useElementWidth';
 import { Panel, PanelHeader } from '../Panel';
@@ -81,6 +81,9 @@ const DECISION_MARKS: ReadonlySet<string> = new Set(['decided', 'reopened', 'cas
 const COMMENT_MARK = 'case_comment';
 /** A case decision this close to a case change is the same case. */
 const CASE_TWIN_MS = 60_000;
+
+/** The space between two marks that stand side by side at an edge. */
+const EDGE_STEP = 11;
 
 /** Two buckets closer than this many pixels are one mark. */
 const CLUSTER_GAP = 18;
@@ -116,13 +119,15 @@ function StageDiamond({ x, y, color, type }: { x: number; y: number; color: stri
 /** The key of the alert mark. Each alert mark of a machine wore the stage of
  *  the machine, and no text said so (O9). The sample wears the color of the
  *  first alert mark: a gray sample stood beside orange marks (dogfood 1.6.3,
- *  CI-13). The rule of the color is in the
+ *  CI-13). It is a circle when each mark on the chart is a circle, else a
+ *  pill. The rule of the color is in the
  *  closed fold under the chart (review 2026-12-05, objects-7). */
-function AlertMarkKey({ color }: { color: string }) {
+function AlertMarkKey({ color, wide }: { color: string; wide: boolean }) {
+  const w = wide ? 18 : 10;
   return (
     <span data-testid="timeline-alert-key" className="inline-flex items-center gap-1.5 whitespace-nowrap">
-      <svg aria-hidden width={20} height={14} className="flex-none">
-        <rect x={1} y={2} width={18} height={10} rx={5} fill={color} />
+      <svg aria-hidden width={w + 2} height={14} className="flex-none">
+        <rect x={1} y={2} width={w} height={10} rx={5} fill={color} />
       </svg>
       {TIMELINE_ALERT_KEY}
     </span>
@@ -147,12 +152,13 @@ function TimelineHelp({ note }: { note: string }) {
 }
 
 /** The key of the stage marks. It holds a mark type only when the chart
- *  draws that type, so each mark of the key is on the chart. */
-function StageMarkKey({ proof, inferred, own }: { proof: boolean; inferred: boolean; own: boolean }) {
+ *  draws that type, so each mark of the key is on the chart. Each value is the
+ *  stage of the first mark of the type, and the sample wears its color. */
+function StageMarkKey({ first }: { first: Record<StageMarkType, CampaignStage | undefined> }) {
   const entries: { type: StageMarkType; label: string; title?: string }[] = [];
-  if (proof) entries.push({ type: 'proof', label: FLAG_KEY.proof });
-  if (inferred) entries.push({ type: 'inferred', label: FLAG_KEY.inferred, title: FLAG_INFERRED_TITLE });
-  if (own) entries.push({ type: 'own', label: FLAG_KEY.own });
+  if (first.proof) entries.push({ type: 'proof', label: FLAG_KEY.proof });
+  if (first.inferred) entries.push({ type: 'inferred', label: FLAG_KEY.inferred, title: FLAG_INFERRED_TITLE });
+  if (first.own) entries.push({ type: 'own', label: FLAG_KEY.own });
   if (entries.length === 0) return null;
   return (
     <div data-testid="timeline-mark-key" className="contents">
@@ -164,7 +170,7 @@ function StageMarkKey({ proof, inferred, own }: { proof: boolean; inferred: bool
           className="inline-flex items-center gap-1.5 whitespace-nowrap"
         >
           <svg aria-hidden width={14} height={14} className="flex-none">
-            <StageDiamond x={7} y={7} color={NO_STAGE_COLOR} type={e.type} />
+            <StageDiamond x={7} y={7} color={stageColor(first[e.type] ?? null)} type={e.type} />
           </svg>
           {e.label}
         </span>
@@ -186,32 +192,40 @@ function CommentDot({ x, y, color }: { x: number; y: number; color: string }) {
   return <circle cx={x} cy={y} r={3.5} fill={color} stroke="rgb(var(--surface-1))" strokeWidth={2} />;
 }
 
-/** The words of the square, for the types that the chart draws. */
+/** The name of each type of square in the key, in the order of the words. */
+const SQUARE_WORDS: readonly (readonly [string, string])[] = [
+  ['decided', 'decision'],
+  ['reopened', 'opened again'],
+  ['case', 'case'],
+  ['hunt_answer', 'hunt'],
+  ['expiry', 'expiry'],
+];
+
+/** The words of the squares of one color, for the types that the chart draws. */
 function squareWords(types: ReadonlySet<string>): string {
-  const parts: string[] = [];
-  if ([...types].some((t) => DECISION_MARKS.has(t))) parts.push('decision', 'case');
-  if (types.has('hunt_answer')) parts.push('hunt');
-  if (types.has('expiry')) parts.push('expiry');
+  const parts = SQUARE_WORDS.filter(([type]) => types.has(type)).map(([, word]) => word);
   const words = parts.length > 1 ? `${parts.slice(0, -1).join(', ')} or ${parts[parts.length - 1]}` : (parts[0] ?? '');
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
 /** The key of the marks of the lane of the decisions. It holds a mark only
- *  when the chart draws it, in the color of the first such mark. The legend
- *  named no square and no circle (dogfood 1.6.3, CI-13). */
+ *  when the chart draws it, with one square for each color. One square in the
+ *  color of the first mark stood for a grey close and an amber reopen
+ *  (dogfood 2, CI2-06). The legend named no square and no circle before
+ *  (dogfood 1.6.3, CI-13). */
 function DecisionMarkKey({ marks }: { marks: readonly { type: string; color: string }[] }) {
   const squares = marks.filter((m) => m.type !== COMMENT_MARK);
   const comment = marks.find((m) => m.type === COMMENT_MARK);
   return (
     <>
-      {squares.length > 0 && (
-        <span data-testid="timeline-key-square" className="inline-flex items-center gap-1.5 whitespace-nowrap">
+      {[...new Set(squares.map((m) => m.color))].map((color) => (
+        <span key={color} data-testid="timeline-key-square" className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <svg aria-hidden width={14} height={14} className="flex-none">
-            <DecisionSquare x={7} y={7} color={squares[0].color} />
+            <DecisionSquare x={7} y={7} color={color} />
           </svg>
-          {squareWords(new Set(squares.map((m) => m.type)))}
+          {squareWords(new Set(squares.filter((m) => m.color === color).map((m) => m.type)))}
         </span>
-      )}
+      ))}
       {comment && (
         <span data-testid="timeline-key-comment" className="inline-flex items-center gap-1.5 whitespace-nowrap">
           <svg aria-hidden width={14} height={14} className="flex-none">
@@ -224,8 +238,12 @@ function DecisionMarkKey({ marks }: { marks: readonly { type: string; color: str
   );
 }
 
-/** A span of time on the chart: a tint behind the lanes and a bar on the axis. */
+/** A span of time on the chart: a tint behind the lanes and a bar at one edge.
+ *  The period of an authorization has its bar at the top edge, and the time
+ *  since the earlier decision at the bottom edge. Two bars at one edge covered
+ *  each other (dogfood 2, CI2-06). */
 interface Band {
+  bar: 'top' | 'bottom';
   x: number;
   width: number;
   color: string;
@@ -233,11 +251,11 @@ interface Band {
 }
 
 function BandShape({ band, y, height, barTestId }: { band: Band; y: number; height: number; barTestId?: string }) {
-  const { x, width, color, opacity } = band;
+  const { x, width, color, opacity, bar } = band;
   return (
     <>
       <rect x={x} y={y} width={width} height={height} fill={color} opacity={opacity} />
-      <rect data-testid={barTestId} x={x} y={y + height - 3} width={width} height={3} fill={color} opacity={0.55} />
+      <rect data-testid={barTestId} x={x} y={bar === 'top' ? y : y + height - 3} width={width} height={3} fill={color} opacity={0.55} />
     </>
   );
 }
@@ -476,13 +494,13 @@ export function CampaignTimeline({
 
   // The two bands behind the lanes. The chart and the key read the same value,
   // so the key names a band only when the chart draws it.
-  const bandOf = (from: number, to: number, color: string, opacity: number): Band | null => {
+  const bandOf = (from: number, to: number, color: string, opacity: number, bar: Band['bar']): Band | null => {
     if (Number.isNaN(from) || to < d0 || from > d1) return null;
     const x = Math.max(GUTTER, scale(from));
-    return { x, width: Math.max(1, Math.min(GUTTER + plot, scale(to)) - x), color, opacity };
+    return { x, width: Math.max(1, Math.min(GUTTER + plot, scale(to)) - x), color, opacity, bar };
   };
-  const periodBand = period && bandOf(period.from, period.to, LISTED_COLOR, 0.06);
-  const sinceBand = since && bandOf(Date.parse(since.boundary), d1, 'rgb(var(--warn))', 0.07);
+  const periodBand = period && bandOf(period.from, period.to, LISTED_COLOR, 0.06, 'top');
+  const sinceBand = since && bandOf(Date.parse(since.boundary), d1, 'rgb(var(--warn))', 0.07, 'bottom');
 
   // The time of each stage, in rows when two labels meet. A stage with no
   // earlier hold sits at its own first proof. A stage that a later stage
@@ -546,23 +564,43 @@ export function CampaignTimeline({
     // mark read as a time on the axis (brand screenshot product.png).
     if (group.length === 1) return edgeMarkWords(d.text, side, utcStamp(iso(d.t)));
     if (d !== newest) return null;
-    const counted = group.filter((m) => DECISION_MARKS.has(m.type)).length;
-    return offAxisWords(counted, side, group.length - counted);
+    const count = (type: string) => group.filter((m) => m.type === type).length;
+    const words = offAxisWords(group.filter((m) => DECISION_MARKS.has(m.type)).length, side, {
+      comments: count(COMMENT_MARK),
+      hunts: count('hunt_answer'),
+      expiries: count('expiry'),
+    });
+    // A name wider than a narrow plot goes under the column of the machines,
+    // so the name is then one count. One character has at most 5.2 px here.
+    const room = plot - places[side].length * EDGE_STEP - 18;
+    return words.length * 5.2 <= room ? words : `${plural(group.length, 'mark')} ${side} the activity.`;
   };
+  // The marks of one edge stand side by side, one place for each color. They
+  // stood at one point, so the newest covered each other color, and the key
+  // named marks that nobody saw (dogfood 2, CI2-06). The newest color has the
+  // last place, which is the edge itself on the right.
+  const lookOf = (m: (typeof marks)[number]) => `${m.type === COMMENT_MARK}|${m.color}`;
+  const placesOf = (side: 'before' | 'after') =>
+    [...new Set(edgeMarks[side].map(lookOf).reverse())].reverse();
+  const places = { before: placesOf('before'), after: placesOf('after') };
   const decisionEnd = [-Infinity, -Infinity, -Infinity, -Infinity];
   const placedDecisions = marks.map((d) => {
     const side = edgeOf(d.t);
     const clamped = side !== null;
-    const x = side === 'before' ? GUTTER : side === 'after' ? GUTTER + plot : scale(d.t);
+    const slot = side ? places[side].indexOf(lookOf(d)) : 0;
+    const behind = side === 'after' ? (places.after.length - 1) * EDGE_STEP : 0;
+    const x = side === null ? scale(d.t) : side === 'before' ? GUTTER + slot * EDGE_STEP : GUTTER + plot - behind + slot * EDGE_STEP;
     const named0 = side ? edgeName(side, d) : d.text;
     const text = named0 ?? d.text;
-    if (named0 === null) return { ...d, x, text, clamped, row: 0, left: side === 'after', named: false };
+    if (named0 === null) return { ...d, x, labelX: x, text, clamped, row: 0, left: side === 'after', named: false };
     const labelWidth = text.length * 6.3 + 18;
     const left = x + labelWidth > GUTTER + plot;
-    const start = left ? x - labelWidth : x - 8;
+    // The name of the marks at the right edge starts left of all of them.
+    const labelX = left ? x - behind - 10 : x + 10;
+    const start = left ? x - behind - labelWidth : x - 8;
     const row = decisionEnd.findIndex((end) => start > end + 4);
-    if (row >= 0) decisionEnd[row] = start + labelWidth;
-    return { ...d, x, text, clamped, row: Math.max(0, row), left, named: row >= 0 };
+    if (row >= 0) decisionEnd[row] = start + labelWidth + (left ? behind : 0);
+    return { ...d, x, labelX, text, clamped, row: Math.max(0, row), left, named: row >= 0 };
   });
   // The unnamed marks of an edge sit on the row of the name of their group.
   for (const side of ['before', 'after'] as const) {
@@ -590,7 +628,7 @@ export function CampaignTimeline({
   const clustersOf = lanes.map((lane) =>
     joinForCounts(
       clusterPoints(
-        lane.points.filter((p) => p.t >= d0 && p.t <= d1),
+        lane.points.filter((p) => inDomain(p.at ?? p.t)),
         scale,
         CLUSTER_GAP,
       ),
@@ -598,7 +636,7 @@ export function CampaignTimeline({
     ),
   );
   const alertMarks = lanes.flatMap((lane, i) =>
-    clustersOf[i].map((c) => ({ x: c.x0 - MARK / 2, stage: markStage(lane, markSpan(c, bucket)) })),
+    clustersOf[i].map((c) => ({ x: c.x0 - MARK / 2, wide: c.x1 > c.x0, stage: markStage(lane, markSpan(c, bucket)) })),
   );
 
   // The first view of a chart that scrolls. It showed the empty start of the
@@ -666,11 +704,15 @@ export function CampaignTimeline({
         {/* The key of the marks, in one row. */}
         <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-micro text-dim">
           <StageMarkKey
-            proof={placed.some((f) => !f.inferred)}
-            inferred={placed.some((f) => f.inferred)}
-            own={ownProofs.length > 0}
+            first={{
+              proof: placed.find((f) => !f.inferred)?.stage,
+              inferred: placed.find((f) => f.inferred)?.stage,
+              own: ownProofs[0]?.stage,
+            }}
           />
-          {alertMarks.length > 0 && <AlertMarkKey color={stageColor(alertMarks[0].stage)} />}
+          {alertMarks.length > 0 && (
+            <AlertMarkKey color={stageColor(alertMarks[0].stage)} wide={alertMarks.some((m) => m.wide)} />
+          )}
           <DecisionMarkKey marks={marks} />
           {period && periodBand && (
             <BandKey
@@ -934,7 +976,7 @@ export function CampaignTimeline({
                     {d.named && (
                       <text
                         data-testid="timeline-decision-label"
-                        x={d.left ? d.x - 10 : d.x + 10}
+                        x={d.labelX}
                         y={y + 3.5}
                         textAnchor={d.left ? 'end' : 'start'}
                         className="fill-text-2 text-micro"

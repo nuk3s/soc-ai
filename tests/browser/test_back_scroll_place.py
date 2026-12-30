@@ -23,6 +23,9 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Page
 
+from tests.browser.quiet_page import open_page
+from tests.browser.still_page import HOST_READS, wait_until_still
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -76,9 +79,10 @@ def _get(base: str, path: str) -> Any:
         return json.loads(resp.read() or b"null")
 
 
-def _walk(page: Page, base: str, path: str, sidebar: str) -> None:
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
-    page.wait_for_function(_MARK_BOX, timeout=_WAIT_MS)
+def _walk(page: Page, base: str, path: str, sidebar: str, *reads: str) -> None:
+    open_page(page, f"{base}/app{path}")
+    # The skeleton of a page scrolls too, so the room of the page comes after its reads.
+    wait_until_still(page, *reads)
     room = page.evaluate(_MARK_BOX)
     assert room >= 120, f"{path}: the page has {room} px to scroll at {_VIEW}"
     place = min(600, room - 20)
@@ -119,8 +123,8 @@ def test_back_returns_three_pages_to_their_scroll_place(page: Page, demo_mode_st
     page.set_viewport_size(_VIEW)
     rows = _get(base, "/api/v1/hosts?limit=200")["rows"]
     jump = next(r for r in rows if r["name"] == "jump01")
-    _walk(page, base, "/investigations", "Investigations")
-    _walk(page, base, "/hosts", "Hosts")
+    _walk(page, base, "/investigations", "Investigations", r"/api/v1/investigations\?")
+    _walk(page, base, "/hosts", "Hosts", r"/api/v1/hosts\?")
     # On the host page the sidebar opens the Hosts list, and the control
     # reads the list.
-    _walk(page, base, f"/hosts/{quote(jump['key'], safe='')}", "Hosts")
+    _walk(page, base, f"/hosts/{quote(jump['key'], safe='')}", "Hosts", *HOST_READS)

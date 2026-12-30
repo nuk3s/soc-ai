@@ -18,10 +18,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sqlite3
 import stat
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import aiosqlite
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import URL, Connection, event, make_url, text
@@ -235,8 +238,41 @@ def make_postgres_engine(url: URL, *, pool_size: int = 10) -> AsyncEngine:
     )
 
 
+class StoreConnection(aiosqlite.Connection):
+    """A driver connection that asks its worker thread to stop one time only.
+
+    The thread ends at the first stop request, and the driver waits for the answer
+    to each one. A second request had no answer, so ``close()`` waited with no end.
+    SQLAlchemy makes two when a task is cancelled again while it closes the
+    connection of its first cancel. A shutdown during the investigations of a hunt
+    does that, and the shutdown then never ended.
+    """
+
+    def __init__(self, connector: Callable[[], sqlite3.Connection], iter_chunk_size: int) -> None:
+        super().__init__(connector, iter_chunk_size)
+        self._stop_asked = False
+        # SQLAlchemy does this for a connection that it makes itself. A connection that
+        # nobody closed must not hold the process open.
+        self._thread.daemon = True
+
+    def stop(self) -> asyncio.Future[Any] | None:
+        if self._stop_asked:
+            return None  # ``close()`` waits for a future only
+        self._stop_asked = True
+        return super().stop()
+
+
+def _open_sqlite(database: str, **options: Any) -> StoreConnection:
+    """The driver connection of a SQLite engine, in place of ``aiosqlite.connect``."""
+    return StoreConnection(lambda: sqlite3.connect(database, **options), 64)
+
+
+# Each SQLite engine of soc-ai takes these ``connect_args``.
+SQLITE_CONNECT_ARGS: dict[str, Any] = {"async_creator_fn": _open_sqlite}
+
+
 def _make_sqlite_engine(url: URL) -> AsyncEngine:
-    engine = create_async_engine(url)
+    engine = create_async_engine(url, connect_args=SQLITE_CONNECT_ARGS)
     store_file = sqlite_store_file(url)
 
     @event.listens_for(engine.sync_engine, "connect")

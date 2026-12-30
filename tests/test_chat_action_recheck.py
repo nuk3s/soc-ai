@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from soc_ai.config import Settings
+from soc_ai.run_meter import note_partial_read
 
 from tests.chat_action_helpers import (
     action_call,
@@ -155,9 +156,11 @@ _RULE = "ET SCAN Probe Rule"
 class _Grid:
     """A grid that holds the open alerts of one group, under the real ack-group route."""
 
-    def __init__(self, n: int) -> None:
+    def __init__(self, n: int, *, short: bool = False) -> None:
         self.open = [f"ev{i}" for i in range(n)]
         self.writes = 0
+        # One cluster of the grid does not answer the read of the group.
+        self.short = short
 
     async def groups(self, *a: Any, **k: Any) -> Any:
         from soc_ai.webui import alerts_query as aq
@@ -173,6 +176,8 @@ class _Grid:
         return aq.GroupPage([group], 0)
 
     async def events(self, *a: Any, size: int = 200, offset: int = 0, **k: Any) -> Any:
+        if self.short:
+            note_partial_read("1 of 2 clusters did not answer in full")
         return [
             SimpleNamespace(es_id=i, acknowledged=False, escalated=False)
             for i in self.open[offset : offset + size]
@@ -191,8 +196,10 @@ class _Grid:
         return AckReport(done=ids)
 
 
-def _press_group(client: TestClient, n: int) -> tuple[_Grid, dict[str, Any], dict[str, Any]]:
-    grid = _Grid(n)
+def _press_group(
+    client: TestClient, n: int, *, short: bool = False
+) -> tuple[_Grid, dict[str, Any], dict[str, Any]]:
+    grid = _Grid(n, short=short)
     question = f"Acknowledge the alert group {_RULE} of the last 24 hours"
     with (
         patch("soc_ai.webui.alerts_query.fetch_groups", grid.groups),
@@ -206,6 +213,24 @@ def _press_group(client: TestClient, n: int) -> tuple[_Grid, dict[str, Any], dic
         assert res.status_code == 200, res.text
         shown = client.get(f"/api/v1/chat/actions/{ref['id']}").json()
     return grid, res.json(), shown
+
+
+def test_a_press_after_an_incomplete_read_is_partial(client: TestClient) -> None:
+    """The card stated a whole acknowledge when a cluster did not answer (X-05)."""
+    grid, press, shown = _press_group(client, 3, short=True)
+    assert grid.writes == 3
+    assert press["state"] == shown["state"] == "partial", press
+    assert press["results"][0]["readIncomplete"] is True
+    assert shown["resultLine"] == (
+        "Acknowledged 3 alerts. soc-ai did not read every alert of this alert group. "
+        "Some alerts can still be open."
+    )
+
+
+def test_a_press_after_a_whole_read_is_done(client: TestClient) -> None:
+    _grid, press, shown = _press_group(client, 3)
+    assert press["state"] == shown["state"] == "done", press
+    assert shown["resultLine"] == "Acknowledged 3 alerts."
 
 
 def test_a_press_on_a_group_over_the_cap_is_partial_and_names_the_rest(

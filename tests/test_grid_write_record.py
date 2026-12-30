@@ -38,6 +38,7 @@ from soc_ai.api.webui.routes_meta import HealthComponentOut, _so_leg
 from soc_ai.config import Settings
 from soc_ai.errors import SoApiError, SoAuthError
 from soc_ai.main import create_app
+from soc_ai.so_client.auth import GENERIC_400_TEXT
 from soc_ai.tools.write_exec import (
     ATTACH_TOOL,
     GRID_RECORD_ATTR,
@@ -48,6 +49,7 @@ from soc_ai.tools.write_exec import (
     WriteError,
     execute_write_tool,
     grid_write_record,
+    refused_text,
 )
 from soc_ai.webui import bulk_writes
 from soc_ai.webui.alerts_query import AlertEvent
@@ -688,4 +690,69 @@ async def test_a_result_with_a_lost_part_is_no_landed_write(
     assert (record.count, record.unconfirmed) == (2, 1)
     # The control: a complete write closes the record.
     await write({"case_id": "case-1", "alert_linked": True, "alerts_attach_unknown": []})
+    assert not record.open
+
+
+# ── a case create after the generic 400 ─────────────────────────────────────
+
+_CASE_ARGS: dict[str, Any] = {"case_title": "Beacon", "case_description": "One host."}
+_CREATES: dict[str, dict[str, Any]] = {
+    "escalate_to_case": {**_CASE_ARGS, "alert_id": "alert-0001"},
+    GROUP_CASE_TOOL: {**_CASE_ARGS, "alert_ids": ["alert-0001"]},
+    "open_finding_case": {**_CASE_ARGS, "alert_ids": ["alert-0001"]},
+    "open_campaign_case": {**_CASE_ARGS, "alert_ids": ["alert-0001"]},
+}
+
+
+async def _create(settings: Settings, tool: str, status: int, text: str, **kw: Any) -> str:
+    """Run the real tool against a Security Onion that answers the create with ``status``."""
+    auth = AsyncMock()
+    auth.request.return_value = httpx.Response(status, text=text)
+    _result, error = await execute_write_tool(
+        tool, dict(_CREATES[tool]), auth=auth, settings=settings, **kw
+    )
+    assert error is not None
+    assert auth.request.await_count == 1
+    return error
+
+
+@pytest.mark.parametrize("tool", sorted(_CREATES))
+async def test_status_names_a_case_create_that_got_the_generic_400(
+    settings_kratos: Settings, tool: str
+) -> None:
+    """The case can exist, and the card sends the analyst to Status.
+
+    The generic 400 names no cause, so it does not say that the next write
+    fails too. The record left it out, and Status read "Up".
+    """
+    state = SimpleNamespace()
+    error = await _create(
+        settings_kratos, tool, 400, GENERIC_400_TEXT, grid_record=grid_write_record(state)
+    )
+    if tool != "escalate_to_case":  # its card adds the step (_escalate_error_text)
+        shown = refused_text(tool, error)
+        assert "did not confirm that it opened the case. Open Status" in shown
+    leg = _so_leg(state, dict(_UP))
+    assert (leg["state"], leg["kind"]) == ("degraded", "writes_unconfirmed")
+    word = "an escalation" if tool in ("escalate_to_case", GROUP_CASE_TOOL) else "a case write"
+    assert f"Security Onion did not confirm {word} at " in leg["detail"]
+
+
+@pytest.mark.parametrize("tool", sorted(_CREATES))
+async def test_negative_control_a_case_create_that_got_another_400_opened_no_case(
+    settings_kratos: Settings, tool: str
+) -> None:
+    state = SimpleNamespace()
+    await _create(
+        settings_kratos, tool, 400, "The title is too long", grid_record=grid_write_record(state)
+    )
+    assert _so_leg(state, dict(_UP)) == _UP
+
+
+def test_a_generic_400_of_one_acknowledge_leaves_the_record_closed() -> None:
+    """NEGATIVE CONTROL: it can mean that the alert is acknowledged already."""
+    record = GridWriteRecord()
+    record.note(
+        "ack_alert", WriteError(f"ack_alert returned 400: {GENERIC_400_TEXT}", refused=True)
+    )
     assert not record.open

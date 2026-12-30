@@ -46,6 +46,7 @@ import {
   getObservations,
   getSweepHealth,
   isNotFound,
+  onNeedsYouChanged,
   resolveMachine,
   startDossierRefresh,
 } from '../lib/api';
@@ -64,6 +65,7 @@ import {
   leadLines,
   noWorkLine,
   openLeads,
+  statedTruePositives,
   verdictLines,
   windowEventsOf,
   workIsClear,
@@ -347,9 +349,6 @@ export function HostDetail() {
   }, [param, mode]);
   const current = read.data && read.data.param === param ? read.data : null;
   const { loading, error, refetch, lastUpdated } = read;
-  // A press, an undo or a discard of a chat card changes this record. The
-  // page reads it again, as the lists do (dogfood 2026-12-15, F11).
-  useChatActionRefresh(refetch);
   const data = current?.dossier ?? null;
   const machine = current?.machine ?? null;
   const moved = current?.moved ?? null;
@@ -574,12 +573,42 @@ export function HostDetail() {
     () => (investigationKey ? { ...shownWin.query(), host: investigationKey } : null),
     300_000,
   );
+  // A press, an undo or a discard of a chat card changes this record and what
+  // waits on the host. The page read the machine alone, so the Work box and
+  // the Investigations block said that a true positive waits for 5 minutes
+  // after an archive of it (dogfood 2026-12-15, F11; HHC2-03).
+  useChatActionRefresh(() => {
+    refetch();
+    observationsRead.refetch();
+    investigations.refetch();
+    windowInvestigations.refetch();
+    hostThreats.refetch();
+  });
+  // Each decision on a lead sends this event, from the leads list of this page
+  // and from a chat card. The lead lines of the Work box follow the list.
+  const { refetch: refetchLeads } = leadsRead;
+  const { refetch: refetchLeadTotal } = leadTotal;
+  useEffect(
+    () =>
+      onNeedsYouChanged(() => {
+        refetchLeads();
+        refetchLeadTotal();
+      }),
+    [refetchLeads, refetchLeadTotal],
+  );
   const investigationList =
     investigations.data && investigations.data.key === investigationKey ? investigations.data.list : null;
   const investigationsTo = investigationsHref(investigationKey, hostname ?? ip);
   const situation: SituationLine[] = [
     ...leadLines(hostLeads, hostLeadTotal, demo),
-    ...verdictLines(hostObservations, Date.now(), hostObservationsScope),
+    ...verdictLines(
+      hostObservations,
+      Date.now(),
+      hostObservationsScope,
+      investigationList
+        ? statedTruePositives(investigationList.truePositives, investigationList.truePositiveParts)
+        : 0,
+    ),
     ...(investigationList
       ? investigationLines(
           investigationList.total,

@@ -302,14 +302,14 @@ def test_a_critical_group_alone_reads_critical(client: TestClient) -> None:
     assert item["title"] == "1 alert group of Critical severity has no verdict"
 
 
-def test_a_low_group_alone_keeps_the_words_of_the_row(client: TestClient) -> None:
+def test_a_low_group_alone_gives_the_count_of_the_groups(client: TestClient) -> None:
     """NEGATIVE CONTROL. A High group with a verdict is not named."""
     listed = AsyncMock(
         return_value=_queue(_group(), _group("false_positive", sev="high", name=_HIGH))
     )
     item, _ = _severe_item(client, listed)
     assert item["severity"] is None
-    assert item["title"] == "Alert groups with no verdict"
+    assert item["title"] == "1 alert group has no verdict"
     assert item["why"] == "1 alert group has no verdict in the last 7 days."
 
 

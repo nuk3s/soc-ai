@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 from soc_ai.api.webui.routes_hunts import promoted_finding_out
 from soc_ai.config import Settings
 from soc_ai.main import create_app
+from soc_ai.store import first_line
 from soc_ai.store import hunts as hunt_svc
 from soc_ai.store.models import Hunt, Investigation
 
@@ -57,6 +58,33 @@ def test_the_finding_names_its_number_and_the_attacker_to_the_victim() -> None:
     assert out["title"] == "HTTP service executes id command as root"
     assert (out["attacker"], out["victim"]) == ("10.99.0.40", "10.99.0.30")
     assert out["huntTitle"] == "Lead 16 hunt: 10.99.0.30"
+
+
+def test_a_finding_that_names_only_the_attacker_agrees_with_the_stored_ends() -> None:
+    """A request to port 445 between two internal hosts. The page fields made
+    the named attacker the victim, and the stored ends had the direction."""
+    attacker, victim = "10.99.0.40", "10.99.0.20"
+    inv = _inv(0, attacker, victim)
+    source, target = first_line.finding_ends(
+        attacker, victim, [attacker], port=445, source_port=50321
+    )
+    inv.report = {first_line.ENDS_KEY: {"source": source, "target": target}}
+    out = promoted_finding_out(inv, _hunt())
+    assert out is not None
+    assert (out["attacker"], out["victim"]) == (attacker, victim) == first_line.run_ends(inv)
+
+
+@pytest.mark.parametrize("report", [None, {}, {"ends": None}])
+def test_with_no_stored_ends_the_addresses_of_the_row_decide(report: Any) -> None:
+    """The row holds no port. An external source and an internal destination
+    need none, and the finding can name only that source."""
+    hunt = _hunt()
+    hunt.report = {"findings": [{"title": "Web attack", "hosts": ["203.0.113.21"]}]}
+    inv = _inv(0, "203.0.113.21", "10.99.0.30")
+    inv.report = report
+    out = promoted_finding_out(inv, hunt)
+    assert out is not None
+    assert (out["attacker"], out["victim"]) == ("203.0.113.21", "10.99.0.30")
 
 
 def test_no_finding_or_no_hunt_gives_none() -> None:

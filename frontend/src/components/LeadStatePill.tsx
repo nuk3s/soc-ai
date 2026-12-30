@@ -9,10 +9,12 @@ import {
   heldByCampaign,
   HUNT_CLOSED_LABEL,
   HUNT_CLOSED_NO_ANSWER_LABEL,
+  HUNT_FOUND_NO_THREAT,
   huntQueued,
   LEAD_STATE_LABEL,
   leadState,
   type LeadState,
+  overThreatWords,
   REOPENED_LABEL,
   REOPENED_TITLE,
   SHORT_OUTCOME,
@@ -87,6 +89,7 @@ export function LeadStatePill({
     hunt_outcome_label?: string | null;
     hunt_outcome?: string | null;
     hunt_threat_count?: number;
+    true_positive_alerts?: number;
     hunt_queued?: boolean;
     dismissed_reason?: string | null;
     closed_by_hunt_verdicts?: boolean;
@@ -134,15 +137,19 @@ export function LeadStatePill({
   // (closedOutcomeWords), and the lead page pill keeps its colour, because
   // its words name the outcome.
   const closedCompact = compact && (byHunt || onVerdicts);
-  const tone: StateTone = closedCompact
-    ? "neutral"
-    : toned && !split
-      ? stateTone(toned.tone)
-      : byHunt && !byHuntNoAnswer
-        ? "ok"
-        : held
-          ? "neutral"
-          : LEAD_STATE_TONE[state];
+  // The green of a clean hunt narrows to a lead with no true positive alert:
+  // a chip must not contradict a verdict on the same page (decision E-18).
+  const overThreat = worst ? undefined : overThreatWords(lead);
+  const tone: StateTone =
+    closedCompact || ((toned || byHunt) && overThreat)
+      ? "neutral"
+      : toned && !split
+        ? stateTone(toned.tone)
+        : byHunt && !byHuntNoAnswer
+          ? "ok"
+          : held
+            ? "neutral"
+            : LEAD_STATE_TONE[state];
   // The tail of the pill names who holds the lead next. A finished hunt names
   // the worst outcome on record. A queued hunt names the loop. A closure by
   // the rule is one sentence, with no tail. An older server sends the label
@@ -182,7 +189,13 @@ export function LeadStatePill({
   // "Hunt stopped" states the state and the outcome in one: "Hunted" over a
   // hunt that did not finish says that the hunt read the lead.
   const stopped = state === "hunted" && !worst && key === "could_not_run";
-  const full = stopped ? SHORT_OUTCOME.could_not_run : `${head}${tail}`;
+  // "Hunt found no threat" names the hunt, so no "Hunted" stands before it.
+  const namesHunt = state === "hunted" && overThreat === HUNT_FOUND_NO_THREAT;
+  const full = stopped
+    ? SHORT_OUTCOME.could_not_run
+    : namesHunt
+      ? HUNT_FOUND_NO_THREAT
+      : `${head}${tail}`;
   const short =
     byHunt || onVerdicts
       ? "Closed"
@@ -195,7 +208,7 @@ export function LeadStatePill({
               ? // One lead wears one word on the row and on the lead page
                 // (review 2026-12-06, N1). The red stays.
                 EARLIER_THREAT_SHORT
-              : (key && SHORT_OUTCOME[key]) || LEAD_STATE_LABEL.hunted
+              : overThreat || (key && SHORT_OUTCOME[key]) || LEAD_STATE_LABEL.hunted
             : LEAD_STATE_LABEL[state];
   // The pill of the lead page states the state and the outcome in two or
   // three words, with no period (hunt-5). The whole sentence is in data-label
@@ -206,7 +219,7 @@ export function LeadStatePill({
       ? closedShort
         ? `Closed · ${closedShort}`
         : "Closed"
-      : state === "hunted" && !stopped && short !== LEAD_STATE_LABEL.hunted
+      : state === "hunted" && !stopped && !namesHunt && short !== LEAD_STATE_LABEL.hunted
         ? `${LEAD_STATE_LABEL.hunted} · ${short}`
         : full;
   return (

@@ -6,12 +6,26 @@ investigation adds none. soc-ai comments only on a case whose id its own
 ``case`` row holds (:func:`soc_ai.campaigns.case.state_of`), and only for a
 ``stage`` or ``party`` change after the press.
 
+A comment has no press of a person, so it needs a complete investigation. A
+failed investigation whose verdict a person set counts for the campaign. A
+stage or a machine that only such an investigation shows waits, and its
+comment goes when a complete one shows it too.
+
+The step decides on a whole change. A ``party`` change with two machines thus
+waits when a complete investigation shows only one of them. A complete
+investigation can also show a lower stage than the ``stage`` change that waits.
+The rebuild then writes no new change, so the case gets no comment for the
+lower stage.
+
 :func:`after_rebuild` runs after the commit of a rebuild, outside its
 transaction, and on each wake of the refresh loop. Each comment goes through
 :func:`soc_ai.tools.write_exec.execute_write_tool` with its audit records.
 One ``case_comment`` change then records it, so a change with a recorded
-comment gets no second one. Best effort: a failed write leaves the change
-for the next step, and a failure never undoes the rebuild.
+comment gets no second one. After a stop between the write and that change, the
+journal of the open writes holds the comment, and the next step records it with
+no second write. Best effort: a comment that Security Onion refused leaves the
+change for the next step, and a failure never undoes the rebuild. A comment
+with no clear refusal can be on the case, so soc-ai sends no second one.
 
 The app binds its state at startup (:func:`bind_state`). A CLI process binds
 none, so its rebuild adds no comment: the app adds it at its next step.
@@ -33,10 +47,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns import case as campaign_case
 from soc_ai.campaigns import decisions
-from soc_ai.campaigns.types import STAGES, naive_utc
+from soc_ai.campaigns.types import STAGES, RunFacts, naive_utc
 from soc_ai.campaigns.words import stage_words
 from soc_ai.secret_scrub import scrub_secrets
-from soc_ai.store.models import Campaign, CampaignChange
+from soc_ai.store.models import (
+    Campaign,
+    CampaignChange,
+    CampaignMember,
+    CampaignParty,
+    CampaignRunFacts,
+    Investigation,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -122,8 +143,70 @@ class _Due:
     text: str
 
 
+@dataclass(frozen=True)
+class _Shown:
+    """What the complete investigations of one campaign show."""
+
+    stage_rank: int
+    machines: frozenset[str]
+
+    def holds(self, change: CampaignChange) -> bool:
+        """True when no complete investigation shows the stage or one of the machines."""
+        detail = _detail(change)
+        if change.type == decisions.CHANGE_STAGE:
+            to = detail.get("to")
+            return decisions.stage_rank(to if isinstance(to, str) else None) > self.stage_rank
+        names = detail.get("names")
+        return not {str(n) for n in names if n} <= self.machines if names else True
+
+
+def _machine_keys(facts: RunFacts) -> set[str]:
+    """The machines that an investigation gives its campaign: its two ends and its alerts."""
+    ends = {facts.source, facts.target, *(d.target for d in facts.documents if d.is_alert)}
+    return {key for key in ends if key}
+
+
+async def _shown(db: AsyncSession, campaign_id: int) -> _Shown | None:
+    """What the complete investigations of a campaign show, or None when none of them failed."""
+    rows = (
+        await db.execute(
+            select(CampaignMember.stage, Investigation.status, CampaignRunFacts.facts)
+            .join(Investigation, Investigation.id == CampaignMember.run_id)
+            .outerjoin(CampaignRunFacts, CampaignRunFacts.run_id == CampaignMember.run_id)
+            .where(
+                CampaignMember.campaign_id == campaign_id,
+                CampaignMember.verdict_differs.is_(False),
+            )
+        )
+    ).all()
+    if all(status == "complete" for _stage, status, _facts in rows):
+        return None
+    complete = [(stage, facts) for stage, status, facts in rows if status == "complete"]
+    keys = {
+        key
+        for _stage, facts in complete
+        if isinstance(facts, dict)
+        for key in _machine_keys(RunFacts.from_json(facts))
+    }
+    parties = await db.scalars(
+        select(CampaignParty).where(CampaignParty.campaign_id == campaign_id)
+    )
+    return _Shown(
+        stage_rank=max((decisions.stage_rank(stage) for stage, _facts in complete), default=-1),
+        # The words of a change: soc_ai.campaigns.words.party_name.
+        machines=frozenset(
+            str(p.name or next(iter(p.addresses or []), p.machine_key))
+            for p in parties.all()
+            if p.machine_key in keys
+        ),
+    )
+
+
 async def due(db: AsyncSession) -> list[_Due]:
-    """The changes that wait on a comment: a higher stage or a new machine after the press."""
+    """The changes that wait on a comment: a higher stage or a new machine after the press.
+
+    A change that only a failed investigation shows is left out (:class:`_Shown`).
+    """
     rows = (
         await db.scalars(
             select(Campaign).where(
@@ -150,8 +233,10 @@ async def due(db: AsyncSession) -> list[_Due]:
             )
         ).all()
         detail = row.detail if isinstance(row.detail, dict) else {}
-        for change in changes:
-            if change.id in state.commented:
+        waiting = [change for change in changes if change.id not in state.commented]
+        shown = await _shown(db, row.id) if waiting else None
+        for change in waiting:
+            if shown is not None and shown.holds(change):
                 continue
             to = _detail(change).get("to")
             out.append(
@@ -219,28 +304,40 @@ async def _comment(db: AsyncSession, state: Any, item: _Due) -> bool:
     from soc_ai.tools.write_exec import (  # noqa: PLC0415 - tool registry
         execute_write_tool,
         grid_write_record,
+        stopped_before,
     )
 
     if await _recorded(db, item):
         return False
     audit = getattr(state, "audit", None)
-    _result, error = await execute_write_tool(
-        "add_case_comment",
-        {"case_id": item.case_id, "comment": item.text},
-        auth=state.auth,
-        settings=state.settings,
-        audit=audit,
-        session_id=campaign_case.session_id(item.campaign_id),
-        user=SYSTEM_USER,
-        grid_record=grid_write_record(state),
-    )
-    if error is not None:
-        _LOGGER.warning(
-            "campaigns: Security Onion did not take the comment on case %s: %s",
-            item.case_id,
-            error,
-        )
+    # The change names the comment, because a new title changes its text.
+    args = {"case_id": item.case_id, "comment": item.text, "change_id": item.change_id}
+    write = stopped_before(audit, "add_case_comment", args)
+    if write is not None and not write.landed:
+        # The result of this comment is not known, and the case can hold it.
         return False
+    if write is None:
+        _result, error = await execute_write_tool(
+            "add_case_comment",
+            args,
+            auth=state.auth,
+            settings=state.settings,
+            audit=audit,
+            session_id=campaign_case.session_id(item.campaign_id),
+            user=SYSTEM_USER,
+            grid_record=grid_write_record(state),
+        )
+        if error is not None:
+            _LOGGER.warning(
+                "campaigns: Security Onion did not %s the comment on case %s: %s",
+                "confirm" if stopped_before(audit, "add_case_comment", args) else "take",
+                item.case_id,
+                error,
+            )
+            return False
+        write = stopped_before(audit, "add_case_comment", args)
+    # The case holds the comment. One commit records it and ends the journal
+    # row, so a stop before the commit sends no second comment (P-13).
     from soc_ai.store.auth import utcnow  # noqa: PLC0415 - light import
 
     db.add(
@@ -251,7 +348,11 @@ async def _comment(db: AsyncSession, state: Any, item: _Due) -> bool:
             utcnow(),
         )
     )
+    if audit is not None and write is not None:
+        await audit.outbox.recorded_in(db, write.write_id)
     await db.commit()
+    if audit is not None and write is not None:
+        audit.outbox.stopped.forget(write.write_id)
     if audit is not None:
         try:
             await audit.log_kind(

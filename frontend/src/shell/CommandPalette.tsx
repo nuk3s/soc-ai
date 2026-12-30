@@ -279,7 +279,7 @@ export function CommandPalette() {
       { group: 'Go to', label: 'Investigations', icon: <Search size={15} />, run: go('/investigations') },
       { group: 'Go to', label: 'Hosts', icon: <Server size={15} />, run: go('/hosts') },
       { group: 'Go to', label: 'Hunts', icon: <Crosshair size={15} />, run: go('/hunts') },
-      // The pages of the Operator entry.
+      // The pages of the Operations entry.
       { group: 'Go to', label: 'Status', icon: <Wrench size={15} />, run: go('/operate') },
       { group: 'Go to', label: 'Notifications', icon: <Bell size={15} />, run: go('/notifications') },
       { group: 'Go to', label: 'Runbooks', icon: <BookOpen size={15} />, run: go('/runbooks') },
@@ -600,7 +600,7 @@ export function CommandPalette() {
   }, [paletteOpen, pushModal, popModal]);
 
   // The confirm step reads what it states: the untriaged groups in the sweep
-  // band, and whether the grid and the model gateway answer.
+  // band, and whether Elasticsearch and the model gateway answer.
   const bulkOpen = bulk !== null;
   useEffect(() => {
     if (!bulkOpen) return;
@@ -620,7 +620,7 @@ export function CommandPalette() {
       const h = health.status === 'fulfilled' ? health.value : null;
       const blocked: string[] = [];
       if (h?.es && upstreamState(h.es) === 'down') {
-        blocked.push('The grid does not answer. The sweep cannot read the alerts.');
+        blocked.push('Elasticsearch does not answer. The sweep cannot read the alerts.');
       }
       if (h?.llm && upstreamState(h.llm) === 'down') {
         blocked.push('The model gateway does not answer. The investigations cannot run.');

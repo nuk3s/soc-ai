@@ -77,6 +77,7 @@ from soc_ai.store import config_overrides
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from sqlalchemy import inspect, text
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
 from tests.test_eval_batch import _make_runner, _make_sampler, _stub_eval_result
 from tests.test_eval_batch import _settings as _batch_settings
 from tests.test_eval_harness import _settings_for_eval as _harness_settings

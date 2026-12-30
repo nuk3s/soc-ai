@@ -109,7 +109,7 @@ describe('the page keys', () => {
     await flush();
     const dialog = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
     expect(dialog.textContent).not.toContain('Acknowledge the highlighted alert group');
-    expect(dialog.textContent).not.toContain('Move the highlight down / up');
+    expect(dialog.textContent).not.toContain('Move to the next or the previous alert group');
     expect(dialog.textContent).toContain('Show this shortcut help');
     // The sheet lists the page keys on every page (review 2026-12-05,
     // system-16), and a page with no row keys lists none.
@@ -148,7 +148,8 @@ describe('the page keys', () => {
     await flush();
     const dialog = screen.getByRole('dialog', { name: 'Keyboard shortcuts' });
     expect(dialog.textContent).toContain('Acknowledge the highlighted alert group');
-    expect(dialog.textContent).toContain('Row shortcuts act on the highlighted alert group. They do not act in a field.');
+    expect(dialog.textContent).toContain('Row shortcuts act on the highlighted alert group.');
+    expect(dialog.textContent).toContain('The keys do not fire while you type in a field.');
     // One instruction for a button that has the focus (visual dogfood, AL-28).
     expect(dialog.textContent).toContain('On a button outside the row, a, e and Enter do not act on the row.');
   });

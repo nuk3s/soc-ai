@@ -33,10 +33,14 @@ import {
   openCounts,
   planFor,
   planWrites,
+  READ_SAMPLES_FIRST,
   RULE_NO_WRITE,
   RULE_WAY_OUT,
+  WEAK_NOT_SURE,
   progressWords,
   resultWords,
+  samplesId,
+  samplesOf,
   standingInForceWords,
   standingLabel,
   standingRefusedWords,
@@ -159,6 +163,8 @@ export function RuleDecisionBar({
   // of 0 for every choice on its page (review 2 B3).
   const weakForTp = weak === 0 && tpWeak > 0;
   const tpWeakOn = withWeak || weakForTp;
+  // No choice of the main button takes checked evidence alone.
+  const notSure = weakOnly || (confident === 0 && tpConfident === 0 && weakForTp);
   const tpN = tpConfident + (tpWeakOn ? tpWeak : 0);
   const withTp = includeTp && tpN > 0;
   // The press sends the group with weak evidence for the weak pairs too.
@@ -382,12 +388,16 @@ export function RuleDecisionBar({
           <div>
             {!feedOnly && (
               <>
-                {/* The one primary of the page (finding queue-15). */}
+                {notSure && <WeakWarning hasSamples={samplesOf(d.samples, 'weak').length > 0} />}
+                {/* The one primary of the page (finding queue-15) takes
+                    checked evidence. With weak evidence only it is secondary:
+                    a write with no undo on verdicts that soc-ai is not sure of
+                    gets no filled button (decision E-06, from D-01). */}
                 <Button
                   // The weak group is a second decision, so it has a button of
                   // its own that no earlier press focused.
                   key={weakOnly ? 'weak' : 'checked'}
-                  variant="primary"
+                  variant={notSure ? 'secondary' : 'primary'}
                   size="md"
                   data-testid="rule-acknowledge"
                   // The label names a count and a group, so it wraps on a
@@ -407,11 +417,6 @@ export function RuleDecisionBar({
                 {/* The label states the count of the alerts (RU3a). The line
                     of the write names the false positives that the press takes:
                     one line for the two counts (finding queue-15). */}
-                {weakOnly && (
-                  <div data-testid="rule-weak-first" className="mt-1 break-words text-meta font-semibold text-warn">
-                    {INCLUDE_WEAK_HINT}
-                  </div>
-                )}
                 <div data-testid="rule-acknowledge-writes" className={WRITES}>
                   {acknowledgeWrites(n, plan, {
                     known: d.planKnown,
@@ -527,6 +532,37 @@ export function RuleDecisionBar({
         </div>
       )}
     </section>
+  );
+}
+
+/** The warning above the acknowledge of a rule with weak evidence only. Its
+ *  second sentence is the link to the samples of the weak group. A rule with no
+ *  sample keeps plain text. */
+function WeakWarning({ hasSamples }: { hasSamples: boolean }) {
+  const id = samplesId('weak');
+  return (
+    <p data-testid="rule-weak-first" className="mb-2 break-words text-meta font-semibold text-warn">
+      {WEAK_NOT_SURE}{' '}
+      {hasSamples ? (
+        <a
+          href={`#${id}`}
+          data-testid="rule-read-samples"
+          className="text-accent underline"
+          onClick={(e) => {
+            // The page scrolls in its own box, and the address stays the same.
+            const el = document.getElementById(id);
+            if (!el) return;
+            e.preventDefault();
+            el.scrollIntoView?.({ block: 'start' });
+            el.focus({ preventScroll: true });
+          }}
+        >
+          {READ_SAMPLES_FIRST}
+        </a>
+      ) : (
+        READ_SAMPLES_FIRST
+      )}
+    </p>
   );
 }
 

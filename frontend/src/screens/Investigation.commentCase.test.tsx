@@ -99,6 +99,22 @@ describe('the comment card of the investigation page', () => {
     expect(executeAction).not.toHaveBeenCalled();
   });
 
+  // The step showed during the hold of an escalate with no answer, and its
+  // press did nothing, because the card offers no write then (CI2-02).
+  it('offers no step during the hold of the escalate, and offers it after', () => {
+    const blocked = { ...comment, blockedCode: 'no_case_for_comment', blockedReason: NO_CASE } as const;
+    const held = (minutes: number) => ({
+      ...escalate,
+      pendingNote: 'An earlier escalate got no answer from Security Onion. A case can exist.',
+      heldUntil: new Date(Date.now() + minutes * 60_000).toISOString(),
+    });
+    const { unmount } = mount([held(15), blocked]);
+    expect(screen.queryByTestId('action-escalate-first')).toBeNull();
+    unmount();
+    mount([held(-1), blocked]);
+    expect(screen.getByTestId('action-escalate-first')).toBeInTheDocument();
+  });
+
   // The step tested the escalate card with the dismissal of this tab, and
   // opened the card that the stored record gave. After an Undo the page reads
   // no new record, so the stored flag still said "dismissed": the link showed
@@ -155,11 +171,11 @@ describe('the comment card of the investigation page', () => {
     expect(screen.getByTestId('action-card-0')).toHaveTextContent('soc-ai opened no second case.');
     const card = screen.getByTestId('action-card-1');
     expect(within(card).getByTestId('action-scope').textContent).toBe(
-      'Add a comment to Security Onion case case-from-the-group. The escalate of this investigation recorded the case.',
+      'Add a comment to Security Onion case case-from-the-group. soc-ai recorded this case when a person escalated this investigation.',
     );
     fireEvent.click(within(card).getByRole('button', { name: /Add comment/ }));
     expect(within(card).getByTestId('action-confirm')).toHaveTextContent(
-      'Add a comment to Security Onion case case-from-the-group. The escalate of this investigation recorded the case.',
+      'Add a comment to Security Onion case case-from-the-group. soc-ai recorded this case when a person escalated this investigation.',
     );
     expect(card).not.toHaveTextContent('opened the case');
   });

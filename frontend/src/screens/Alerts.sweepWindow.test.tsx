@@ -156,7 +156,7 @@ describe('Bulk Investigate names its window', () => {
   });
 
   it('names no window for a selection', async () => {
-    vi.mocked(startAutoTriage).mockResolvedValue(status({ note: 'triaging 1 selected' }));
+    vi.mocked(startAutoTriage).mockResolvedValue(status({ note: 'soc-ai investigates 1 selected alert.' }));
     await mount();
     fireEvent.click(screen.getByTitle('Select all'));
     const buttons = screen.getAllByRole('button', { name: /Bulk Investigate/ });

@@ -108,7 +108,7 @@ def test_the_notifications_with_no_window_read_all_time(client: TestClient) -> N
     ).json()
     got = _view(client, "notifications")
     assert got["total"] == len(all_time) >= 1
-    assert got["window"] == "The window is all time."
+    assert got["window"] == "The filter reads items at any age."
     # The Notifications page offers no "all": the link holds the custom
     # window of all time, so the page counts the rows of the chat.
     assert got["console_href"].startswith("/notifications?range=custom&from=1970-01-01")

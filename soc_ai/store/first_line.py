@@ -37,6 +37,7 @@ from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from soc_ai.campaigns.types import CLASS_FINDING
+from soc_ai.dossier.profile_math import LINUX_EPHEMERAL_START
 from soc_ai.dossier.resolve import (
     DEFAULT_MIN_CONFIDENCE,
     DEFAULT_STALENESS_HOURS,
@@ -367,22 +368,83 @@ def relay_via(
     return target
 
 
+def _is_service_port(port: Any) -> bool | None:
+    """True for a port below the client ranges of Linux and Windows, None when unknown."""
+    if not isinstance(port, int) or port <= 0:
+        return None
+    return port < LINUX_EPHEMERAL_START
+
+
+def _anchor_ends(src: str, dst: str, port: Any, source_port: Any) -> tuple[str, str] | None:
+    """(attacker, victim) that the anchor flow alone decides, or None.
+
+    ``port`` is the destination port. The two ports tell a request from an
+    answer: the answer of a server goes from its service port to a client
+    port.
+
+    - An external source and an internal destination: the external host is the
+      attacker, on each port.
+    - Two internal hosts and a service port as the destination: a request. The
+      source is the attacker.
+    - Two internal hosts and two ports in the client range: the source is the
+      attacker. A Windows remote service call goes to such a port of the
+      server, and nothing in the record shows an answer. The lower port is no
+      proof: a Linux client can have a port below the port of the service.
+    - Two internal hosts, a service port as the source and a client port as
+      the destination: read as an answer. The destination is the attacker.
+      This is an assumption, because the ports do not prove it. A client with
+      a fixed low source port, or with a changed port range, sends a request
+      of the same shape to a high service port. The cost: the ends of that
+      request are reversed, and its target reads as the attacker.
+    - An internal source and a client port of an external host: the flow is
+      the answer of an attacked server, or a session to a control server. The
+      external host is the attacker in both cases.
+    - None for each other flow. An infected host opens a session to the
+      service port of an external attacker, and an attack on an external
+      host has the same shape. Between two internal hosts, an unknown
+      destination port, or a client port with an unknown source port, proves
+      no direction.
+    """
+    to_service, from_service = _is_service_port(port), _is_service_port(source_port)
+    if relay_svc.is_internal(dst):
+        if not relay_svc.is_internal(src) or to_service:
+            return src, dst
+        if to_service is None or from_service is None:
+            return None
+        return (dst, src) if from_service else (src, dst)
+    if relay_svc.is_internal(src) and to_service is False:
+        return dst, src
+    return None
+
+
 def finding_ends(
-    src: str | None, dst: str | None, hosts: Sequence[str], *, port: Any = None
+    src: str | None,
+    dst: str | None,
+    hosts: Sequence[str],
+    *,
+    port: Any = None,
+    source_port: Any = None,
 ) -> tuple[str | None, str | None]:
     """(attacker, victim) of a finding run, from the finding and its anchor.
 
-    The rule of :func:`soc_ai.api.webui.routes_hunts.promoted_finding_out`.
-    The host that the finding names is the victim, and the other end of the
-    flow of the anchor document is the attacker: the anchor can be the
-    response of the server, with the victim as its source. A finding that
-    names both ends keeps the direction of the anchor. A finding that names
-    no end of the flow has its first host as the victim and no attacker.
+    The hosts of a finding are the hosts that it concerns, so one named host
+    can be the attacker or the victim. The flow of the anchor decides where it
+    can (:func:`_anchor_ends`). A hunt of a lead on an attacker names only
+    that attacker, and a campaign title then named the target of a PsExec
+    attack as the attacker. A finding on an external attacker had the same
+    fault.
 
-    ``port`` is the destination port of the anchor. When the destination is
-    a relay and the finding names the source (:func:`relay_via`), the source
-    is the actor and the run has no target: the relay is never the attacker
-    and never the victim of a lookup that the client made.
+    For each other anchor, the host that the finding names is the victim, and
+    the other end of the flow is the attacker: the anchor can be the response
+    of the server, with the victim as its source. A finding that names both
+    ends keeps the direction of the anchor. A finding that names no end of the
+    flow has its first host as the victim and no attacker.
+
+    ``port`` is the destination port of the anchor, and ``source_port`` its
+    source port. When the destination is a relay and the finding names the
+    source (:func:`relay_via`), the source is the actor and the run has no
+    target: the relay is never the attacker and never the victim of a lookup
+    that the client made.
     """
     if relay_via(src, dst, port, hosts=hosts) is not None:
         return _clean(src), None
@@ -390,6 +452,9 @@ def finding_ends(
     source, target = _clean(src), _clean(dst)
     named = [ip for ip in (source, target) if ip and ip in named_hosts]
     if len(named) == 1:
+        decided = _anchor_ends(source, target, port, source_port) if source and target else None
+        if decided is not None:
+            return decided
         victim = named[0]
         return (target if victim == source else source), victim
     if len(named) == 2:

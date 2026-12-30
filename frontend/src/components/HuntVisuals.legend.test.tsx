@@ -80,7 +80,7 @@ function mount(findings: HuntFinding[]) {
     </MemoryRouter>,
   );
   // The two bar charts sit in one fold, closed at first.
-  fireEvent.click(screen.getByRole('button', { name: 'Expand Counts by severity and by host' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Counts by severity and by host', expanded: false }));
   return out;
 }
 

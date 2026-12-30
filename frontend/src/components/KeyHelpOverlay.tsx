@@ -20,7 +20,7 @@ const PALETTE_KEY = 'mod+K';
  *  the glossary has that name for a row, and the sheet had three others (visual
  *  dogfood, AL-15). */
 export const ROW_KEY_HELP: KeyHelp[] = [
-  { keys: 'j / k', alt: '↓ / ↑', label: 'Move the highlight down / up' },
+  { keys: 'j / k', alt: '↓ / ↑', label: 'Move to the next or the previous alert group' },
   { keys: 'o  ↵', label: 'Open the highlighted alert group' },
   { keys: 'a', label: 'Acknowledge the highlighted alert group. A true positive asks first' },
   { keys: 'e', label: 'Escalate the highlighted alert group to a case' },
@@ -35,9 +35,9 @@ export const GLOBAL_KEY_HELP: KeyHelp[] = [
   // The key name is the platform's, at render time (PALETTE_KEY below).
   { keys: '/', alt: PALETTE_KEY, label: 'Open the command palette to search' },
   { keys: '?', label: 'Show this shortcut help' },
-  { keys: 'c', label: 'Open Ask soc-ai, the chat about this page' },
+  { keys: 'c', label: 'Open Ask soc-ai' },
   { keys: 'b', label: 'Go to the selection bar' },
-  { keys: 'esc', label: 'Close help / palette / drawer / Ask soc-ai' },
+  { keys: 'esc', label: 'Close the open panel, or clear the selection' },
 ];
 
 /** Every key the console knows, the row keys first. */
@@ -81,7 +81,7 @@ function KeyGroup({ title, keys, testId }: { title: string; keys: readonly KeyHe
  *  highlight: j and then a acts on another alert group, and an acknowledge
  *  has no undo (item M5 of the panel of 1.6.2). */
 export const rowHelpNote =
-  'Row shortcuts act on the highlighted alert group. They do not act in a field. On a button outside the row, a, e and Enter do not act on the row.';
+  'Row shortcuts act on the highlighted alert group. On a button outside the row, a, e and Enter do not act on the row. The keys do not fire while you type in a field.';
 
 /**
  * The sheet. It lists three groups: the row keys of the open page (when the

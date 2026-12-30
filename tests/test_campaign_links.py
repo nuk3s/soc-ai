@@ -57,6 +57,7 @@ LINK_KEYS = {
     "state",
     "beyondAuthorization",
     "beyondWaits",
+    "investigationStage",
 }
 _FLOW = "1:flow-of-the-seed"
 
@@ -224,6 +225,7 @@ def _seed_member_and_other(client: TestClient) -> tuple[str, str, dict[str, Any]
             "state": "open",
             "beyondAuthorization": False,
             "beyondWaits": False,
+            "investigationStage": "attempt",
         }
         return member, other, expect
 
@@ -253,6 +255,7 @@ def test_the_investigation_page_names_its_campaign(client: TestClient) -> None:
     assert res.json()["campaign"] == {
         **expect,
         "decidedAt": None,
+        "decidedBy": None,
         "beyondAuthorization": False,
         "beyondWhy": None,
         "beyondMachine": None,
@@ -319,6 +322,7 @@ def test_a_hunt_finding_names_the_campaign_of_its_investigation(client: TestClie
             "state": "open",
             "beyondAuthorization": False,
             "beyondWaits": False,
+            "investigationStage": None,
         }
 
     member, expect = _do(client, work)
@@ -356,8 +360,9 @@ def test_a_withdrawn_campaign_gives_null_on_every_payload(client: TestClient) ->
 # ── The host page (S4) ─────────────────────────────────────────────────────
 
 # A campaign of a machine names no one investigation, so it states no
-# investigation beyond the authorization.
-HOST_KEYS = (LINK_KEYS - {"beyondAuthorization", "beyondWaits"}) | {
+# investigation beyond the authorization and no stage of an investigation.
+_OF_ONE = {"beyondAuthorization", "beyondWaits", "investigationStage"}
+HOST_KEYS = (LINK_KEYS - _OF_ONE) | {
     "role",
     "firstEvent",
     "lastEvent",
@@ -512,8 +517,8 @@ def test_the_host_page_lists_the_campaigns_of_the_machine(client: TestClient) ->
     assert actor.status_code == 200, actor.text
     (row,) = actor.json()["campaigns"]
     assert set(row) == HOST_KEYS
-    assert {k: row[k] for k in LINK_KEYS - {"beyondAuthorization", "beyondWaits"}} == {
-        k: v for k, v in expect.items() if k not in {"beyondAuthorization", "beyondWaits"}
+    assert {k: row[k] for k in LINK_KEYS - _OF_ONE} == {
+        k: v for k, v in expect.items() if k not in _OF_ONE
     }
     assert row["role"] == "actor"
     assert row["firstEvent"].endswith("+00:00") and row["lastEvent"].endswith("+00:00")

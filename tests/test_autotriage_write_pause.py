@@ -31,6 +31,7 @@ from soc_ai.config import Settings
 from soc_ai.errors import SoAuthError
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store import investigations as inv_svc
+from soc_ai.store.audit_outbox import AuditOutbox, StoppedWrite
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from soc_ai.tools import write_exec
 from soc_ai.webui import autotriage as at
@@ -918,3 +919,20 @@ def test_a_shard_limit_refusal_with_no_index_to_fall_back_to_opens_the_pause(
     assert (health.aborted, health.dropped) == (1, 0)
     assert health.last_failure == "shard_limit"
     assert health.state() == "failing"
+
+
+def test_the_sweep_leaves_the_alert_of_a_stopped_acknowledge_open(
+    settings: Settings,
+) -> None:
+    sweep = _Sweep(settings)
+    audit = _Audit(down=False)
+    box = AuditOutbox(sweep.state.db_sessionmaker)
+    box.stopped.writes["w"] = StoppedWrite(
+        "w", "ack_alert", {"alert_id": IDS[0]}, datetime.now(UTC)
+    )
+    audit.outbox = box  # type: ignore[attr-defined]
+    auth = _so()
+    sweep.run(audit, auth)
+    sent = [c.kwargs["json"]["eventFilter"]["soc_id"] for c in auth.request.await_args_list]
+    assert sent == IDS[1:]
+    assert sweep.status.inherited_refused == {at.WRITE_NOT_KNOWN: 1}

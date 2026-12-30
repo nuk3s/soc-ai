@@ -344,7 +344,7 @@ def test_the_case_of_the_escalate_of_the_investigation_comes_first(client: TestC
     assert (card["case"]["id"], card["caseFrom"]) == ("case-own", "escalate")
     assert _scope(client, runs["a"])["sentence"] == (
         "Add a comment to Security Onion case case-own. "
-        "The escalate of this investigation recorded the case."
+        "soc-ai recorded this case when a person escalated this investigation."
     )
     assert _execute(client, runs["a"], {"caseId": "case-own"}).json()["status"] == "executed"
     assert [c["caseId"] for c in _so(client).comments] == ["case-own"]

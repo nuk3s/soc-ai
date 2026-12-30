@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -52,7 +53,7 @@ def test_the_mark_of_a_capped_acknowledge_stays_inside_its_cell(
     page.route("**/api/v1/alerts/ack-group", capped)
     page.route(re.compile(r"/api/v1/alerts\?"), large)
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/alerts?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d")
     expect(page.get_by_test_id("group-ack-mark")).to_have_count(0)
     page.locator("[data-testid^=alert-row-]").first.wait_for(timeout=_WAIT_MS)
     page.keyboard.press("j")

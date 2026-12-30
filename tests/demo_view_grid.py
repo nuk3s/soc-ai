@@ -57,7 +57,8 @@ class ViewGrid(ThreadingHTTPServer):
         return f"http://127.0.0.1:{self.server_address[1]}"
 
     def start(self) -> ViewGrid:
-        threading.Thread(target=self.serve_forever, daemon=True).start()
+        # ``stop`` waits for the end of one poll. The default is 0.5 s.
+        threading.Thread(target=self.serve_forever, args=(0.02,), daemon=True).start()
         return self
 
     def stop(self) -> None:

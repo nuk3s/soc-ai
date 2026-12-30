@@ -5,7 +5,7 @@
 // (lib/bulkWords.bulkLabel of the preview), never a count of the console.
 // "Select all N that match the filter" sends the filter of the page with the
 // window of the page, not the ids. A rule row sends the window of the page in
-// `seen`. The header states "30 of 137 items, older than 30 days." under the
+// `seen`. The header states "30 items, older than 30 days." under the
 // filter, and the line of the old items offers the filter at all time.
 //
 // The negative controls: a press of the row button of a rule sends the
@@ -32,9 +32,10 @@ const bulk = vi.hoisted(() => ({
 vi.mock('../lib/bulkApi', () => bulk);
 
 import { NeedsYou } from './NeedsYou';
-import { getNeedsYouCount, getNeedsYouItems, type NeedsYouCount, type NeedsYouItem } from '../lib/api';
+import { emitNeedsYouChanged, getNeedsYouCount, getNeedsYouItems, type NeedsYouCount, type NeedsYouItem } from '../lib/api';
 import type { BulkPlan, BulkPreview, BulkPreviewRequest } from '../lib/bulkApi';
 import { bulkLabel } from '../lib/bulkWords';
+import { IN_BAR, ON_PRESS } from '../lib/needsYouButtons';
 import type { NeedsYouList } from '../lib/needsYouItems';
 import { ToastProvider } from '../lib/toast';
 import { forbiddenWords } from '../test/analystWords';
@@ -298,8 +299,8 @@ describe('Needs you: the bulk bar', () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue(filtered);
     mount('/needs-you?range=older:30d');
     await screen.findAllByTestId('needs-you-item');
-    // The header states the count under the filter and the whole queue.
-    expect(screen.getByTestId('needs-you-total').textContent).toBe('30 of 137 items, older than 30 days.');
+    // The header states the sum of the chips (decision E-04 of 2026-12-27).
+    expect(screen.getByTestId('needs-you-total').textContent).toBe('30 items, older than 30 days.');
     // The read sent the window of the page.
     const opts = lastOf(vi.mocked(getNeedsYouItems).mock.calls)?.[0];
     expect(opts?.until).toBeTruthy();
@@ -490,5 +491,69 @@ describe('Needs you: the fold of the bulk presses', () => {
     expect(bulk.listBulkPresses).toHaveBeenCalled();
     expect(within(fold).getByTestId('needs-you-press').textContent).toContain('admin · Archived 1 item.');
     expect(within(fold).getByRole('button', { name: /^Undo: .*Archived 1 item\./ })).toBeTruthy();
+  });
+});
+
+// The fold "What the buttons do" had no entry for "Select all" and for the
+// Undo of a press. These tests read the buttons of the page itself, so a new
+// button with no entry fails them.
+describe('Needs you: the fold of the buttons and the bar', () => {
+  const PRESS = {
+    press_id: 4, state: 'done', verb: 'archive', by: 'admin', at: new Date().toISOString(), reason: 'old_no_action',
+    note: '', done: 1, skipped: [], failed: [], held_back: 0, unconfirmed: 0, cause: null, remaining: 0, count: 1,
+    total: 1, alerts: 0, alerts_planned: null, can_undo: true, undo_of: null, undone_at: null, undone_by: null,
+  };
+  const labels = (place: string) =>
+    within(screen.getByLabelText(`What the buttons do: ${place}`)).getAllByRole('term').map((t) => t.textContent!);
+  const barButtons = () =>
+    within(screen.getByTestId('needs-you-bulk')).getAllByRole('button').map((b) => b.textContent!.trim());
+  /** The buttons of the bar that no entry names. */
+  const unnamed = () => barButtons().filter((b) => !labels(IN_BAR).some((l) => b.includes(l)));
+  const openFold = () => fireEvent.click(screen.getByRole('button', { name: 'What the buttons do' }));
+
+  it('names each button of the open bar, with "Select all"', async () => {
+    mount();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select ET SCAN probe 2/ }));
+    openFold();
+    await waitFor(() => expect(barButtons().length).toBe(5));
+    expect(barButtons().some((b) => b.startsWith('Select all 3'))).toBe(true);
+    expect(unnamed()).toEqual([]);
+  });
+
+  it('names no "Select all" when the list holds one item', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [INV], total: 1, matching: 1 });
+    vi.mocked(getNeedsYouCount).mockResolvedValue({ ...COUNT, investigations_waiting: 1, needs_more_info: 1, rules_waiting: 0, decisions: 1, threat_decisions: 1, housekeeping_decisions: 0, total: 1 });
+    mount();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select ET SCAN probe/ }));
+    openFold();
+    expect(labels(IN_BAR)).not.toContain('Select all');
+    expect(unnamed()).toEqual([]);
+  });
+
+  it('names the button of the selected rows that the page does not show', async () => {
+    mount();
+    fireEvent.click(await screen.findByRole('checkbox', { name: /^Select ET SCAN probe 2/ }));
+    openFold();
+    expect(labels(IN_BAR)).not.toContain('not on this page');
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ ...LIST, items: [INV, RULE] });
+    act(() => emitNeedsYouChanged());
+    await waitFor(() => expect(barButtons()).toContain('1 not on this page'));
+    expect(unnamed()).toEqual([]);
+  });
+
+  it('names the Undo of a press while a line offers it', async () => {
+    bulk.listBulkPresses.mockResolvedValue({ rows: [PRESS] });
+    mount();
+    await screen.findByTestId('needs-you-presses');
+    openFold();
+    await waitFor(() => expect(labels(ON_PRESS)).toEqual(['Undo']));
+  });
+
+  it('names no Undo of a press when no line offers it', async () => {
+    bulk.listBulkPresses.mockResolvedValue({ rows: [{ ...PRESS, verb: 'acknowledge', can_undo: false }] });
+    mount();
+    await screen.findByTestId('needs-you-presses');
+    openFold();
+    expect(screen.queryByText(ON_PRESS)).toBeNull();
   });
 });

@@ -382,8 +382,8 @@ docker compose restart soc-ai
 
 soc-ai opens the files at startup. The restart is necessary for that reason. Uid 1000
 must be able to read the files, the same as every other mount. Without the files, GeoIP and
-ASN enrichment report nothing. Everything else still works. `MAXMIND_LICENSE_KEY` in
-`.env` triggers no download. The Data sources page only shows whether a key is on file.
+ASN enrichment report nothing. Everything else still works. soc-ai does not use
+`MAXMIND_LICENSE_KEY` in `.env`.
 [BLOCKLISTS.md](BLOCKLISTS.md#maxmind-geoip) has the full procedure.
 
 ---

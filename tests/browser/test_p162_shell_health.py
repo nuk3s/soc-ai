@@ -14,6 +14,8 @@ from itertools import pairwise
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 30_000
@@ -31,7 +33,7 @@ def test_a_page_that_did_not_load_reads_from_the_top_down(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/investigations", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/investigations")
     # The y of a title that did load.
     title_y = _box(page.locator("main").get_by_role("heading", level=1))["y"]
     page.route("**/*", lambda route: route.abort("connectionrefused"))
@@ -68,7 +70,7 @@ def test_the_error_text_of_a_health_row_is_smaller_and_under_its_sentence(
         lambda route: route.fulfill(json={"es": down, "llm": down, "so": down, "pcap": None}),
     )
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/operate", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/operate")
     names = page.get_by_test_id("status-dependency").locator("[data-part='name']")
     expect(names.first).to_be_visible(timeout=_WAIT_MS)
     page.get_by_test_id("topbar").locator("button[aria-haspopup='dialog'][data-state]").click()

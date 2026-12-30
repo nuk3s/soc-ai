@@ -12,6 +12,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -25,7 +27,7 @@ def test_the_ring_of_each_time_segment_has_round_corners(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/alerts")
     segments = page.get_by_test_id("time-segments").first.get_by_role("button")
     expect(segments.first).to_be_visible(timeout=_WAIT_MS)
     count = segments.count()
@@ -60,7 +62,7 @@ def test_the_ring_of_a_custom_window_has_round_corners(
     """On a phone the custom window has a line of its own under the presets."""
     page.set_viewport_size({"width": width, "height": 900})
     window = "range=custom&from=2026-12-20T00:00:00Z&to=2026-12-21T00:00:00Z"
-    page.goto(f"{demo_mode_stack['base_url']}/app/alerts?{window}", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/alerts?{window}")
     group = page.get_by_test_id("time-segments").first
     custom = group.get_by_role("button", name="Custom date range")
     expect(custom).to_contain_text("Dec 20", timeout=_WAIT_MS)
@@ -89,7 +91,7 @@ def test_a_closed_row_has_the_height_from_before_its_form(
         lambda route: route.fulfill(json={"needsYouCleared": line}),
     )
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/needs-you")
     row_id = (
         page.get_by_test_id("needs-you-item")
         .filter(has=page.get_by_test_id("needs-you-item-close"))

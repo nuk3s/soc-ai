@@ -6,8 +6,7 @@ import { campaignChipLabel, campaignChipWords } from '../../lib/campaignWords';
 import { stageColor } from '../../lib/campaignViz';
 
 /** The link from a row to the campaign of its investigation: the network
- *  icon, "Campaign 2", a dot in the color of the stage that the campaign
- *  reached, and the one state of the campaign: "· Closed" (round "decide
+ *  icon, "Campaign 2", and the one state of the campaign: "· Closed" (round "decide
  *  once", DC4). A row of a decided campaign so states the decision, and no
  *  mark of the row says that it waits. A campaign that waits on a decision
  *  reads "· Waits" in the warning tone, and every other state reads in the
@@ -23,6 +22,10 @@ import { stageColor } from '../../lib/campaignViz';
  *  cell and does not reach under the row actions (review 2026-12-06,
  *  hunt-x7, hunt-x14). On a phone the chip is 28 px high, for a finger
  *  (WK-35).
+ *
+ *  A campaign that waits has a dot in the color of the stage that it reached.
+ *  A decided campaign has none: the orange dot of Attempt before "Closed" read
+ *  as a wait (E-17). The hover states the stage in each state.
  *
  *  The rows that hold the chip open on a click and on Enter, so the chip keeps
  *  both events to itself. No campaign renders nothing. */
@@ -40,6 +43,8 @@ export function CampaignChip({
   if (!campaign) return null;
   const words = campaignChipWords(campaign);
   const label = campaignChipLabel(campaign);
+  const state = campaignState(campaign);
+  const undecided = state === 'open' || state === 'ended';
   return (
     <Link
       to={`/campaigns/${campaign.id}`}
@@ -60,15 +65,17 @@ export function CampaignChip({
       {/* The dot and the state stay together on one line, so a wrapped
           chip never starts a line with the dot or ends one with it. */}
       <span className="inline-flex items-center gap-x-1 whitespace-nowrap">
-        <span
-          aria-hidden
-          data-testid={`${testId}-dot`}
-          className="h-[6px] w-[6px] flex-none rounded-full"
-          style={{ background: stageColor(campaign.stage) }}
-        />{' '}
+        {undecided && (
+          <span
+            aria-hidden
+            data-testid={`${testId}-dot`}
+            className="h-[6px] w-[6px] flex-none rounded-full"
+            style={{ background: stageColor(campaign.stage) }}
+          />
+        )}{' '}
         <span
           data-testid={`${testId}-state`}
-          data-state={campaignState(campaign)}
+          data-state={state}
           className={label.waits ? 'text-warn' : undefined}
         >
           {/* The stage dot separates the name and the state on the screen.

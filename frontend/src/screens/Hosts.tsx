@@ -79,6 +79,7 @@ import { absTime, ago, timeTitle, utcStamp, withLocalTime } from '../lib/timeRan
 import { UtcTime } from '../components/UtcTime';
 import { useListSelection } from '../lib/useListSelection';
 import { useMediaQuery } from '../lib/useMediaQuery';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { usePageWindow } from '../lib/usePageWindow';
 import { TimeRangeFilter } from '../components/TimeRangeFilter';
 import { useSavedViews } from '../lib/useSavedViews';
@@ -429,7 +430,7 @@ export const SWEEP_ORDER_NOTE =
   'The order follows the last sweep. Each cell shows the newest grid event of its machine.';
 
 export function attentionOrderTitle(windowWords: string = DEFAULT_WINDOW_WORDS): string {
-  return `Sort the machines by the work on them: true positives that wait, then open leads, then departures in the ${windowWords}, then a campaign.`;
+  return `Sort the machines by the work on them: true positives that wait, then open leads, then a campaign that waits, then departures in the ${windowWords}, then each other campaign.`;
 }
 
 /** The one look and the one text of the two show-all controls. The head
@@ -469,6 +470,13 @@ const COLUMNS: Column[] = [
   { key: 'first_seen', label: 'First seen', right: true, width: 'w-[10%]' },
   { key: 'last_seen', label: 'Last seen', right: true, width: 'w-[9%]' },
 ];
+
+/** The Host column stays at the left edge when the table scrolls sideways: at
+ *  390 px a full scroll left no row with a name (WK2-09). It stands over the
+ *  other cells, whose controls have a z-index of 1, and a line marks its edge
+ *  in a window where the table can scroll. Each use adds an opaque ground. */
+const PINNED_COLUMN =
+  'sticky left-0 z-[2] max-[1099px]:shadow-[1px_0_0_0_rgb(var(--border))]';
 
 /** The columns of the table, with the window of the Events column in its
  *  header: the events that the last sweep counted, in the days before it
@@ -512,10 +520,10 @@ export function eventsWindowNote(lookbackDays: number | null | undefined): strin
 const WORK_COLUMN_QUERY = '(min-width: 768px)';
 
 /** The Work cell: what waits on the analyst first, then the open leads and
- *  the departures of 7 days. These are the counts of the attention order, in
- *  that order, so the cell shows the values that the order reads. The Host
- *  cell names the campaign, the last key of the order. Red marks a true
- *  positive that waits. Each count states its window.
+ *  the departures of 7 days. These are the values that the attention order
+ *  reads. The lines that wait on the analyst stand first, so a campaign that
+ *  waits stands over an open lead. The Host cell names each other campaign,
+ *  the last key of the order. Each count states its window.
  *
  *  The cell also stated the true positives of 7 days, in red when none of
  *  them waited (review R17). The order has no key for that count, so a red
@@ -646,7 +654,12 @@ function SortHeader({
       scope="col"
       aria-sort={ariaSort}
       title={col.title ? withLocalTime(col.title, { timeZone }) : undefined}
-      className={cn('py-2 font-semibold', col.width, col.right ? 'pl-1.5 pr-2.5 text-right' : 'px-2.5 text-left')}
+      className={cn(
+        'py-2 font-semibold',
+        col.width,
+        col.right ? 'pl-1.5 pr-2.5 text-right' : 'px-2.5 text-left',
+        col.key === 'name' && cn(PINNED_COLUMN, 'bg-surface-2'),
+      )}
     >
       {/* The label, the sort mark and the filter sit 2 px apart: the filter
           of First seen stood 5 px into Last seen at 1100 px (review
@@ -946,8 +959,10 @@ function MachineTableRow({
   const source = nameSourceLabel(row.name_source);
   const staleTitle = row.agent ? agentStaleTitle(row.agent.last_report, sweep) : null;
   // One pointer target for the whole row (dogfood 2026-10-06). The name link
-  // stretches over the row, so a click anywhere opens the machine, and a
-  // middle click opens it in a new tab. The few controls with a tooltip or an
+  // stretches over its cell, and a second link with no tab stop covers the
+  // other cells, because the pinned cell holds the stretch of the first
+  // (WK2-09). So a click anywhere opens the machine, and a middle click opens
+  // it in a new tab. The few controls with a tooltip or an
   // action of their own sit above the stretch; a click on them still reaches
   // the row handler below.
   return (
@@ -958,7 +973,7 @@ function MachineTableRow({
         onOpen();
         navigate(href, { state: linkState });
       }}
-      className="relative cursor-pointer border-b border-border-faint last:border-0 hover:bg-surface-hover"
+      className="group relative cursor-pointer border-b border-border-faint last:border-0 hover:bg-surface-hover"
     >
       {selectable && (
         <td
@@ -975,7 +990,7 @@ function MachineTableRow({
           />
         </td>
       )}
-      <td className="min-w-0 py-2 pl-2.5 pr-0 align-middle">
+      <td className={cn(PINNED_COLUMN, 'min-w-0 bg-surface-1 py-2 pl-2.5 pr-0 align-middle group-hover:bg-surface-hover')}>
         <div className="flex min-w-0 items-center gap-1.5">
           {/* The one tab stop per row. The whole row is a link for a mouse;
               this is the link for a keyboard. */}
@@ -1073,6 +1088,18 @@ function MachineTableRow({
         )}
       </td>
       <td className="min-w-0 px-2.5 py-2 align-middle">
+        <Link
+          to={href}
+          state={linkState}
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpen();
+          }}
+          aria-hidden="true"
+          tabIndex={-1}
+          data-testid="machine-row-cover"
+          className="absolute inset-0"
+        />
         <span className="relative z-[1]">
           <AddressCell row={row} />
         </span>
@@ -1461,6 +1488,15 @@ export function Hosts() {
   // queue, not this page.
   const conflicts = useAsync(() => getDossierConflicts(), []);
   const pending = conflicts.data?.pending ?? 0;
+  // A press, an undo or a discard of a chat card changes what waits on a
+  // machine. The rows said that true positives wait after an archive of them
+  // (HHC2-03). A card can also declare a value, which ends a disagreement.
+  useChatActionRefresh(() => {
+    list.refetch();
+    kpis.refetch();
+    activeCounts.refetch();
+    conflicts.refetch();
+  });
   // The Dashboard nudge deep-links with ?conflicts=1. The Conflicts card
   // filters the list with conflict=yes and opens the queue too.
   const [showConflicts, setShowConflicts] = useState(
@@ -1811,7 +1847,14 @@ export function Hosts() {
   if (state.conflict) activeChips.push({ key: 'conflict', label: 'A declaration and the sweep disagree' });
 
   const machines = kpis.data?.machines;
-  // Without the Work column the Host column holds its lines, so it is wider.
+  // The default list hides a machine only when it counts fewer than all of
+  // them (P-12). A filter makes the list short too, so a list with a filter
+  // compares the count of the machines with events or work. No count, no note.
+  const listed = narrowed ? activeCounts.data?.machines : listData ? total : undefined;
+  const hidesQuiet =
+    state.activity === 'active' && !state.q && machines != null && listed != null && listed < machines;
+  // Without the Work column the Host column holds its lines, so it is wider,
+  // about 150 px. It stays in view, so more would hide the other columns.
   // The Attention order chip sorts on them.
   const workColumn = useMediaQuery(WORK_COLUMN_QUERY);
   const allColumns = hostColumns(kpis.data?.lookback_days, kpis.data?.last_sweep_at, page.window.label);
@@ -1819,7 +1862,7 @@ export function Hosts() {
     ? allColumns
     : allColumns
         .filter((c) => c.key !== 'attention')
-        .map((c) => (c.key === 'name' ? { ...c, width: 'w-[20%]' } : c));
+        .map((c) => (c.key === 'name' ? { ...c, width: 'w-[15%]' } : c));
   // A link of a census card keeps the window of the page. The card of the
   // new machines counts the window, and its list must read the same window.
   const censusLinkFor = (patch: Record<string, string | null>): string => {
@@ -2499,10 +2542,10 @@ export function Hosts() {
             />
           )}
 
-          {/* The note for the screen's default: quiet machines are hidden, not
+          {/* The note of a list that hides a quiet machine: it is hidden, not
               gone, and the way back is one click. Not while a search is set:
               the search reads every machine. */}
-          {!(list.loading && !listData) && !list.error && state.activity === 'active' && !state.q && (
+          {!(list.loading && !listData) && !list.error && hidesQuiet && (
             <div className="px-4 pb-2.5 pt-1 text-meta text-faint">
               This list hides quiet machines. A quiet machine has no events, no open lead, no campaign and no true positive that waits.{' '}
               {/* The look of "Show all." in the head: one action, one look

@@ -40,6 +40,8 @@ from soc_ai.tools.analytics import (
 )
 from soc_ai.tools.prevalence import _HEAVY_VOLUME_EVENTS, _classify_rarity
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 SCENARIOS_DIR = Path(__file__).parent.parent / "soc_ai" / "eval" / "synth_scenarios"
 RUN_TIME = datetime(2026, 11, 21, 15, 0, 0, tzinfo=UTC)
 

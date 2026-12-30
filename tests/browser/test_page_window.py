@@ -30,6 +30,8 @@ from urllib.parse import parse_qs, quote, urlparse
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page, reload_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -82,7 +84,7 @@ def test_each_page_opens_on_the_default_of_decision_45(page: Page, demo_mode_sta
     )
     for name, path, default in _pages(base):
         alert_reads.clear()
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         segments = _segments(page)
         if name == "alerts":
             # A plain landing on an empty window can widen the list after its
@@ -103,12 +105,9 @@ def test_a_custom_window_stays_in_the_address_after_a_reload(
     page.set_viewport_size({"width": 1440, "height": 1000})
     for name, path, _default in _pages(base):
         sep = "&" if "?" in path else "?"
-        page.goto(
-            f"{base}/app{path}{sep}range=custom&from={_FROM}&to={_TO}",
-            wait_until="networkidle",
-        )
+        open_page(page, f"{base}/app{path}{sep}range=custom&from={_FROM}&to={_TO}")
         _segments(page)
-        page.reload(wait_until="networkidle")
+        reload_page(page)
         segments = _segments(page)
         query = parse_qs(urlparse(page.url).query)
         assert query.get("range") == ["custom"], (name, page.url)
@@ -132,7 +131,7 @@ def test_the_host_page_reads_the_window_of_30_days(page: Page, demo_mode_stack: 
         lambda req: reads.append(req.url) if "/activity?" in req.url else None,
     )
     host = next(p for n, p, _ in _pages(base) if n == "host")
-    page.goto(f"{base}/app{host}?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app{host}?range=30d")
     expect(page.get_by_test_id("kpi-alerts")).to_contain_text(
         "Alerts raised · Last 30d", timeout=_WAIT_MS
     )
@@ -152,7 +151,7 @@ def test_the_custom_range_menu_and_apply_stay_inside_the_window(
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 900})
     for path in ("/notifications", "/operate"):
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         segments = _segments(page)
         segments.get_by_role("button", name="Custom date range").click()
         menu = page.get_by_test_id("custom-range-menu")

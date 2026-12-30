@@ -17,11 +17,14 @@ with nothing here to keep in step.
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import os
+import re
 import shutil
 import uuid
 from collections.abc import Callable, Iterator
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +46,10 @@ from soc_ai.config import Settings, get_settings  # noqa: E402
 from soc_ai.store import db as store_db  # noqa: E402
 from sqlalchemy.ext.asyncio import AsyncEngine  # noqa: E402
 
+# The routes of the app and the shipped hunt catalog are built once per worker
+# process. tests/boot_costs.py says what a test still owns.
+from tests import boot_costs  # noqa: E402
+
 # Security-audit harness fixtures (auth ON, two real roles, hostile-doc
 # factory). Imported by name so pytest registers them here: pytest 9 rejects
 # `pytest_plugins` in a non-rootdir conftest, and the repo has no root conftest.
@@ -53,6 +60,8 @@ from tests.conftest_security import (  # noqa: E402, F401
     audit_settings,
     hostile_doc,
 )
+
+boot_costs.install()
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
@@ -285,6 +294,63 @@ def fast_app_boot(monkeypatch: pytest.MonkeyPatch, migrated_store_template: Path
     monkeypatch.setattr(soc_ai_main, "run_migrations", _migrate_or_copy)
 
 
+# A test module that reads the migration chain itself, or the raw schema that it
+# makes, always runs the real chain. The rule reads the source, so a new module
+# of that sort needs no entry in a list.
+_CHAIN_SOURCE = re.compile(
+    r"alembic|_migration_config|_upgrade_to_head|_script_head|_current_revision"
+    r"|_run_sqlite_migrations|sqlite_master|PRAGMA"
+)
+
+
+@cache
+def _tests_the_chain(module: Path) -> bool:
+    return "migrat" in module.name or bool(_CHAIN_SOURCE.search(module.read_text("utf-8")))
+
+
+@pytest.fixture(autouse=True)
+def fast_direct_migration(
+    request: pytest.FixtureRequest,
+    monkeypatch: pytest.MonkeyPatch,
+    migrated_store_template: Path,
+) -> None:
+    """Take the migration chain out of a store that a test makes without an app.
+
+    About 180 test files call ``soc_ai.store.db.run_migrations`` on a new SQLite
+    store. Each call ran the whole chain. The call now starts the store as a copy
+    of the migrated template, and each test still owns its file. Three cases
+    keep the real chain: a store file that exists, a store in memory, and a
+    module that tests the chain (:func:`_tests_the_chain`).
+    """
+    if _tests_the_chain(request.path):
+        return
+    real_chain = store_db._run_sqlite_migrations
+
+    async def _copy_or_migrate(engine: AsyncEngine) -> None:
+        store = store_db.sqlite_store_file(engine.url)
+        if store is None or store.exists():
+            await real_chain(engine)
+            return
+        shutil.copyfile(migrated_store_template, store)
+        # The real chain opens the store, and the open makes the file 0600.
+        store_db.restrict_file(store)
+
+    monkeypatch.setattr(store_db, "_run_sqlite_migrations", _copy_or_migrate)
+
+
+def pytest_collection_finish(session: pytest.Session) -> None:
+    """Take the imported code out of the reach of the garbage collector.
+
+    The product, its libraries and the collected tests are more than 400,000
+    objects that live until the process ends. Each full collection walked them
+    all, for 0.3 to 0.4 seconds, and an app boot often starts one. ``freeze()``
+    moves them to the permanent generation. Garbage that a test makes later is
+    collected as before.
+    """
+    gc.collect()
+    gc.freeze()
+
+
 # ── The PostgreSQL store run ──────────────────────────────────────────────────
 #
 # The store test modules below carry the ``postgres`` marker. In a normal run
@@ -369,6 +435,8 @@ POSTGRES_MODULES = frozenset(
         # Migration 0083: the audit records that wait for the grid.
         "test_migration_0083.py",
         "test_audit_outbox.py",
+        # The journal of the open writes, in the same table (P-13).
+        "test_open_writes_restart.py",
         # Migration 0084: one mark of an alert for each action. The upsert
         # that keeps the newest act, and the window function of the read.
         "test_migration_0084.py",

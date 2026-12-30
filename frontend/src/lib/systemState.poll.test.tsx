@@ -18,6 +18,7 @@ import { emitHealthChanged, emitHealthSuspect, getHealth, getPreflight } from '.
 import {
   HEALTH_POLL_MS,
   HEALTH_RETRY_MS,
+  HEALTH_TROUBLE_POLL_MS,
   SystemStateProvider,
   systemStateSentence,
   systemWarningCount,
@@ -105,13 +106,13 @@ describe('The shared read of GET /health', () => {
     expect(sentence()).toBe('The console could not read the system state.');
     // A good answer on the next poll brings the count back.
     vi.mocked(getHealth).mockResolvedValue(HEALTHY as never);
-    await tick(HEALTH_POLL_MS);
+    await tick(HEALTH_TROUBLE_POLL_MS);
     expect(count()).toBe('1');
   });
 
   // Panel of 1.6.2, M12: after an outage the pill and the strip kept the old
   // state for up to 60 s.
-  it('reads each 15 s while the read fails, and each 60 s when healthy', async () => {
+  it('reads each 15 s while the read fails, and each 10 s when healthy', async () => {
     await mountWithOneFailingCheck();
     vi.mocked(getHealth).mockRejectedValue(new Error('Network error'));
     await tick(HEALTH_POLL_MS + HEALTH_RETRY_MS);
@@ -127,8 +128,8 @@ describe('The shared read of GET /health', () => {
     await tick(1);
     expect(getHealth).toHaveBeenCalledTimes(5);
     expect(count()).toBe('1');
-    // Healthy again: the slow pace.
-    await tick(59_999);
+    // Healthy again: the pace of a healthy system.
+    await tick(HEALTH_POLL_MS - 1);
     expect(getHealth).toHaveBeenCalledTimes(5);
     await tick(1);
     expect(getHealth).toHaveBeenCalledTimes(6);
@@ -149,23 +150,29 @@ describe('The shared read of GET /health', () => {
     act(() => emitHealthSuspect());
     await tick(0);
     expect(getHealth).toHaveBeenCalledTimes(2);
-    vi.mocked(getHealth).mockResolvedValue({ ...HEALTHY, es: { ok: false, detail: 'down' } } as never);
-    await tick(15_000);
+    // The poll reads at 10 s and gets the same good probe.
+    await tick(14_999);
     expect(getHealth).toHaveBeenCalledTimes(3);
-    expect(sentence()).toContain('The grid is not reachable.');
+    vi.mocked(getHealth).mockResolvedValue({ ...HEALTHY, es: { ok: false, detail: 'down' } } as never);
+    await tick(1);
+    expect(getHealth).toHaveBeenCalledTimes(4);
+    expect(sentence()).toContain('Elasticsearch is not reachable.');
   });
 
   it('reads no second time after a write, and after the one extra read', async () => {
     // NEGATIVE CONTROL: a write gets a new answer, and one extra read is all.
     await mountPlain();
     act(() => emitHealthChanged());
-    await tick(59_999);
+    await tick(HEALTH_POLL_MS - 1);
     expect(getHealth).toHaveBeenCalledTimes(2);
     act(() => emitHealthSuspect());
     await tick(15_000);
-    expect(getHealth).toHaveBeenCalledTimes(4);
-    await tick(59_999);
-    expect(getHealth).toHaveBeenCalledTimes(4);
+    // The read of the failed call, the poll at 10 s and the extra read at 15 s.
+    expect(getHealth).toHaveBeenCalledTimes(5);
+    await tick(HEALTH_POLL_MS - 1);
+    expect(getHealth).toHaveBeenCalledTimes(5);
+    await tick(1);
+    expect(getHealth).toHaveBeenCalledTimes(6);
   });
 
   // Review of M12: a write or a return to the tab in the wait made a new plan
@@ -185,22 +192,22 @@ describe('The shared read of GET /health', () => {
     expect(getHealth).toHaveBeenCalledTimes(3);
     await tick(1);
     expect(getHealth).toHaveBeenCalledTimes(4);
-    expect(sentence()).toContain('The grid is not reachable.');
+    expect(sentence()).toContain('Elasticsearch is not reachable.');
   });
 
   it('reads once more when the 15 s end during an open read', async () => {
     await mountPlain();
     act(() => emitHealthSuspect());
-    await tick(14_000);
+    await tick(9_000);
     let end: (h: never) => void = () => {};
     vi.mocked(getHealth).mockImplementationOnce(() => new Promise((r) => { end = r as never; }));
     act(() => emitHealthChanged());
-    await tick(2_000);
+    await tick(7_000);
     expect(getHealth).toHaveBeenCalledTimes(3);
     end(HEALTHY as never);
     await tick(0);
     expect(getHealth).toHaveBeenCalledTimes(4);
-    await tick(59_999);
+    await tick(HEALTH_POLL_MS - 1);
     expect(getHealth).toHaveBeenCalledTimes(4);
   });
 

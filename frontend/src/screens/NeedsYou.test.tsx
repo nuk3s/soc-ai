@@ -1,3 +1,4 @@
+import { rowTime } from '../lib/needsYouItems';
 import { act, fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -158,7 +159,7 @@ describe('NeedsYou', () => {
       'In each part, the items of this week come first, then the older items.',
     );
     expect(screen.getByTestId('needs-you-scope')).toHaveTextContent(
-      'the most important come first: campaigns, true positives, leads, other investigations, rules with open false positives, then alert groups.',
+      'the threat decisions stand under their severity, the worst first.',
     );
   });
 
@@ -198,16 +199,15 @@ describe('NeedsYou', () => {
   it('gives each row its type, a graphic, why it waits, its age and one link', async () => {
     mount();
     const [old, recent, inv] = await screen.findAllByTestId('needs-you-item');
-    // The group heading names the type: the row repeats it no more (finding
-    // queue-6).
+    // The row states no type in a chip of its own (finding queue-6).
     expect(within(old).queryByTestId('needs-you-item-type')).toBeNull();
-    expect(old.closest('section[data-group]')).toHaveAttribute('data-group', 'campaign');
+    expect(old.closest('section[data-group]')).toHaveAttribute('data-group', 'none');
     // The graphic of a campaign is its stage chip. The stage meter left the
     // row: the chip states the stage once (seam X5).
     expect(within(old).getByTestId('campaign-stage')).toHaveAttribute('data-stage', 'action');
     expect(within(old).queryByTestId('stage-meter')).toBeNull();
-    expect(within(old).getByTestId('needs-you-item-detail')).toHaveTextContent(
-      'The campaign reached Action on the target and waits on your decision.',
+    expect(within(old).getByTestId('needs-you-item-reason')).toHaveTextContent(
+      'Why: The campaign reached Action on the target and waits on your decision.',
     );
     // One phrase for the wait on the whole page. Past 30 days the age takes the
     // warning color.
@@ -243,11 +243,11 @@ describe('NeedsYou', () => {
     });
     const { container } = mount();
     const row = await screen.findByTestId('needs-you-item');
-    const shown = within(row).getByTestId('needs-you-item-detail');
-    expect(shown.textContent).toBe(detail);
-    expect(shown.className).toContain('break-words');
+    const shown = within(row).getByTestId('needs-you-item-reason');
+    expect(shown.textContent).toBe(`Why: ${detail}`);
+    expect(shown.parentElement!.className).toContain('break-words');
     // NEGATIVE CONTROL: nothing on the row cuts the text.
-    expect(container.querySelector('.truncate, [class*="line-clamp"], .text-ellipsis, .whitespace-nowrap [data-testid="needs-you-item-detail"]')).toBeNull();
+    expect(container.querySelector('.truncate, [class*="line-clamp"], .text-ellipsis, .whitespace-nowrap [data-testid="needs-you-item-reason"]')).toBeNull();
   });
 
   it('states that nothing needs the analyst', async () => {
@@ -294,12 +294,11 @@ describe('NeedsYou', () => {
     const marks = within(row).getByTestId('needs-you-item-marks');
     expect(marks).toHaveTextContent('True positive');
     expect(within(marks).getByTestId('impact-chip')).toHaveAttribute('data-impact', 'succeeded');
-    expect(within(marks).getByTestId('severity-tag')).toHaveTextContent('High');
-    // The confidence states its word, on a line of its own under the
-    // severity: a bare "High 0.85" read as a severity score (decide-f8).
+    // The heading states the severity, so the row has no chip of it (P-07).
+    expect(within(row).queryByTestId('severity-tag')).toBeNull();
+    // The confidence states its word, on a line of its own (decide-f8).
     const confidence = within(marks).getByTestId('needs-you-item-confidence');
     expect(confidence).toHaveTextContent(/^Confidence 0\.85$/);
-    expect(within(marks).getByTestId('severity-tag').parentElement).toBe(confidence.parentElement);
     // The marks come before the title.
     const title = within(row).getByTestId('needs-you-item-title');
     expect(marks.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -317,29 +316,28 @@ describe('NeedsYou', () => {
     // The step of an investigation has the frame (NY-27). NEGATIVE CONTROL: it
     // is not the primary, which a campaign row and a rule row take (decide-w9).
     expect(step).toHaveAttribute('data-variant', 'secondary');
-    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent('1 recommended action waits for a person.');
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent('1 recommended action waits for a person.');
     expect(within(row).getByTestId('needs-you-item-age')).toHaveTextContent('Waits for 2 hours');
     // An older server lists no action that the row can execute. The row then
-    // holds the link of the headline and the link of the step, and one button
-    // that shows the evidence. No button writes.
-    expect(within(row).getAllByRole('link')).toHaveLength(2);
+    // holds the links of the headline, of the two machines and of the step, and
+    // one button that shows the evidence. No button writes.
+    expect(within(row).getAllByRole('link')).toHaveLength(4);
     expect(within(row).getAllByRole('button').map((b) => b.textContent)).toEqual(['Show the evidence']);
   });
 
   // QU1. The row held the verdict and no reason (usability study 2026-11-22, B27).
-  it('leads the text of a row with the bottom line of the verdict', async () => {
+  it('states the bottom line of the verdict under the rule name (P-07)', async () => {
     const headline = 'ws-1 uploaded a web shell to 198.51.100.7, and the upload succeeded.';
     const lead = ITEMS.items.find((i) => i.type === 'lead')!;
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [{ ...PREPARED, headline }, lead], total: 2 });
     mount();
     const [row, leadRow] = await screen.findAllByTestId('needs-you-item');
-    const shown = within(row).getByTestId('needs-you-item-headline');
+    const shown = within(row).getByTestId('needs-you-item-reason');
     expect(shown).toHaveTextContent(headline);
     const title = within(row).getByTestId('needs-you-item-title');
-    // The bottom line leads, and the rule name follows it (design refresh 2026-11-22).
-    expect(shown.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // NEGATIVE CONTROL: an item with no verdict shows no headline.
-    expect(within(leadRow).queryByTestId('needs-you-item-headline')).toBeNull();
+    expect(title).toHaveTextContent(PREPARED.title);
+    expect(title.compareDocumentPosition(shown) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(leadRow).getByTestId('needs-you-item-reason')).toHaveTextContent(lead.detail);
   });
 
   it('states the earlier decision and the new facts of a campaign that opened again (SD3)', async () => {
@@ -365,7 +363,7 @@ describe('NeedsYou', () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [reopened, ITEMS.items[1]], total: 2 });
     mount();
     const [row, other] = await screen.findAllByTestId('needs-you-item');
-    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent(reopened.why);
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent(reopened.why);
     expect(within(row).getByTestId('needs-you-item-new')).toHaveTextContent(reopened.newFacts);
     // The machine that acted again comes first, in sight.
     expect(within(row).getAllByTestId('needs-you-machine')[0]).toHaveTextContent('actor-a');
@@ -376,7 +374,8 @@ describe('NeedsYou', () => {
     // meter, and the detail drops the same sentence and keeps the count.
     expect(within(row).getByTestId('campaign-stage')).toHaveTextContent('Action on the target');
     expect(within(row).queryByRole('img', { name: /^Stage reached/ })).toBeNull();
-    expect(within(row).getByTestId('needs-you-item-extra')).toHaveTextContent(/^1,118 alert events\.$/);
+    fireEvent.click(within(row).getByTestId('needs-you-item-expand'));
+    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent(/^1,118 alert events\.$/);
     expect(row.textContent?.split('Action on the target').length).toBe(2);
     // The step of a campaign is the primary control of the row (decide-w9).
     const step = within(row).getByTestId('needs-you-item-action');
@@ -401,7 +400,8 @@ describe('NeedsYou', () => {
     mount();
     const [row] = await screen.findAllByTestId('needs-you-item');
     expect(within(row).queryByTestId('campaign-stage')).toBeNull();
-    expect(within(row).getByTestId('needs-you-item-extra')).toHaveTextContent('No stage is proven. 4 alert events.');
+    fireEvent.click(within(row).getByTestId('needs-you-item-expand'));
+    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent('No stage is proven. 4 alert events.');
   });
 
   it('opens the item from the headline of the row', async () => {
@@ -456,8 +456,7 @@ describe('NeedsYou', () => {
     const [tpRow, leadRow] = await screen.findAllByTestId('needs-you-item');
     // A true positive that states no impact reads "Impact unknown".
     expect(within(tpRow).getByTestId('impact-chip')).toHaveTextContent('Impact unknown');
-    // A severity that soc-ai does not hold shows no mark: "Impact unknown"
-    // over a bare "Unknown" stated nothing (walk 3 2026-12-06, decide-x6).
+    // The heading "No severity" states the missing severity.
     expect(within(tpRow).queryByTestId('severity-tag')).toBeNull();
     // NEGATIVE CONTROL: a verdict with no confidence states no confidence line.
     expect(within(tpRow).queryByTestId('needs-you-item-confidence')).toBeNull();
@@ -467,8 +466,9 @@ describe('NeedsYou', () => {
     expect(within(leadRow).queryByTestId('impact-chip')).toBeNull();
     expect(within(leadRow).queryByTestId('severity-tag')).toBeNull();
     expect(within(leadRow).getByTestId('needs-you-item-machines')).toHaveTextContent('No machine is on record.');
-    // The observation types of a lead stay on the row under `why`.
-    expect(within(leadRow).getByTestId('needs-you-item-extra')).toHaveTextContent('The lead waits on a decision.');
+    // The open row holds the observation types of a lead.
+    fireEvent.click(within(leadRow).getByTestId('needs-you-item-expand'));
+    expect(within(leadRow).getByTestId('needs-you-item-detail')).toHaveTextContent('The lead waits on a decision.');
   });
 
   // OW5. A heading for each group, the event time that the order reads, a
@@ -487,18 +487,17 @@ describe('NeedsYou', () => {
     // The two true positives have an event of today, the other items none:
     // the true positives lead the threat part under "This week" (QU2).
     expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toEqual([
-      // The heading names the group. The filter chips and the header
-      // state the counts (walk 2 2026-12-06, decide-w4).
-      'True positive investigations',
-      'Campaigns',
-      'Leads',
-      'Other investigations',
+      'High · 2',
+      // The campaigns and the investigation of this fixture hold no severity.
+      'No severity · 3',
+      'Leads · 1',
+      // The header and the filter chip count the housekeeping (decide-w4).
       'Alert groups with no verdict',
     ]);
   });
 
-  // decide-w4: the group heading drops its count. A floor keeps it: the
-  // heading states that the grid stopped at its group limit.
+  // decide-w4: the heading of the housekeeping has no count. A floor keeps it:
+  // the heading states that the grid stopped at its group limit.
   it('NEGATIVE CONTROL: the heading of the alert groups keeps a floor count', async () => {
     vi.mocked(getNeedsYouCount).mockReset().mockResolvedValue({ ...COUNT, alert_floor: true });
     mount();
@@ -508,7 +507,7 @@ describe('NeedsYou', () => {
         'Alert groups with no verdict · 9+',
       ),
     );
-    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toContain('Campaigns');
+    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toContain('No severity · 3');
   });
 
   // QU2. The queue has two parts and two age groups (usability study
@@ -569,8 +568,9 @@ describe('NeedsYou', () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [PREPARED, { ...PREPARED, id: 'x', eventAt: null }], total: 2 });
     mount();
     const [row, unknown] = await screen.findAllByTestId('needs-you-item');
-    // The time is data, in mono. The hover text names it.
-    expect(within(row).getByTestId('needs-you-item-event')).toHaveTextContent('2026-11-14 09:00 UTC');
+    // The time is data, in mono. A time of today shows its clock, and the hover
+    // text holds the date.
+    expect(within(row).getByTestId('needs-you-item-event')).toHaveTextContent(/^Event 09:00 UTC$/);
     expect(within(row).getByTestId('needs-you-item-event')).toHaveAttribute('title', withLocalTime('Event 2026-11-14 09:00 UTC'));
     expect(within(unknown).getByTestId('needs-you-item-event')).toHaveTextContent('Event time unknown');
   });
@@ -586,6 +586,7 @@ describe('NeedsYou', () => {
       href: '/campaigns/7',
       stage: 'action' as const,
       verdict: 'true_positive',
+      severity: 'high' as const,
       newFacts: 'No investigation of the campaign has an event after 2026-11-14 00:40 UTC.',
       action: { label: 'Decide on the campaign', writes: 'soc-ai stores the decision.' },
     };
@@ -593,7 +594,7 @@ describe('NeedsYou', () => {
     mount();
     const [row, other] = await screen.findAllByTestId('needs-you-item');
     const time = within(row).getByTestId('needs-you-item-event');
-    expect(time).toHaveTextContent(/^Last activity2026-11-14 13:19 UTC$/);
+    expect(time).toHaveTextContent(/^Last activity 13:19 UTC$/);
     expect(time).toHaveAttribute('title', withLocalTime('Last activity 2026-11-14 13:19 UTC'));
     // The sentence states that nothing is new: normal weight.
     expect(within(row).getByTestId('needs-you-item-new')).not.toHaveClass('font-medium');
@@ -622,7 +623,7 @@ describe('NeedsYou', () => {
     const row = rows.find((r) => r.textContent?.includes('Lead 9 on 10.99.0.40'))!;
     const other = rows.find((r) => r !== row)!;
     const time = within(row).getByTestId('needs-you-item-event');
-    expect(time).toHaveTextContent(/^Newest observation2026-10-01 11:58 UTC$/);
+    expect(time).toHaveTextContent(`Newest observation ${rowTime('2026-10-01T11:58:00Z')}`);
     expect(time).toHaveAttribute('title', withLocalTime('Newest observation 2026-10-01 11:58 UTC'));
     // NEGATIVE CONTROL: an investigation row names its time "Event".
     expect(within(other).getByTestId('needs-you-item-event')).not.toHaveTextContent('Newest observation');
@@ -747,12 +748,12 @@ describe('a lead row reads as on the lead list of Hunts', () => {
     const tab = (lead: Lead) => leadRowSentence(lead, leadHuntResult(lead));
     const eleven = record(11, { reopened: true });
     const twelve = record(12, { hunt_id: 'h-12', hunt_status: 'complete', hunt_outcome: 'threat_found' });
-    expect(within(rows[0]).getByTestId('needs-you-item-detail')).toHaveTextContent(tab(eleven));
-    expect(within(rows[1]).getByTestId('needs-you-item-detail')).toHaveTextContent(tab(twelve));
+    expect(within(rows[0]).getByTestId('needs-you-item-reason')).toHaveTextContent(tab(eleven));
+    expect(within(rows[1]).getByTestId('needs-you-item-reason')).toHaveTextContent(tab(twelve));
     expect(tab(twelve)).toMatch(/^Hunt result: /);
     // NEGATIVE CONTROL: the server sentence shows on no row with a record.
-    expect(within(rows[0]).getByTestId('needs-you-item-detail')).not.toHaveTextContent('No hunt read the lead');
-    expect(within(rows[1]).getByTestId('needs-you-item-detail')).not.toHaveTextContent('The hunt of the lead ended');
+    expect(within(rows[0]).getByTestId('needs-you-item-reason')).not.toHaveTextContent('No hunt read the lead');
+    expect(within(rows[1]).getByTestId('needs-you-item-reason')).not.toHaveTextContent('The hunt of the lead ended');
     // "No verdict" and "Unknown" never show on a lead row.
     expect(within(rows[0]).queryByTestId('needs-you-item-marks')).toBeNull();
   });
@@ -782,7 +783,7 @@ describe('a lead row reads as on the lead list of Hunts', () => {
     await vi.waitFor(() => expect(getLeads).toHaveBeenCalled());
     expect(within(row).queryByTestId('lead-status')).toBeNull();
     expect(within(row).getByTestId('needs-you-item-title')).toHaveTextContent('Lead 11 on 192.0.2.40, 198.51.100.7');
-    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent(REOPENED_WHY);
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent(REOPENED_WHY);
   });
 
   // Code review 2026-12-06, perf-r1: each list read, also the poll of each
@@ -849,7 +850,7 @@ describe('the open evidence of a row', () => {
     expect(block.className).not.toMatch(/\bborder-t\b/);
     // The column of the check box counts too: the detail stood 40 px left of
     // the headline (dogfood 2026-12-25, NY-20).
-    expect(block).toHaveClass('md:ml-10', 'md:pl-40');
+    expect(block).toHaveClass('md:ml-12', 'md:pl-52');
     // NEGATIVE CONTROL: the rows keep the divider between them.
     expect(row.className).toMatch(/\bborder-t\b/);
   });
@@ -894,7 +895,7 @@ describe('the authorization tag of a Needs you row', () => {
     mount();
     const row = (await screen.findAllByTestId('needs-you-item')).find((r) => r.dataset.type === 'investigation')!;
     const tag = within(row).getByTestId('needs-you-item-beyond');
-    expect(tag).toHaveTextContent('Beyond the authorization');
+    expect(tag).toHaveTextContent(/^Not authorized$/);
     expect(tag).toHaveAttribute(
       'title',
       'This investigation is beyond the authorization of the campaign host-a against app-1. The authorization does not cover it.',

@@ -513,6 +513,31 @@ def test_a_listed_investigation_holds_its_group_after_a_later_attempt(
     assert (detail["held_feed"], detail["held"]) == (2, 0)
 
 
+def test_a_verdict_of_a_person_on_a_later_failed_one_takes_back_no_hit(
+    client: TestClient,  # noqa: F811
+) -> None:
+    """The failed investigation read no indicator, so the hit still holds the group."""
+    _two(client)
+    grid(client).add("ev-hit")
+    seed(client, "ev-hit", reason="ioc_hit", events=[_hit("misp_hits")])
+    seed(client, "ev-1", events=[_context()])
+    _later(client, "ev-hit", "error")
+    failed = run(client, _newest_of_ev_hit)
+    res = client.post(
+        f"/api/v1/investigations/{failed}/override",
+        json={"verdict": "false_positive", "rationale": "The owner confirmed the change."},
+    )
+    assert res.status_code == 200, res.text
+    write = writer(client)
+    assert decide(client, write).status_code == 202
+    assert _written(write) == ["ev-1"]
+
+
+async def _newest_of_ev_hit(maker: Any) -> str:
+    async with maker() as db:
+        return str((await inv_svc.latest_for_alerts(db, ["ev-hit"]))["ev-hit"].id)
+
+
 def test_a_newer_clean_investigation_ends_the_hold_of_an_older_hit(
     client: TestClient,  # noqa: F811
 ) -> None:

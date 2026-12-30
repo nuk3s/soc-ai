@@ -12,13 +12,24 @@ import {
   verdictToDecide,
   withStop,
 } from '../../lib/leadWords';
-import { ACTION_HUNT, ACTION_HUNT_NOW, REPEATS_AFTER_CLOSE } from '../../lib/tooltips';
+import { ACTION_HUNT, ACTION_HUNT_NOW } from '../../lib/tooltips';
 import { DismissLeadForm } from '../DismissLeadForm';
 import { DISMISS_REASONS, LEAD_ACTION, heldByCampaign, huntQueued, leadCampaignWaits, leadFoundThreat, leadState, leadThreatIsEarlier } from '../../lib/leadState';
 import { LeadVerdictAsk } from '../LeadVerdictAsk';
 import { Button, ButtonLink } from '../ui/Button';
 import { NavArrow } from '../ui/NavArrow';
 import { PressError } from '../PressError';
+
+/** The facts of a lead that its row leaves to the open row: the campaign that
+ *  decides it, why the hunt did not settle it, and the repeats after a close. */
+export function leadQueueFacts(lead: Lead): string[] {
+  const hold = holdSentence(lead);
+  return [
+    heldByCampaign(lead) && lead.campaign ? campaignLeadSentence(lead.campaign) : '',
+    hold ? withStop(hold) : '',
+    repeatsAfterCloseLine(lead) ?? '',
+  ].filter(Boolean);
+}
 
 /**
  * The decision line of a lead row on Needs you: the line of the lead row of
@@ -133,50 +144,16 @@ export function LeadQueueDecision({
     </Button>
   );
 
-  // The consequence sentences of the Leads tab: the campaign that decides
-  // the lead, why the hunt did not settle it, the repeats after a close.
-  const hold = holdSentence(lead);
-  const repeats = repeatsAfterCloseLine(lead);
-  const consequence =
-    (held && lead.campaign) || hold || repeats ? (
-      <>
-        {held && lead.campaign && (
-          <span data-testid={`needs-you-lead-campaign-${lead.id}`} className="text-text-2">
-            {campaignLeadSentence(lead.campaign)}
-          </span>
-        )}{' '}
-        {hold && <span>{withStop(hold)}</span>} {repeats && <span title={REPEATS_AFTER_CLOSE}>{repeats}</span>}
-      </>
-    ) : null;
-
-  // The consequence sits after the controls, as the Row places it on line 3.
-  const after = (node: ReactNode) =>
-    node ? (
-      <span
-        data-testid={`needs-you-lead-consequence-${lead.id}`}
-        className="min-w-0 max-w-[80ch] flex-[1_1_16rem] break-words text-meta text-dim"
-      >
-        {node}
-      </span>
-    ) : null;
-
   // A lead of a campaign waits on its campaign: no decision on the row. The
-  // primary opens the campaign that waits (decision D-21).
+  // button opens the campaign that waits (decision D-21). The sentence about
+  // the campaign is in the open row (plan 1.7.0-rc2, P-14).
   if (held) {
+    if (primaryAct !== 'campaign' || !lead.campaign) return null;
+    const words = openCampaignWords(lead.campaign);
     return (
-      <>
-        {primaryAct === 'campaign' && lead.campaign && (
-          <ButtonLink
-            to={`/campaigns/${lead.campaign.id}`}
-            variant="primary"
-            size="sm"
-            aria-label={named(openCampaignWords(lead.campaign))}
-          >
-            {openCampaignWords(lead.campaign)}
-          </ButtonLink>
-        )}
-        {after(consequence)}
-      </>
+      <ButtonLink to={`/campaigns/${lead.campaign.id}`} variant="primary" size="sm" aria-label={named(words)}>
+        {words}
+      </ButtonLink>
     );
   }
 
@@ -313,8 +290,6 @@ export function LeadQueueDecision({
   return (
     <>
       {decision}
-      {/* The form and the confirm state their own words. */}
-      {!dismissing && !confirmAgain && after(consequence)}
       {failed && (
         <PressError as="span" alert text={failed} className="basis-full text-meta text-danger" />
       )}

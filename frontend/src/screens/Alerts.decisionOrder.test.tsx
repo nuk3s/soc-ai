@@ -19,6 +19,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 import { getAlerts } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
 import { Alerts } from './Alerts';
+import { openViewMenu } from '../test/viewMenu';
 
 const MIN = 60_000;
 const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * MIN).toISOString();
@@ -96,6 +97,7 @@ describe('the default order of the Alerts list', () => {
       judged('fp', 'false_positive', { sev: 'high' }),
     ]);
     await screen.findByText('Rule tp');
+    openViewMenu();
     const menu = screen.getByLabelText('Sort') as HTMLSelectElement;
     expect(menu.value).toBe('verdict');
     expect(Array.from(menu.options).map((o) => o.textContent)).toEqual([
@@ -104,7 +106,7 @@ describe('the default order of the Alerts list', () => {
       'Last seen',
       'Count',
       'Confidence',
-      'Detection',
+      'Alert group',
     ]);
     expect(order()).toEqual(['Rule tp', 'Rule fp']);
     fireEvent.change(menu, { target: { value: 'sev' } });
@@ -121,6 +123,7 @@ describe('the default order of the Alerts list', () => {
     ]);
     await screen.findByText('Rule tp');
     expect(order()).toEqual(['Rule fp', 'Rule tp']);
+    openViewMenu();
     expect((screen.getByLabelText('Sort') as HTMLSelectElement).value).toBe('sev');
   });
 });

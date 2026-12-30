@@ -70,8 +70,9 @@ const NEUTRAL = 'rgb(var(--text-2))';
 const MAX_IN_TIP = 5;
 
 /** The word of the state of a lead, in the words of the lead pages: a closed
- *  lead reads Closed, a lead with a hunt of its own reads Hunted. */
-function leadStateWord(l: CampaignLead): string {
+ *  lead reads Closed, a lead whose own hunt ended reads Hunted. The fold
+ *  "Related, not proven" prints the same word (CampaignRelated.tsx). */
+export function leadStateWord(l: CampaignLead): string {
   if (l.state === 'dismissed' || l.state === 'promoted') return LEAD_STATUS_LABEL[l.state];
   if (l.hunted) return LEAD_STATE_LABEL.hunted;
   return leadStatusLabel(l.state);
@@ -128,7 +129,8 @@ export function CampaignLeadsHunts({
                   {decided && l.state === 'open' ? (
                     <span className="text-dim">{LEAD_DECIDED}</span>
                   ) : (
-                    !l.hunted && (
+                    // A hunt in progress is a hunt of the lead.
+                    !l.hunted && l.state !== 'hunting' && (
                       <span className="text-dim">{hunts.length > 0 ? LEAD_COVERED : LEAD_NOT_HUNTED}</span>
                     )
                   )}

@@ -15,6 +15,7 @@ import json
 import math
 import os
 import re
+import socket
 import sqlite3
 import sys
 import tempfile
@@ -30,6 +31,7 @@ import pytest
 import pytest_asyncio
 from pydantic_ai.models.function import FunctionModel
 from scripts.demo import mock_es
+from soc_ai.agent import authorized_activity
 from soc_ai.campaigns import service as campaign_service
 from soc_ai.demo import limits, sandbox
 from soc_ai.demo.edge import INNER_KEY
@@ -52,6 +54,7 @@ from soc_ai.demo.sandbox import (
     CopyEnded,
     SelectorEscape,
     Tripwire,
+    listener_pid,
     resident_bytes,
 )
 from soc_ai.webui import autotriage, hunt_manager
@@ -59,7 +62,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from tests.demo_app import RESET, STATUS, Clock, Demo, refused, running_demo, touch
+from tests.demo_app import RESET, STATUS, Clock, Demo, own_sweep, refused, running_demo, touch
 from tests.demo_view_grid import _Handler
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
@@ -105,7 +108,8 @@ async def demo(app_demo: Demo) -> AsyncIterator[Demo]:
 
 _TIME = re.compile(
     r"\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+-]\d\d:\d\d)?"
-    r'|"\d+[smhd]"'
+    # An age. The first minute reads "now", and a slow test sees it turn into "1m".
+    r'|"(?:now|\d+[smhd])"'
     # A number that moves with the clock. The value 0 stays, because a write can make it.
     r'|(?<="weight":)(?!0(?:\.0)?[,}])[\d.]+'
     r'|(?<="weight_now":)(?!0(?:\.0)?[,}])[\d.]+'
@@ -124,7 +128,10 @@ def test_the_comparison_leaves_out_the_clock_and_nothing_else() -> None:
 
     assert plain('{"weight_now":0.27,"weight":1.5}') == plain('{"weight_now":0.269,"weight":1.4}')
     assert plain('{"stale_hours":120.0,"age":"54m"}') == plain('{"stale_hours":120.1,"age":"55m"}')
+    assert plain('{"when":"now"}') == plain('{"when":"1m"}')
     for one, two in (
+        ('{"when":"now"}', '{"when":null}'),
+        ('{"title":"now open"}', '{"title":"1m open"}'),
         ('{"weight_now":0.27}', '{"weight_now":0.0}'),
         ('{"weight":0.27}', '{"weight":0}'),
         ('{"birth_weight":0.27}', '{"birth_weight":0.26}'),
@@ -264,6 +271,16 @@ async def test_the_writes_of_one_visitor_reach_nobody_else(demo: Demo) -> None:
                 assert MARK not in json.dumps([doc["_source"] for doc in view._docs.values()])
         assert demo.grid.reader_writes == []
     assert hashlib.sha256(template.read_bytes()).hexdigest() == before
+
+
+async def test_the_minute_loop_of_the_app_adds_no_write_to_the_count(demo: Demo) -> None:
+    """A test that lasts more than a minute meets a wake of the loop. The wake writes nothing."""
+    async with demo.with_copy():
+        assert await authorized_activity.record_expiries(demo.app.state) == 0
+        assert demo.grid.reader_writes == []
+        # The control: the count still holds an audit record that comes with no view.
+        await demo.app.state.audit.log_kind("test", "session_start", {})
+        assert any("/_doc/" in write for write in demo.grid.reader_writes)
 
 
 async def test_no_line_of_the_log_holds_the_text_or_the_cookie(
@@ -804,6 +821,22 @@ async def test_the_memory_check_counts_both_processes(demo: Demo) -> None:
     assert demo.registry._grid_pid == os.getpid()
 
 
+def test_a_closed_handle_does_not_hide_the_process_of_a_listener() -> None:
+    """The read of the handle list has a handle too, and it is closed before the links are read.
+
+    It takes the lowest free number. With free numbers below the listener, the first link
+    that fails comes before the link of the listener.
+    """
+    low = [os.open(os.devnull, os.O_RDONLY) for _ in range(8)]
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        for handle in low:
+            os.close(handle)
+        assert min(low) < listener.fileno()
+        port = listener.getsockname()[1]
+        assert listener_pid(port) == os.getpid()
+    assert listener_pid(port) is None
+
+
 async def test_a_grid_that_gives_no_view_gives_no_copy(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1037,8 +1070,13 @@ async def test_investigations_have_their_limits(
         assert refused(await b.post("/api/v1/hunt", json=start), REFUSE_VISITOR_LIMIT)
 
 
+@pytest.fixture
+def sweep(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
+    return own_sweep(demo, monkeypatch)
+
+
 async def test_a_changed_copy_builds_its_campaigns_again(
-    demo: Demo, monkeypatch: pytest.MonkeyPatch
+    demo: Demo, monkeypatch: pytest.MonkeyPatch, sweep: Callable[[], Any]
 ) -> None:
     """The refresh loop of the product serves the base only."""
     built = []
@@ -1048,18 +1086,18 @@ async def test_a_changed_copy_builds_its_campaigns_again(
 
     monkeypatch.setattr(sandbox, "_refresh_campaigns", refresh)
     async with demo.with_copy() as (client, copy), demo.arrived():
-        await demo.registry.sweep()
-        await demo.registry.sweep()
+        await sweep()
+        await sweep()
         await _wait_for(lambda: built)
         await asyncio.sleep(0)
         assert built == [(copy.state, copy)]
         await touch(client)
         copy.starting = 1  # an investigation runs, so its verdict is not there yet
-        await demo.registry.sweep()
+        await sweep()
         await asyncio.sleep(0.01)
         assert len(built) == 1
         copy.starting = 0
-        await demo.registry.sweep()
+        await sweep()
         await _wait_for(lambda: len(built) == 2)
 
 
@@ -1088,18 +1126,6 @@ async def test_a_copy_has_one_campaign_build_at_a_time_and_keeps_it(
         await first
         await demo.registry.sweep()  # the later write still gets its build
         await _wait_for(lambda: len(started) == 2)
-
-
-@pytest.fixture
-def sweep(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> Callable[[], Any]:
-    """The sweep of the housekeeping, which then runs at the calls of the test only."""
-
-    async def nothing() -> None:
-        pass
-
-    real = demo.registry.sweep
-    monkeypatch.setattr(demo.registry, "sweep", nothing)
-    return real
 
 
 async def test_no_campaign_build_starts_in_the_middle_of_a_write(

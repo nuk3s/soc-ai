@@ -406,6 +406,11 @@ def test_alerts_badge_survives_later_interrupted_run(client: TestClient) -> None
     assert g["triaging"] is False  # the cancelled run is not "running"
 
 
+def _ref(*, analyst_set: bool = False, **fields: str) -> SimpleNamespace:
+    """One run as the primacy rule reads it. ``analyst_set``: a person set its verdict."""
+    return SimpleNamespace(analyst_set=analyst_set, **fields)
+
+
 def test_primary_run_ids_prefers_latest_complete() -> None:
     """#2: the canonical run per alert is the latest RUNNING-or-COMPLETE one (else
     the latest of any status) so a working verdict is never buried under later
@@ -415,11 +420,11 @@ def test_primary_run_ids_prefers_latest_complete() -> None:
     # Newest-first (list_recent order): a later error retry of alert A, then the
     # complete run, then an older error. Alert B has only error runs.
     rows = [
-        SimpleNamespace(id="A-err2", alert_es_id="alertA", status="error"),
-        SimpleNamespace(id="A-done", alert_es_id="alertA", status="complete"),
-        SimpleNamespace(id="A-err1", alert_es_id="alertA", status="error"),
-        SimpleNamespace(id="B-err2", alert_es_id="alertB", status="error"),
-        SimpleNamespace(id="B-err1", alert_es_id="alertB", status="error"),
+        _ref(id="A-err2", alert_es_id="alertA", status="error"),
+        _ref(id="A-done", alert_es_id="alertA", status="complete"),
+        _ref(id="A-err1", alert_es_id="alertA", status="error"),
+        _ref(id="B-err2", alert_es_id="alertB", status="error"),
+        _ref(id="B-err1", alert_es_id="alertB", status="error"),
     ]
     primary = _primary_run_ids(rows)
     assert primary == {"A-done", "B-err2"}  # A's complete run; B's latest error
@@ -433,12 +438,26 @@ def test_primary_run_ids_surfaces_inflight_reinvestigation() -> None:
     from soc_ai.api.webui_api import _primary_run_ids
 
     rows = [  # newest-first
-        SimpleNamespace(id="A-rerun", alert_es_id="alertA", status="running"),
-        SimpleNamespace(id="A-done", alert_es_id="alertA", status="complete"),
-        SimpleNamespace(id="B-done", alert_es_id="alertB", status="complete"),
-        SimpleNamespace(id="B-stale-run", alert_es_id="alertB", status="running"),
+        _ref(id="A-rerun", alert_es_id="alertA", status="running"),
+        _ref(id="A-done", alert_es_id="alertA", status="complete"),
+        _ref(id="B-done", alert_es_id="alertB", status="complete"),
+        _ref(id="B-stale-run", alert_es_id="alertB", status="running"),
     ]
     assert _primary_run_ids(rows) == {"A-rerun", "B-done"}
+
+
+def test_primary_run_ids_takes_a_failed_run_with_a_verdict_of_a_person() -> None:
+    """A person set the verdict of the failed run, so it replaces the older one (E-26)."""
+    from soc_ai.api.webui_api import _primary_run_ids
+
+    rows = [  # newest-first
+        _ref(id="A-err2", alert_es_id="alertA", status="error"),
+        _ref(id="A-err1", alert_es_id="alertA", status="error", analyst_set=True),
+        _ref(id="A-done", alert_es_id="alertA", status="complete"),
+        _ref(id="B-done", alert_es_id="alertB", status="complete"),
+        _ref(id="B-err", alert_es_id="alertB", status="error", analyst_set=True),
+    ]
+    assert _primary_run_ids(rows) == {"A-err1", "B-done"}
 
 
 def test_investigations_list(client: TestClient) -> None:
@@ -2217,12 +2236,15 @@ def test_egress_policy_counts_null_when_audit_errors(settings_kratos: Settings) 
             assert len(body["destinations"]) == 9
             # every count is null (unknown), never a misleading 0
             assert all(d["count_7d"] is None for d in body["destinations"])
-            # ...and every null count says why. The panel showed nine blank
-            # cells and no reason.
-            assert all(d["count_reason"] for d in body["destinations"])
+            # ...and the reason marks each count that failed, and no other row.
+            # The console states one time under the table that soc-ai does not
+            # count the rest (SS2-10 of the 1.6.2 dogfood).
             by_id = {d["id"]: d for d in body["destinations"]}
+            assert {d for d, row in by_id.items() if row["count_reason"]} == {
+                "oracle",
+                "notifications",
+            }
             assert "RuntimeError" in by_id["oracle"]["count_reason"]
-            assert "no audit record type" in by_id["web_search"]["count_reason"]
 
 
 def test_egress_policy_oracle_count_reflects_audit(settings_kratos: Settings) -> None:
@@ -2253,7 +2275,7 @@ def test_egress_policy_oracle_count_reflects_audit(settings_kratos: Settings) ->
             assert by_id["oracle"]["count_7d"] == 3
             # web search has no dedicated kind → honest null, not 0
             assert by_id["web_search"]["count_7d"] is None
-            assert by_id["web_search"]["count_reason"]
+            assert by_id["web_search"]["count_reason"] is None
             # A complete count carries no reason.
             assert by_id["oracle"]["count_reason"] is None
 
@@ -2487,7 +2509,9 @@ def test_auto_triage_selected_routes_to_ids(client: TestClient) -> None:
 
     assert captured["ids"] == ["a", "b"]
     assert s["active"] is False
-    assert s["note"] == "all 2 selected already triaged"
+    assert s["note"] == (
+        "soc-ai investigates no alert. Each selected alert is already triaged or in progress."
+    )
 
 
 def test_auto_triage_selected_spawns_for_targets(client: TestClient) -> None:
@@ -2516,7 +2540,10 @@ def test_auto_triage_selected_spawns_for_targets(client: TestClient) -> None:
 
     assert s["active"] is True
     assert s["total"] == 1
-    assert s["note"] == "triaging 1 selected (1 already triaged)"
+    assert s["note"] == (
+        "soc-ai investigates 1 selected alert. "
+        "soc-ai skipped 1 alert. It is already triaged or in progress."
+    )
 
 
 def test_auto_triage_selected_input_cap_is_422(client: TestClient) -> None:
@@ -3317,7 +3344,9 @@ def test_execute_action_persists_and_suppresses_reoffer(client: TestClient) -> N
         # Repeat execute: ok-with-note, and the write tool was NOT called again.
         second = client.post(f"/api/v1/investigations/{inv_id}/actions/0/execute").json()
         assert second["status"] == "executed"
-        assert "Already executed" in second["detail"]
+        assert second["repeated"] is True
+        assert "This investigation is escalated already." in second["detail"]
+        assert "CASE-1" in second["detail"]
         assert len(calls) == 1
 
 
@@ -3392,7 +3421,8 @@ async def test_execute_action_serializes_concurrent_escalate(settings_kratos: Se
     # Exactly ONE case created despite two concurrent executes; the loser is told.
     assert len(calls) == 1
     assert {r1.status, r2.status} == {"executed"}
-    assert any("Already executed" in r.detail for r in (r1, r2))
+    assert sorted(r.repeated for r in (r1, r2)) == [False, True]
+    assert any("This investigation is escalated already." in r.detail for r in (r1, r2))
 
 
 def test_execute_action_ack_already_acked_in_es_is_idempotent(client: TestClient) -> None:

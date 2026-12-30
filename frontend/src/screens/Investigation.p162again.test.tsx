@@ -1,7 +1,7 @@
 // The names on the investigation page (visual dogfood of 1.6.2): the new
 // investigation (CI-03), the block with no recorded question (CI-05), the
 // reason of an override (CI-25) and the starter (HHC-17).
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -15,6 +15,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { requestMoreInfo } from '../lib/api';
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation, newRunConfirmText } from './Investigation';
 
 const META = {

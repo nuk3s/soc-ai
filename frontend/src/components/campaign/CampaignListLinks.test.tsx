@@ -63,7 +63,7 @@ describe('the links from a campaign to the lists', () => {
 
   it('makes each rule row of the Alerts fold a link', () => {
     view();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Alerts' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Alerts', expanded: false }));
     const rows = screen.getAllByTestId('alert-row');
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
@@ -76,7 +76,7 @@ describe('the links from a campaign to the lists', () => {
 
   it('opens the Investigations list with the filter of the campaign from the Machines fold', () => {
     view();
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Machines' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Machines', expanded: false }));
     const link = screen.getByTestId('campaign-open-investigations');
     expect(link).toHaveTextContent('Open in Investigations');
     expect(link).toHaveAttribute('href', `/investigations?campaign=${CAMPAIGN.id}&range=all`);

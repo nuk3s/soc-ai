@@ -16,7 +16,6 @@ import re
 import socket
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -45,6 +44,8 @@ from soc_ai.tools.query_events import query_events_oql
 from soc_ai.webui.case_links import case_ids_for_alerts, case_url
 
 from tests.ports import port_block
+from tests.testbed_guard import guard_process
+from tests.testbed_server import serve_in_thread
 
 REPO = Path(__file__).resolve().parent.parent
 MOCK = REPO / "scripts" / "demo" / "mock_es.py"
@@ -68,8 +69,7 @@ def _alert(doc_id: str, hours: float = 1.0) -> dict:
 @contextmanager
 def _serving(handler: type) -> Iterator[str]:
     server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    serve_in_thread(server)
     try:
         yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
@@ -602,6 +602,7 @@ def _process(*flags: str) -> Iterator[str]:
             stdout=subprocess.DEVNULL,
             env={k: v for k, v in os.environ.items() if k != "SOC_AI_DEMO"},
         )
+        guard_process(proc.pid)
         base = f"http://127.0.0.1:{port}"
         try:
             for _ in range(100):

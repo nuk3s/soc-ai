@@ -16,6 +16,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -39,7 +41,7 @@ def test_the_status_cell_keeps_the_name_of_the_person_inside(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{base}/app/investigations?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigations?range=30d")
     chips = page.get_by_test_id("inv-handled")
     expect(chips.first).to_contain_text("by", timeout=_WAIT_MS)
     for i in range(chips.count()):
@@ -53,7 +55,7 @@ def test_a_demo_note_keeps_the_padding_of_its_panel(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}")
     note = page.locator("[data-testid=demo-list-note], [data-testid=demo-window-note]").first
     expect(note).to_be_visible(timeout=_WAIT_MS)
     gap = note.evaluate(
@@ -72,7 +74,7 @@ def test_the_chat_header_keeps_the_name_of_the_product_whole(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 390, "height": 844})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     page.locator("[data-tour='ask']").click()
     title = page.get_by_test_id("ask-panel-title")
     expect(title).to_contain_text("Ask soc-ai", timeout=_WAIT_MS)
@@ -94,7 +96,7 @@ def test_the_chat_header_fits_with_a_thread(page: Page, demo_mode_stack: dict, w
     "messages" at 390 px, and Close ended past the edge at 360 px."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     page.locator("[data-tour='ask']").click()
     box = page.locator("[data-ask-panel] textarea").first
     box.fill("Which machine is new?")
@@ -119,7 +121,7 @@ def test_the_chat_header_fits_with_a_thread(page: Page, demo_mode_stack: dict, w
 def test_an_address_chip_keeps_each_address_whole(page: Page, demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 390, "height": 844})
-    page.goto(f"{base}/app/investigation/01DEMOPGZVMA2X3SZFE25S10GS", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/01DEMOPGZVMA2X3SZFE25S10GS")
     addresses = page.locator("[data-testid=verdict-endpoints] [data-testid^=endpoint-]")
     expect(addresses.first).to_be_visible(timeout=_WAIT_MS)
     for i in range(addresses.count()):
@@ -133,7 +135,7 @@ def test_an_address_chip_keeps_each_address_whole(page: Page, demo_mode_stack: d
 def test_the_older_preset_of_needs_you_keeps_one_line(page: Page, demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 390, "height": 844})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     older = page.get_by_test_id("time-segments").locator("button", has_text="older than 30d")
     expect(older).to_be_visible(timeout=_WAIT_MS)
     lines = older.evaluate(
@@ -153,7 +155,7 @@ def test_the_beyond_tag_of_needs_you_stays_inside_its_column(
     """The tag was 149 px wide in a column of 128 px. It ran under the machine chip."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     tag = page.get_by_test_id("needs-you-item-beyond").first
     expect(tag).to_be_visible(timeout=_WAIT_MS)
     past = tag.evaluate(
@@ -170,7 +172,7 @@ def test_the_beyond_chip_of_campaigns_ends_before_the_stage_bar(
     """The chip was 165 px wide in a column of 96 px, and the stage bar covered it (R42)."""
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/campaigns", wait_until="networkidle")
+    open_page(page, f"{base}/app/campaigns")
     chip = page.get_by_test_id("campaign-beyond-chip").first
     expect(chip).to_be_visible(timeout=_WAIT_MS)
     row = page.locator("[data-testid^='campaign-row-']", has=chip).first

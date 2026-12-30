@@ -9,26 +9,36 @@ packages — so the agent never has to import the HTTP layer to write an ack.
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import logging
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import Any, Final
+from uuid import uuid4
 
 import elastic_transport
 import httpx
 
-from soc_ai.audit.logger import AuditWriteError
+from soc_ai.audit.logger import AuditLogger, AuditWriteError, _saved_event, _stamp_origin
+from soc_ai.audit.schemas import AuditEvent
 from soc_ai.audit.write_health import AUDIT_CHECK, FAILURE_SENTENCE
 from soc_ai.config import Settings
 from soc_ai.errors import SoApiError, SoAuthError
-from soc_ai.so_client.auth import ReadOnlyAuth, SoAuthClient
+from soc_ai.so_client.auth import GENERIC_400_TEXT, ReadOnlyAuth, SoAuthClient, watch_generic_400
+from soc_ai.store.audit_outbox import (
+    NOT_KNOWN,
+    UNCONFIRMED,
+    WRITE_ID,
+    AuditOutbox,
+    StoppedWrite,
+    StoppedWrites,
+    recorded_after,
+)
 from soc_ai.tools._registry import get_tool
 from soc_ai.tools.escalate_to_case import never_sent, refused_before_a_case
-
-if TYPE_CHECKING:
-    from soc_ai.audit.logger import AuditLogger
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -211,6 +221,31 @@ def _unconfirmed(tool_name: str, error: WriteError) -> bool:
     return not error.answered
 
 
+# A write that Security Onion answered with a client error. The generic 400
+# is left out for the reason that a case create leaves it out
+# (soc_ai.tools.escalate_to_case): Security Onion can store first and then fail.
+_REFUSED_RE = re.compile(
+    rf"^(?:ack_alert|add_case_comment) returned (?!400: {re.escape(GENERIC_400_TEXT)})4\d\d:"
+)
+
+
+def _can_have_landed(
+    tool_name: str, tool_args: Mapping[str, Any], text: str, *, sent: bool, answered: bool
+) -> bool:
+    """Whether the journal keeps a failed write that an automatic writer meets again.
+
+    True for an acknowledge and for a campaign comment with no clear refusal: a
+    5xx and the generic 400 prove nothing. ``sent`` is False only when no
+    request of the write can have reached Security Onion.
+    """
+    if not sent or _REFUSED_RE.match(text):
+        return False
+    if tool_name == "ack_alert":
+        # Any other error with an answer is a fault of soc-ai before the request.
+        return not answered or text.startswith("ack_alert returned ")
+    return recorded_after(tool_name, tool_args)
+
+
 def _result_unconfirmed(result: Any) -> bool:
     """Whether a case write came back with no error and with a part that got no answer.
 
@@ -303,11 +338,17 @@ class GridWriteRecord:
     :func:`execute_write_tool`, which notes the result of each write. A
     refused write with :data:`SYSTEMIC_GRID` opens the record or counts in
     it. So does a write that got no answer, and a case write whose create or
-    attach got none (:meth:`note_unconfirmed`). The next write that Security
-    Onion takes closes it. Any other failure leaves it: a 400 or a 404 for one
-    alert, an audit stop with no request to Security Onion, and an argument
-    that the tool refused say nothing of the grid. A process keeps the record
+    attach got none (:meth:`note_unconfirmed`). So does a case create that got
+    the generic 400: Security Onion can store the case before that answer. The
+    next write that Security Onion takes closes it. Any other failure leaves
+    it: another 400 or a 404 for one alert, an audit stop with no request to
+    Security Onion, and an argument that the tool refused say nothing of the
+    grid. A process keeps the record
     in memory, so a restart closes it.
+
+    ``stopped`` holds the writes that a stop of soc-ai cut (P-13). The server
+    shares it with the store (:mod:`soc_ai.store.audit_outbox`), so a restart
+    keeps it. A landed write of another thing does not close such a write.
 
     A write that can have taken effect counts apart, with the verb of its card:
     "did not confirm" (:func:`_unconfirmed`). A later read that finds the
@@ -317,6 +358,7 @@ class GridWriteRecord:
 
     # The open writes, the oldest first. Empty while the record is closed.
     writes: list[_FailedWrite] = field(default_factory=list)
+    stopped: StoppedWrites = field(default_factory=StoppedWrites)
 
     @property
     def open(self) -> bool:
@@ -365,9 +407,14 @@ class GridWriteRecord:
         if error is None:
             self.writes.clear()
             return
-        if not (isinstance(error, WriteError) and error.refused and error.cause == SYSTEMIC_GRID):
+        if not (isinstance(error, WriteError) and error.refused):
             return
-        self._add(tool_name, target, at, unconfirmed=_unconfirmed(tool_name, error))
+        unconfirmed = _unconfirmed(tool_name, error)
+        # The card of a case create with no proof says "Open Status", also
+        # after the generic 400, which has no grid cause.
+        opens_case = tool_name in _CASE_TOOLS or tool_name == "escalate_to_case"
+        if error.cause == SYSTEMIC_GRID or (opens_case and unconfirmed):
+            self._add(tool_name, target, at, unconfirmed=unconfirmed)
 
     def note_unconfirmed(
         self,
@@ -396,6 +443,7 @@ class GridWriteRecord:
         """
         if not target:
             return
+        self.stopped.settle(tool_name, {"alert_id": target})
         tools = _ESCALATE_TOOLS if tool_name == "escalate_to_case" else {tool_name}
         left: list[_FailedWrite] = []
         for w in self.writes:
@@ -406,7 +454,14 @@ class GridWriteRecord:
         self.writes = left
 
     def sentence(self) -> str:
-        """The open record as the Status page states it, in the past tense. Empty when closed."""
+        """The open record as the Status page states it, in the past tense. Empty when closed.
+
+        Each stopped write follows, with what to check.
+        """
+        stopped = [stopped_text(write) for write in self.stopped.shown()]
+        return " ".join(filter(None, [self._failed_sentence(), *stopped]))
+
+    def _failed_sentence(self) -> str:
         if self.first_at is None or self.last_at is None:
             return ""
         last = f"{_article(self.word)} {self.word} at {_utc_minute(self.last_at)}"
@@ -422,6 +477,197 @@ class GridWriteRecord:
             f"Security Onion {' and '.join(parts)} since "
             f"{_utc_minute(self.first_at)}. The last one was {last}."
         )
+
+
+def stopped_text(write: StoppedWrite) -> str:
+    """One write whose result is not known, and what the analyst checks in Security Onion."""
+    word = _RECORD_WORD.get(write.tool, "write")
+    alerts = sorted(write.alerts)
+    named = f"the alert {alerts[0]}" if len(alerts) == 1 else f"the alerts {', '.join(alerts)}"
+    case = f"the case {write.args.get('case_id')}"
+    if write.tool == "ack_alert":
+        check = f"Check that {named} is acknowledged."
+    elif write.tool == "add_case_comment":
+        check = f"Check that {case} holds the comment."
+    elif write.tool == ATTACH_TOOL:
+        check = f"Check that {case} holds {named}."
+    elif write.tool in _ESCALATE_TOOLS:
+        check = f"Check if a case holds {named}."
+    else:
+        check = f'Check if the case "{write.args.get("case_title")}" exists.'
+    cause = "Security Onion did not confirm" if write.unconfirmed else "soc-ai stopped during"
+    return (
+        f"{cause} {_article(word)} {word} at {_utc_minute(write.at)}, so its result "
+        f"is not known. soc-ai does not send it again by itself. {check}"
+    )
+
+
+# The writers that act with no person. Each one can meet the same alert or the
+# same campaign change again after a restart.
+_AUTOMATIC_USERS: Final = frozenset({"auto-ack", "auto-ack:inherited", "system:campaign"})
+
+HELD_AFTER_STOP: Final = (
+    "The result of an earlier write of this action is not known. "
+    "soc-ai sent no second write. Check the result in Security Onion."
+)
+
+
+NOT_SAVED: Final = (
+    "soc-ai could not save this automatic action in its store, so it stopped the action. "
+    "Nothing changed in Security Onion. Check the log of soc-ai."
+)
+
+
+def _journal(audit: Any) -> AuditOutbox | None:
+    outbox = getattr(audit, "outbox", None)
+    return outbox if isinstance(outbox, AuditOutbox) else None
+
+
+def _keeps_journal(audit: Any) -> bool:
+    """Whether the writes of *audit* go in the journal. The command line keeps none."""
+    return isinstance(audit, AuditLogger) and _journal(audit) is not None
+
+
+def stopped_before(audit: Any, tool_name: str, tool_args: Mapping[str, Any]) -> StoppedWrite | None:
+    """The earlier write with the same effect that the journal still holds, or None."""
+    journal = _journal(audit)
+    return None if journal is None else journal.stopped.find(tool_name, tool_args)
+
+
+def held_after_stop(audit: Any, tool_name: str, tool_args: Mapping[str, Any]) -> bool:
+    """Whether the journal holds the same write from before.
+
+    An automatic writer sends no such write again. A person can.
+    """
+    return stopped_before(audit, tool_name, tool_args) is not None
+
+
+@dataclass
+class _OpenWrite:
+    """The journal row of one write while the write works."""
+
+    journal: AuditOutbox
+    row_id: int
+    write_id: str
+    # True from the moment before the request can leave for Security Onion.
+    started: bool = False
+    at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    # True for a failed write that can have landed (_can_have_landed).
+    unconfirmed: bool = False
+    # Not empty after a request of the write got the generic 400 (watch_generic_400).
+    generic_400: list[bool] = field(default_factory=list)
+
+    async def end(self) -> None:
+        await self.journal.end_write(self.row_id)
+
+    async def hold(self, tool: str, args: Mapping[str, Any]) -> None:
+        """Keep a write that can have landed, so no automatic writer repeats it after a restart.
+
+        This process still sends an acknowledge again: a second one changes
+        nothing on the grid. An acknowledge that an earlier process left is
+        held, and it stays held.
+        """
+        retry = tool == "ack_alert" and self.journal.stopped.find(tool, args) is None
+        write = StoppedWrite(self.write_id, tool, args, self.at, unconfirmed=True, retry=retry)
+        await self.journal.hold(self.row_id, write)
+
+    def failed(
+        self, tool: str, args: Mapping[str, Any], text: str, *, sent: bool, answered: bool
+    ) -> dict[str, Any]:
+        """What the result of a failed write states when the write can have landed.
+
+        The next start reads the write from this record when a stop comes before
+        :meth:`hold`. So it holds each argument, as the intent does.
+        """
+        self.unconfirmed = _can_have_landed(tool, args, text, sent=sent, answered=answered) or (
+            tool == "ack_alert" and bool(self.generic_400)
+        )
+        if not self.unconfirmed:
+            return {}
+        return {
+            "args": args,
+            "outcome": NOT_KNOWN,
+            UNCONFIRMED: True,
+            "started_at": self.at.isoformat(),
+        }
+
+    def landed(self, tool: str, args: Mapping[str, Any]) -> None:
+        """Hold a landed comment until its campaign records it (AuditOutbox.recorded_in)."""
+        self.journal.stopped.writes[self.write_id] = StoppedWrite(
+            self.write_id, tool, args, datetime.now(UTC), landed=True
+        )
+
+    async def cut(self) -> None:
+        """The task of the write was cancelled.
+
+        Before the request, the audit logger closes the intent by itself.
+        """
+        if not self.started:
+            await self.end()
+            return
+        try:
+            await self.journal.leave(self.row_id)
+        except Exception:
+            _LOGGER.warning(
+                "soc-ai could not close a cancelled write. The next start closes it.",
+                exc_info=True,
+            )
+
+
+async def _open_journal(
+    tool_name: str, tool_args: dict[str, Any], *, audit: Any, session_id: str, user: str
+) -> _OpenWrite | None:
+    """Save the closing record of the write before its intent goes out.
+
+    A stop at any later step then leaves a row. The record says that the result
+    is not known, also when the request never left: soc-ai cannot tell.
+    """
+    journal = _journal(audit)
+    if journal is None or not isinstance(audit, AuditLogger):
+        return None
+    write_id = uuid4().hex
+    now = datetime.now(UTC)
+    payload: dict[str, Any] = {
+        "tool": tool_name,
+        "args": tool_args,
+        "phase": "result",
+        "ok": None,
+        "outcome": NOT_KNOWN,
+        "error": "soc-ai stopped during this write, so its result is not known.",
+        "started_at": now.isoformat(),
+        WRITE_ID: write_id,
+    }
+    if tool_name in _CASE_TOOLS or tool_name == "escalate_to_case":
+        payload["create_unknown"] = True
+    event = AuditEvent(
+        session_id=session_id,
+        user=user,
+        approved_by=_approver(user),
+        timestamp=now,
+        kind="tool_result",
+        payload=payload,
+    )
+    _stamp_origin(event)
+    audit._redact(event)
+    row_id = await journal.open_write(
+        _saved_event(event), now, needs_intent=audit._settings.audit_fail_closed
+    )
+    return None if row_id is None else _OpenWrite(journal, row_id, write_id, at=now)
+
+
+# The saves of cancelled writes, so that no task is collected before its end.
+_CUTS: set[asyncio.Task[None]] = set()
+
+
+def _approver(user: str) -> str:
+    """The structured ``approved_by`` of a write.
+
+    The approver/executor identity resolved by the endpoint (identify_caller):
+    a token or username, or the literal "anonymous" when no auth is present.
+    The bare "unknown" default becomes "anonymous", so an executed write is
+    never attributed to the missing-field sentinel.
+    """
+    return user if user != "unknown" else "anonymous"
 
 
 def grid_write_record(state: Any) -> GridWriteRecord:
@@ -535,17 +781,58 @@ async def execute_write_tool(
     the write goes to it, so the Security Onion row of the Status page states
     a write that Security Onion refused. Each write path of the server passes
     it (tests/test_grid_write_record.py holds that).
+
+    The journal of the open writes holds a row from before the intent until
+    the result is recorded (:func:`_open_journal`). An automatic writer sends
+    no write whose earlier result is not known (:func:`held_after_stop`). It
+    sends none that the journal cannot hold, because the next start would not
+    know of it. The row of a campaign comment stays until the campaign records
+    the comment (:mod:`soc_ai.campaigns.case_comments`). The row of a failed
+    write that can have landed stays too (:func:`_can_have_landed`).
     """
-    result, error = await _execute_write_tool(
-        tool_name,
-        tool_args,
-        auth=auth,
-        settings=settings,
-        audit=audit,
-        session_id=session_id,
-        user=user,
-    )
-    if grid_record is not None:
+    if user in _AUTOMATIC_USERS and held_after_stop(audit, tool_name, tool_args):
+        return None, WriteError(HELD_AFTER_STOP)
+    opened: _OpenWrite | None = None
+    if tool_name in _EXECUTABLE_TOOLS and not isinstance(auth, ReadOnlyAuth):
+        opened = await _open_journal(
+            tool_name, tool_args, audit=audit, session_id=session_id, user=user
+        )
+        if opened is None and user in _AUTOMATIC_USERS and _keeps_journal(audit):
+            # Each next automatic write meets the same store.
+            return None, WriteError(NOT_SAVED, SYSTEMIC_AUDIT)
+    try:
+        with watch_generic_400() as seen:
+            if opened is not None:
+                opened.generic_400 = seen
+            result, error = await _execute_write_tool(
+                tool_name,
+                tool_args,
+                auth=auth,
+                settings=settings,
+                audit=audit,
+                session_id=session_id,
+                user=user,
+                opened=opened,
+            )
+    except BaseException:
+        if opened is not None:
+            task = asyncio.create_task(opened.cut())
+            _CUTS.add(task)
+            task.add_done_callback(_CUTS.discard)
+            await asyncio.shield(task)
+        raise
+    if opened is not None:
+        if error is None and recorded_after(tool_name, tool_args):
+            opened.landed(tool_name, tool_args)
+        elif opened.unconfirmed:
+            await opened.hold(tool_name, tool_args)
+        else:
+            await opened.end()
+            if error is None and not _result_unconfirmed(result):
+                opened.journal.stopped.settle(tool_name, tool_args)
+    # Status names a held comment by itself (stopped_text).
+    held_comment = opened is not None and opened.unconfirmed and tool_name != "ack_alert"
+    if grid_record is not None and not held_comment:
         target = (
             [str(a) for a in tool_args.get("alert_ids") or []]
             if tool_name in (GROUP_CASE_TOOL, ATTACH_TOOL)
@@ -600,6 +887,25 @@ def _case_record(tool_name: str, result: Any) -> dict[str, Any]:
     return record
 
 
+def _tool_call(
+    tool_name: str, tool_args: dict[str, Any], auth: SoAuthClient, settings: Settings
+) -> tuple[Any, dict[str, Any], dict[str, Any]]:
+    """The function of a tool, the arguments that it declares, and what soc-ai injects."""
+    spec = get_tool(tool_name)
+    sig = inspect.signature(spec.func)
+    allowed = {
+        name
+        for name, param in sig.parameters.items()
+        if param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    filtered_args = {k: v for k, v in tool_args.items() if k in allowed}
+
+    infra_kwargs: dict[str, Any] = {
+        k: v for k, v in (("auth", auth), ("settings", settings)) if k in sig.parameters
+    }
+    return spec.func, filtered_args, infra_kwargs
+
+
 async def _execute_write_tool(
     tool_name: str,
     tool_args: dict[str, Any],
@@ -609,6 +915,7 @@ async def _execute_write_tool(
     audit: AuditLogger | None = None,
     session_id: str = "write-tool",
     user: str = "unknown",
+    opened: _OpenWrite | None = None,
 ) -> tuple[Any, str | None]:
     """Execute one write tool against Security Onion.
 
@@ -635,19 +942,16 @@ async def _execute_write_tool(
         _LOGGER.warning("soc-ai refused the write tool %s in a read-only context", tool_name)
         return None, WriteError(READ_ONLY_CONTEXT)
 
-    # The approver/executor identity resolved by the endpoint (identify_caller):
-    # a token or username, or the literal "anonymous" when no auth is present.
-    # Recorded as the structured ``approved_by`` so an SO write is always
-    # attributable. Normalize the bare "unknown" default to "anonymous" so an
-    # executed write is never attributed to the missing-field sentinel.
-    approver = user if user != "unknown" else "anonymous"
+    approver = _approver(user)
+    # The intent and the result of a write in the journal share its id.
+    write_key = {WRITE_ID: opened.write_id} if opened is not None else {}
 
     if audit is not None:
         try:
             await audit.log_kind(
                 session_id,
                 "tool_call",
-                {"tool": tool_name, "args": tool_args, "phase": "intent"},
+                {"tool": tool_name, "args": tool_args, "phase": "intent", **write_key},
                 user=user,
                 approved_by=approver,
                 mutating=True,
@@ -656,33 +960,34 @@ async def _execute_write_tool(
             # Fail-closed: do NOT touch Security Onion without an audit record.
             return None, WriteError(audit_stopped_text(e.failure), SYSTEMIC_AUDIT)
 
-    spec = get_tool(tool_name)
-    sig = inspect.signature(spec.func)
-    allowed = {
-        name
-        for name, param in sig.parameters.items()
-        if param.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
-    }
-    filtered_args = {k: v for k, v in tool_args.items() if k in allowed}
+    func, filtered_args, infra_kwargs = _tool_call(tool_name, tool_args, auth, settings)
     dropped = set(tool_args) - set(filtered_args)
 
-    infra: dict[str, Any] = {"auth": auth, "settings": settings}
-    infra_kwargs = {k: v for k, v in infra.items() if k in sig.parameters}
-
-    async def record_refusal(text: str, status_code: int | None, *, sent: bool) -> None:
+    async def record_refusal(
+        text: str,
+        status_code: int | None,
+        *,
+        sent: bool,
+        answered: bool = True,
+        left: bool | None = None,
+    ) -> None:
         # The raw text goes to the audit record. The record is not mutating,
         # so a failed audit write cannot stop or permit a write here.
         if audit is not None:
-            record: dict[str, Any] = {
+            record = {
                 "tool": tool_name,
                 "args": filtered_args,
                 "phase": "result",
                 "ok": False,
                 "status_code": status_code,
                 "error": text,
+                **write_key,
             }
             if _create_unknown(tool_name, text, sent=sent):
                 record["create_unknown"] = True
+            if opened is not None:
+                left = sent if left is None else left
+                record |= opened.failed(tool_name, tool_args, text, sent=left, answered=answered)
             await audit.log_kind(
                 session_id,
                 "tool_result",
@@ -692,8 +997,10 @@ async def _execute_write_tool(
                 mutating=False,
             )
 
+    if opened is not None:
+        opened.started = True
     try:
-        result = await spec.func(**filtered_args, **infra_kwargs)
+        result = await func(**filtered_args, **infra_kwargs)
     except SoApiError as e:
         text = f"{e}; dropped_args={sorted(dropped)}" if dropped else str(e)
         # The raw answer of Security Onion, with its status code and body,
@@ -707,7 +1014,7 @@ async def _execute_write_tool(
         )
         verb = "accept" if answered else "answer"
         _LOGGER.warning("Security Onion did not %s the write %s: %s", verb, tool_name, text)
-        await record_refusal(text, e.status_code, sent=sent)
+        await record_refusal(text, e.status_code, sent=sent, answered=answered)
         return None, WriteError(text, _grid_cause(e), refused=True, answered=answered, sent=sent)
     except (TypeError, ValueError) as e:
         # The intent is in the audit trail, so its result goes there too. The
@@ -715,7 +1022,9 @@ async def _execute_write_tool(
         # of 1.6.2, F5). The record does not say that the write never left:
         # an answer that soc-ai cannot decode raises a ValueError too.
         text = f"{_INVOCATION_FAILED}{e}; dropped_args={sorted(dropped)}"
-        await record_refusal(text, None, sent=False)
+        # A comment tool checks its arguments with a ValueError before the
+        # request. A TypeError comes from an answer of the wrong shape.
+        await record_refusal(text, None, sent=False, left=isinstance(e, TypeError))
         return None, text
     except Exception as e:
         # Everything else the tool can throw is still a tool failure the caller
@@ -731,13 +1040,13 @@ async def _execute_write_tool(
         if cause != SYSTEMIC_GRID:
             # For example an answer that the client cannot decode. Each intent
             # gets its result, and a case write states if the case can exist.
-            await record_refusal(text, None, sent=sent)
+            await record_refusal(text, None, sent=sent, answered=not isinstance(e, httpx.HTTPError))
             return None, WriteError(text, cause)
         # No answer came from Security Onion (review 2026-12-12, round 4).
         # The raw text goes to the log and the audit record. The analyst
         # reads refused_text, as for an HTTP error answer.
         _LOGGER.warning("Security Onion did not answer the write %s: %s", tool_name, text)
-        await record_refusal(text, None, sent=sent)
+        await record_refusal(text, None, sent=sent, answered=False)
         return None, WriteError(text, cause, refused=True, answered=False, sent=sent)
 
     if audit is not None:
@@ -748,6 +1057,7 @@ async def _execute_write_tool(
             "args": filtered_args,
             "phase": "result",
             "ok": True,
+            **write_key,
         }
         if tool_name in _CASE_TOOLS or tool_name in _ESCALATE_TOOLS:
             done.update(_case_record(tool_name, result))
@@ -769,6 +1079,8 @@ __all__ = [
     "GRID_CHECK",
     "GRID_RECORD_ATTR",
     "GROUP_CASE_TOOL",
+    "HELD_AFTER_STOP",
+    "NOT_SAVED",
     "NO_SECOND_CASE",
     "READ_ONLY_CONTEXT",
     "SYSTEMIC_AUDIT",
@@ -779,6 +1091,9 @@ __all__ = [
     "audit_stopped_text",
     "execute_write_tool",
     "grid_write_record",
+    "held_after_stop",
     "refused_text",
+    "stopped_before",
+    "stopped_text",
     "systemic_failure",
 ]

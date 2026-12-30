@@ -17,6 +17,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
 from tests.browser.test_chat_action_card import (
     _WAIT_MS,
     _ask,
@@ -42,7 +43,7 @@ def test_the_card_reads_as_a_result_and_keeps_the_focus(
     page.set_viewport_size({"width": width, "height": 900})
     base = card_stack["base_url"]
     _login(page, base, card_stack["manifest"])
-    page.goto(f"{base}/app/investigations?range=all", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigations?range=all")
     _ask(page, "Archive the investigations older than 30 days")
     card = page.get_by_test_id("action-card").last
     press = card.get_by_test_id("action-press")

@@ -103,7 +103,7 @@ describe('HHC-29: the observation of a lead hunt', () => {
   it('shows its first sentence, and the hover holds the whole objective', async () => {
     const r = await show(row({ objective, title: 'Lead 1 hunt: srv-file-01', starter: 'lead', leadId: 1 }));
     expect(within(r).getByTestId('hunt-row-reason').textContent).toBe(
-      'One of 2 observations: The connection rate on Friday 10:00 EST is 19 per hour.',
+      'One of the 2 observations that the hunt read: The connection rate on Friday 10:00 EST is 19 per hour.',
     );
     expect(within(r).getByTestId('hunt-row-objective').getAttribute('title')).toBe(objective);
   });

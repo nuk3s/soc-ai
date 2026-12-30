@@ -172,7 +172,7 @@ describe('the address table states the sweep window', () => {
       </MemoryRouter>,
     );
     const table = screen.getByTestId('host-addresses');
-    expect(within(table).getAllByRole('columnheader', { name: 'Events, last 14 days' })).toHaveLength(2);
+    expect(within(table).getAllByRole('columnheader', { name: 'Network events, last 14 days' })).toHaveLength(2);
   });
 });
 
@@ -232,7 +232,7 @@ describe('the hero lines state their scope', () => {
         adminBlocked={false}
         situation={[
           { text: 'Lead 11 waits on a decision.', tone: 'info', scope: 'at any age' },
-          { text: '2 true positive alerts, in the last 24 hours.', tone: 'alarm', scope: 'last 7 days' },
+          { text: '2 investigated alerts with the verdict True positive, in the last 24 hours.', tone: 'alarm', scope: 'last 7 days' },
         ]}
       />,
       { wrapper: MemoryRouter },
@@ -263,7 +263,7 @@ describe('an old sweep names its age', () => {
     );
     const table = screen.getByTestId('host-addresses');
     expect(
-      within(table).getAllByRole('columnheader', { name: 'Events, 14 days before the sweep 17d ago' }),
+      within(table).getAllByRole('columnheader', { name: 'Network events, 14 days before the sweep 17d ago' }),
     ).toHaveLength(2);
   });
 

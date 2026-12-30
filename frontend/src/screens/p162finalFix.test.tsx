@@ -15,8 +15,8 @@ import { HUNT_AGAIN_TITLE } from './Hunts';
 describe('the note of the key sheet of Alerts (M5)', () => {
   it('states the rule of the code and sends nobody to another row', () => {
     expect(rowHelpNote).toBe(
-      'Row shortcuts act on the highlighted alert group. They do not act in a field. ' +
-        'On a button outside the row, a, e and Enter do not act on the row.',
+      'Row shortcuts act on the highlighted alert group. On a button outside the row, a, e and Enter do not act on the row. ' +
+        'The keys do not fire while you type in a field.',
     );
     // j moves the highlight, so the next press acted on another alert group.
     expect(rowHelpNote).not.toMatch(/press j/i);

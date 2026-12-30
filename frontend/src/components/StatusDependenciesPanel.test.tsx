@@ -26,7 +26,7 @@ vi.mock('../shell/Session', async (importOriginal) => ({
 }));
 
 import { getHealth, type Health } from '../lib/api';
-import { HEALTH_POLL_MS, HEALTH_RETRY_MS } from '../lib/systemState';
+import { HEALTH_LATE_MS, HEALTH_POLL_MS, HEALTH_RETRY_MS } from '../lib/systemState';
 import { StatusDependenciesPanel } from './StatusDependenciesPanel';
 import { AUDIT_NOT_KNOWN } from '../lib/writeWords';
 
@@ -258,10 +258,10 @@ describe('StatusDependenciesPanel', () => {
     expect(within(audit).getByText('soc-ai has written no audit record since it started.')).toBeInTheDocument();
   });
 
-  // Range walk 2026-12-12: the recovered row said "An audit write failed in
-  // the last hour." and the detail under it said "An audit write failed at
-  // 22:10 UTC.": one fact twice. The reason now states the state of now.
-  it('reads a recovered audit trail as degraded, with no fact of the detail twice', async () => {
+  // Decision E-20 (dogfood 2, SS-17): the first line explains the chip
+  // "Degraded", so it names the failure and then the state of now. The detail
+  // gives the time and the cause.
+  it('reads a recovered audit trail as degraded, and says why first', async () => {
     vi.mocked(getHealth).mockResolvedValue({
       ...ALL_UP,
       audit: {
@@ -275,8 +275,10 @@ describe('StatusDependenciesPanel', () => {
     await screen.findAllByTestId('status-dependency');
     const audit = row('Audit trail');
     expect(within(audit).getByText('degraded')).toBeInTheDocument();
-    expect(within(audit).getByText('The audit writes succeed again.')).toBeInTheDocument();
-    expect(within(audit).queryByText('An audit write failed in the last hour.')).toBeNull();
+    expect(
+      within(audit).getByText('An audit write failed in the last hour. The audit writes succeed again.'),
+    ).toBeInTheDocument();
+    expect(audit).toHaveTextContent('An audit write failed at 2026-12-12 22:10 UTC.');
   });
 
   it('links each connection row to the connection settings by the section id', async () => {
@@ -438,6 +440,29 @@ describe('StatusDependenciesPanel poll', () => {
     // Panel of 1.6.2, M12: the time of a failed read is no update. The panel
     // said "updated now" over four unknown rows.
     expect(screen.queryByText(/^updated/)).toBeNull();
+  });
+
+  it('a held read ends "up", as it ends "connected" on the pill, and an answer brings it back', async () => {
+    mount();
+    await tick(0);
+    let answer: (h: Health) => void = () => {};
+    vi.mocked(getHealth).mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    await tick(HEALTH_POLL_MS + HEALTH_LATE_MS);
+    expect(screen.queryByText('up')).toBeNull();
+    expect(screen.getByText('Reading the health check')).toBeInTheDocument();
+    answer(ALL_UP);
+    await tick(0);
+    expect(within(row('Elasticsearch')).getByText('up')).toBeInTheDocument();
+  });
+
+  it('a held read keeps the fault that soc-ai named before', async () => {
+    const down = { ...ALL_UP, es: { ok: false, detail: 'no route', state: 'down', kind: 'refused' } } as unknown as Health;
+    vi.mocked(getHealth).mockResolvedValue(down);
+    mount();
+    await tick(0);
+    vi.mocked(getHealth).mockReturnValue(new Promise(() => {}));
+    await tick(15_000 + HEALTH_LATE_MS);
+    expect(within(row('Elasticsearch')).getByText('down')).toBeInTheDocument();
   });
 
   it('a failed poll turns an up row to unknown, and a recovery shows in 15 s', async () => {

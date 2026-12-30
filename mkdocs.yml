@@ -132,6 +132,7 @@ nav:
       - Security policy: project/security.md
       - Brand: project/brand.md
       - Release notes:
+          - "1.7.0-rc2": releases/1.7.0-rc2.md
           - "1.7.0-rc1": releases/1.7.0-rc1.md
           - "1.6.3": releases/1.6.3.md
           - "1.6.2": releases/1.6.2.md

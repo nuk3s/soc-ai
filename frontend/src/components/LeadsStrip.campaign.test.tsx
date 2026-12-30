@@ -144,10 +144,4 @@ describe('leadsOutsideTabs with the leads of a campaign', () => {
     // Never under 0: the counts are separate reads.
     expect(leadsOutsideTabs(counts as never, 9)).toBe(0);
   });
-
-  it('states the leads of a campaign in words with no banned word', async () => {
-    const { leadsOfCampaignNote } = await import('../lib/tooltips');
-    expect(leadsOfCampaignNote(1)).toBe('1 lead waits on its campaign. The All tab lists it.');
-    expect(leadsOfCampaignNote(4)).toBe('4 leads wait on their campaign. The All tab lists them.');
-  });
 });

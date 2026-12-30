@@ -40,7 +40,7 @@ const follows = (a: Element, b: Element) =>
   !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
 
 describe('Egress policy', () => {
-  const REASON = 'soc-ai writes no audit record type for this destination, so it cannot count it.';
+  const REASON = 'The audit count is not available.';
   const dest = (over: Partial<EgressDestination>): EgressDestination => ({
     id: 'misp',
     label: 'MISP',
@@ -74,7 +74,7 @@ describe('Egress policy', () => {
     expect(follows(row('crawl'), screen.getByTestId('egress-intro'))).toBe(true);
   });
 
-  it('prints the reason of a row with no count and no window', async () => {
+  it('prints the reason of a failed count and no window', async () => {
     await open();
     expect(row('misp')).toHaveTextContent('no count');
     expect(within(row('misp')).getByText(REASON)).toBeVisible();
@@ -233,7 +233,7 @@ describe('Feed files and backups', () => {
     expect(panel.label).toBe('Feed files and backups');
     expect(panel.keywords).toContain('maintenance');
     expect(screen.getByText(panel.label)).toBeVisible();
-    expect(screen.getByRole('button', { name: 'Toggle Feed files and backups' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Feed files and backups', expanded: true })).toBeVisible();
     expect(container.querySelector('#maintenance')).not.toBeNull();
     expect(container).not.toHaveTextContent('Scheduled');
   });

@@ -180,11 +180,23 @@ def pair_note(claims: Iterable[HeldClaim]) -> str | None:
     return " ".join([*dict.fromkeys(facts), "This press opens a case of its own."])
 
 
-def _held_until(claim: esc_svc.OpenClaim) -> str:
-    """The minute when the hold of ``claim`` ends, in UTC."""
+def _hold_end(claim: esc_svc.OpenClaim) -> datetime | None:
+    """The first full minute at or after the end of the hold of ``claim``, in UTC.
+
+    The card prints the minute alone. The minute before the end is a time at
+    which the server still refuses the press.
+    """
     if claim.claimed_at is None:
-        return ""
-    return f" until {_utc(claim.claimed_at) + esc_svc.SETTLING:%H:%M} UTC"
+        return None
+    end = _utc(claim.claimed_at) + esc_svc.SETTLING
+    minute = end.replace(second=0, microsecond=0)
+    return minute if minute == end else minute + timedelta(minutes=1)
+
+
+def _held_until(claim: esc_svc.OpenClaim) -> str:
+    """The minute when the hold of ``claim`` ends, as the last words of a sentence."""
+    end = _hold_end(claim)
+    return f" until {end:%H:%M} UTC" if end is not None else ""
 
 
 def claim_note(claim: esc_svc.OpenClaim, *, ledger: bool = False) -> str | None:
@@ -230,20 +242,24 @@ def claim_note(claim: esc_svc.OpenClaim, *, ledger: bool = False) -> str | None:
     return " ".join(parts)
 
 
-async def note_for_alert(db_sessionmaker: Any, alert_id: str) -> tuple[str | None, bool]:
-    """:func:`claim_note` of one alert, and whether the claim holds it now. Best effort."""
+async def note_for_alert(db_sessionmaker: Any, alert_id: str) -> tuple[str | None, datetime | None]:
+    """:func:`claim_note` of one alert, and the end of its hold, in UTC. Best effort.
+
+    The end is None when no claim holds the alert now.
+    """
     if not alert_id:
-        return None, False
+        return None, None
     now = datetime.now(UTC).replace(tzinfo=None)
     try:
         async with db_sessionmaker() as db:
             claim = (await esc_svc.open_claims(db, [alert_id], now=now)).get(alert_id)
     except Exception:
         _LOGGER.warning("escalate: the claim of alert %s was not read", alert_id, exc_info=True)
-        return None, False
+        return None, None
     if claim is None:
-        return None, False
-    return claim_note(claim), claim.no_answer and claim.in_flight
+        return None, None
+    held = claim.no_answer and claim.in_flight
+    return claim_note(claim), _hold_end(claim) if held else None
 
 
 def _utc(at: datetime) -> datetime:

@@ -2370,10 +2370,11 @@ def refused_call_result(tool_name: str, content: Any) -> dict[str, Any]:
     if tool_name.removeprefix("t_") in _WRITE_CALLS:
         reason = "write_not_allowed"
         message = (
-            "The agent cannot write to Security Onion. An analyst carries out a recommended action."
+            "soc-ai does not let the model write to Security Onion. "
+            "An analyst carries out a recommended action."
         )
     elif isinstance(content, str) and content.startswith("Unknown tool name"):
-        reason, message = "unknown_tool", "The agent has no tool with this name."
+        reason, message = "unknown_tool", "The model asked for a tool that does not exist."
     else:
         reason, message = "bad_arguments", "The arguments of the call are not valid."
     return {"error": REFUSED_ERROR, "refused": True, "reason": reason, "message": message}
@@ -2741,6 +2742,7 @@ async def _earlier_alert_verdict(ctx: InvestigationContext, alert_id: str) -> st
         return None
     from sqlalchemy import select  # noqa: PLC0415 - the store is optional here
 
+    from soc_ai.store.investigations import ended_with_verdict_sql  # noqa: PLC0415
     from soc_ai.store.models import Investigation  # noqa: PLC0415
 
     try:
@@ -2750,7 +2752,7 @@ async def _earlier_alert_verdict(ctx: InvestigationContext, alert_id: str) -> st
                     select(Investigation.verdict, Investigation.is_fallback)
                     .where(
                         Investigation.alert_es_id == alert_id,
-                        Investigation.status == "complete",
+                        ended_with_verdict_sql(),
                         Investigation.verdict.is_not(None),
                     )
                     .order_by(Investigation.created_at.desc())
@@ -2950,7 +2952,13 @@ async def _first_line_fields(
         finding = subject.promoted_finding if subject is not None else None
         if finding is not None:
             via = first_line_svc.relay_via(src, dst, port, hosts=finding.hosts)
-            source, target = first_line_svc.finding_ends(src, dst, finding.hosts, port=port)
+            source, target = first_line_svc.finding_ends(
+                src,
+                dst,
+                finding.hosts,
+                port=port,
+                source_port=getattr(alert, "source_port", None),
+            )
         else:
             # A lead run judges a hunt subject too: the class of a finding.
             attack_class = CLASS_FINDING if subject is not None else _alert_class(alert)

@@ -27,16 +27,17 @@
 <text x="408" y="164" font-size="18" font-weight="700" fill="#e6edf3">Hit</text>
 <text x="648" y="163" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">FOUND</text>
 <text x="408" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">One match of one analytic</text>
-<text x="408" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">on one entity.</text>
-<text x="408" y="225" font-size="13.5" fill="#e6edf3">An observation with the records</text>
-<text x="408" y="242" font-size="13.5" fill="#e6edf3">behind it.</text>
-<text x="408" y="264" font-size="13.5" fill="#e6edf3">A live hit adds weight to a lead.</text>
+<text x="408" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">on one machine, address,</text>
+<text x="408" y="220" font-size="13.5" font-weight="600" fill="#e6edf3">user or domain.</text>
+<text x="408" y="242" font-size="13.5" fill="#e6edf3">An observation with the records</text>
+<text x="408" y="259" font-size="13.5" fill="#e6edf3">behind it.</text>
+<text x="408" y="281" font-size="13.5" fill="#e6edf3">A live hit adds weight to a lead.</text>
 <text x="408" y="336" font-size="13.5" fill="#8b949e">Screen: Hunts › Analytic hits.</text>
 <rect x="744" y="136" width="272" height="216" rx="10" fill="#161b22" stroke="#58a6ff" stroke-width="1.5"/>
 <text x="760" y="164" font-size="18" font-weight="700" fill="#e6edf3">Lead</text>
 <text x="1000" y="163" font-size="13.5" font-weight="700" fill="#8b949e" text-anchor="end" letter-spacing="1">QUESTION</text>
-<text x="760" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">Observations on one entity</text>
-<text x="760" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">that are worth one look.</text>
+<text x="760" y="186" font-size="13.5" font-weight="600" fill="#e6edf3">Observations on one machine,</text>
+<text x="760" y="203" font-size="13.5" font-weight="600" fill="#e6edf3">address, user or domain.</text>
 <text x="760" y="224" font-size="13.5" fill="#e6edf3">soc-ai hunts each new lead.</text>
 <text x="760" y="239" font-size="13.5" fill="#e6edf3">A clean lead hunt closes it.</text>
 <text x="760" y="254" font-size="13.5" fill="#e6edf3">Another hunt writes its answer.</text>
@@ -114,8 +115,8 @@
 <text x="1010" y="574" font-size="13.5" fill="#adbac7" text-anchor="middle">a confirmed attack</text>
 <text x="1010" y="590" font-size="13.5" fill="#adbac7" text-anchor="middle">starts or joins</text>
 <path d="M 1160,352 L 1160,428 L 626,428 L 626,492" fill="none" stroke="#58a6ff" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-blue)"/>
-<text x="903" y="402" font-size="13.5" fill="#adbac7" text-anchor="middle">soc-ai investigates each threat finding that names an entity,</text>
-<text x="903" y="418" font-size="13.5" fill="#adbac7" text-anchor="middle">unless a campaign holds it</text>
+<text x="903" y="402" font-size="13.5" fill="#adbac7" text-anchor="middle">soc-ai investigates each threat finding that names a machine,</text>
+<text x="903" y="418" font-size="13.5" fill="#adbac7" text-anchor="middle">an address, a user or a domain, unless a campaign holds it</text>
 <path d="M 770,352 L 770,372 L 18,372 L 18,922 L 40,922" fill="none" stroke="#d29922" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-amber)"/>
 <text x="60" y="392" font-size="13.5" fill="#adbac7" text-anchor="start">a lead that needs a decision</text>
 <path d="M 890,492 L 890,450 L 1452,450 L 1452,100 L 880,100 L 880,136" fill="none" stroke="#3fb950" stroke-width="2" stroke-linejoin="round" marker-end="url(#arrow-green)"/>
@@ -131,7 +132,7 @@
 <text x="1330" y="390" font-size="13.5" fill="#adbac7" text-anchor="start">one hunt, at most</text>
 <text x="1330" y="406" font-size="13.5" fill="#adbac7" text-anchor="start">one in 24 hours</text>
 <rect x="40" y="812" width="750" height="200" rx="10" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
-<text x="56" y="840" font-size="16" font-weight="700" fill="#e6edf3">Needs you: one number, one list</text>
+<text x="56" y="840" font-size="16" font-weight="700" fill="#e6edf3">Needs you: one list of decisions</text>
 <text x="56" y="996" font-size="13.5" fill="#8b949e">Screen: Needs you.</text>
 <circle cx="62" cy="865.5" r="4" fill="#d29922"/>
 <text x="74" y="870" font-size="13.5" font-weight="600" fill="#e6edf3">Campaigns with no decision</text>
@@ -144,7 +145,7 @@
 <circle cx="62" cy="913.5" r="4" fill="#d29922"/>
 <text x="74" y="918" font-size="13.5" font-weight="600" fill="#e6edf3">Alert groups with no verdict</text>
 <text x="56" y="948" font-size="13.5" fill="#e6edf3">The most important first. An item stays until it has a decision.</text>
-<text x="56" y="970" font-size="13.5" fill="#e6edf3">The top bar, the sidebar and the Needs you page state the same number.</text>
+<text x="56" y="970" font-size="13.5" fill="#e6edf3">The sidebar counts the threat decisions. The page counts the housekeeping decisions too.</text>
 <rect x="890" y="812" width="300" height="200" rx="10" fill="#161b22" stroke="#d29922" stroke-width="1.5"/>
 <text x="906" y="840" font-size="16" font-weight="700" fill="#e6edf3">Your decision on a campaign</text>
 <text x="906" y="862" font-size="13.5" font-weight="600" fill="#e6edf3">One decision for the whole activity.</text>

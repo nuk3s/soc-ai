@@ -70,8 +70,9 @@ LIST_STATUSES: tuple[str, ...] = (
     "interrupted",
 )
 
-# The statuses of an investigation that a failed newer one does not replace
-# (:func:`inv_svc.superseded_sql`).
+# The statuses of an investigation that stands for its finding with no read of
+# its report. A failed one stands too when a person set its verdict: the shared
+# rule is :func:`inv_svc.stands_sql`, and :func:`takes_the_finding` follows it.
 STANDING_STATUSES: tuple[str, ...] = ("running", "complete")
 
 
@@ -88,13 +89,27 @@ def can_stand_sql() -> Any:
     """The SQL for an investigation that can stand for its finding.
 
     One in progress, one that is complete, or a failed one that holds a
-    verdict (:func:`holds_verdict`). The newest of them stands. A failed one
-    with no verdict replaces no earlier one.
+    verdict (:func:`holds_verdict`). The newest of them stands, but for one
+    case (:func:`takes_the_finding`). A failed one with no verdict replaces no
+    earlier one.
     """
     return or_(
         Investigation.status.in_(STANDING_STATUSES),
         and_(func.coalesce(Investigation.verdict, "") != "", Investigation.is_fallback.isnot(True)),
     )
+
+
+def takes_the_finding(status: str | None, by_person: bool, standing_by_person: bool) -> bool:
+    """Whether a newer investigation that can stand takes the place of the one before it.
+
+    A failed one that holds a verdict of the model takes the place of an
+    earlier verdict of the model (HHC-20). It never takes the place of a
+    verdict that a person set: the shared rule keeps that one
+    (:func:`inv_svc.superseded_sql`), and the hunt page must name the same
+    investigation. ``by_person`` and ``standing_by_person`` tell whether a
+    person set the verdict of the newer one and of the one before it.
+    """
+    return status in STANDING_STATUSES or by_person or not standing_by_person
 
 
 # The state of one subject finding on the hunt (``finding_investigations``).
@@ -819,10 +834,12 @@ async def standing_runs(
     so the two agree after a failed Re-run.
 
     The newest run that can stand (:func:`can_stand_sql`): a run that failed
-    with no verdict replaces no earlier run. A group whose every run failed
-    with no verdict is left out.
+    with no verdict replaces no earlier run, and one that holds a verdict of
+    the model replaces no verdict of a person (:func:`takes_the_finding`). A
+    group whose every run failed with no verdict is left out.
     """
     out: dict[tuple[str, int], StandingRun] = {}
+    by_person: set[tuple[str, int]] = set()
     hunt_ids = sorted({hunt_id for hunt_id, _ordinal in groups})
     for start in range(0, len(hunt_ids), 500):
         rows = await db.execute(
@@ -833,6 +850,7 @@ async def standing_runs(
                 Investigation.status,
                 Investigation.verdict,
                 Investigation.is_fallback,
+                inv_svc.analyst_verdict_sql(),
             )
             .where(
                 Investigation.hunt_id.in_(hunt_ids[start : start + 500]),
@@ -840,12 +858,13 @@ async def standing_runs(
                 inv_svc.finding_group_sql(),
                 inv_svc.not_backtest(),
             )
-            # The newest row of a group is the last one, so it stays.
             .order_by(Investigation.created_at, Investigation.id)
         )
-        for hunt_id, ordinal, run_id, status, verdict, fallback in rows.all():
+        # The oldest row comes first, so the last one that takes the place stays.
+        for hunt_id, ordinal, run_id, status, verdict, fallback, person in rows.all():
             group = (str(hunt_id), int(ordinal))
-            if group in groups:
+            if group in groups and takes_the_finding(status, person, group in by_person):
+                (by_person.add if person else by_person.discard)(group)
                 out[group] = StandingRun(str(run_id), str(status), verdict, bool(fallback))
     return out
 

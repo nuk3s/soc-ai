@@ -229,6 +229,38 @@ describe('the key a', () => {
     );
   });
 
+  // P-11: the row named the analyst verdict, and the key a wrote with no question.
+  const REVERSED = {
+    ...FP,
+    windowVerdict: 'false_positive',
+    windowInvId: 'inv-1',
+    analystVerdict: 'true_positive',
+    analystBy: 'analyst2',
+    analystInvId: 'inv-0',
+  };
+
+  it('asks when a newer investigation reverses the true positive of an analyst', async () => {
+    await renderAlerts([REVERSED]);
+    await key('j');
+    await key('a');
+    expect(box()).toHaveTextContent(
+      'analyst2 set the verdict to true positive. Another investigation of the alert group gives false positive.',
+    );
+    expect(cancel()).toHaveFocus();
+    expect(ackGroup).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an analyst false positive', { ...REVERSED, analystVerdict: 'false_positive' }],
+    ['an untriaged High group', mkGroup({ id: 'es-4', name: 'ET INFO High', sev: 'high', count: 2 })],
+  ])('NEGATIVE CONTROL: %s asks nothing', async (_what, g) => {
+    await renderAlerts([g]);
+    await key('j');
+    await key('a');
+    expect(box()).toBeNull();
+    expect(ackGroup).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     ['the own name', 'me'],
     ['no owner', undefined],

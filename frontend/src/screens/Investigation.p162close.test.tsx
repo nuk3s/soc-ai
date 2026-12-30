@@ -95,6 +95,15 @@ describe('the rule on the Alerts list after an acknowledge of the settled bar', 
     expect(onVerdictApplied).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the rule when a part of the grid did not answer the read (X-05)', async () => {
+    const { onAcked, onVerdictApplied, msg } = await press({ acked: 2, failed: 0, total: 2, capped: false, remaining: 0, read_incomplete: true });
+    expect(msg).toHaveTextContent(
+      'soc-ai did not read every alert of this alert group. Some alerts can still be open.',
+    );
+    expect(onAcked).not.toHaveBeenCalled();
+    expect(onVerdictApplied).toHaveBeenCalledTimes(1);
+  });
+
   it('NEGATIVE CONTROL: a press on each alert hides the rule', async () => {
     const { onAcked, onVerdictApplied } = await press({ acked: 2, failed: 0, total: 2, capped: false, remaining: 0 });
     expect(onAcked).toHaveBeenCalledWith(RULE, 'suricata');

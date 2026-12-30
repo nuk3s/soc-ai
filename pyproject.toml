@@ -59,7 +59,8 @@ dependencies = [
     # logging
     "structlog>=24.4.0",
     "sqlalchemy[asyncio]>=2.0.36",
-    "aiosqlite>=0.20",
+    # StoreConnection in soc_ai/store/db.py uses the worker thread and stop() of 0.22.1.
+    "aiosqlite>=0.22.1",
     "alembic>=1.14",
     "bcrypt>=4.2",
     "jinja2>=3.1",
@@ -102,6 +103,7 @@ dev = [
     "playwright>=1.59.0",
     "pytest-playwright>=0.7.2",
     "pre-commit>=3.8.0",
+    "pytest-timeout>=2.4",
     "pytest-xdist>=3.6",
 ]
 docs = [
@@ -214,7 +216,12 @@ asyncio_mode = "auto"
 # tank coverage. It runs in a DEDICATED CI job (`browser-smoke`) via `-m browser`.
 # `--ignore=tests/scale` does the same for the scale harness. It runs a
 # 2,000-host estate for minutes, in its own CI job (`scale`) via `-m scale`.
-addopts = "-ra --strict-markers --strict-config --cov=soc_ai --cov-report=term-missing --cov-fail-under=80 --ignore=tests/browser --ignore=tests/scale"
+# `--timeout=600` fails a test that waits with no end. The slowest test takes
+# about 100 seconds on a loaded machine. `signal` keeps the worker alive, and
+# `tests.hang_limit` keeps the limit active in the cleanup of the test. The
+# browser job replaces addopts and names the same limit in its command. The scale
+# job replaces addopts too, and it has no limit for a test.
+addopts = "-ra -p tests.hang_limit --timeout=600 --timeout-method=signal --strict-markers --strict-config --cov=soc_ai --cov-report=term-missing --cov-fail-under=80 --ignore=tests/browser --ignore=tests/scale"
 testpaths = ["tests"]
 markers = [
     "slow: marks tests as slow",

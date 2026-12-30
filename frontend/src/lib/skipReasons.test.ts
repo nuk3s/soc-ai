@@ -7,7 +7,7 @@ describe('formatSkipReasons', () => {
   it('formats known reasons, largest first', () => {
     expect(
       formatSkipReasons({ already_triaged: 80, inherited: 10, running: 1 }),
-    ).toBe('80 already triaged · 10 verdict inherited · 1 already running');
+    ).toBe('80 already triaged · 10 verdict inherited · 1 in progress');
   });
 
   // A failed alert waits before its next automatic run (2026-10-27: the

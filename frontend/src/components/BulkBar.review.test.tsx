@@ -266,3 +266,47 @@ describe('BulkBar: a second Undo', () => {
     expect(screen.queryByText('Undo')).toBeNull();
   });
 });
+
+// Review of the lane bulk-bar, finding 3: the message of the bar said "Restored
+// 1 item." beside the fold of presses, which said "Undid the dismissal of 1
+// item." for the same undo.
+describe('BulkBar: the words of the undo of a Dismiss', () => {
+  const dismissed = preview([plan('dismiss', 21)]);
+  const first = press({ verb: 'dismiss', done: 21, count: 21, total: 21, alerts: 0, can_undo: true });
+  const undo = (extra: Partial<BulkPress>) =>
+    press({ press_id: 8, undo_of: 7, verb: 'restore', done: 21, count: 21, alerts: 0, ...extra });
+  const start = async () => {
+    api.previewBulk.mockResolvedValue(dismissed);
+    api.executeBulk.mockResolvedValue(first);
+    render(<Bar targets={[{ type: 'rule', id: 'ET RULE' }]} verbs={['dismiss']} />);
+    fireEvent.click(await screen.findByText('Dismiss 21 rules'));
+    fireEvent.click(await screen.findByText('Undo'));
+  };
+
+  it('names the dismissal in the message', async () => {
+    api.undoBulkPress.mockResolvedValueOnce(undo({}));
+    await start();
+    expect(await screen.findByText('Undid the dismissal of 21 items.')).toBeInTheDocument();
+    expect(screen.queryByText(/Restored/)).toBeNull();
+  });
+
+  it('names the dismissal in the progress line and in the message after it', async () => {
+    api.undoBulkPress.mockResolvedValueOnce(undo({ state: 'running', done: 4 }));
+    api.getBulkPress.mockResolvedValue(undo({}));
+    await start();
+    await waitFor(() =>
+      expect(screen.getByTestId('bulk-line')).toHaveTextContent('Undid the dismissal of 4 of 21 items.'),
+    );
+    expect(await screen.findByText('Undid the dismissal of 21 items.', {}, { timeout: 4000 })).toBeInTheDocument();
+  }, 10_000);
+
+  it('names the dismissal after an undo of a part and after the second Undo', async () => {
+    api.undoBulkPress.mockResolvedValueOnce(undo({ state: 'partial', done: 9, cause: 'store' }));
+    api.getBulkPress.mockResolvedValue(first);
+    await start();
+    expect(await screen.findByText(/^Undid the dismissal of 9 items\./)).toBeInTheDocument();
+    api.undoBulkPress.mockResolvedValueOnce(undo({ done: 12, count: 12 }));
+    fireEvent.click(await screen.findByText('Undo'));
+    expect(await screen.findByText('Undid the dismissal of 12 items.')).toBeInTheDocument();
+  });
+});

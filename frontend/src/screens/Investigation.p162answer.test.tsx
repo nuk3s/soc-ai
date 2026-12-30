@@ -54,8 +54,8 @@ describe('CI-43: a dot of the meta line stays with the words after it', () => {
   it.each(['page', 'drawer'] as const)('puts each dot in one block with its words in the %s', (layout) => {
     mount({ meta: { ranBy: 'auto-triage:scheduler', eventAt: '2026-01-02T19:19:00+00:00' } as Inv['meta'] }, layout);
     const meta = screen.getByTestId('investigation-meta');
-    const parts = [...meta.querySelectorAll('.inline-block')].map((el) => el.textContent);
-    expect(parts).toEqual(['\u00b7 event 2026-01-02 19:19 UTC', '\u00b7 complete in 1m 5s', '\u00b7 started by the automatic sweep']);
+    const parts = [...meta.querySelectorAll('[data-meta-part]')].map((el) => el.textContent);
+    expect(parts).toEqual(['Investigation of a Suricata alert', '\u00b7 event 2026-01-02 19:19 UTC', '\u00b7 complete in 1m 5s', '\u00b7 started by the automatic sweep']);
     // The line reads as before for a reader of the whole text.
     expect(meta.textContent).toBe(
       'Investigation of a Suricata alert \u00b7 event 2026-01-02 19:19 UTC \u00b7 complete in 1m 5s \u00b7 started by the automatic sweep',
@@ -421,12 +421,12 @@ describe('CI-37: the count under a cut list of the Host context', () => {
         },
       ],
     });
-    expect(lines()).toEqual(['The list shows 6 of 12 alert types.']);
+    expect(lines()).toEqual(['The list shows 6 of 12 rules.']);
   });
 
   it('states it on the list of both ends', () => {
     mount({ hostContext: six, hostSignalsTotal: 9 });
-    expect(lines()).toEqual(['The list shows 6 of 9 alert types.']);
+    expect(lines()).toEqual(['The list shows 6 of 9 rules.']);
   });
 
   it('NEGATIVE CONTROL: a whole list and an older server show no line', () => {
@@ -481,7 +481,7 @@ describe('CI-36: an analyst verdict on an investigation that failed', () => {
 
   it.each([
     ['error', 'soc-ai reached no verdict.'],
-    ['cancelled', 'soc-ai reached no verdict. An operator cancel or a service restart stopped the investigation before it finished.'],
+    ['cancelled', 'soc-ai reached no verdict. A person cancelled this investigation before it finished.'],
     ['interrupted', 'soc-ai reached no verdict. The service restarted during the investigation.'],
   ])('keeps the failure under the verdict after the status %s', (status, words) => {
     mount(set({ status } as unknown as Partial<Inv>));

@@ -225,7 +225,7 @@ describe('the one bar at the bottom of the window', () => {
 
   // Dogfood round 2, R2-BAR-07: the keyboard reached the bar only after a
   // Tab through the whole list, 153 presses on Investigations.
-  it('moves the focus from a ticked row to the first control of the bar on the key b', async () => {
+  it('moves the focus from a ticked row to the bar on the key b', async () => {
     const onClear = vi.fn();
     render(
       <>
@@ -237,7 +237,7 @@ describe('the one bar at the bottom of the window', () => {
     const box = screen.getByRole('checkbox', { name: 'Select row 1' });
     box.focus();
     fireEvent.keyDown(box, { key: 'b' });
-    expect(bar.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(bar);
     // NEGATIVE CONTROLS: a field takes the letter, and a modifier is no shortcut.
     const search = screen.getByRole('textbox', { name: 'Search' });
     search.focus();

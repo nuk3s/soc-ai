@@ -62,16 +62,22 @@ const wait = (n: number) => (n === 1 ? 'waits' : 'wait');
  *  The list read "12 wait." beside "Needs you 5": 7 of the 12 were in a
  *  campaign with no decision, and Needs you lists that campaign and not its
  *  investigations. An older server sends no split, and the part keeps the
- *  one count. */
+ *  one count.
+ *
+ *  The count 0 names its subject: "0 wait on you." stood above investigations
+ *  that need more information, and those wait too (P-07). When a campaign
+ *  holds each true positive that waits, its sentence stands alone. */
 export function partPhrases(p: TruePositiveParts): PartPhrase[] {
   const n = (v: number) => v.toLocaleString();
   const out: PartPhrase[] = [];
+  const none: PartPhrase = { key: 'waiting', n: 0, text: 'No true positive waits on you.' };
   if (p.waitingInCampaign === undefined) {
-    out.push({ key: 'waiting', n: p.waiting, text: `${n(p.waiting)} ${wait(p.waiting)}.` });
+    out.push(p.waiting === 0 ? none : { key: 'waiting', n: p.waiting, text: `${n(p.waiting)} ${wait(p.waiting)}.` });
   } else {
     const inCampaign = Math.min(p.waitingInCampaign, p.waiting);
     const own = p.waiting - inCampaign;
-    out.push({ key: 'waiting', n: own, text: `${n(own)} ${wait(own)} on you.` });
+    if (own > 0) out.push({ key: 'waiting', n: own, text: `${n(own)} ${wait(own)} on you.` });
+    else if (inCampaign === 0) out.push(none);
     if (inCampaign > 0) {
       const cs = p.waitingCampaigns ?? [];
       const [one] = cs;
@@ -81,7 +87,8 @@ export function partPhrases(p: TruePositiveParts): PartPhrase[] {
           : cs.length > 1
             ? `the decisions of ${cs.length.toLocaleString()} campaigns`
             : 'the decision of a campaign';
-      out.push({ key: 'waitingCampaign', n: inCampaign, text: `${n(inCampaign)} ${wait(inCampaign)} on ${whose}.` });
+      const who = own > 0 ? n(inCampaign) : plural(inCampaign, 'true positive');
+      out.push({ key: 'waitingCampaign', n: inCampaign, text: `${who} ${wait(inCampaign)} on ${whose}.` });
     }
   }
   if (p.decided > 0) {
@@ -121,7 +128,7 @@ export function partPhrases(p: TruePositiveParts): PartPhrase[] {
   return out;
 }
 
-/** "14 true positives. 0 wait. 12 are in a decided campaign. 2 are superseded." */
+/** "14 true positives. 2 wait on you. 10 are in a decided campaign. 2 are superseded." */
 export function partsSentence(p: TruePositiveParts): string {
   return [`${plural(p.total, 'true positive')}.`, ...partPhrases(p).map((x) => x.text)].join(' ');
 }

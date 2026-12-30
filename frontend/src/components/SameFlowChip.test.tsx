@@ -45,16 +45,16 @@ describe('the same-flow chip', () => {
     });
     expect(chip.textContent).toContain('Same two machines');
     expect(chip.textContent).toContain('2');
-    expect(chip.getAttribute('aria-label')).toBe('2 other alert groups are between the same two machines. Show them.');
+    expect(chip.getAttribute('aria-label')).toBe('2 other alert groups are between the same two machines at about the same time. Show them.');
     expect(chip.getAttribute('data-tone')).toBe('neutral');
   });
 
-  // "6 false positives ... 8 other alert groups." read as 14 groups, and the 6
-  // are part of the 8 (AL-20).
+  // The amber chip states the opposite verdicts alone (E-02). The hover and
+  // the box state the other alert groups.
   it.each([
-    [false, '2 false positives are between the same two machines. 8 other alert groups in total.'],
-    [true, 'At least 2 false positives are between the same two machines. At least 8 other alert groups in total.'],
-  ])('says that the amber count holds the opposite verdicts, partial: %s', (partial, text) => {
+    [false, '2 false positives are between the same two machines at about the same time.'],
+    [true, 'At least 2 false positives are between the same two machines at about the same time.'],
+  ])('states no count of the other alert groups on the amber chip, partial: %s', (partial, text) => {
     const { chip } = renderChip({
       verdict: 'true_positive',
       siblings: [
@@ -71,22 +71,22 @@ describe('the same-flow chip', () => {
   it('uses the warning tone and says so when a true positive shares the flow of a false positive', () => {
     const { chip } = renderChip();
     expect(chip.getAttribute('data-tone')).toBe('warning');
-    expect(chip.textContent).toContain('A true positive is between the same two machines.');
+    expect(chip.textContent).toContain('A true positive is between the same two machines at about the same time.');
     expect(chip.getAttribute('aria-label')).toBe(
-      'A true positive is between the same two machines. 1 other alert group is between the same two machines. Show it.',
+      'A true positive is between the same two machines at about the same time. 1 other alert group is between the same two machines at about the same time. Show it.',
     );
   });
 
   it('says so the other way round on the true positive row', () => {
     const { chip } = renderChip({ verdict: 'true_positive', siblings: [sib({ verdict: 'false_positive' })] });
     expect(chip.getAttribute('data-tone')).toBe('warning');
-    expect(chip.textContent).toContain('A false positive is between the same two machines.');
+    expect(chip.textContent).toContain('A false positive is between the same two machines at about the same time.');
   });
 
   it('NEGATIVE CONTROL: two verdicts that agree keep the neutral tone', () => {
     const { chip } = renderChip({ verdict: 'true_positive' });
     expect(chip.getAttribute('data-tone')).toBe('neutral');
-    expect(chip.textContent).not.toContain('is between the same two machines.');
+    expect(chip.textContent).not.toContain('is between the same two machines');
   });
 
   it('NEGATIVE CONTROL: an untriaged sibling of a false positive is not an opposite verdict', () => {
@@ -134,7 +134,7 @@ describe('the same-flow chip', () => {
   it('names the siblings the list leaves out', () => {
     const { chip } = renderChip({ count: 23 });
     fireEvent.click(chip);
-    expect(screen.getByTestId('same-flow-popover').textContent).toContain('22 more alert groups are between the same two machines.');
+    expect(screen.getByTestId('same-flow-popover').textContent).toContain('22 more alert groups are between the same two machines at about the same time.');
   });
 
   it('closes on Escape, and a click on the chip does not reach the row', () => {
@@ -153,18 +153,18 @@ describe('the same-flow chip', () => {
 
   it('says the count is a floor and the list can be partial when the read was cut (V3-N1)', () => {
     const { chip } = renderChip({ verdict: 'untriaged', siblings: [sib({ verdict: 'untriaged' })], count: 1, partial: true });
-    expect(chip.textContent).toContain('1+');
-    expect(chip.getAttribute('aria-label')).toBe('At least 1 other alert group is between the same two machines. Show them.');
+    expect(chip.textContent).toContain('at least 1 other alert group');
+    expect(chip.getAttribute('aria-label')).toBe('At least 1 other alert group is between the same two machines at about the same time. Show them.');
     fireEvent.click(chip);
     const pop = screen.getByTestId('same-flow-popover');
-    expect(pop.textContent).toContain('At least 1 other alert group is between the same two machines.');
+    expect(pop.textContent).toContain('At least 1 other alert group is between the same two machines at about the same time.');
     expect(within(pop).getByTestId('same-flow-note').textContent).toContain('The list can be partial.');
   });
 
   it('NEGATIVE CONTROL: a whole read states the exact count and no partial list', () => {
     const { chip } = renderChip({ verdict: 'untriaged', siblings: [sib({ verdict: 'untriaged' })], count: 1, partial: false });
-    expect(chip.textContent).not.toContain('+');
-    expect(chip.getAttribute('aria-label')).toBe('1 other alert group is between the same two machines. Show it.');
+    expect(chip.textContent).toBe('Same two machines, about the same time: 1 other alert group');
+    expect(chip.getAttribute('aria-label')).toBe('1 other alert group is between the same two machines at about the same time. Show it.');
     fireEvent.click(chip);
     expect(screen.getByTestId('same-flow-popover').textContent).not.toContain('partial');
   });

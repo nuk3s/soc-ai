@@ -1,8 +1,7 @@
 // Panel of 1.6.2, O5: after one sweep about 20 rows of "Other investigations"
 // led with one sentence, and the rule name that tells them apart was small
 // grey text. The page was 5 to 7 windows tall. Rows with one sentence stand in
-// one closed line, and the rule name leads each row inside it. The header also
-// states what the sweeps added, because the count rose with no cause.
+// one closed line, and the rule name leads each row inside it.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Link, MemoryRouter, Route, Routes } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,7 +35,7 @@ const inv = (n: number, over: Partial<NeedsYouItem> = {}): NeedsYouItem => ({
   href: `/investigation/run-${n}`,
   stage: null,
   verdict: 'needs_more_info',
-  severity: n === 7 ? 'high' : 'low',
+  severity: 'low',
   headline: SAME,
   canCloseNoVerdict: true,
   part: 'threat',
@@ -84,7 +83,7 @@ afterEach(() => {
 });
 
 describe('investigations with the same result on Needs you', () => {
-  it('shows one closed line for 20 equal rows, with the count, the sentence, the severity and the rules', async () => {
+  it('shows one closed line for 20 equal rows, with the count, the sentence and the rules', async () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue(list([FIRST, ...many(20), LAST]));
     mount();
     const line = await fold();
@@ -92,7 +91,9 @@ describe('investigations with the same result on Needs you', () => {
     expect(line).toHaveTextContent('20 investigations with the same result');
     expect(within(line).getByTestId('needs-you-fold-line')).toHaveTextContent(SAME);
     expect(line).toHaveTextContent('Rules: ET SCAN Nmap 1 (4), ET SCAN Nmap 2 (4), and 3 more rules');
-    expect(within(line).getByTestId('severity-tag')).toHaveAttribute('data-severity', 'high');
+    // The heading states the severity (P-05).
+    expect(within(line).queryByTestId('severity-tag')).toBeNull();
+    expect(line.closest('section[data-group]')).toHaveAttribute('data-group', 'low');
     // The fold stands at the place of its first row.
     expect(line.compareDocumentPosition(row('run-100')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
     expect(line.compareDocumentPosition(row('run-101')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -111,7 +112,7 @@ describe('investigations with the same result on Needs you', () => {
     expect(visible()).toHaveLength(20);
     const first = row('run-5');
     expect(within(first).getAllByRole('link')[0]).toHaveTextContent('ET POLICY curl');
-    expect(within(first).queryByTestId('needs-you-item-headline')).toBeNull();
+    expect(within(first).queryByTestId('needs-you-item-reason')).toBeNull();
     expect(screen.getAllByText(SAME)).toHaveLength(1);
     fireEvent.click(toggle());
     expect(visible()).toHaveLength(0);
@@ -124,8 +125,8 @@ describe('investigations with the same result on Needs you', () => {
     await screen.findByTestId('needs-you-list');
     expect(visible()).toHaveLength(5);
     expect(screen.queryByTestId('needs-you-fold')).toBeNull();
-    // The sentence leads, and the rule name follows in the normal text.
-    expect(within(row('run-1')).getByTestId('needs-you-item-headline')).toHaveTextContent(SAME);
+    // The rule name leads, and the sentence follows (P-07).
+    expect(within(row('run-1')).getByTestId('needs-you-item-reason')).toHaveTextContent(SAME);
     const title = within(row('run-1')).getByTestId('needs-you-item-title');
     expect(title).toHaveTextContent('ET SCAN Nmap 1');
     expect(title).toHaveClass('text-body', 'text-text');
@@ -317,40 +318,12 @@ describe('investigations with the same result on Needs you', () => {
   });
 });
 
-describe('the sentence of the sweeps on Needs you', () => {
-  it('states what the sweeps added, under the total', async () => {
+// P-06 of 1.7.0-rc2: the sentence of the sweeps left the header. The counts
+// line states what soc-ai did by itself.
+describe('the sweeps on Needs you', () => {
+  it('have no sentence in the header', async () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue(list(many(30), { sweep_added: 25, sweep_added_floor: false }));
     mount();
-    expect(await screen.findByTestId('needs-you-sweeps')).toHaveTextContent(
-      /^In the last 24 hours, sweeps of Alerts added 25 investigations that wait\.$/,
-    );
-  });
-
-  it('states a floor when the list read fewer rows, and never a part above the whole', async () => {
-    const counts = (investigation: number) => ({ investigation, rule: 0, lead: 0, campaign: 0, alert_group: 0 });
-    vi.mocked(getNeedsYouItems).mockResolvedValue(
-      list(many(3), { total: 260, sweep_added: 200, sweep_added_floor: true, counts_by_type: counts(260) }),
-    );
-    mount();
-    expect(await screen.findByTestId('needs-you-sweeps')).toHaveTextContent('sweeps of Alerts added at least 200 of the 260 investigations that wait.');
-    cleanup();
-    vi.mocked(getNeedsYouItems).mockResolvedValue(list(many(2), { sweep_added: 3, counts_by_type: counts(2) }));
-    mount();
-    expect(await screen.findByTestId('needs-you-sweeps')).toHaveTextContent('sweeps of Alerts added 2 of the 2 investigations that wait.');
-  });
-
-  it('NEGATIVE CONTROL: shows no sentence for 0, for an older server, and under the filter of another type', async () => {
-    const RULE: NeedsYouItem = { ...inv(60), type: 'rule', id: 'r1', headline: null, verdict: 'false_positive', count: 3, part: 'housekeeping' };
-    for (const [read, path] of [
-      [list(many(3), { sweep_added: 0 }), '/needs-you'],
-      [list(many(3)), '/needs-you'],
-      [list([...many(3), RULE], { sweep_added: 3 }), '/needs-you?type=rule'],
-    ] as const) {
-      vi.mocked(getNeedsYouItems).mockResolvedValue(read);
-      mount(path);
-      await screen.findByTestId('needs-you-total');
-      expect(screen.queryByTestId('needs-you-sweeps')).toBeNull();
-      cleanup();
-    }
+    expect((await screen.findByTestId('needs-you-total')).closest('p')!).not.toHaveTextContent(/sweep/i);
   });
 });

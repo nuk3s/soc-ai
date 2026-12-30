@@ -507,6 +507,12 @@ export function QualityCard({
     );
   }
   if (points.length === 0) {
+    // An empty trend has two causes. With no attempt on record, the first
+    // sentence says so. With an attempt, the line at the end says what it did.
+    // While soc-ai has not read the attempts, the card claims neither. The card
+    // stated "no history" and "no eval" for one fact (dogfood 2, SS-23).
+    const lead =
+      freshness && !freshness.last_attempt_at ? 'No eval has run on this deployment.' : 'No quality history.';
     return loading ? (
       <LoadingState label="Loading" />
     ) : (
@@ -515,12 +521,12 @@ export function QualityCard({
             switch that is set; the line below says what the runs did instead. */}
         {freshness?.scheduled ? (
           <>
-            No quality history. The nightly eval is on and has written no point. Select{' '}
+            {lead} The nightly eval is on and has written no point. Select{' '}
             <span className="font-semibold text-text-2">Run now</span> to try one.{' '}
           </>
         ) : (
           <>
-            No quality history. Select <span className="font-semibold text-text-2">Run now</span>, or
+            {lead} Select <span className="font-semibold text-text-2">Run now</span>, or
             turn on the nightly eval in Settings &gt; Quality.{' '}
           </>
         )}
@@ -533,25 +539,14 @@ export function QualityCard({
         </span>
         {/* The one fact an empty trend cannot carry: whether anything has
             tried. A run that finds no eligible alerts exits 2 and a run that
-            fails exits 5, and neither writes a point — so an empty trend is
-            the normal shape of both "nothing has ever run here" and "it ran
-            last night, and here is why it wrote nothing".
-
-            Both branches are stated now, because the attempt is durable. It
-            used to live in process memory, so the absence could not be
-            trusted: after a restart this rendered nothing at all rather than
-            saying what it knew, which is the empty-reads-as-an-all-clear
-            failure the whole card exists to avoid. */}
-        <div data-testid="quality-freshness" className="mt-1.5 text-meta text-faint">
-          {freshness?.last_attempt_at ? (
-            <>
-              Last attempt <RelTime iso={freshness.last_attempt_at} />
-              {freshness.last_detail ? `: ${freshness.last_detail}` : ''}
-            </>
-          ) : (
-            'No eval has run on this deployment.'
-          )}
-        </div>
+            fails exits 5, and neither writes a point — the attempt is durable,
+            so its absence means that nothing has run here (`lead`). */}
+        {freshness?.last_attempt_at && (
+          <div data-testid="quality-freshness" className="mt-1.5 text-meta text-faint">
+            Last attempt <RelTime iso={freshness.last_attempt_at} />
+            {freshness.last_detail ? `: ${freshness.last_detail}` : ''}
+          </div>
+        )}
       </div>
     );
   }

@@ -235,7 +235,7 @@ describe('leadFlow', () => {
     ]);
     expect(step(steps, 'investigations').note).toBe('2 of 2 findings');
     expect(step(steps, 'verdicts').note).toBe(
-      '1 confirmed · 1 false positive · 0 need more info · of 2 threat findings',
+      '1 confirmed, 1 false positive, 0 need more info, of 2 threat findings',
     );
     expect(step(steps, 'actions')).toMatchObject({
       note: '1 action waits on you',
@@ -272,7 +272,7 @@ describe('leadFlow', () => {
       state: 'not_yet',
       tone: 'warn',
       // A failed investigation has no verdict yet (round 3, H1).
-      note: '3 confirmed · 1 with no verdict yet · of 4 threat findings',
+      note: '3 confirmed, 1 with no verdict yet, of 4 threat findings',
     });
     expect(steps.filter((s) => s.state === 'done').map((s) => s.key)).not.toContain('investigations');
   });
@@ -369,7 +369,7 @@ describe('leadFlow', () => {
     expect(step(steps, 'investigations').state).toBe('done');
     expect(step(steps, 'verdicts')).toMatchObject({
       state: 'done',
-      note: '2 confirmed · 0 need more info · of 2 threat findings',
+      note: '2 confirmed, 0 need more info, of 2 threat findings',
     });
     expect(step(steps, 'verdicts').tone).toBeUndefined();
   });
@@ -391,7 +391,7 @@ describe('leadFlow', () => {
     expect(step(steps, 'verdicts')).toMatchObject({
       state: 'next',
       tone: 'warn',
-      note: '1 confirmed · 1 needs more info · of 2 threat findings',
+      note: '1 confirmed, 1 needs more info, of 2 threat findings',
       control: 'View investigation',
     });
   });
@@ -413,7 +413,7 @@ describe('leadFlow', () => {
       to: '/investigation/I-9',
     });
     expect(step(steps, 'verdicts').note).toBe(
-      '0 confirmed · 1 false positive · 0 need more info · of 1 threat finding',
+      '0 confirmed, 1 false positive, 0 need more info, of 1 threat finding',
     );
     // The older server does not count the actions that wait.
     expect(step(steps, 'actions')).toMatchObject({ state: 'next', control: 'View investigation' });

@@ -90,6 +90,9 @@ const mount = (i: Inv, onReHunt = vi.fn()) =>
   );
 
 const toolbar = () => screen.getByTestId('verdict-toolbar');
+// A run that seems stuck has its button in the card only (AL2-13).
+const cardReRun = () =>
+  within(screen.getByTestId('failed-run-card')).getByRole('button', { name: 'Investigate again' });
 const toolbarReRun = () => within(toolbar()).getByRole('button', { name: 'Investigate again' });
 
 beforeEach(() => {
@@ -210,8 +213,9 @@ describe('Investigate again on a finding run', () => {
     expect(container.textContent).toContain('soc-ai recorded no cause. Investigate again to get a verdict.');
     expect(container.textContent).not.toContain('Open an investigation on it again from its hunt.');
     const buttons = screen.getAllByRole('button', { name: 'Investigate again' });
-    expect(buttons.length).toBe(2);
-    fireEvent.click(buttons[1]);
+    // The card holds the one button, and the toolbar shows none (AL2-13).
+    expect(buttons.length).toBe(1);
+    fireEvent.click(buttons[0]);
     await waitFor(() => expect(promoteFinding).toHaveBeenCalledWith(HUNT, 1, { rerun: true }));
     await waitFor(() => expect(onReHunt).toHaveBeenCalledWith('INV-NEW'));
   });
@@ -317,7 +321,7 @@ describe('Investigate again on a stuck finding run', () => {
     const onReHunt = vi.fn();
     mountStuck(onReHunt);
     expect(screen.getByText('This investigation seems stuck')).toBeTruthy();
-    fireEvent.click(toolbarReRun());
+    fireEvent.click(cardReRun());
     const strip = await screen.findByRole('alert');
     expect(strip.textContent).toContain(FINDING_RUN_STILL_RUNS);
     expect(promoteFinding).toHaveBeenCalledWith(HUNT, 1, { rerun: true });
@@ -328,7 +332,7 @@ describe('Investigate again on a stuck finding run', () => {
     promoteFinding.mockResolvedValue({ investigation_id: 'INV-OTHER', existing: true });
     const onReHunt = vi.fn();
     mountStuck(onReHunt);
-    fireEvent.click(toolbarReRun());
+    fireEvent.click(cardReRun());
     await waitFor(() => expect(onReHunt).toHaveBeenCalledWith('INV-OTHER'));
     expect(screen.queryByText(FINDING_RUN_STILL_RUNS, { exact: false })).toBeNull();
   });

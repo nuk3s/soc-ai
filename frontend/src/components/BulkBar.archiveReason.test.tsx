@@ -112,7 +112,7 @@ describe('the reason of an Archive with a true positive (HHC-24, D-16)', () => {
     expect(button).toBeDisabled();
     // The line states the true positives before the pick.
     const words =
-      'Takes 21 investigations out of Needs you and out of the lists, 6 of them true positives. Writes nothing to Security Onion.';
+      'Takes 21 investigations out of the lists, 6 of them true positives. Those that wait leave Needs you too. Writes nothing to Security Onion.';
     expect(button).toHaveAttribute('title', `Pick a reason to archive. ${words}`);
     expect(screen.getByTestId('bulk-line').textContent).toBe(`Pick a reason to archive. ${words}`);
     fireEvent.change(reason, { target: { value: 'duplicate' } });

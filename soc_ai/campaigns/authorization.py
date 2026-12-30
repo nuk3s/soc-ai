@@ -67,6 +67,7 @@ from soc_ai.campaigns.types import (
 from soc_ai.so_client.models import SoAlert
 from soc_ai.store import authorized_activity as store
 from soc_ai.store import first_line
+from soc_ai.store import investigations as inv_svc
 from soc_ai.store.authorized_activity import Scope
 from soc_ai.store.models import Campaign, CampaignChange, CampaignMember, Hunt, Investigation
 
@@ -401,7 +402,11 @@ def _ends(
         source, target = first_line.run_ends(holder)
     elif finding:
         source, target = first_line.finding_ends(
-            alert.source_ip, alert.destination_ip, hosts, port=alert.destination_port
+            alert.source_ip,
+            alert.destination_ip,
+            hosts,
+            port=alert.destination_port,
+            source_port=alert.source_port,
         )
     else:
         source, target = first_line.alert_ends(
@@ -535,7 +540,7 @@ async def true_positive_members(db: AsyncSession, campaign_id: int) -> list[Inve
             select(Investigation).where(
                 Investigation.id.in_(ids),
                 Investigation.verdict == TRUE_POSITIVE,
-                Investigation.status == "complete",
+                inv_svc.ended_with_verdict_sql(),
             )
         )
         out.extend(rows.all())
@@ -711,7 +716,7 @@ async def revoke_record(
     The revoke ends every mark of the record: each reader asks whether the
     record holds, and a revoked record holds nothing. The campaign that holds
     the record as its decision loses the decision and gets one ``reopened``
-    change with the cause ``revoked``. It then holds its investigations
+    change with the cause ``revoked`` and the reason. It then holds its investigations
     again and waits as one item. No investigation goes to the lead path.
     Returns the row and whether this call revoked it, as
     :func:`soc_ai.store.authorized_activity.revoke`.
@@ -730,7 +735,9 @@ async def revoke_record(
         )
     ).all()
     for campaign in held:
-        decisions.write_revoked(db, campaign, by=by, now=now, label=getattr(row, "label", None))
+        decisions.write_revoked(
+            db, campaign, by=by, reason=reason, now=now, label=getattr(row, "label", None)
+        )
     return row, changed
 
 

@@ -14,6 +14,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
 from tests.browser.test_bulk_needs_you import _login, bulk_stack  # noqa: F401 - fixture
 
 pytestmark = pytest.mark.browser
@@ -35,7 +36,7 @@ def test_the_hunts_strip_covers_no_row(
     base = bulk_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 1000})
     _login(page, base, bulk_stack["manifest"])
-    page.goto(f"{base}/app/hunts?tab=hunts&range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts?tab=hunts&range=30d")
     page.wait_for_function(f"({_BOXES})().length >= 3", timeout=20000)
     before = page.evaluate(_BOXES)
     assert len(before) >= 3, before

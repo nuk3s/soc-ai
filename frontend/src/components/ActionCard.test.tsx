@@ -29,6 +29,7 @@ import {
   ACK_RULE_NOT_KNOWN,
   ACK_RULE_PLAIN,
   ActionCard,
+  ESCALATE_COUNT_FAILED,
   UNDO_DISMISSAL,
   clockTime,
   confirmLabel,
@@ -151,8 +152,7 @@ describe('ActionCard', () => {
     getActionScope.mockRejectedValueOnce(new Error('no answer'));
     const p = mount(esc);
     fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
-    await waitFor(() => expect(getActionScope).toHaveBeenCalled());
-    expect(screen.getByTestId('action-confirm').textContent).toContain('Open one Security Onion case for this alert.');
+    await waitFor(() => expect(screen.getByTestId('action-confirm').textContent).toContain(ESCALATE_COUNT_FAILED));
     fireEvent.click(screen.getByRole('button', { name: 'Open the case' }));
     expect(p.onExecute).toHaveBeenCalledWith('group');
   });

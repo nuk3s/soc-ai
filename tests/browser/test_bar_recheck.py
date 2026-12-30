@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page, reload_page, wait_until_quiet
 from tests.browser.test_bulk_needs_you import _login
 from tests.browser.test_selection_bar import (
     PAGES,
@@ -63,7 +64,7 @@ def _tick_the_rules(page: Page, base: str, width: int, height: int) -> str:
     group.click()
     expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_test_id("bulk-acknowledge")).to_be_enabled(timeout=_WAIT_MS)
-    page.wait_for_timeout(600)
+    wait_until_quiet(page)
     return bar_id
 
 
@@ -187,7 +188,7 @@ def test_the_settled_bar_and_the_head_of_an_investigation_are_whole_at_390_px(
     # The seed holds no complete verdict with no recommended action, so the
     # read of the page drops the actions of the Nmap false positive. The page
     # then shows the settled bar.
-    page.goto(f"{logged_in}/app/investigations?range=all", wait_until="networkidle")
+    open_page(page, f"{logged_in}/app/investigations?range=all")
     page.get_by_text("ET SCAN Nmap Scripting Engine User-Agent Detected", exact=False).first.click()
     page.wait_for_url("**/app/investigation/**", timeout=_WAIT_MS)
     inv_id = page.url.rstrip("/").rsplit("/", 1)[-1]
@@ -200,9 +201,9 @@ def test_the_settled_bar_and_the_head_of_an_investigation_are_whole_at_390_px(
 
     page.route(f"**/api/v1/investigations/{inv_id}", no_actions)
     page.set_viewport_size({"width": 390, "height": 900})
-    page.reload(wait_until="networkidle")
+    reload_page(page)
     expect(page.get_by_test_id("settled-ack")).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(500)
+    wait_until_quiet(page)
     page.get_by_test_id("settled-ack").scroll_into_view_if_needed()
     shots = _shots()
     if shots is not None:
@@ -242,7 +243,7 @@ def test_the_count_of_each_bar_has_one_form_and_one_line_at_390_px(
     path, bar_id, stack = PAGES[name]
     _open(page, _base(request, page, stack), path, 390)
     _tick_first_row(page, bar_id)
-    page.wait_for_timeout(800)
+    wait_until_quiet(page)
     got = page.evaluate(_COUNT_AND_FIRST, bar_id)
     assert not got["strong"], f"{name}: the count is bold {got}"
     assert got["firstTop"] is None or got["firstTop"] >= got["countBottom"] - 1, f"{name}: {got}"
@@ -278,11 +279,11 @@ def test_no_control_of_the_bar_lies_under_the_ask_panel_at_720_to_800_px(
     path, bar_id, stack = PAGES[name]
     _open(page, _base(request, page, stack), path, width)
     _tick_first_row(page, bar_id)
-    page.wait_for_timeout(600)
+    wait_until_quiet(page)
     page.get_by_role("button", name="Ask soc-ai").first.click()
     panel = page.locator("[data-ask-panel]")
     expect(panel).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(800)
+    wait_until_quiet(page)
     box = panel.bounding_box()
     assert box is not None
     if box["width"] >= width - 1:

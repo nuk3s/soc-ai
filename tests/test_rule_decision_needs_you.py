@@ -254,4 +254,4 @@ def test_inside_the_group_the_confident_count_decides_then_the_newest_event() ->
         lead,
     ]
     ordered = [r.id for r in sorted(rows, key=ny_facts.order_key)]
-    assert ordered == ["7", "9", "big", "small-new", "small-old", "alerts"]
+    assert ordered == ["9", "7", "big", "small-new", "small-old", "alerts"]

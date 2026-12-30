@@ -195,14 +195,16 @@ def forget_kept(demo: Demo, client: httpx.AsyncClient) -> None:
 
     The sample history goes on, so two answers of different age can differ with no write.
     No two visitors hold one kept answer. That would be a leak, and it fails here, because
-    the drop would hide it.
+    the drop would hide it. ``None`` is no answer: a bulk press and a rule decision empty
+    their slots with it.
     """
     copies = {held.visitor_id: held.state for held in demo.registry._copies.values()}
     reader = demo.registry.reader.state
     states = [state for state in (*copies.values(), reader) if state is not None]
     assert len({id(state.elastic) for state in states}) == len(states)
     for name in KEPT_ON_STATE:
-        kept = [id(vars(state)[name]) for state in states if name in vars(state)]
+        slots = [vars(state).get(name) for state in states]
+        kept = [id(answer) for answer in slots if answer is not None]
         assert len(set(kept)) == len(kept), f"two visitors share {name}"
     visitor = client.cookies.get(limits.COOKIE_NAME, "").partition(".")[0]
     for state in (copies.get(visitor, reader), reader):

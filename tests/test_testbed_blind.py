@@ -16,7 +16,7 @@ from scripts.demo import mock_es
 from scripts.testbed import seed_blind
 from scripts.testbed.seed_blind import SeedError
 from soc_ai.enrichment.blocklists import BlocklistDB, feed_of_hit
-from soc_ai.eval.synth_loader import load_all_scenarios
+from soc_ai.eval.synth_loader import Scenario, load_all_scenarios
 from soc_ai.eval.synth_render import community_id_v1
 from soc_ai.so_client.fields import get_dotted
 from soc_ai.so_client.models import SoAlert
@@ -24,6 +24,21 @@ from soc_ai.so_client.models import SoAlert
 ANCHOR = datetime(2026, 12, 22, 12, 0, tzinfo=UTC)
 SCENARIOS = load_all_scenarios(seed_blind.SCENARIOS_DIR)
 WITH_ALERT = {s.id: s for s in SCENARIOS if any(e.is_triage_target for e in s.events)}
+
+
+@pytest.fixture(autouse=True)
+def parsed_scenarios(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Read the scenario files one time. Each build gets its own copy of them.
+
+    The parse of the files takes as long as the build. tests/test_testbed_start.py starts
+    the tool as it is.
+    """
+
+    def load(folder: Path) -> list[Scenario]:
+        assert folder == seed_blind.SCENARIOS_DIR
+        return [scenario.model_copy(deep=True) for scenario in SCENARIOS]
+
+    monkeypatch.setattr(seed_blind, "load_all_scenarios", load)
 
 
 @pytest.fixture(scope="module")

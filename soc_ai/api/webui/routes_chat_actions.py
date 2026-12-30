@@ -51,7 +51,7 @@ from soc_ai.webui.bulk_handlers.campaign import CAMPAIGN_REASONS_OPTION
 from soc_ai.webui.bulk_handlers.investigation import DISMISS_REASONS, TRUE_POSITIVES_OPTION
 from soc_ai.webui.bulk_handlers.lead import LEAD_REASONS_OPTION
 from soc_ai.webui.bulk_writes import INNER_CALL_CAP
-from soc_ai.webui.chat_actions import catalog_bulk, catalog_leads, done_lines, views
+from soc_ai.webui.chat_actions import catalog_bulk, catalog_leads, done_lines, owner_mark, views
 from soc_ai.webui.chat_actions.catalog_common import SEP
 from soc_ai.webui.chat_actions.escalate_result import (
     EscalateOutcome,
@@ -159,6 +159,8 @@ _UNLANDED = frozenset({NO_CHANGE, ACK_NONE, NOT_WRITTEN, ESCALATE_UNCONFIRMED})
 # The reason of a rule decision whose background work did not end in the wait
 # of the press. The press does not know the result, so the card is partial.
 DECISION_RUNNING = "decision_running"
+# The reason of the assign route for a mark that another change replaced.
+OWNER_DIFFERS = "owner_differs"
 _LINE_RUNNING = "The acknowledge started. Open the rule page to read the result."
 # How long a press waits for the background work of a rule decision. The
 # decision route answers 202 before its writes, and the card read "The change
@@ -339,6 +341,11 @@ class ConfirmResultOut(BaseModel):
     # The alerts that Security Onion already held acknowledged. The route
     # wrote none of them (``AckGroupOut.already_acked``).
     alreadyAcked: int | None = None
+    # A part of the grid did not answer the read of the group, so alerts that
+    # soc-ai did not read can stay open (``AckGroupOut.read_incomplete``).
+    readIncomplete: bool | None = None
+    # The owner mark that a take replaced, for its Undo (chat_actions.owner_mark).
+    ownerMark: dict[str, Any] | None = None
 
 
 class ConfirmOut(BaseModel):
@@ -570,6 +577,8 @@ async def _calls(
             reason, hint = _body_refusal(answer)
         target = call.target
         counts = _ack_counts(answer) if 200 <= status < 300 else {}
+        if 200 <= status < 300 and (mark := owner_mark.mark_in(answer)) is not None:
+            counts = {owner_mark.KEY: mark}
         decision = await _settled_decision(request, answer) if 200 <= status < 300 else None
         if decision is not None:
             counts, reason, hint = _decision_counts(decision)
@@ -583,6 +592,12 @@ async def _calls(
             # stay. The press is partial, and the line names the rest.
             reason = ACK_NONE if not counts.get("acked") else ACK_PART
             hint = _remaining_sentence(int(counts["remaining"]))
+        elif counts.get("readIncomplete"):
+            # The route wrote each alert that it read, and it did not read every
+            # alert of the group. The press is partial.
+            took = counts.get("acked") or counts.get("alreadyAcked")
+            reason = ACK_PART if took else ACK_NONE
+            hint = _incomplete_sentence(1)
         done = answer.get("done") if isinstance(answer, dict) else None
         if 200 <= status < 300 and isinstance(done, list):
             # A lead bulk route names the leads that it changed in ``done`` and
@@ -725,7 +740,20 @@ def _ack_counts(answer: Any) -> dict[str, Any]:
         # The alerts that Security Onion already held acknowledged. They got
         # no write, and ``acked`` leaves them out (ack-events, 2026-12-21).
         "alreadyAcked": count("already_acked"),
+        # A part of the grid did not answer the read of the group, so open
+        # alerts can stay with no count (X-05).
+        "readIncomplete": answer.get("read_incomplete") is True,
     }
+
+
+def _incomplete_sentence(groups: int) -> str:
+    """The sentence of the alert groups that soc-ai read only in part.
+
+    The words of the Alerts page (``_READ_INCOMPLETE`` of routes_alert_actions.py)
+    and of a bulk press (``_read_incomplete_note`` of bulk_verbs.py).
+    """
+    what = "this alert group" if groups == 1 else f"{groups:,} alert groups"
+    return f"soc-ai did not read every alert of {what}. Some alerts can still be open."
 
 
 def _remaining_sentence(remaining: int) -> str:
@@ -1044,6 +1072,11 @@ def _true_positives(plan: dict[str, Any]) -> int | None:
     return count if isinstance(count, int) and count > 0 else None
 
 
+def _verb_of(row: ActionProposal) -> str:
+    """The verb of a bulk card: the part of its action after "bulk."."""
+    return (row.action or "").partition(".")[2]
+
+
 async def _reread(
     request: Request, row: ActionProposal, action: ChatAction | None
 ) -> Reread | None:
@@ -1055,11 +1088,15 @@ async def _reread(
     spec = action.target if action is not None else None
     if row.state != "open" or spec is None or spec.reread is None:
         return None
+    facts = _stored(row).get("facts") or {}
+    if _is_bulk(action):
+        # A press of another verb leaves another part of the targets.
+        facts = {**facts, "verb": _verb_of(row), "count": _expected_of(row)}
     return await spec.reread(
         request.app.state,
         [t for t in row.targets or [] if isinstance(t, dict)],
         [s for s in row.sample or [] if isinstance(s, dict)],
-        _stored(row).get("facts") or {},
+        facts,
     )
 
 
@@ -1068,6 +1105,15 @@ def _newer_words(count: int) -> str:
     if count == 1:
         return "The verdict of 1 alert is newer than this card. Ask again."
     return f"The verdicts of {count:,} alerts are newer than this card. Ask again."
+
+
+def _changed_line(row: ActionProposal, now: Reread | None) -> str | None:
+    """The sentence of an open card that holds investigations that changed after it, or None."""
+    if now is None or not now.changed:
+        return None
+    return catalog_bulk.changed_line(
+        _verb_of(row), now.changed, row.targets or [], _expected_of(row)
+    )
 
 
 async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatActionOut:
@@ -1105,7 +1151,7 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
     warning, high = _card_warning(stored, plan)
     if now is not None and now.new_true_positives:
         warning = f"{warning} {_newer_words(now.new_true_positives)}"
-    changed = catalog_bulk.changed_words(now.changed) if now is not None and now.changed else None
+    changed = _changed_line(row, now)
     if press is not None:
         can_undo = (
             mine
@@ -1121,6 +1167,7 @@ async def _card(request: Request, row: ActionProposal, caller: Caller) -> ChatAc
             and row.state in ("done", "partial")
             and bool(landed)
             and not (isinstance(result, dict) and result.get("undo"))
+            and _mark_changed(result) is None
         )
     since, until = _time(stored.get("since")), _time(stored.get("until"))
     words = stored.get("window_label")
@@ -1280,6 +1327,18 @@ def _result_line(result: dict[str, Any] | None, *, fact: str | None = None) -> s
     return _with_undo(" ".join(parts), result)
 
 
+def _mark_changed(result: Any) -> str | None:
+    """The hint of an undo that met an owner mark of a later change, or None.
+
+    Another undo meets the same mark, so the card then offers none.
+    """
+    tries = result.get("undo_tries") if isinstance(result, dict) else None
+    last = tries[-1] if isinstance(tries, list) and tries else None
+    calls = last.get("results") if isinstance(last, dict) else None
+    refused = [c for c in calls or [] if isinstance(c, dict) and c.get("reason") == OWNER_DIFFERS]
+    return str(refused[0].get("hint") or "") if refused else None
+
+
 def _with_undo(line: str, result: dict[str, Any]) -> str:
     """The result line with the sentence of the last undo."""
     parts = [line]
@@ -1287,6 +1346,8 @@ def _with_undo(line: str, result: dict[str, Any]) -> str:
     tries = result.get("undo_tries")
     if isinstance(undo, dict):
         parts.append("The undo is done.")
+    elif hint := _mark_changed(result):
+        parts.append(f"The undo changed nothing. {hint.removesuffix(' soc-ai changed nothing.')}")
     elif isinstance(tries, list) and tries:
         parts.append("The last undo did not end. Undo again to put back the records that are left.")
     return " ".join(parts)
@@ -1371,6 +1432,8 @@ def _ack_line(calls: list[dict[str, Any]]) -> str:
     remaining = total("remaining")
     if remaining:
         parts.append(_remaining_sentence(remaining))
+    if incomplete := sum(1 for r in calls if r.get("readIncomplete")):
+        parts.append(_incomplete_sentence(incomplete))
     return " ".join(parts)
 
 

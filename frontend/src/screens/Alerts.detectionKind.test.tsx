@@ -8,7 +8,7 @@
 // happened to know. No Suricata sensor produced them and they carry no network
 // flow at all, so the badge named the wrong tool and implied the wrong shape of
 // evidence.
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ShellProvider } from '../shell/ShellContext';
@@ -45,6 +45,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getMe: vi.fn().mockResolvedValue({ username: 'me', role: 'analyst', status: '' }),
 }));
 
+import { getAlerts } from '../lib/api';
 import { Alerts } from './Alerts';
 
 const mount = () =>
@@ -61,21 +62,39 @@ describe('the detection-kind badge', () => {
     vi.clearAllMocks();
   });
 
-  it('does not call a generic alert a Suricata hit', async () => {
+  // P-14: the detector left the closed row, and the open row names it.
+  const openRow = async (name: string) => {
+    fireEvent.click(await screen.findByRole('button', { name: `Show the events of ${name}` }));
+    return screen.findByTestId('alert-row-more');
+  };
+
+  it('shows no detector on a closed row', async () => {
     mount();
     await screen.findByText(ENDPOINT.name);
-    // The one genuine Suricata group supplies the only legitimate badge.
-    expect(screen.getAllByText('suricata')).toHaveLength(1);
+    expect(screen.queryByText('suricata')).toBeNull();
+    expect(screen.queryByText('alert')).toBeNull();
   });
 
-  it('names the generic kind for what it is', async () => {
+  it('names the generic type for what it is, and not a Suricata hit', async () => {
     mount();
-    await screen.findByText(ENDPOINT.name);
-    expect(screen.getByText('alert')).toBeTruthy();
+    const more = await openRow(ENDPOINT.name);
+    expect(within(more).getByText('alert')).toBeTruthy();
+    expect(within(more).queryByText('suricata')).toBeNull();
   });
 
-  it('leaves a real detector kind alone', async () => {
+  it('leaves a real detector type alone', async () => {
+    mount();
+    expect(within(await openRow(SURICATA.name)).getByText('suricata')).toBeTruthy();
+  });
+
+  it('keeps the detector on the closed rows where one name stands on two types', async () => {
+    vi.mocked(getAlerts).mockResolvedValueOnce({
+      groups: [SURICATA, { ...SURICATA, id: 'g-sigma', kind: 'sigma' }],
+      truncated: false,
+      other_docs: 0,
+    } as never);
     mount();
     expect(await screen.findByText('suricata')).toBeTruthy();
+    expect(screen.getByText('sigma')).toBeTruthy();
   });
 });

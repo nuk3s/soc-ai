@@ -127,7 +127,7 @@ export function NotificationsPanel({
           <CollapseChevron
             collapsed={collapsed}
             onToggle={onToggleCollapse}
-            label="Toggle notification webhook"
+            section="Notification webhook"
           />
         )}
       </div>

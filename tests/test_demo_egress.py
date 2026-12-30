@@ -34,7 +34,8 @@ def two_servers() -> Iterator[tuple[int, int]]:
     """Two servers on loopback, so a hook that does nothing lets both through."""
     servers = [HTTPServer(("127.0.0.1", 0), _Hello) for _ in range(2)]
     for server in servers:
-        Thread(target=server.serve_forever, daemon=True).start()
+        # ``shutdown`` waits for the end of one poll. The default is 0.5 s.
+        Thread(target=server.serve_forever, args=(0.02,), daemon=True).start()
     yield servers[0].server_port, servers[1].server_port
     for server in servers:
         server.shutdown()

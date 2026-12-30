@@ -70,6 +70,10 @@ class SettingSpec:
     # the next investigation (Settings.validate_assignment would reject it at
     # apply time — after it was already persisted).
     options: tuple[str, ...] | None = None
+    # Retired: soc-ai no longer uses the value, so no page offers the setting.
+    # The spec stays here, because the chat reads this table to refuse a message
+    # that names a secret (webui/chat_fixed.py). A stored value stays stored.
+    retired: bool = False
 
 
 # The whitelist of admin-editable settings. Order is display order within a
@@ -184,7 +188,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="Agent",
         hot=True,
         help=(
-            "This setting lets the agent skip tools if the first pass is "
+            "This setting lets the model skip tools if the first pass is "
             "confident. The verdict arrives faster and the results are shallower. "
             "Turn it off to always run the full tool-driven loop."
         ),
@@ -555,7 +559,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "its verdict is False positive at or above the threshold below. A "
             "sweep of Auto-Investigate also acknowledges an alert that inherits such a "
             "verdict inside the inherit window. The alert must share the rule, the "
-            "source and the destination. The default is off. soc-ai audits every "
+            "source and the destination. soc-ai audits every "
             "unattended acknowledgement. soc-ai holds these alerts for a person: a "
             "critical or high alert, a malware or exploit alert, and a decoy alert. "
             "One high alert is not held for its severity alone. It is a Suricata "
@@ -563,8 +567,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
             "with each signature severity Informational. A standing rule decision "
             "lifts this hold for one rule. soc-ai then acknowledges each later false "
             "positive of that rule, also a critical, malware or exploit alert. Every "
-            "other guard stays. Turn this setting off to require a click for every "
-            "acknowledgement."
+            "other guard stays."
         ),
     ),
     SettingSpec(
@@ -1252,7 +1255,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         label="Maximum web-search results per query",
         section="Web research",
         hot=True,
-        help="This setting caps the SearXNG results the agent sees per web_search call.",
+        help="This setting caps the results that the model sees for each web search.",
         min_value=1,
         max_value=25,
     ),
@@ -1920,6 +1923,7 @@ WHITELIST: tuple[SettingSpec, ...] = (
         section="API keys",
         hot=True,
         secret=True,
+        retired=True,
         label="MaxMind license key",
         help=(
             "No soc-ai command uses this key to download the GeoLite2 files. Copy "
@@ -2373,9 +2377,14 @@ def api_key_specs() -> tuple[SettingSpec, ...]:
     These are the secret, non-danger provider keys (enrichment) — distinct from
     the restart-required Danger-Zone connection secrets (SO/ES/LiteLLM) AND from
     the Notifications webhook secret (which lives in its own Notifications section
-    + dedicated endpoints, not the shared API-keys panel).
+    + dedicated endpoints, not the shared API-keys panel). A retired key has no
+    row, because soc-ai does not use it.
     """
-    return tuple(s for s in WHITELIST if s.secret and not s.danger and s.section != "Notifications")
+    return tuple(
+        s
+        for s in WHITELIST
+        if s.secret and not s.danger and not s.retired and s.section != "Notifications"
+    )
 
 
 def notify_webhook_spec() -> SettingSpec:

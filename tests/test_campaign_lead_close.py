@@ -97,6 +97,17 @@ def test_a_close_dismisses_each_lead_of_the_campaign(client: TestClient) -> None
         assert record["note"] == f"The analyst closed campaign {campaign_id}."
 
 
+def test_the_note_of_a_closed_lead_names_the_person_who_decided(client: TestClient) -> None:
+    """P-09: the hand of the record is soc-ai, so the note holds the name."""
+    campaign_id = _seed(client)
+    with patch(
+        "soc_ai.api.webui.routes_campaigns.identify_caller", AsyncMock(return_value="analyst-2")
+    ):
+        _close(client, campaign_id)
+    notes = {leads_store.decisions_of(lead)[0]["note"] for lead in _leads(client).values()}
+    assert notes == {f"analyst-2 closed campaign {campaign_id}."}
+
+
 def test_a_reopen_changes_no_lead(client: TestClient) -> None:
     campaign_id = _seed(client)
     _close(client, campaign_id)

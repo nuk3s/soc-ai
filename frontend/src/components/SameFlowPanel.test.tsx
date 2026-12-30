@@ -70,7 +70,7 @@ describe('the same-flow block of a report', () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue({ siblings: [sib()], siblingCount: 1, reason: null });
     renderPanel('true_positive');
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel.textContent).toContain('A false positive is between the same two machines.');
+    expect(panel.textContent).toContain('A false positive is between the same two machines at about the same time.');
     expect(panel.getAttribute('data-tone')).toBe('warning');
   });
 
@@ -79,13 +79,13 @@ describe('the same-flow block of a report', () => {
     renderPanel('false_positive');
     const panel = await screen.findByTestId('same-flow-panel');
     expect(panel.getAttribute('data-tone')).toBe('neutral');
-    expect(panel.textContent).not.toContain('is between the same two machines.');
+    expect(panel.textContent).not.toContain('is between the same two machines');
   });
 
   it('names the siblings the list leaves out', async () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue({ siblings: [sib()], siblingCount: 4, reason: null });
     renderPanel();
-    expect((await screen.findByTestId('same-flow-panel')).textContent).toContain('3 more alert groups are between the same two machines.');
+    expect((await screen.findByTestId('same-flow-panel')).textContent).toContain('3 more alert groups are between the same two machines at about the same time.');
   });
 
   it('Show opens the Alerts row of an untriaged sibling (V3 interaction)', async () => {
@@ -146,7 +146,7 @@ describe('the same-flow block of a report', () => {
     });
     renderPanel();
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel.textContent).toContain('At least 1 other alert group is between the two machines of this alert.');
+    expect(panel.textContent).toContain('At least 1 other alert group is between the two machines of this alert at about the same time.');
     expect(panel.textContent).toContain('The list can be partial.');
   });
 
@@ -154,7 +154,7 @@ describe('the same-flow block of a report', () => {
     vi.mocked(getInvestigationSiblings).mockResolvedValue({ siblings: [sib()], siblingCount: 1, reason: null, partial: false });
     renderPanel();
     const panel = await screen.findByTestId('same-flow-panel');
-    expect(panel.textContent).toContain('1 other alert group is between the two machines of this alert.');
+    expect(panel.textContent).toContain('1 other alert group is between the two machines of this alert at about the same time.');
     expect(panel.textContent).not.toContain('At least');
     expect(panel.textContent).not.toContain('partial');
   });

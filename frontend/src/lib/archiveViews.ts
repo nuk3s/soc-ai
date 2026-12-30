@@ -57,13 +57,13 @@ export function archivedSentence(state: ArchiveState, noun: string): string {
 
 /** The line under the sentence: what the archive does and what Restore does. */
 export const ARCHIVED_EFFECT =
-  'The archive takes the record out of Needs you and out of the lists. Restore puts it back.';
+  'The archive takes the record out of the lists. If it waits, it leaves Needs you too. Restore puts it back.';
 
 /** The label of the chip of the Archived view of a list. */
 export const ARCHIVED_CHIP = 'Archived';
 /** The hover of the chip. */
 export const ARCHIVED_CHIP_TITLE =
-  'Show the archived records only. Restore puts a record back in Needs you and in the lists.';
+  'Show the archived records only. Restore puts a record back in the lists. If it waits, it comes back to Needs you too.';
 
 /** The button of the record page. */
 export const RESTORE_LABEL = 'Restore';

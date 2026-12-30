@@ -73,6 +73,14 @@ export function ackWroteNothing(r: Pick<AckGroupResult, 'acked' | 'failed'>): bo
   return r.acked === 0 && r.failed === 0;
 }
 
+/** What a press says when a part of the grid did not answer its read. The card
+ *  "No automatic action" says it before the press too, and the server states
+ *  the same words (_READ_INCOMPLETE of routes_alert_actions.py). The
+ *  answer read as a complete acknowledge, and the rule left the list while
+ *  alerts of the part with no answer stayed open (X-05). */
+export const READ_INCOMPLETE =
+  'soc-ai did not read every alert of this alert group. Some alerts can still be open.';
+
 /** The mark of a group row after an acknowledge answered. The mark shows only
  *  what Security Onion acknowledged (walk 2026-12-12, state C): `done` when
  *  each write landed, `partial` when some writes failed, and no mark when no
@@ -80,12 +88,13 @@ export function ackWroteNothing(r: Pick<AckGroupResult, 'acked' | 'failed'>): bo
  *  write failed, because a press with failures did not count as "wrote
  *  nothing". */
 export function ackMarkState(
-  r: Pick<AckGroupResult, 'acked' | 'failed' | 'remaining'>,
+  r: Pick<AckGroupResult, 'acked' | 'failed' | 'remaining' | 'read_incomplete'>,
 ): 'done' | 'partial' | null {
   if (r.acked === 0) return null;
   // A capped press left alerts of the group open. The green check said that
-  // the group was done (final review F7).
-  return r.failed > 0 || (r.remaining ?? 0) > 0 ? 'partial' : 'done';
+  // the group was done (final review F7). A press with an incomplete read can
+  // leave alerts open with no count of them (X-05).
+  return r.failed > 0 || (r.remaining ?? 0) > 0 || r.read_incomplete ? 'partial' : 'done';
 }
 
 /** What a press wrote, for the mark of its row: the alerts that Security
@@ -117,7 +126,10 @@ export function ackMarkWords(
   const count = failed
     ? `Acknowledged ${wrote.acked.toLocaleString()} of ${wrote.tried.toLocaleString()}`
     : `Acknowledged ${wrote.acked.toLocaleString()}`;
-  const left = wrote.left > 0 ? `${count}. ${wrote.left.toLocaleString()} left.` : count;
+  // Each write landed and no count is left, so the read was incomplete.
+  const unread = !failed && wrote.left <= 0;
+  const left =
+    wrote.left > 0 ? `${count}. ${wrote.left.toLocaleString()} left.` : unread ? `${count}. Some can still be open.` : count;
   const title = [
     failed
       ? `Security Onion acknowledged ${wrote.acked.toLocaleString()} of the ${plural(wrote.tried, 'alert')} of this press. The acknowledge of the others failed.`
@@ -125,6 +137,7 @@ export function ackMarkWords(
     wrote.left > 0
       ? `${plural(wrote.left, 'alert')} ${wrote.left === 1 ? 'is' : 'are'} left. Press Acknowledge again to continue.`
       : '',
+    unread ? READ_INCOMPLETE : '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -155,6 +168,7 @@ function ackFailedMessage(r: AckGroupResult, groupName: string): string {
     `The acknowledge of ${plural(r.failed, 'alert')} failed.`,
     failedNextWords(r.failed_cause, 'acknowledge', 'Acknowledge', r.failed_no_answer ?? false),
     ...ackTailParts(r).map((p) => `${p}.`),
+    ...(r.read_incomplete ? [READ_INCOMPLETE] : []),
   ];
   return sentences.join(' ');
 }
@@ -198,8 +212,10 @@ export function ackMessage(
     const remaining = r.remaining ?? 0;
     const sentences =
       already > 0
-        ? [`${subject(already, groupName, remaining === 0)} already acknowledged.`]
-        : [`No alert of ${groupName} waits for an acknowledge.`];
+        ? [`${subject(already, groupName, remaining === 0 && !r.read_incomplete)} already acknowledged.`]
+        : r.read_incomplete
+          ? [`soc-ai found no alert of ${groupName} to acknowledge.`]
+          : [`No alert of ${groupName} waits for an acknowledge.`];
     sentences.push('soc-ai wrote nothing.');
     if (already > 0 && opts.unhidable) {
       sentences.push(
@@ -209,10 +225,12 @@ export function ackMessage(
       );
     }
     if (remaining > 0) sentences.push(leftSentence(remaining));
+    if (r.read_incomplete) sentences.push(READ_INCOMPLETE);
     return sentences.join(' ');
   }
   if (r.failed > 0) return ackFailedMessage(r, groupName);
-  return `Acknowledged ${plural(r.acked, 'alert')} in ${groupName}${ackTail(r)}`;
+  const wrote = `Acknowledged ${plural(r.acked, 'alert')} in ${groupName}${ackTail(r)}`;
+  return r.read_incomplete ? `${wrote}. ${READ_INCOMPLETE}` : wrote;
 }
 
 /** The sentences of the alerts that a press skipped: the alerts already on a
@@ -388,9 +406,13 @@ function escalateNothingMessage(r: EscalateGroupResult, groupName: string): stri
     r.case_unsure ?? 0,
     r.campaign_held ?? 0,
   ].filter((n) => n > 0).length;
-  const whole = kinds === 1 && remaining === 0;
+  const whole = kinds === 1 && remaining === 0 && !r.read_incomplete;
   const sentences = skipSentences(r, groupName, whole, false);
-  if (!sentences.length) sentences.push(`No alert of ${groupName} waits for a case.`);
+  if (!sentences.length) {
+    sentences.push(
+      r.read_incomplete ? `soc-ai found no alert of ${groupName} for a case.` : `No alert of ${groupName} waits for a case.`,
+    );
+  }
   // The sentence of the held alerts states "soc-ai opened no second case", and
   // the sentences of a pair with an earlier case state "no new case". A press
   // with one of these kinds only does not state the result again.
@@ -398,6 +420,7 @@ function escalateNothingMessage(r: EscalateGroupResult, groupName: string): stri
   const pairOnly = (r.case_unread ?? 0) + (r.case_waits ?? 0) + (r.case_unsure ?? 0) > 0;
   if (kinds !== 1 || !(heldOnly || pairOnly)) sentences.push('soc-ai opened no case.');
   if (remaining > 0) sentences.push(leftSentence(remaining));
+  if (r.read_incomplete) sentences.push(READ_INCOMPLETE);
   return sentences.join(' ');
 }
 
@@ -518,6 +541,7 @@ export function escalateMessage(r: EscalateGroupResult, groupName: string, opts:
   if (remaining > 0) {
     sentences.push(r.capped ? leftSentence(remaining) : `${plural(remaining, 'alert')} left.`);
   }
+  if (r.read_incomplete) sentences.push(READ_INCOMPLETE);
   return sentences.join(' ');
 }
 
@@ -610,7 +634,7 @@ export function escalateManyToast(outcomes: readonly EscalateOutcome[]): {
       (r.joined ?? 0);
     // A detection with no case, or with a part that got no case. The words of
     // the press on one group name its failure, its skips and its alerts left.
-    if (r.escalated === 0 || rest > 0) sentences.push(escalateMessage(r, o.name, { links: true }));
+    if (r.escalated === 0 || rest > 0 || r.read_incomplete) sentences.push(escalateMessage(r, o.name, { links: true }));
   }
   return {
     message: sentences.join(' '),

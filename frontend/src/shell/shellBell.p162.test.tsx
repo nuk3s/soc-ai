@@ -182,17 +182,15 @@ describe('a fault that the first rows of the bell leave out', () => {
     expect(window?.since).toBeTruthy();
   });
 
-  it('says in the panel that the fault is lower in the list, until the list holds it', async () => {
+  it('shows the fault above the other rows, until the list holds it', async () => {
     serve(() => Promise.resolve(list([...FIRST, FAILED])));
     mount();
     await waitFor(() => expect(mark()).not.toBeNull());
     fireEvent.click(bell());
-    expect(within(panel()).getByTestId('bell-faults-below').textContent).toBe(
-      '1 fault is lower in the list. Select Show more to load it.',
-    );
+    expect(within(panel()).getByTestId('bell-faults')).toHaveTextContent('Triage failed, no verdict: B');
     vi.mocked(getNotifications).mockImplementation(() => Promise.resolve(list([...FIRST, FAILED])));
     fireEvent.click(within(panel()).getByRole('button', { name: 'Show more' }));
-    await waitFor(() => expect(within(panel()).queryByTestId('bell-faults-below')).toBeNull());
+    await waitFor(() => expect(within(panel()).queryByTestId('bell-faults')).toBeNull());
     expect(mark()?.textContent).toBe('!');
   });
 
@@ -224,7 +222,7 @@ describe('a fault that the first rows of the bell leave out', () => {
     );
     fireEvent.click(bell());
     await waitFor(() =>
-      expect(screen.getByTestId('notif-summary').textContent).toBe('12 loaded of 25+ notifications'),
+      expect(screen.getByTestId('notif-summary').textContent).toBe('12 of 25+ notifications'),
     );
   });
 
@@ -249,7 +247,7 @@ describe('a fault that the first rows of the bell leave out', () => {
         ),
       );
       // Show more does not load it, so no line says so.
-      expect(within(panel()).queryByTestId('bell-faults-below')).toBeNull();
+      expect(within(panel()).queryByTestId('bell-faults')).toBeNull();
     });
 
     it('states a minimum when the server states one', async () => {
@@ -307,7 +305,7 @@ describe('a fault that the first rows of the bell leave out', () => {
     mount();
     fireEvent.click(bell());
     await waitFor(() =>
-      expect(panel()).toHaveTextContent('No notification is loaded. More notifications can exist, but this list cannot load them.'),
+      expect(panel()).toHaveTextContent('The list shows no notification. More notifications can exist, but this list cannot show them.'),
     );
     expect(within(panel()).queryByRole('button', { name: 'Show more' })).toBeNull();
   });
@@ -319,10 +317,11 @@ describe('a fault that the first rows of the bell leave out', () => {
     mount();
     await waitFor(() => expect(mark()?.textContent).toBe('!'));
     fireEvent.click(bell());
-    expect(panel()).toHaveTextContent('No notification is loaded. Select Show more to load more.');
+    expect(panel()).toHaveTextContent('The list shows no notification. Select Show more to see more.');
     fireEvent.click(within(panel()).getByRole('button', { name: 'Show more' }));
-    await waitFor(() => expect(panel()).toHaveTextContent('Triage failed, no verdict: B'));
-    expect(within(panel()).queryByRole('button', { name: 'Show more' })).toBeNull();
+    await waitFor(() => expect(within(panel()).queryByRole('button', { name: 'Show more' })).toBeNull());
+    expect(within(panel()).queryByTestId('bell-faults')).toBeNull();
+    expect(panel()).toHaveTextContent('Triage failed, no verdict: B');
   });
 
   it('keeps the mark and Show more while the read after a press is open', async () => {

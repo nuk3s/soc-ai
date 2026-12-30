@@ -36,9 +36,14 @@ def _first_rationale(report: dict[str, Any]) -> str | None:
     The summary of a report whose verdict a gate changed is a sentence of
     soc-ai (soc_ai.agent.gates.report_text), and its first sentence is the
     headline. The rationale of an action is a sentence of the model, and it can
-    contradict the final verdict.
+    contradict the final verdict. The end of the sentence is the shared rule of
+    :mod:`soc_ai.sentence_end`: a split at each full stop and space cut the
+    headline after "J." of "J. Smith".
     """
-    from soc_ai.agent.gates import gate_summary  # noqa: PLC0415 - heavy package
+    from soc_ai.agent.gates import (  # noqa: PLC0415 - heavy package
+        _headline_sentence,
+        gate_summary,
+    )
     from soc_ai.agent.narrative_grounding import is_no_reason_left  # noqa: PLC0415
 
     actions = report.get("recommended_actions") or []
@@ -48,7 +53,7 @@ def _first_rationale(report: dict[str, Any]) -> str | None:
         return reason
     summary = str(report.get("summary") or "")
     if summary:
-        first = summary.split(". ", maxsplit=1)[0]
+        first = _headline_sentence(summary)
         return first.rstrip(".") if changed else first
     return None
 

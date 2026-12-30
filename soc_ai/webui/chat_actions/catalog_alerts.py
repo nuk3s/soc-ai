@@ -325,6 +325,71 @@ def _rule_ids(ctx: Any, params: BaseModel) -> list[str]:
     return listed(getattr(params, "rule", None))
 
 
+# The owner at the time of the card, in the facts of the row. The two cards use
+# two names, because the Undo of a take replays the clear with the facts of the
+# take. The presser owns the rule then, and not the owner of the card.
+_TAKE_FROM = "take_from"
+_CLEAR_FROM = "clear_from"
+
+
+def _owner_target(fact: str) -> TargetSpec:
+    """The rule of a take or a clear, with its present owner under ``fact``.
+
+    The sample title names a colleague who owns the rule. The press sends the
+    owner of the card as ``expected_owner``, so it changes nothing when another
+    person took the rule after the card (P-09).
+    """
+
+    async def resolve(
+        ctx: Any, params: BaseModel, window: tuple[datetime | None, datetime | None]
+    ) -> Resolved:
+        from soc_ai.store import assignments as assign_svc  # noqa: PLC0415 - lazy
+
+        rule = str(getattr(params, "rule", "") or "")
+        if not rule:
+            return Resolved()
+        async with ctx.state.db_sessionmaker() as db:
+            record = (await assign_svc.assignments_for_rules(db, [rule])).get(rule)
+        title = rule
+        if record is not None and record["owner"] != ctx.caller.username:
+            since = f"{record['assigned_at']:%Y-%m-%d %H:%M} UTC"
+            title = titled(rule, f"the owner is {record['owner']} since {since}")
+        return Resolved(
+            ids=(rule,),
+            count=1,
+            sample=(sample_row("rule", rule, title),),
+            facts={fact: record["owner"] if record is not None else None},
+        )
+
+    return TargetSpec("rule", "", "ids", 1, resolve=resolve)
+
+
+def _owner_seen(frozen: FrozenAction, fact: str) -> dict[str, Any]:
+    """``expected_owner`` of the press: the owner that the card stated.
+
+    Empty for a card with no such fact: a card of an older server. The route
+    then changes no mark of a colleague.
+    """
+    facts = frozen.stored.get("facts")
+    if not isinstance(facts, Mapping) or fact not in facts:
+        return {}
+    return {"expected_owner": facts[fact]}
+
+
+def _clear_body(frozen: FrozenAction, rule: str) -> dict[str, Any]:
+    """The body of a clear, or of the Undo of a take.
+
+    An Undo replays the clear with the facts of the take, so the fact
+    ``take_from`` tells the two apart. The Undo names its card, and the route
+    gives the rule back to the owner before the take.
+    """
+    body: dict[str, Any] = {"rule_name": rule, "unassign": True}
+    facts = frozen.stored.get("facts")
+    if isinstance(facts, Mapping) and _TAKE_FROM in facts:
+        return {**body, "undo_of_card": frozen.proposal_id}
+    return {**body, **_owner_seen(frozen, _CLEAR_FROM)}
+
+
 def range_of(since: datetime | None, *, now: datetime | None = None) -> str:
     """The shortest range of the Alerts page that holds the window from ``since`` to now.
 
@@ -738,7 +803,6 @@ def _events_target() -> TargetSpec:
 
 
 _GROUP = _group_target()
-_RULE = echo_target("rule", _rule_ids, lambda p, i: i)
 
 act(
     "alerts.acknowledge_group",
@@ -791,11 +855,17 @@ act(
     "POST",
     "/api/v1/alerts/assign",
     label="Take the rule as its owner",
-    note=f"Sets the operator who presses as the owner of the alerts of the rule. {_NO_SO}",
+    note=(
+        "Sets the operator who presses as the owner of the alerts of the rule. "
+        "An undo gives the rule back to its earlier owner, when nobody changed the mark "
+        f"after the press. {_NO_SO}"
+    ),
     params=RuleParams,
-    target=_RULE,
+    target=_owner_target(_TAKE_FROM),
     build=per_target(
-        "POST", "/api/v1/alerts/assign", body=lambda f, t: {"rule_name": t, "state": None}
+        "POST",
+        "/api/v1/alerts/assign",
+        body=lambda f, t: {"rule_name": t, "state": None, **_owner_seen(f, _TAKE_FROM)},
     ),
     undo="alerts.unassign",
     verbs=("assign", "take", "claim", "own"),
@@ -830,9 +900,11 @@ act(
     label="Clear the owner of the rule",
     note=f"The alerts of the rule have no owner after the press. {_NO_SO}",
     params=RuleParams,
-    target=_RULE,
+    target=_owner_target(_CLEAR_FROM),
     build=per_target(
-        "POST", "/api/v1/alerts/assign", body=lambda f, t: {"rule_name": t, "unassign": True}
+        "POST",
+        "/api/v1/alerts/assign",
+        body=_clear_body,
     ),
     verbs=("unassign", "release", "drop the owner", "clear the owner"),
 )

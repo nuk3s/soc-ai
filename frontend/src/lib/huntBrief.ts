@@ -668,6 +668,8 @@ export interface BriefLead {
     kind_label?: string | null;
     summary: string | null;
   })[];
+  /** The hunts on the lead, with the start of each. */
+  hunts?: readonly { id: string; started_at: string | null }[];
 }
 
 /** "Lead 6 on 192.0.2.10.", the head of the lead part and the text of its link. */
@@ -730,6 +732,26 @@ export function leadObservationLines(
   return { lines, more };
 }
 
+/** The sentence of the server that states the answer of a hunt: _STATES of
+ *  soc_ai/hunting/outcome.py. */
+const STATED: Readonly<Record<HuntAssessment, string>> = {
+  no_malicious_indication: 'The hunt states no malicious indication.',
+  suspicious: 'The hunt states that the activity is suspicious.',
+  malicious: 'The hunt states that the activity is malicious.',
+  cannot_determine: 'The hunt states that it cannot determine an answer.',
+};
+
+/** The headline without its first sentence, when the text of the hunt below it
+ *  starts with the same answer: "The hunt states that the activity is
+ *  malicious." over "Hunt answer: Malicious:" stated one answer two times
+ *  (dogfood 2026-12-27, HHC2-19). The second sentence gives the reason of the
+ *  chip, so it stays. */
+export function headlineOverOpening(headline: string, opening: string): string {
+  const answer = assessmentOfText(opening);
+  const stated = answer ? STATED[answer] : null;
+  return stated && headline.startsWith(stated) ? headline.slice(stated.length).trim() : headline;
+}
+
 /** The words of the closed control of the observations fold. The control
  *  states both counts when the fold holds fewer lines than the lead has
  *  observations. */
@@ -745,10 +767,12 @@ export type WhyContent =
       leadId: number;
       head: string;
       seen: string;
+      /** The count of the observations that the hunt could not read, or null. */
+      newer: string | null;
       observations: ObservationLine[];
       more: string | null;
-      /** The count of all observations of the lead. The fold shows at most
-       *  three of them and states the rest in `more`. */
+      /** The count of the observations up to the start of the hunt. The fold
+       *  shows at most three of them and states the rest in `more`. */
       total: number;
     }
   /** A lead hunt whose lead read is in work or failed: the objective answers. */
@@ -779,11 +803,25 @@ export function titleStates(paragraph: string, title: string | null | undefined)
   return t.length > 0 && (p === t || p.endsWith(` ${t}`));
 }
 
+/** The observations of the lead that soc-ai recorded up to the start of this
+ *  hunt, and the count of the later ones. The reason of a hunt named
+ *  observations that the hunt did not have (dogfood 2026-12-27, HHC2-21). The
+ *  rule is the one of staleHuntSentence in lib/leadWords.ts. */
+function observationsOfHunt(
+  data: Pick<HuntDetailData, 'id' | 'ts'>,
+  lead: BriefLead,
+): { read: BriefLead['observations']; newer: number } {
+  const listed = lead.hunts?.find((h) => h.id === data.id)?.started_at;
+  const start = Date.parse(listed ?? data.ts);
+  const read = lead.observations.filter((o) => !(o.born_at && Date.parse(o.born_at) > start));
+  return { read, newer: lead.observations.length - read.length };
+}
+
 /** What "Why soc-ai hunted" holds for a hunt. `lead` is the lead read: null
  *  while the read is in work or when it failed. `shownTitle` is the title the
  *  page shows over the brief. */
 export function whyContent(
-  data: Pick<HuntDetailData, 'kind' | 'starter' | 'startedBy' | 'leadId' | 'objective' | 'title' | 'campaign'>,
+  data: Pick<HuntDetailData, 'id' | 'ts' | 'kind' | 'starter' | 'startedBy' | 'leadId' | 'objective' | 'title' | 'campaign'>,
   leadId: number | null,
   lead: BriefLead | null,
   shownTitle?: string | null,
@@ -792,15 +830,23 @@ export function whyContent(
   const paragraph = objectiveParagraph(data.objective);
   if (type === 'lead') {
     if (!lead) return { type: 'lead-objective', leadId, paragraph };
-    const { lines, more } = leadObservationLines(lead);
+    const { read, newer } = observationsOfHunt(data, lead);
+    if (read.length === 0 && newer > 0) return { type: 'lead-objective', leadId: lead.id, paragraph };
+    const { lines, more } = leadObservationLines({ observations: read });
     return {
       type: 'lead',
       leadId: lead.id,
       head: leadHead(lead),
-      seen: leadSeenSentence(lead),
+      seen: leadSeenSentence({ ...lead, observations: read }),
+      newer:
+        newer === 0
+          ? null
+          : newer === 1
+            ? '1 observation is newer than this hunt.'
+            : `${newer} observations are newer than this hunt.`,
       observations: lines,
       more,
-      total: lead.observations.length,
+      total: read.length,
     };
   }
   if (type === 'campaign') {
@@ -863,6 +909,13 @@ export const RUNNING_NEXT = 'Nothing yet. soc-ai investigates each threat findin
 export const INVESTIGATING_NEXT =
   'Nothing yet. soc-ai investigates the threat findings now. The page updates when each investigation ends.';
 export const HUNT_AGAIN_NEXT = 'The hunt has no answer. Hunt again to test the objective.';
+/** The title of the finding that soc-ai writes on a hunt that read nothing of
+ *  the grid. It is _GRID_OUTAGE_TITLE of soc_ai/api/hunt_runner.py, and
+ *  tests/test_hunts_and_leads.py pins the two equal. */
+export const GRID_OUTAGE_TITLE = 'Grid unavailable. The hunt read nothing';
+/** The same line for a hunt that the grid stopped. "Hunt again" alone gave a
+ *  second hunt that stopped the same way (dogfood 2026-12-27, HHC2-16). */
+export const HUNT_GRID_NEXT = 'The hunt could not read the grid. Hunt again when the grid is reachable.';
 /** The line of a hunt that states a suspicion (design 2026-11-24). No finding
  *  claims a threat, so soc-ai starts no investigation, and the analyst
  *  decides. "Nothing waits on you" read under the amber chip. */
@@ -1012,7 +1065,8 @@ export function nextLines(facts: {
   // 2026-12-06, hunt-x11).
   const huntStopped = flow.some((s) => s.key === 'hunt' && (s.note === 'stopped' || s.note === 'could not run'));
   if (huntStopped || (next?.key === 'investigations' && next.control === 'Hunt again')) {
-    lines.push({ key: 'hunt-again', text: HUNT_AGAIN_NEXT });
+    const gridStopped = findings.some((f) => f.title === GRID_OUTAGE_TITLE);
+    lines.push({ key: 'hunt-again', text: gridStopped ? HUNT_GRID_NEXT : HUNT_AGAIN_NEXT });
   } else if (next?.key === 'investigations' && next.control === 'Open an investigation') {
     const open = indexed
       .filter(({ f, inv }) => !(inv?.status === 'complete' && inv.verdict) && (f.citations ?? []).length > 0)

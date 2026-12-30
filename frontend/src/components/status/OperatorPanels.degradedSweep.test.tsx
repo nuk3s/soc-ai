@@ -139,7 +139,7 @@ describe('Status auto-investigate tile — blind sweep vs quiet queue', () => {
       grid_errors: ['severity critical'],
     });
     expect(await screen.findByTestId('autotriage-degraded')).toBeTruthy();
-    expect(screen.getByText(/tool calls/)).toBeTruthy();
+    expect(screen.getByTestId('autotriage-progress').textContent).toBe('1 of 4 alerts investigated');
   });
 });
 
@@ -198,11 +198,12 @@ describe('Status Auto-Investigate times', () => {
 describe('Status Auto-Investigate progress', () => {
   it('labels each number of a running batch', async () => {
     await mount({ ...BASE, active: true, total: 4, hunted: 1, finished_at: null, tool_calls: 1 });
-    expect((await screen.findByTestId('autotriage-progress')).textContent).toBe('1 of 4 alerts · 1 tool call');
+    expect((await screen.findByTestId('autotriage-progress')).textContent).toBe('1 of 4 alerts investigated');
   });
 
   // Panel 1.6.2, M3: a skipped alert is in no total, and the panel read "49 of
-  // 25". A covered alert is in the total.
+  // 25". A covered alert is in the total, and no investigation is its own.
+  // Dogfood 2, WK2-04: the count is the count of the band on Alerts.
   it('counts the skipped alerts apart from the total', async () => {
     await mount({
       ...BASE,
@@ -215,7 +216,7 @@ describe('Status Auto-Investigate progress', () => {
       tool_calls: 2,
     });
     expect((await screen.findByTestId('autotriage-progress')).textContent).toBe(
-      '24 of 25 alerts · 4 from earlier verdicts · 25 skipped · 2 tool calls',
+      '20 of 25 alerts investigated · 4 from earlier verdicts · 25 skipped',
     );
   });
 

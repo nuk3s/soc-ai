@@ -12,7 +12,9 @@ Every time here is relative to now, so no test rots with the calendar.
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
+import pytest
 from soc_ai import event_time
 from soc_ai.event_time import (
     EVENT_TIME_RULE,
@@ -159,6 +161,57 @@ def test_labels_name_the_rule_the_request_and_the_ssh_result() -> None:
     )
     assert document_label({"event_dataset": "zeek.weird"}) == "zeek.weird"
     assert document_label({}) == ""
+
+
+@pytest.mark.parametrize(
+    ("fields", "label"),
+    [
+        (
+            {"zeek_smb_action": "SMB::FILE_WRITE", "zeek_smb_name": "tool.exe"},
+            "SMB file write tool.exe",
+        ),
+        (
+            {"zeek_smb_name": "tool.exe", "zeek_smb_mapping_service": "ADMIN$"},
+            "SMB file tool.exe, share ADMIN$",
+        ),
+        ({"zeek_smb_action": "SMB::FILE_DELETE"}, "SMB file delete"),
+        ({"zeek_smb_mapping_service": "ADMIN$"}, "SMB share ADMIN$"),
+        ({"zeek_smb_path": r"\\fs-1\ADMIN$"}, r"SMB share \\fs-1\ADMIN$"),
+        # Zeek can write the type of the resource in the service field.
+        (
+            {"zeek_smb_path": r"\\fs-1\ADMIN$", "zeek_smb_mapping_service": "IPC"},
+            r"SMB share \\fs-1\ADMIN$",
+        ),
+        (
+            {"zeek_smb_mapping_service": "DISK", "event_dataset": "zeek.smb_mapping"},
+            "zeek.smb_mapping",
+        ),
+        (
+            {"zeek_dce_rpc_operation": "CreateServiceW", "zeek_dce_rpc_endpoint": "svcctl"},
+            "DCE-RPC call CreateServiceW, endpoint svcctl",
+        ),
+        ({"zeek_dce_rpc_operation": "CreateServiceW"}, "DCE-RPC call CreateServiceW"),
+        ({"zeek_dce_rpc_endpoint": "svcctl"}, "DCE-RPC call to the endpoint svcctl"),
+        # NEGATIVE CONTROL: the name of the rule comes first, and a record with
+        # none of the fields keeps its source type.
+        ({"rule_name": "ET Example", "zeek_smb_name": "tool.exe"}, "ET Example"),
+        ({"event_dataset": "zeek.smb_files"}, "zeek.smb_files"),
+    ],
+)
+def test_labels_state_what_a_file_share_record_shows(fields: dict[str, Any], label: str) -> None:
+    assert document_label(fields) == label
+
+
+def test_a_grid_record_of_a_share_names_its_path() -> None:
+    """The grid stores the share in ``smb.path``, and SoAlert holds no such field."""
+    from soc_ai.api.webui._event_timeline import _doc_from_source
+
+    path = r"\\fs-1\ADMIN$"
+    for source in (
+        {"event": {"dataset": "zeek.smb_mapping"}, "smb": {"path": path}},
+        {"event": {"dataset": "zeek.smb_mapping"}, "zeek": {"smb_mapping": {"path": path}}},
+    ):
+        assert document_label(_doc_from_source("doc-1", source).fields) == f"SMB share {path}"
 
 
 # ── The rule every story writer reads ────────────────────────────────────────

@@ -19,7 +19,6 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import threading
 import time
 import urllib.error
 import urllib.request
@@ -35,6 +34,8 @@ import pytest
 from scripts.demo import mock_es
 
 from tests.ports import port_block
+from tests.testbed_guard import guard_process, guard_tree
+from tests.testbed_server import serve_in_thread
 
 REPO = Path(__file__).resolve().parent.parent
 BARE = ("--no-history", "--no-blind")
@@ -63,6 +64,8 @@ def _tree(root: Path) -> Path:
 
 
 def _run(tree: Path, *args: str, **env: str) -> subprocess.CompletedProcess[str]:
+    if args[0] == "start":
+        guard_tree(tree)
     clean = {k: v for k, v in os.environ.items() if k.lower() not in ADDRESS_NAMES}
     # seed_blind.py refuses a key inside its repository, so the state is beside the tree.
     clean |= {"HOME": str(tree / "home"), "XDG_STATE_HOME": str(_state(tree))}
@@ -211,7 +214,7 @@ def _other_server(kind: str) -> Iterator[int]:
             yield port
         return
     with ThreadingHTTPServer(("127.0.0.1", 0), Other) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        serve_in_thread(server)
         try:
             yield server.server_port
         finally:
@@ -848,6 +851,7 @@ def test_a_given_grid_with_no_history_gives_a_warning(tree: Path, base: int) -> 
     grid = tree / "scripts" / "demo" / "mock_es.py"
     where = ("--data-dir", str(tree / "data"))
     with subprocess.Popen([sys.executable, str(grid), "--testbed", "--port", str(base + 1)]) as up:
+        guard_process(up.pid)
         try:
             _wait_for_port(base + 1)
             url = f"http://127.0.0.1:{base + 1}"

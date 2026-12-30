@@ -224,6 +224,14 @@ export function withheldPhrase(g: WithheldGuess, label: (v: string) => string = 
 /** A stored value in reading form: a role label, a port list, or the scalar. */
 export function valueText(field: DossierFieldName, value: string | null, json: unknown): string | null {
   const scalar = (value ?? '').trim();
+  // The stored value of Addressing is "yes" or "no". The fact row prints a
+  // confident one as static or DHCP, and a weak one read "Addressing: yes"
+  // (P-14). The identity sentence reads the stored value, not this text.
+  if (field === 'is_static_addressed') {
+    const v = scalar.toLowerCase();
+    if (v === 'yes') return 'static';
+    if (v === 'no') return 'DHCP';
+  }
   if (scalar) return field === 'role' ? roleLabel(scalar) : scalar;
   if (json == null) return null;
   const ports = portsView(json);

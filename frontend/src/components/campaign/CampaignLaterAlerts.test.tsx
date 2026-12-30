@@ -38,7 +38,7 @@ const LATER = '2026-10-29T15:08:41Z';
 const RULE_ROW = PAIR.rules[0];
 const view = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter>);
 /** Open the fold that holds the facts of the activity (walk 2026-12-06, objects-w4). */
-const openActivity = () => fireEvent.click(screen.getByRole('button', { name: 'Expand Activity and order of events' }));
+const openActivity = () => fireEvent.click(screen.getByRole('button', { name: 'Activity and order of events', expanded: false }));
 
 describe('the span of a campaign', () => {
   it('ends at the last activity', () => {

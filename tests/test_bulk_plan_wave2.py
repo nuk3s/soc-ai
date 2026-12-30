@@ -253,7 +253,17 @@ def test_the_chat_effect_line_states_the_effect_of_each_type() -> None:
     )
     # NEGATIVE CONTROL: the types of Needs you keep Needs you.
     assert line("archive", plan, 3, by_type={"investigation": 3}) == (
-        "Takes 3 items out of Needs you and out of the lists. Writes nothing to Security Onion."
+        "Takes 3 items out of the lists. Those that wait leave Needs you too. "
+        "Writes nothing to Security Onion."
+    )
+    # A record that did not wait does not go to Needs you with a Restore.
+    assert line("restore", plan, 3, by_type={"investigation": 3}) == (
+        "Puts 3 items back in the lists. Those that wait come back to Needs you too. "
+        "Writes nothing to Security Onion."
+    )
+    assert line("restore", plan, 1, by_type={"campaign": 1}) == (
+        "Puts 1 item back in the lists. If it waits, it comes back to Needs you too. "
+        "Writes nothing to Security Onion."
     )
     # A Dismiss states the effect of its type (dogfood 2026-12-15).
     assert line("dismiss", plan, 3, by_type={"lead": 3}).startswith("Sets 3 leads to dismissed")

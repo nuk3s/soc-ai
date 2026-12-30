@@ -2,7 +2,7 @@
 // the model. The step showed the query only, although the store keeps the
 // rows. The table pages, a long value wraps whole, a row opens all of its
 // fields and its document, and a link opens the query in Security Onion.
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv, TimelineStep } from '../lib/types';
@@ -16,6 +16,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 }));
 
 import { leadColumns, STEP_ROWS_PAGE, stepRowsBounds } from '../components/StepRows';
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation } from './Investigation';
 
 const LONG = `/api/${'a'.repeat(300)}`;

@@ -234,11 +234,15 @@ describe('HuntDetail — Investigate a finding', () => {
     )!;
     expect(openLink.getAttribute('href')).toBe('/investigation/inv-9');
     // The card states the verdict, and the brief counts it: a hunt the
-    // server did not plan counts the verdicts on its cards (hunt-f1).
-    const fp = screen.getAllByText(/false positive/i);
-    expect(fp.length).toBe(2);
-    expect(fp.some((el) => /1 false positive/.test(el.textContent ?? ''))).toBe(true);
-    expect(screen.getByText('0.81')).toBeInTheDocument();
+    // server did not plan counts the verdicts on its cards (hunt-f1). Each
+    // place is read alone, because the host and finding map states the verdict
+    // too, and that map loads later than the cards.
+    expect(within(screen.getByTestId('hunt-found')).getByText(/false positive/i)).toHaveTextContent(
+      /1 false positive/,
+    );
+    const findings = within(screen.getByTestId('hunt-findings-section'));
+    expect(findings.getByText(/false positive/i)).toBeInTheDocument();
+    expect(findings.getByText('0.81')).toBeInTheDocument();
     // A link never re-promotes. The button under it did that on a double
     // click, and the server answered with the same investigation.
     fireEvent.click(openLink);
@@ -414,6 +418,8 @@ describe('HuntDetail — a hunt started from a lead', () => {
   const LEAD_HUNT: HuntDetailData = {
     ...huntFixture([f0]),
     kind: 'lead',
+    // The hunt starts after the observations that formed its lead.
+    ts: '2026-09-18T11:00:00Z',
     objective: '[lead 12] Investigate 10.1.2.3. The lead formed from a finding and off hours.',
   };
 

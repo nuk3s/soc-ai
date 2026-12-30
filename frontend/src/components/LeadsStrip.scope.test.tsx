@@ -58,7 +58,7 @@ describe('the leads heading on the Hunts page', () => {
     await waitFor(() => expect(heading.textContent).toContain('73 need a decision'));
     expect(getLeadCounts).toHaveBeenCalledWith();
     // The scope is visible text, not a hover.
-    expect(screen.getByTestId('leads-scope').textContent).toBe('all open');
+    expect(screen.getByTestId('leads-scope').textContent).toBe('at any age');
   });
 
   it('says the list holds the newest rows of a larger set', async () => {
@@ -80,7 +80,7 @@ describe('the leads heading on the Hunts page', () => {
     mountHunts();
     const heading = await screen.findByTestId('leads-heading');
     await waitFor(() => expect(heading.textContent).toContain('1 needs a decision'));
-    expect(screen.getByTestId('leads-scope').textContent).toBe('all open');
+    expect(screen.getByTestId('leads-scope').textContent).toBe('at any age');
     expect(screen.queryByTestId('leads-capped')).toBeNull();
   });
 

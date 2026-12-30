@@ -192,7 +192,7 @@ AuditKind = Literal[
     # completed and its audit trail silently did not.
     "model_battery",
     # alert ownership / triage-state changes (soc_ai/api/webui/routes_alert_actions.py
-    # POST /alerts/assign). Emitted best-effort on assign / state-change / unassign so a
+    # POST /alerts/assign). Emitted best-effort on assign / state-change / unassign / undo so a
     # multi-analyst team has a trail of who took (or released) a rule and moved it through
     # owned → in_review → done. A failed audit index must never break the assignment write.
     "assignment",

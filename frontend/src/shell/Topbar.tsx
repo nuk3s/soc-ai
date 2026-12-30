@@ -120,8 +120,10 @@ export function notificationSummary(
 ): string {
   const rest =
     total !== null && (total.floor || total.n > events)
-      ? `${events} loaded of ${windowTotalText(total)} notifications`
-      : `${events} notification${events === 1 ? '' : 's'}${more ? ' loaded' : ''}`;
+      ? `${events} of ${windowTotalText(total)} notifications`
+      : more
+        ? `${events} or more notifications`
+        : `${events} notification${events === 1 ? '' : 's'}`;
   // "Could not count what needs you" stays: the block reads "0+" (H1-D10).
   if (countShown && typeof need === 'number' && !(need === 0 && floor)) return events > 0 ? rest : '';
   const head =
@@ -174,6 +176,9 @@ export const BELL_READ_FAILED = 'soc-ai could not read the notifications.';
 
 /** The window of the bell: the last 24 hours, the default of the Notifications page. */
 const BELL_WINDOW = pageWindow('24h', null);
+
+/** How many faults the bell panel shows above its list. */
+const BELL_FAULTS = 3;
 
 /** The height of the health panel and the bell panel. It leaves the demo
  *  banner and the bar, and the content scrolls inside it. The bell panel was
@@ -305,14 +310,20 @@ export function Topbar() {
     // last 24 hours. The dismissals of the local storage of this browser
     // move to the server once (lib/notifications.ts).
     void migrateLocalDismissals();
+    // The start order of the reads. A change of the health and the poll can
+    // read at once, and an older answer that lands late states an older list.
+    let started = 0;
+    let landed = 0;
     const load = () => {
+      const n = ++started;
       const asked = limitRef.current;
       return getNotifications(
         { limit: asked, eventsOnly: true, after: getClearedAt() },
         BELL_WINDOW.bounds(),
       )
         .then((list) => {
-          if (!alive) return;
+          if (!alive || n < landed) return;
+          landed = n;
           setReceived(list.length);
           setLimit(asked);
           setCut(list.more === true);
@@ -321,7 +332,7 @@ export function Topbar() {
           setNotifs(visibleNotifications(list));
         })
         .catch(() => {
-          if (alive) setNotifsFailed(true);
+          if (alive && n > landed) setNotifsFailed(true);
         });
     };
     loadRef.current = load;
@@ -354,6 +365,23 @@ export function Topbar() {
       stopNeedsYou();
     };
   }, [ready]);
+
+  // The state of each dependency in one text. A dependency that goes down or
+  // answers again starts a read of the bell: the header said "connected", and
+  // the bell held the fault for up to 60 seconds (dogfood 2026-12-27, WK2-02).
+  // The first answer starts no read, because the bell reads at the start.
+  const depStates = health
+    ? [system.healthFailed, ...[health.es, health.llm, health.so, health.pcap, health.audit].map((c) => c && upstreamState(c))].join()
+    : null;
+  const seenStates = useRef<string | null>(null);
+  const [healthTurn, setHealthTurn] = useState(0);
+  useEffect(() => {
+    const before = seenStates.current;
+    seenStates.current = depStates;
+    if (before === null || before === depStates) return;
+    setHealthTurn((t) => t + 1);
+    loadRef.current();
+  }, [depStates]);
 
   const demo = useDemo();
   const { toast } = useToast();
@@ -408,11 +436,15 @@ export function Topbar() {
   // A leg that soc-ai does not know yet is no fault, and no reason for a
   // green "connected" either (review 2026-12-12, round 3, state F).
   const healthUnknown = healthList.filter((c) => upstreamState(c) === 'unknown').length;
-  const healthOk =
+  const healthGood =
     health !== null && !healthFailed && healthDown === 0 && healthDegraded === 0 && healthUnknown === 0;
+  // A good answer is no state of now while the next read gets no answer: the
+  // pill said "connected" for up to 105 s (panel of 1.6.2, M12).
+  const healthLate = healthGood && system.healthLate === true;
+  const healthOk = healthGood && !healthLate;
   const healthState: UpstreamState | null = healthOk
     ? 'ok'
-    : health === null || healthFailed
+    : health === null || healthFailed || healthLate
       ? null
       : healthDown > 0
         ? 'down'
@@ -423,7 +455,7 @@ export function Topbar() {
     ? healthAnswered(system.healthError)
       ? HEALTH_CHECK_FAILED_LABEL
       : HEALTH_FAILED_LABEL
-    : health === null
+    : health === null || healthLate
       ? 'checking'
       : healthOk
         ? 'connected'
@@ -434,7 +466,7 @@ export function Topbar() {
           ]
             .filter(Boolean)
             .join(', ');
-  // grey = initial load or a leg that soc-ai does not know yet; amber = a
+  // grey = initial load, a read with no answer yet or a leg that soc-ai does not know yet; amber = a
   // dependency degraded; red = a dependency down, or a failed health read
   // (amber until SS-18 of the dogfood of 2026-12-25); green = all ok
   const healthColor = healthFailed
@@ -495,12 +527,20 @@ export function Topbar() {
   const behind = hasMoreNotifications(received, limit, cut);
   // The threats and the decisions come before the faults, so the 12 rows of
   // the bell can hold no fault of a window that has one. The whole window
-  // states the faults of a cut list.
-  const whole = useWholeWindow(ready && behind, BELL_WINDOW.key, () => BELL_WINDOW.bounds());
+  // states the faults of a cut list. It is read again when the count of the
+  // faults or the health changes, so its rows are no older than the list.
+  const whole = useWholeWindow(
+    ready && behind,
+    BELL_WINDOW.key,
+    () => BELL_WINDOW.bounds(),
+    `${counted?.n}:${healthTurn}`,
+  );
   const loadedFaults = events.filter(isFaultRow);
   const loadedIds = new Set(events.map((n) => n.id));
-  const faultsBelow = (whole?.rows ?? []).filter((n) => isFaultRow(n) && !loadedIds.has(n.id)).length;
-  const listed = loadedFaults.length + faultsBelow;
+  const faultsBelow = (whole?.rows ?? []).filter((n) => isFaultRow(n) && !loadedIds.has(n.id));
+  // The panel shows the first faults above the list. The rest stay one line.
+  const faultsUnshown = faultsBelow.length - Math.min(faultsBelow.length, BELL_FAULTS);
+  const listed = loadedFaults.length + faultsBelow.length;
   // The whole window holds 200 rows at most, so 200 threats can hide a fault
   // from it too. The count of the server holds each fault (SS-03).
   const faults = Math.max(listed, counted?.n ?? 0, whole?.faults?.n ?? 0);
@@ -512,9 +552,15 @@ export function Topbar() {
   const byServer = whole ? whole.faults : counted;
   const faultFloor =
     whole && !whole.more ? false : byServer ? byServer.floor : behind || cut;
-  const need = needsYou.data ? threatDecisionCount(needsYou.data) : null;
-  const floor = needsYou.data ? threatDecisionFloor(needsYou.data) : false;
-  const review = needsYou.data ? reviewCount(needsYou.data) : null;
+  // soc-ai does not answer: an old mark and an old count are no state of now.
+  // The badges of the menu have the same rule (dogfood 2026-12-27, SS-18). A
+  // read that fails alone keeps the last answer.
+  const marked = faults > 0 && !(system.healthFailed && notifsFailed);
+  const countUnread = needsYou.failed && (system.healthFailed || !needsYou.data);
+  const count = countUnread ? null : needsYou.data;
+  const need = count ? threatDecisionCount(count) : null;
+  const floor = count ? threatDecisionFloor(count) : false;
+  const review = count ? reviewCount(count) : null;
   // The name states a floor in words: it read "34 need you" for a count that
   // missed a part (dogfood 2026-10-19, R1-D18). While the count loads, the
   // name states no count.
@@ -528,19 +574,19 @@ export function Topbar() {
         : floor
           ? 'could not count what needs you'
           : null;
-  const bellHead = ['Notifications', waits, faults > 0 ? faultWords(faults, faultFloor) : null]
+  const bellHead = ['Notifications', waits, marked ? faultWords(faults, faultFloor) : null]
     .filter(Boolean)
     .join(', ');
   const bellName = review !== null && review > 0 ? `${bellHead}. ${reviewText(review)}` : bellHead;
   const showSummary = notifs.length > 0 || (need ?? 0) > 0 || (review ?? 0) > 0 || needsYou.failed;
   // The decision parts, shown above the events. The review line follows them.
-  const needsYouParts = needsYouLines(needsYou.data);
-  const showNeedsYouBlock = needsYouParts.length > 0 || needsYouReviewLine(needsYou.data) !== null;
+  const needsYouParts = needsYouLines(count);
+  const showNeedsYouBlock = needsYouParts.length > 0 || needsYouReviewLine(count) !== null;
   const [windowCount, setWindowCount] = useState<number | null>(null);
   const total = windowTotal(events, { more: behind, cut }, whole, windowCount);
   const more = canLoadMore(events, behind, whole, total);
   const summary = notificationSummary(
-    needsYou.data ? need : needsYou.failed ? null : undefined,
+    count ? need : needsYou.failed ? null : undefined,
     events.length,
     floor,
     needsYouParts.length > 0,
@@ -584,6 +630,107 @@ export function Topbar() {
   const crumb2Shown = crumb2 ? (crumb2WordShown ?? shownName ?? crumb2Short) : null;
   const crumb2Fits =
     useCrumbFits(barRef, crumb2Shown, [secondClockOn, healthLabel, crumbPage, crumb2Waits]) && crumb2Shown !== null;
+
+  // One notification of the panel, in the list and in the box of the faults.
+  const bellRow = (nt: Notification) => {
+    const opens = !!nt.href && (settingsLinks || !needsAdmin(nt.href));
+    const body = (
+      <>
+        <div className="text-body leading-[1.45]">
+          {/* The notice names a hunt by its whole head line. The
+              dropdown is narrow, so the browser clamps the title to
+              three lines and the hover holds the whole text. The
+              server cut the objective at 80 characters, mid-word. */}
+          {/* A change of a campaign wears the campaign mark. */}
+          {isCampaignRow(nt) && (
+            <>
+              <CampaignNoticeMark stage={nt.stage} />{' '}
+            </>
+          )}
+          <span
+            data-testid="bell-title"
+            className="break-words"
+            title={notificationTitleWords(nt.title, nt.outcome)}
+          >
+            {notificationTitleWords(nt.title, nt.outcome)}
+          </span>
+          {/* How a hunt ended, from its outcome field. */}
+          {nt.outcome && (
+            <>
+              {' '}
+              <HuntOutcomeChip outcome={nt.outcome} />
+            </>
+          )}
+          {/* A run against planted synthetic scenarios must never read
+              as a real one — badge it wherever the row appears. */}
+          {nt.isSynthEval && (
+            <>
+              {' '}
+              <SyntheticEvalBadge />
+            </>
+          )}
+        </div>
+        {nt.at ? (
+          // Every time of the console is in UTC (owner decision),
+          // as on the Notifications page. The bell read only "9h
+          // ago" (review 2026-12-06, decide-f6). The age stays in
+          // the hover text.
+          <UtcTime
+    testId="notification-at"
+              iso={nt.at}
+              seconds={false}
+              age
+              className="mt-1 block w-fit font-mono text-meta tabular-nums text-faint"
+            />
+        ) : (
+          formatNotificationWhen(nt.when) && (
+            <div className="mt-1 text-meta text-faint">{formatNotificationWhen(nt.when)}</div>
+          )
+        )}
+      </>
+    );
+    return (
+      <div
+        key={nt.id}
+        className={`flex gap-2.5 border-b border-border-faint px-3.5 py-3 hover:bg-surface-3${opens ? ' cursor-pointer' : ''}`}
+        /* A click anywhere on the row opens it, the way the old block
+           did; the body button below carries the keyboard path and
+           its click bubbles here. Dismiss stops the bubble. */
+        onClick={opens ? () => openNotif(nt) : undefined}
+      >
+        <span
+          className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
+          style={{ background: TONE[nt.tone], boxShadow: `0 0 7px ${TONE[nt.tone]}` }}
+        />
+        {/* The body is a real button when the row leads somewhere, so it
+            sits in the Tab order beside Dismiss. As a div with an
+            onClick, Tab skipped it, and the only thing the keyboard
+            could do to a notification was make it disappear. */}
+        {opens ? (
+          <button type="button" className="min-w-0 flex-1 text-left">
+            {body}
+          </button>
+        ) : (
+          <div className="min-w-0 flex-1">{body}</div>
+        )}
+        {/* No dismiss control on a finding the server says must not be
+            silenceable from local storage: an audit record whose content no
+            longer matches its own hash. */}
+        {nt.dismissible !== false && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDismiss(nt.id);
+            }}
+            aria-label="Dismiss"
+            className="flex flex-none self-start p-0.5 text-faint hover:text-text"
+          >
+            <X size={13} />
+          </button>
+        )}
+      </div>
+    );
+  };
 
   return (
     // `topbar` makes the bar a container: its parts give way by the room of
@@ -842,13 +989,14 @@ export function Topbar() {
               {healthFailed} The console reads it again in 15 seconds.
             </div>
           )}
-          {!healthFailed && health === null && (
+          {!healthFailed && (health === null || healthLate) && (
             <div className="px-3.5 py-6 text-center text-meta text-faint"><LoadingInline>Checking</LoadingInline></div>
           )}
           {/* The rows of Status. After a failed read an older "up" is no state
               of now. */}
           {health !== null &&
             !healthFailed &&
+            !healthLate &&
             healthPanelRows(health).map((r) => {
               const color = DEP_COLOR[r.state];
               return (
@@ -900,7 +1048,7 @@ export function Topbar() {
         className="relative flex h-8 w-8 flex-none items-center justify-center rounded-control border border-border-2 text-dim hover:border-border-strong hover:text-text"
       >
         <Bell size={16} />
-        {faults > 0 && (
+        {marked && (
           <span
             data-testid="notif-badge"
             // A pill on the corner, clear of the glyph: at 11 px a square
@@ -954,13 +1102,6 @@ export function Topbar() {
               className="border-b border-border-2 px-3.5 py-2.5"
             />
           )}
-          {/* The mark of the bell stands for a fault that these rows do not
-              hold, so the panel says where it is. */}
-          {faultsBelow > 0 && (
-            <div data-testid="bell-faults-below" className="border-b border-border-2 px-3.5 py-2 text-meta text-text-2">
-              {`${faultWords(faultsBelow, false)} ${faultsBelow === 1 ? 'is' : 'are'} lower in the list. Select Show more to load ${faultsBelow === 1 ? 'it' : 'them'}.`}
-            </div>
-          )}
           {faultsBeyond > 0 && (
             <div data-testid="bell-faults-beyond" className="border-b border-border-2 px-3.5 py-2 text-meta text-text-2">
               {`${faultWords(faultsBeyond, faultFloor)} ${faultsBeyond === 1 && !faultFloor ? 'is' : 'are'} after the ${NOTIFICATIONS_MAX} notifications that this list can load. Dismiss notifications to load ${faultsBeyond === 1 && !faultFloor ? 'it' : 'them'}.`}
@@ -972,118 +1113,36 @@ export function Topbar() {
               it leaves no empty area. */}
           <div
             data-testid="bell-list"
-            className={`max-h-[min(60vh,560px)] overflow-y-auto ${events.length > 2 ? 'min-h-[160px]' : 'flex-none'}`}
+            className={`max-h-[min(60vh,560px)] overflow-y-auto ${events.length + faultsBelow.length > 2 ? 'min-h-[160px]' : 'flex-none'}`}
           >
+          {/* The mark of the bell stands for a fault that the list does not
+              hold yet, so the panel shows the fault itself. It had a sentence
+              only, and the analyst had to load the rows to find the fault
+              (dogfood 2026-12-27, SS2-01). The faults scroll with the list, so
+              Show more and the link under the list stay in view. */}
+          {faultsBelow.length > 0 && (
+            <div data-testid="bell-faults" className="border-b border-border-2 bg-surface-2">
+              <h2 className="px-3.5 pt-2.5 text-meta font-normal text-dim">Faults</h2>
+              {faultsBelow.slice(0, BELL_FAULTS).map(bellRow)}
+              {faultsUnshown > 0 && (
+                <div data-testid="bell-faults-below" className="px-3.5 py-2 text-meta text-text-2">
+                  {`${faultsUnshown} more ${faultsUnshown === 1 ? 'fault is' : 'faults are'} lower in the list. Select Show more to see ${faultsUnshown === 1 ? 'it' : 'them'}.`}
+                </div>
+              )}
+            </div>
+          )}
           {events.length === 0 && (
             <div className="px-3.5 py-6 text-center text-meta text-faint">
               {notifsFailed
                 ? BELL_READ_FAILED
                 : more
-                  ? 'No notification is loaded. Select Show more to load more.'
+                  ? 'The list shows no notification. Select Show more to see more.'
                   : total?.floor
-                    ? 'No notification is loaded. More notifications can exist, but this list cannot load them.'
+                    ? 'The list shows no notification. More notifications can exist, but this list cannot show them.'
                     : showNeedsYouBlock ? 'No other notifications.' : NO_NOTIFICATIONS}
             </div>
           )}
-          {events.map((nt) => {
-            const opens = !!nt.href && (settingsLinks || !needsAdmin(nt.href));
-            const body = (
-              <>
-                <div className="text-body leading-[1.45]">
-                  {/* The notice names a hunt by its whole head line. The
-                      dropdown is narrow, so the browser clamps the title to
-                      three lines and the hover holds the whole text. The
-                      server cut the objective at 80 characters, mid-word. */}
-                  {/* A change of a campaign wears the campaign mark. */}
-                  {isCampaignRow(nt) && (
-                    <>
-                      <CampaignNoticeMark stage={nt.stage} />{' '}
-                    </>
-                  )}
-                  <span
-                    data-testid="bell-title"
-                    className="break-words"
-                    title={notificationTitleWords(nt.title, nt.outcome)}
-                  >
-                    {notificationTitleWords(nt.title, nt.outcome)}
-                  </span>
-                  {/* How a hunt ended, from its outcome field. */}
-                  {nt.outcome && (
-                    <>
-                      {' '}
-                      <HuntOutcomeChip outcome={nt.outcome} />
-                    </>
-                  )}
-                  {/* A run against planted synthetic scenarios must never read
-                      as a real one — badge it wherever the row appears. */}
-                  {nt.isSynthEval && (
-                    <>
-                      {' '}
-                      <SyntheticEvalBadge />
-                    </>
-                  )}
-                </div>
-                {nt.at ? (
-                  // Every time of the console is in UTC (owner decision),
-                  // as on the Notifications page. The bell read only "9h
-                  // ago" (review 2026-12-06, decide-f6). The age stays in
-                  // the hover text.
-                  <UtcTime
-            testId="notification-at"
-            iso={nt.at}
-            seconds={false}
-            age
-            className="mt-1 block w-fit font-mono text-meta tabular-nums text-faint"
-          />
-                ) : (
-                  formatNotificationWhen(nt.when) && (
-                    <div className="mt-1 text-meta text-faint">{formatNotificationWhen(nt.when)}</div>
-                  )
-                )}
-              </>
-            );
-            return (
-              <div
-                key={nt.id}
-                className={`flex gap-2.5 border-b border-border-faint px-3.5 py-3 hover:bg-surface-3${opens ? ' cursor-pointer' : ''}`}
-                /* A click anywhere on the row opens it, the way the old block
-                   did; the body button below carries the keyboard path and
-                   its click bubbles here. Dismiss stops the bubble. */
-                onClick={opens ? () => openNotif(nt) : undefined}
-              >
-                <span
-                  className="mt-1 h-[7px] w-[7px] flex-none rounded-full"
-                  style={{ background: TONE[nt.tone], boxShadow: `0 0 7px ${TONE[nt.tone]}` }}
-                />
-                {/* The body is a real button when the row leads somewhere, so it
-                    sits in the Tab order beside Dismiss. As a div with an
-                    onClick, Tab skipped it, and the only thing the keyboard
-                    could do to a notification was make it disappear. */}
-                {opens ? (
-                  <button type="button" className="min-w-0 flex-1 text-left">
-                    {body}
-                  </button>
-                ) : (
-                  <div className="min-w-0 flex-1">{body}</div>
-                )}
-                {/* No dismiss control on a finding the server says must not be
-                    silenceable from local storage: an audit record whose content no
-                    longer matches its own hash. */}
-                {nt.dismissible !== false && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDismiss(nt.id);
-                    }}
-                    aria-label="Dismiss"
-                    className="flex flex-none self-start p-0.5 text-faint hover:text-text"
-                  >
-                    <X size={13} />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+          {events.map(bellRow)}
           {/* The API cut the list at the limit. A full answer can have more
               behind it, so the control loads 20 more rows. */}
           {more && (

@@ -149,7 +149,7 @@ function counts() {
 const WAITS_TWO = {
   total: '2 decisions wait on you.',
   filter: 'Investigations2',
-  heading: ['True positive investigations'],
+  heading: ['No severity · 2'],
 };
 
 beforeEach(() => {
@@ -217,7 +217,7 @@ describe('every count moves in the frame of an undo by the key u (Q1)', () => {
       expect(counts()).toEqual({
         total: '1 decision waits on you.',
         filter: 'Investigations1',
-        heading: ['True positive investigations · 1 waits · 1 decided'],
+        heading: ['No severity · 1 waits · 1 decided'],
       }),
     );
     press('u');
@@ -285,7 +285,7 @@ describe('a put back from the fold "Decided from this list" (Q1, Q2)', () => {
       expect(counts()).toEqual({
         total: '1 decision waits on you.',
         filter: 'Investigations1',
-        heading: ['True positive investigations'],
+        heading: ['No severity · 1'],
       }),
     );
     expect(within(fold).queryByRole('status')).toBeNull();

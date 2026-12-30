@@ -14,8 +14,8 @@ import { alertsHref } from '../components/HostKpis';
 import { investigationsHref } from '../components/HostInvestigations';
 import { HostObservations } from '../components/HostObservations';
 import { LeadsStrip } from '../components/LeadsStrip';
-import { ErrorState, ObjectSkeleton } from '../components/States';
-import { getEntity, getHostActivity, isNotFound, resolveMachine } from '../lib/api';
+import { ErrorState, ObjectSkeleton, StaleNotice } from '../components/States';
+import { getEntity, getHostActivity, isNotFound, onNeedsYouChanged, resolveMachine } from '../lib/api';
 import { cn } from '../lib/cn';
 import {
   ENTITY_TYPE_LABEL,
@@ -226,9 +226,16 @@ export function Entity() {
     return getEntity(value, notMachine ? hint : null, asked.query()).then((payload) => ({ win: asked, payload }));
   }, [value, hint, win.key]);
   const { loading, error, refetch } = read;
+  // This page has no timer. Each write that changes what waits sends this
+  // event: a chat card, and a decision on a lead of the page. The answer said
+  // that an investigation waits until a reload (HHC2-03).
+  useEffect(() => onNeedsYouChanged(refetch), [refetch]);
   const data = read.data?.payload ?? null;
   const dataWin = read.data?.win ?? win;
   const type = data && data.value === value ? entityType(data) : null;
+  // A read after a write can fail. The answer on screen is then still the
+  // answer for this value and this window, so the page keeps it and says so.
+  const keepsAnswer = type !== null && dataWin.key === win.key;
 
   // The traffic of an address that no machine holds, from the grid. A user
   // and a domain have no such read. The read waits for the type, so a value
@@ -325,28 +332,38 @@ export function Entity() {
       <div className="mx-auto max-w-workstation">
         {!machineSettled || (loading && !data) ? (
           <ObjectSkeleton label="Loading entity" back={false} />
-        ) : error ? (
+        ) : error && !keepsAnswer ? (
           <ErrorState error={error} onRetry={refetch} label="this entity" />
         ) : !data ? (
           <ErrorState error={new Error('Entity not found')} />
         ) : (
-          <EntityBody
-            data={data}
-            hostLink={hostLink}
-            win={dataWin}
-            pageWin={win}
-            traffic={
-              isAddress
-                ? {
-                    win,
-                    activity: shownActivity,
-                    error: activity.error,
-                    loading: activity.loading,
-                    onRetry: activity.refetch,
-                  }
-                : null
-            }
-          />
+          <>
+            {error && (
+              <StaleNotice
+                since={read.lastUpdated}
+                onRefresh={refetch}
+                reason="refresh-failed"
+                className="mb-3"
+              />
+            )}
+            <EntityBody
+              data={data}
+              hostLink={hostLink}
+              win={dataWin}
+              pageWin={win}
+              traffic={
+                isAddress
+                  ? {
+                      win,
+                      activity: shownActivity,
+                      error: activity.error,
+                      loading: activity.loading,
+                      onRetry: activity.refetch,
+                    }
+                  : null
+              }
+            />
+          </>
         )}
       </div>
     </div>
@@ -429,6 +446,7 @@ function EntityBody({
   // record still states a wait (review of lane H 2026-12-15). A value with
   // no record in the window and no wait keeps the one line of the window.
   const waiting = s.waitingCount ?? null;
+  const waits = (waiting ?? 0) > 0;
   const waitLine = !empty || (waiting ?? 0) > 0 ? entityWaitLine(waiting, noun, { anyAge: true }) : null;
   const waitLinks = entityWaitLinks(s, `${investigationsHref(data.value)}&view=needs_you`);
   const stated = factsStatedAbove(s);
@@ -630,16 +648,22 @@ function EntityBody({
       </div>
 
       <div data-tour="entity-timeline" className="mt-6">
-        {data.timeline.length === 0 && empty && !hostLink ? null : data.timeline.length === 0 ? (
+        {data.timeline.length === 0 && (empty || waits) && !hostLink ? null : data.timeline.length === 0 ? (
           // One left dim line, the one empty style of the console (review
           // 2026-12-05, system-19). A value that soc-ai knows nothing about
-          // says so in the header, so the line does not say it again.
+          // says so in the header, so the line does not say it again. The
+          // sentence is out while an investigation waits: the box at the top
+          // names one, and the two read as a contradiction (HHC2-01).
           <p data-testid="entity-records-empty" className="break-words text-body text-dim">
-            No hunt finding and no investigated alert of the {win.label} names{' '}
-            <span className="font-mono text-text-2">{data.value}</span>.
+            {!waits && (
+              <>
+                No hunt finding and no investigated alert of the {win.label} names{' '}
+                <span className="font-mono text-text-2">{data.value}</span>.
+              </>
+            )}
             {hostLink && (
               <>
-                {' '}
+                {!waits && ' '}
                 <Link to={hostLink.to} className="text-accent hover:underline">
                   Open the machine page for {hostLink.ip}.
                 </Link>

@@ -33,6 +33,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { ApiError, emitNeedsYouChanged } from '../lib/api';
 import { DISMISS_LEAVES_TEXT, DISMISS_SCOPE_FAILED, DISMISS_SCOPE_READING } from '../lib/dismissScope';
+import { withoutDocIds } from '../lib/headline';
 import { NO_UNDO } from '../lib/writeWords';
 import {
   ACK_COUNTING,
@@ -53,7 +54,6 @@ import {
   actionConfirmText,
   actionTargetText,
   consequenceText,
-  withoutDocIds,
   dismissedByWords,
 } from './WaitingActions';
 import { rationaleWithoutAnyOverride } from './ActionCard';
@@ -154,7 +154,7 @@ describe('the row controls', () => {
       screen.getByRole('button', { name: /^Add comment: Security Onion case case-7, /, description: 'Security Onion case case-7' }),
     ).toBeTruthy();
     expect(
-      screen.getByRole('button', { name: /^Dismiss: /, description: `The alert of ${RULE}` }),
+      screen.getByRole('button', { name: /^Dismiss this action: /, description: `The alert of ${RULE}` }),
     ).toBeTruthy();
     expect(screen.queryByRole('button', { name: /Execute/ })).toBeNull();
   });
@@ -165,7 +165,7 @@ describe('the row controls', () => {
     await user.tab();
     expect(document.activeElement?.textContent).toBe('Escalate to case');
     await user.tab();
-    expect(document.activeElement?.textContent).toBe('Dismiss');
+    expect(document.activeElement?.textContent).toBe('Dismiss this action');
   });
 
   it('turns the write off and states the reason when the server says so', () => {
@@ -178,7 +178,7 @@ describe('the row controls', () => {
     expect(screen.queryByTestId('waiting-action-confirm')).toBeNull();
     expect(screen.getByTestId('waiting-action-reason').textContent).toBe(reason);
     // Dismiss writes nothing to Security Onion. The row keeps it.
-    expect(screen.getByRole('button', { name: /^Dismiss: / })).toBeEnabled();
+    expect(screen.getByRole('button', { name: /^Dismiss this action: / })).toBeEnabled();
   });
 
   it('NEGATIVE CONTROL: a replay row offers no write, whatever the flag says', () => {
@@ -867,49 +867,36 @@ describe('the line of a row that keeps a receipt', () => {
 
   // Review 2026-12-06, decide-f13: the line opened with a noun phrase, "The
   // finding X.", and an escalate wore a check mark, which reads as done.
-  it('leads with the buttons, then states the write with its target in one sentence', () => {
+  // P-06 of 1.7.0-rc2: the sentence is text for a screen reader, and the fold
+  // "What the buttons do" states it on screen one time.
+  it('describes each button with the write and its target, with no sentence on screen', () => {
     mountLine();
     const line = screen.getByTestId('waiting-action-INV-1-0');
-    const button = within(line).getByRole('button', { name: /Escalate to case/ });
-    // The row names the rule on line 2: the line reads "of this rule", and
-    // the rule name stays for a screen reader (walk 3 2026-12-06, decide-x6).
-    const text = within(line).getByTestId('waiting-action-consequence');
-    expect(text.querySelector('[aria-hidden]')).toHaveTextContent(
-      /^Opens one Security Onion case for the alerts of this rule on these machines\.$/,
-    );
     const full = `Opens one Security Onion case for the alerts of ${RULE} on these machines.`;
-    expect(text.querySelector('.sr-only')).toHaveTextContent(full);
-    expect(button.compareDocumentPosition(text) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const text = within(line).getByTestId('waiting-action-consequence');
+    expect(text).toHaveTextContent(full);
+    expect(text).toHaveClass('sr-only');
+    const button = within(line).getByRole('button', { name: /Escalate to case/, description: full });
     expect(button).toHaveAttribute('data-variant', 'primary');
-    // The sentence is the description of the button.
-    expect(within(line).getByRole('button', { name: /Escalate to case/, description: full })).toBe(button);
+    // The hover states it too.
+    expect(button).toHaveAttribute('title', full);
+    expect(within(line).getByRole('button', { name: /^Dismiss/, description: full })).toBeInTheDocument();
     // An escalate wears a case icon, never the check of a done write.
     expect(button.querySelector('.lucide-briefcase')).not.toBeNull();
     expect(button.querySelector('.lucide-check')).toBeNull();
   });
 
-  it('reads "for the finding" when line 2 names the finding, and keeps the name for a screen reader (decide-y11)', () => {
-    mountLine({ action: { ...escalate, target: RULE, targetType: 'finding' as const } });
-    const text = screen.getByTestId('waiting-action-consequence');
-    expect(text.querySelector('[aria-hidden]')).toHaveTextContent(/^Opens a Security Onion case for the finding\.$/);
-    expect(text.querySelector('.sr-only')).toHaveTextContent(`Opens a Security Onion case for the finding ${RULE}.`);
-  });
-
-  it('NEGATIVE CONTROL: a finding with another name keeps the name on screen', () => {
+  it('names the finding of the case', () => {
     mountLine({ action: { ...escalate, target: 'Other finding', targetType: 'finding' as const } });
-    const text = screen.getByTestId('waiting-action-consequence');
-    expect(text.querySelector('[aria-hidden]')).toBeNull();
-    expect(text).toHaveTextContent(/^Opens a Security Onion case for the finding Other finding\.$/);
+    expect(screen.getByTestId('waiting-action-consequence')).toHaveTextContent(
+      /^Opens a Security Onion case for the finding Other finding\.$/,
+    );
   });
 
-  it('hides the consequence while the confirm of the write states it', async () => {
-    getActionScope.mockResolvedValue({ tool: 'escalate', scope: 'alert', count: 1, hosts: 1, held: 0, rangeLabel: '', sentence: '', cases: [] });
-    mountLine();
-    const text = screen.getByTestId('waiting-action-consequence');
-    expect(text).not.toHaveClass('sr-only');
-    fireEvent.click(screen.getByRole('button', { name: /Escalate to case/ }));
-    await screen.findByTestId('waiting-action-confirm');
-    expect(text).toHaveClass('sr-only');
+  it('NEGATIVE CONTROL: the line of the Investigations list keeps its target on screen', () => {
+    mountLine({ buttonsFirst: false });
+    expect(screen.queryByTestId('waiting-action-consequence')).toBeNull();
+    expect(screen.getByText(`The alert of ${RULE}`)).not.toHaveClass('sr-only');
   });
 
   it('sets the caution of the confirm in neutral text, with an amber icon only', async () => {
@@ -1020,7 +1007,7 @@ describe('Dismiss', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'ana', at: '2026-10-20T10:00:00Z' });
     restoreAction.mockResolvedValue({ dismissed: false, by: 'ana', at: '2026-10-20T10:01:00Z' });
     const { onDone, onRestored } = mount(row());
-    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss this action: / }));
     expect(dismissAction).not.toHaveBeenCalled();
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(
       'The press dismisses this recommended action. soc-ai records your name and the time. You can undo it.',
@@ -1048,7 +1035,7 @@ describe('Dismiss', () => {
     mount(row({ waitingActions: [ack] }));
     // The list asks nothing for a row before the press on Dismiss.
     expect(getDismissScope).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss this action: / }));
     expect(getDismissScope).toHaveBeenCalledWith([{ id: 'INV-1', index: 1 }]);
     expect(screen.getByTestId('waiting-action-confirm').textContent).toContain(DISMISS_SCOPE_READING);
     expect(confirmDismiss().disabled).toBe(true);
@@ -1065,7 +1052,7 @@ describe('Dismiss', () => {
   it('states a failed read of the scope and holds the press no longer', async () => {
     getDismissScope.mockRejectedValueOnce(new Error('The request did not return in 20 s.'));
     mount(row());
-    fireEvent.click(screen.getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(screen.getByRole('button', { name: /^Dismiss this action: / }));
     await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
     const text = screen.getByTestId('waiting-action-confirm').textContent;
     expect(text).toContain(DISMISS_SCOPE_FAILED);
@@ -1075,7 +1062,7 @@ describe('Dismiss', () => {
   it('reads the scope again when Needs you changes while the confirm is open', async () => {
     mount(row({ waitingActions: [escalate, ack] }));
     const line = screen.getByTestId('waiting-action-INV-1-0');
-    fireEvent.click(within(line).getByRole('button', { name: /^Dismiss: / }));
+    fireEvent.click(within(line).getByRole('button', { name: /^Dismiss this action: / }));
     await waitFor(() => expect(confirmDismiss().disabled).toBe(false));
     expect(screen.getByTestId('waiting-action-confirm').textContent).not.toContain(DISMISS_LEAVES_TEXT);
     // The other action of the row leaves: this Dismiss is now the last one.
@@ -1293,7 +1280,7 @@ describe('the escalate of a blocked finding case', () => {
     expect(link.getAttribute('href')).toBe('/investigation/INV-F');
     expect(screen.queryByRole('button', { name: ACTION_VERB.escalate })).toBeNull();
     // Dismiss stays: it writes nothing to Security Onion.
-    expect(screen.getByRole('button', { name: /^Dismiss: / })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /^Dismiss this action: / })).toBeTruthy();
     expect(line.textContent).not.toContain('Escalate to case');
     expect(getActionScope).not.toHaveBeenCalled();
     expect(executeAction).not.toHaveBeenCalled();
@@ -1381,7 +1368,7 @@ describe('the focus after a write of the row', () => {
     dismissAction.mockResolvedValue({ dismissed: true, by: 'a', at: '2026-12-20T00:00:00Z' });
     getDismissScope.mockResolvedValue({ leaves: [] });
     const { onDone } = mount(row());
-    press(screen.getByRole('button', { name: /^Dismiss: / }));
+    press(screen.getByRole('button', { name: /^Dismiss this action: / }));
     const confirm = screen.getByRole('button', { name: onRow('Confirm dismiss') });
     await waitFor(() => expect(confirm).toBeEnabled());
     press(confirm);

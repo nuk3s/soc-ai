@@ -15,25 +15,11 @@ permissions:
   contents: read
 
 jobs:
-  ci:
-    name: lint + typecheck + test
+  # The static checks, apart from the tests: a finding shows after a few minutes.
+  lint:
+    name: lint + typecheck
     runs-on: ubuntu-24.04
-    # Raised 10 -> 30 (2026-08-16): the backend suite crossed the old cap as it
-    # grew past ~4300 tests — the degraded-grid publish was killed at exactly
-    # 10m0s with everything passing, the same failure shape the internal CI
-    # config has recorded at 10m, 20m and 35m. The pytest step now runs the
-    # suite under pytest-xdist (every test already owns its store under
-    # tmp_path) and the app-boot fixture copies a migrated template instead
-    # of migrating from scratch; measure a few green runs at that shape before
-    # bringing this back down.
-    # 45 since release 1.6.1: the suite holds about 13,700 tests, and the pytest
-    # step alone took 26 minutes on the runner. The tag run of 1.6.1 reached the
-    # limit of 30 minutes, so the image build and the release did not start.
-    # 90 since release 1.6.2: the suite holds about 21,450 tests. The rate of
-    # 1.6.1 gives about 40 minutes for the pytest step. A measured suite of 123
-    # worker minutes gives about 61 minutes on two CPUs. Both leave no margin
-    # under 45, because the other steps add some minutes.
-    timeout-minutes: 90
+    timeout-minutes: 15
 
     steps:
       - uses: actions/checkout@v7
@@ -63,19 +49,100 @@ jobs:
       - name: mypy
         run: uv run mypy soc_ai/
 
-      # Every test owns its store (the autouse fixture chdirs into tmp_path and
-      # the data dir is relative), so the suite splits across the runner's
-      # cores. `--dist loadfile` keeps a module's tests on one worker, which is
-      # what its module-scoped fixtures assume. The flags stay out of pyproject
-      # addopts so a targeted local run is unchanged. pytest-cov combines the
-      # per-worker data before the 80% gate.
+  # The backend suite, as 4 jobs at the same time. One job took 67 minutes for
+  # about 26,400 tests. The list `shard` is the only place of the count of jobs.
+  # tests/backend_shard.py selects the test files of each job by their measured
+  # seconds. The limit of 45 minutes is more than 2 times the 17 minutes that a
+  # quarter of 67 minutes gives. No run has measured the 4 jobs yet.
+  #
+  # Every test owns its store (the autouse fixture chdirs into tmp_path and
+  # the data dir is relative), so a shard also splits across the runner's
+  # cores. `--dist loadfile` keeps a module's tests on one worker, which is
+  # what its module-scoped fixtures assume. The flags stay out of pyproject
+  # addopts so a targeted local run is unchanged.
+  #
+  # One shard covers a part of the code only, so its own limit is 0. The job
+  # `coverage` applies the 80% gate to the whole suite.
+  backend:
+    name: backend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
       - name: pytest
-        run: uv run pytest -n auto --dist loadfile
+        env:
+          CI_NODE_INDEX: ${{ matrix.shard }}
+          CI_NODE_TOTAL: ${{ strategy.job-total }}
+          COVERAGE_FILE: coverage-data/shard-${{ matrix.shard }}
+        run: >-
+          uv run pytest -n auto --dist loadfile
+          -p tests.backend_shard --cov-fail-under=0
+
+      - name: keep the coverage data
+        uses: actions/upload-artifact@v7
+        with:
+          name: coverage-shard-${{ matrix.shard }}
+          path: coverage-data/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The 80% gate on the whole suite. The job starts only after each shard passed.
+  coverage:
+    name: coverage gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    needs: [backend]
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Install dependencies
+        run: uv sync --all-extras --dev
+
+      - name: get the coverage data of each shard
+        uses: actions/download-artifact@v8
+        with:
+          pattern: coverage-shard-*
+          path: coverage-data
+          merge-multiple: true
+
+      - name: combine
+        run: uv run coverage combine coverage-data/*
+
+      - name: coverage gate
+        run: uv run coverage report --show-missing --fail-under=80
 
   # The store on PostgreSQL. The store test modules carry the `postgres` marker
   # (tests/conftest.py). With SOC_AI_TEST_DATABASE_URL set, each marked test
-  # gets a fresh database on the service below and runs against it. The `ci`
-  # job runs the same modules on SQLite. The image is pinned to a version and a
+  # gets a fresh database on the service below and runs against it. The
+  # `backend` jobs run the same modules on SQLite. The image is pinned to a version and a
   # digest, the same rule as docker-compose.yml. The password belongs to a
   # throwaway service that lives for this job only.
   store-postgres:
@@ -122,12 +189,12 @@ jobs:
   # The React SPA (frontend/) — typecheck + unit tests (vitest) + production
   # build so a broken UI can't land silently. There is no eslint setup yet
   # (no dependency, no config, no `lint` script); tsc is the only static gate.
+  # The two runs of the tests are jobs of their own, because one job with all
+  # the parts took 19 to 22 minutes on the 1.6.2 runs.
   frontend:
-    name: frontend typecheck + test + build
+    name: frontend typecheck + build
     runs-on: ubuntu-24.04
-    # The two test steps took 19 to 22 minutes on the 1.6.2 runs. A limit of 20
-    # minutes cancelled the job of the release run.
-    timeout-minutes: 40
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -146,23 +213,61 @@ jobs:
       - name: typecheck
         run: npm run typecheck
 
+      - name: build
+        run: npm run build
+
+  frontend-test:
+    name: frontend tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: install
+        run: npm ci
+
       - name: test
         run: npm test
 
-      # The same suite with the loaded-runner order made the usual order
-      # (src/test/loadedScheduler.ts). A test that reads the page before it
-      # finishes rendering fails here on every run, instead of now and then on
-      # a busy runner. Four such tests failed GitHub runs in October 2026.
+  # The same suite with the loaded-runner order made the usual order
+  # (src/test/loadedScheduler.ts). A test that reads the page before it
+  # finishes rendering fails here on every run, instead of now and then on
+  # a busy runner. Four such tests failed GitHub runs in October 2026.
+  frontend-test-loaded:
+    name: frontend tests under the loaded order
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: install
+        run: npm ci
+
       - name: test under the loaded order
         run: npm run test:loaded
-
-      - name: build
-        run: npm run build
 
   # The scale harness: a synthetic estate of 2,000 hosts through the dossier
   # sweep, the machine clustering, the profile build and the prior sweep. Each
   # stage stays under a budget of wall time, searches and peak memory. The
-  # `ci` job's run ignores tests/scale (pyproject addopts), so the harness runs
+  # `backend` jobs ignore tests/scale (pyproject addopts), so the harness runs
   # here on its own, with no coverage gate. `-s` prints the stage table.
   scale:
     name: scale harness (2,000 hosts)
@@ -185,22 +290,32 @@ jobs:
         run: uv sync --all-extras --dev
 
       - name: pytest (scale)
-        run: uv run pytest --override-ini "addopts=" --no-header -v -s -m scale tests/scale/
+        run: >-
+          uv run pytest --override-ini "addopts=" --no-header -v -s -m scale tests/scale/
+          --ignore=tests/scale/test_demo_isolation.py --ignore=tests/scale/test_demo_caches.py
+
+      # The demo tests measure no time, so 3 processes share them.
+      - name: pytest (scale, demo)
+        run: >-
+          uv run pytest --override-ini "addopts=" --no-header -v -n 3 -m scale
+          tests/scale/test_demo_caches.py tests/scale/test_demo_isolation.py
 
   # End-to-end browser smoke: drives the SEEDED DEMO STACK (seed + mock ES/LLM +
   # the real app serving frontend/dist) through login → alerts → investigation
   # permalink → hunt → config, asserting the walkthrough checklist + zero console
-  # errors. Excluded from the `ci` job's coverage-gated run (pyproject addopts
+  # errors. Excluded from the coverage-gated run of the `backend` jobs (pyproject addopts
   # `--ignore=tests/browser`); runs here in isolation under `-m browser`.
-  # The suite runs as 2 jobs at the same time since 2026-12-27. The limit of each job
-  # is 50 minutes. The suite holds 985 tests, and one serial job of the lab pipeline
-  # reached the same limit at 95 %. The list `shard` is the only place of the count of
-  # jobs. tests/browser/shard.py selects the test files of each job.
+  # The suite runs as 2 jobs at the same time since 2026-12-27, because one serial job
+  # of the lab pipeline reached its limit. The limit of each job is 50 minutes. The list
+  # `shard` is the only place of the count of jobs. tests/browser/shard.py selects the
+  # test files of each job.
+  # The jobs wait for the short checks only. A wait for the backend suite added its
+  # whole time to the time of the workflow.
   browser-smoke:
     name: browser smoke (E2E)
     runs-on: ubuntu-24.04
     timeout-minutes: 50
-    needs: [ci, frontend]
+    needs: [lint, frontend]
     strategy:
       fail-fast: false
       matrix:
@@ -239,12 +354,15 @@ jobs:
 
       # Override the coverage-gated addopts (which also carries
       # `--ignore=tests/browser`) so this job collects + runs ONLY the browser
-      # smoke, with no coverage gate applied.
+      # smoke, with no coverage gate applied. The command names the time limit
+      # of a test again, because addopts carries that limit too.
       - name: pytest (browser smoke)
         env:
           CI_NODE_INDEX: ${{ matrix.shard }}
           CI_NODE_TOTAL: ${{ strategy.job-total }}
-        run: uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/
+        run: >-
+          uv run pytest --override-ini "addopts=" -p tests.hang_limit --timeout=600 --timeout-method=signal
+          --no-header -v -m browser tests/browser/
 
   # Strict docs build on every PR, so a page renamed out from under mkdocs.yml's
   # nav or a broken internal link fails here and not in the post-merge Pages

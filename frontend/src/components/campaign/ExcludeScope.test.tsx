@@ -40,7 +40,7 @@ function openConfirm(c: CampaignDetail, runId: string) {
   const onDecided = vi.fn();
   const view = render(tree(c, onDecided));
   fireEvent.click(
-    within(screen.getByTestId('fold-investigations')).getByRole('button', { name: 'Expand Investigations' }),
+    within(screen.getByTestId('fold-investigations')).getByRole('button', { name: 'Investigations', expanded: false }),
   );
   fireEvent.click(within(screen.getByTestId(`member-${runId}`)).getByRole('button', { name: /^Exclude/ }));
   const confirm = screen.getByTestId('member-exclude-confirm');
@@ -161,7 +161,7 @@ describe('two open confirms on the campaign page', () => {
         </Routes>
       </MemoryRouter>,
     );
-    fireEvent.click(await screen.findByRole('button', { name: 'Expand Investigations' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Investigations', expanded: false }));
     for (const runId of ['run-seed', 'run-shell']) {
       fireEvent.click(within(screen.getByTestId(`member-${runId}`)).getByRole('button', { name: /^Exclude/ }));
       fireEvent.change(within(confirmOf(runId)).getByLabelText('Reason'), { target: { value: 'A test.' } });

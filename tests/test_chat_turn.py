@@ -28,6 +28,8 @@ from soc_ai.agent.context import InvestigationContext
 from soc_ai.agent.narrative_grounding import NOTHING_GROUNDED_REPLY
 from soc_ai.webui.chat_turn import ChatTaskManager, ChatTurnSpec, TurnInputs, run_chat_turn
 
+from tests.loop_clock import pass_time
+
 _TEMPLATE = "You are a test assistant.\n\n## Context\n{context}"
 
 
@@ -314,13 +316,10 @@ async def test_a_stuck_finish_after_the_answer_is_produced_still_resolves() -> N
         )
 
     with _patched(), patch("soc_ai.webui.chat_turn._TAIL_TIMEOUT_S", 0.02):
-        # The wait_for is a test-harness safety net, not the mechanism under
-        # test: on unfixed code this call never returns (spec.finish hangs
-        # with nothing bounding it), so without it a regression would hang
-        # the whole suite instead of failing this one test.
-        await asyncio.wait_for(
-            run_chat_turn(state, _spec(prepare=_prepare, finish=_stuck_finish)), timeout=2.0
-        )
+        # No limit of real time here: the stuck write ends by itself, so a turn
+        # with no bound on its tail returns with "done" as its last row and
+        # fails the asserts. A limit of 2 s could also fire on a busy machine.
+        await run_chat_turn(state, _spec(prepare=_prepare, finish=_stuck_finish))
 
     assert calls[0]["status"] == "done"  # the answer was produced and an attempt made to save it
     assert calls[-1]["status"] == "error"  # the tail's own timeout unstuck the row
@@ -960,14 +959,15 @@ async def test_backstop_fires_when_the_task_is_cancelled() -> None:
 # results, from a no-tools pass, with the tools in the meta.
 
 
-# The deadline of the cut-off turns. The tool call must finish before it. That
-# takes under 50 ms on an idle box, and the old 0.3 s left a loaded runner little
-# room. The hang after the tool call is 30 s, so the deadline always fires.
-_CUT_OFF_S = 1.5
+# The deadline of the cut-off turns. It has the length of a real one, and no test
+# waits for it: the model moves the clock of the loop past it after the tool call.
+# A short real deadline (0.3 s, then 1.5 s) fired before the first model step on a
+# busy machine, and the row then held no tool.
+_CUT_OFF_S = 300
 
 
 def _cut_off_agent(tool_result: str) -> Any:
-    """A real agent whose model calls one tool, then hangs past any deadline."""
+    """A real agent whose model calls one tool, then hangs past the deadline."""
     from pydantic_ai import Agent
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
     from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -983,6 +983,8 @@ def _cut_off_agent(tool_result: str) -> Any:
                     )
                 ]
             )
+        pass_time(_CUT_OFF_S)
+        # A turn with no deadline ends here, so the test fails and does not hang.
         await asyncio.sleep(30)
         return ModelResponse(parts=[TextPart("too late")])
 
@@ -1090,9 +1092,85 @@ async def test_a_failed_partial_pass_keeps_the_tools_on_the_timeout_row() -> Non
 
     assert finish.last["status"] == "error"
     assert finish.last["content"] == (
-        "soc-ai stopped after 1.5 seconds with no answer. Ask a narrower question."
+        "soc-ai stopped after 300 seconds with no answer. Ask a narrower question."
     )
     assert finish.last["meta"]["tools"] == ["t_query_events_oql"]
+
+
+def _agent_cut_off_in_a_tool(at_call: int) -> Any:
+    """A real agent that calls one tool again and again. The deadline passes at the
+    end of call ``at_call``, while the graph hands over the result of the tool."""
+    from pydantic_ai import Agent
+    from pydantic_ai.messages import ModelResponse, ToolCallPart
+    from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+    calls: list[str] = []
+
+    async def _explore(_messages: list[Any], _info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[ToolCallPart(tool_name="t_query_events_oql", args={"query": "q"})]
+        )
+
+    agent: Any = Agent(FunctionModel(_explore), output_type=str)
+
+    @agent.tool_plain
+    async def t_query_events_oql(query: str) -> str:
+        calls.append(query)
+        if len(calls) == at_call:
+            pass_time(_CUT_OFF_S)
+        # A turn with no deadline ends here, so the test fails and does not hang.
+        assert len(calls) <= at_call + 2
+        return f"result {len(calls)}"
+
+    return agent
+
+
+async def _run_cut_off_in_a_tool(at_call: int, seen: list[Any]) -> _Finish:
+    state = _state()
+    ctx = _ctx(state)
+    finish = _Finish()
+
+    async def _prepare() -> TurnInputs:
+        return TurnInputs(
+            ctx=ctx,
+            seed_context="Grid: lab",
+            question="q",
+            system_prompt=_TEMPLATE,
+            build_agent=lambda _m, _c, _p: _agent_cut_off_in_a_tool(at_call),
+        )
+
+    with patch.multiple(
+        "soc_ai.webui.chat_turn",
+        build_investigator_model=MagicMock(return_value=_synth_model("One result.", seen)),
+        inventory_prompt_block=AsyncMock(return_value=""),
+    ):
+        await run_chat_turn(state, _spec(prepare=_prepare, finish=finish, timeout_s=_CUT_OFF_S))
+    return finish
+
+
+async def test_a_deadline_at_the_end_of_the_first_tool_is_a_timeout() -> None:
+    """The graph raises ``anyio.ClosedResourceError`` when the deadline fires while a
+    step hands over its result. The row read "The chat turn failed. Try again." and
+    named no tool."""
+    finish = await _run_cut_off_in_a_tool(1, [])
+
+    assert finish.last["status"] == "error"
+    assert finish.last["content"] == (
+        "soc-ai stopped after 300 seconds with no answer. Ask a narrower question."
+    )
+    assert finish.last["meta"] == {"tools": ["t_query_events_oql"], "timed_out": True}
+
+
+async def test_a_deadline_at_the_end_of_a_later_tool_gives_a_partial_answer() -> None:
+    """The result of the first tool stands when the deadline fires in the second."""
+    seen: list[Any] = []
+    finish = await _run_cut_off_in_a_tool(2, seen)
+
+    assert finish.last["status"] == "done"
+    assert finish.last["content"].endswith("One result.")
+    assert finish.last["meta"]["partial"] is True
+    assert finish.last["meta"]["tools"] == ["t_query_events_oql"] * 2
+    assert "result 1" in str(seen[0][0])
 
 
 async def test_an_unreachable_gateway_reads_as_the_gateway() -> None:

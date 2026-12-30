@@ -46,6 +46,6 @@ describe('the shared system state after a write', () => {
     act(() => emitHealthChanged());
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
     expect(getHealth).toHaveBeenCalledTimes(2);
-    expect(screen.getByTestId('sentence').textContent).toContain('A write to the Security Onion API failed.');
+    expect(screen.getByTestId('sentence').textContent).toContain('A write to Security Onion failed.');
   });
 });

@@ -130,11 +130,9 @@ export function SameFlowBlock({
             {opposite ? <AlertTriangle size={15} /> : <Link2 size={15} />}
           </span>
           <div className="text-body font-semibold">Same two machines</div>
-          <span className="font-mono text-meta text-faint">
-            {count}
-            {partial ? '+' : ''}
-          </span>
         </div>
+        {/* The sentence states the count with its noun and the time limit. The
+            title held the bare number too (AL-20, CI2-09). */}
         <div className="text-meta text-dim">{shareSentence(count, partial, 'the two machines of this alert')}</div>
         {opposite && <div className="text-meta font-semibold text-warn">{opposite}</div>}
         {/* Dividers between the detections, and no box around each: one

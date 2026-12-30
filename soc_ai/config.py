@@ -1456,7 +1456,7 @@ class Settings(BaseSettings):
     maxmind_data_dir: Path = Path("/var/lib/soc-ai/maxmind")
     """Directory holding MaxMind GeoLite2 .mmdb files (ASN + City). No command
     downloads them: copy GeoLite2-City.mmdb and GeoLite2-ASN.mmdb here by
-    hand. `maxmind_license_key` only marks the source as configured."""
+    hand."""
 
     cloud_prefix_data_dir: Path = Path("/var/lib/soc-ai/cloud_prefixes")
     """Directory holding vendored cloud-provider prefix JSON files (AWS, GCP,
@@ -1480,9 +1480,8 @@ class Settings(BaseSettings):
     `spamhaus_drop` blocklist source."""
 
     maxmind_license_key: SecretStr | None = None
-    """Free MaxMind GeoLite2 license key. Register at maxmind.com/en/geolite2/signup
-    and put the key in `.env` as `MAXMIND_LICENSE_KEY=...`. Without it,
-    GeoIP/ASN enrichment is disabled (everything else still works)."""
+    """soc-ai does not use this key. The field stays, so an old `.env` still loads.
+    GeoIP and ASN enrichment reads the files in `maxmind_data_dir`."""
 
     blocklist_stale_threshold_days: int = 7
     """How many days a blocklist file can be without refresh before the

@@ -854,7 +854,7 @@ function costCell(detail: AnalyticDetail): { value: string; sub: string; title: 
       value: String(runs),
       sub: runs === 1 ? 'detector sweep' : 'detector sweeps',
       title:
-        'The profile sweeps that ran this learned detector over the window. The detector reads the grid and builds its own baseline. The sweep records no document count and no runtime for it.',
+        'The profile sweeps that ran this learned detector over the window. The detector reads the grid and builds its own baseline. The sweep records no event count and no runtime for it.',
     };
   }
   if (runsInProfileSweep(detail.evaluator)) {
@@ -863,13 +863,13 @@ function costCell(detail: AnalyticDetail): { value: string; sub: string; title: 
       value: String(runs),
       sub: runs === 1 ? 'profile sweep' : 'profile sweeps',
       title:
-        'The profile sweeps over the window. A profile sweep reads stored baselines. It records no document count and no runtime.',
+        'The profile sweeps over the window. A profile sweep reads stored baselines. It records no event count and no runtime.',
     };
   }
   return {
     value: ledger.docs_scanned.toLocaleString(),
-    sub: `documents · ${runtimeLine(ledger.runtime_ms)} · ${plural(ledger.sweeps, 'sweep')}`,
-    title: 'Documents scanned and time spent over the window. The sweep record is the source.',
+    sub: `events · ${runtimeLine(ledger.runtime_ms)} · ${plural(ledger.sweeps, 'sweep')}`,
+    title: 'Events read and time spent over the window. The sweep record is the source.',
   };
 }
 
@@ -1050,7 +1050,7 @@ function Body({
       <div>
         {/* An analytic scoped to user accounts linked every account to the
             host dossier, which is keyed on an address and cannot hold one. */}
-        <div className="mb-1.5 text-body font-semibold">Recent observations · by entity</div>
+        <div className="mb-1.5 text-body font-semibold">Recent hits by entity</div>
         {detail.recent.length === 0 ? (
           <div data-testid="analytic-nothing-observed" className="text-meta text-dim">
             {nothingObserved(detail, sweep)}
@@ -1065,13 +1065,14 @@ function Body({
                 >
                   {r.entity}
                 </Link>
-                {/* Observations, the unit the ledger counts. "seen 7 times"
-                    sat beside "OBSERVATIONS 5" and counted repeat sightings. */}
+                {/* Hits, the unit of the cell Hits above. The list read
+                    "1 observation" for the same record (HHC-39). "seen 7
+                    times" counted repeat sightings. */}
                 <span
                   className="text-meta text-dim"
-                  title="Observations this analytic wrote on this entity in the last 30 days."
+                  title="Hits of this analytic on this entity in the last 30 days."
                 >
-                  {plural(r.count, 'observation')}
+                  {plural(r.count, 'hit')}
                 </span>
                 <span className="text-meta text-dim" title={timeTitle(r.last)}>
                   · {ago(r.last)}

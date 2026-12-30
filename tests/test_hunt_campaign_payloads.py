@@ -38,6 +38,7 @@ LINK_KEYS = {
     "state",
     "beyondAuthorization",
     "beyondWaits",
+    "investigationStage",
 }
 
 

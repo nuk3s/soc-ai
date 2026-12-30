@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom';
 
 import { getObservations, type EntityObservation } from '../lib/api';
+import { useChatActionRefresh } from '../lib/chatActions';
 import { plainEvidence } from '../lib/hostDossier';
 import { kindLabel, sourceLabel, sourceTitle } from '../lib/kinds';
 import { anchoredSummary } from '../lib/observationWords';
@@ -198,6 +199,11 @@ export function HostObservations({
     [entityKey, win ? win.key : days, read === undefined],
     { refetchInterval: read ? undefined : 300_000 },
   );
+  // A chat card can change the verdict and the lead of a row. The page that
+  // holds the read sends it again itself.
+  useChatActionRefresh(() => {
+    if (!read) own.refetch();
+  });
   const data = read ?? own;
   // The label states the window of the rows it shows, not the one just asked
   // for while the read is in flight.

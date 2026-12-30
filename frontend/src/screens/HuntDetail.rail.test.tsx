@@ -190,7 +190,7 @@ describe('the hunt page after the review of 2026-12-06', () => {
 
   const SPLIT = hunt({
     outcome: 'threats_confirmed',
-    outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+    outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
     assessment: 'no_malicious_indication',
     affectedHosts: ['192.0.2.26', 'securityonion', '198.51.100.46'],
     findings: [

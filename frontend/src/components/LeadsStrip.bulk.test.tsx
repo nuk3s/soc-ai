@@ -196,9 +196,10 @@ describe('the selection on the leads list', () => {
     expect(list.previousElementSibling).toBe(before);
     expect(head.className).not.toContain('sticky');
     // The bulk buttons are the one Button of the console, with no literal colour.
-    const dismiss = within(bar()).getByRole('button', { name: /^Dismiss/ });
-    expect(dismiss.getAttribute('style')).toBeNull();
-    expect(dismiss.getAttribute('data-variant')).toBe('secondary');
+    // The preview of the server fills the first verb that applies.
+    const dismiss = () => within(bar()).getByRole('button', { name: /^Dismiss/ });
+    await waitFor(() => expect(dismiss().getAttribute('data-variant')).toBe('primary'));
+    expect(dismiss().getAttribute('style')).toBeNull();
   });
 
   it('clears the selection when the tab changes', async () => {

@@ -15,6 +15,8 @@ import re
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -49,14 +51,14 @@ def test_the_popover_of_sixteen_siblings_fits_the_screen(page: Page, demo_stack:
     base: str = demo_stack["base_url"]
     manifest: dict = demo_stack["manifest"]
     page.set_viewport_size(_VIEW)
-    page.goto(f"{base}/app/login", wait_until="networkidle")
+    open_page(page, f"{base}/app/login")
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
     page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
 
     page.route(re.compile(r".*/api/v1/alerts\?.*"), _with_siblings)
-    page.goto(f"{base}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts")
     chip = page.get_by_test_id("same-flow-chip").first
     expect(chip).to_be_visible(timeout=_WAIT_MS)
     chip.click()

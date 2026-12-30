@@ -486,6 +486,7 @@ function CampaignListRow({
       decisionLabel={waits ? `Actions for ${row.title}` : undefined}
       consequence={waits ? DECIDE_CAMPAIGN_WRITES : undefined}
       waitAge={age?.text}
+      waitOld={age?.old}
     />
   );
 }

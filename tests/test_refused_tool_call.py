@@ -60,7 +60,7 @@ async def test_a_refused_write_has_a_result_and_its_step_reads_refused() -> None
     timeline, tool_calls, pivots, _oracle = _build_timeline(events, terminal=True)
     (step,) = [s for s in timeline if s.tool == "ack_alert"]
     assert (step.title, step.group) == ("Acknowledge: refused", "Decision")
-    assert step.detail.startswith("refused: The agent cannot write to Security Onion.")
+    assert step.detail.startswith("refused: soc-ai does not let the model write to Security Onion.")
     assert (tool_calls, pivots) == (0, 0)
     # The record is no evidence, live or stored.
     assert count_successful_tool_calls(messages) == 0

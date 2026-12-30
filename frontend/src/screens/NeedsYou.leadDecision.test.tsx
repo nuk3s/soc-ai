@@ -201,16 +201,53 @@ describe('the machine of a lead row on Needs you', () => {
     });
     mountQueue();
     await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`jump01 ${address} Lead 16`));
-    expect(screen.getByTestId('needs-you-item-detail').textContent).toContain(` on jump01 at ${address}`);
+    expect(screen.getByTestId('needs-you-item-reason').textContent).toContain(` on jump01 at ${address}`);
     // The machine chip repeated the title.
-    expect(screen.getAllByText(address, { exact: false }).filter((el) => el.children.length === 0)).toHaveLength(2);
+    expect(screen.getByTestId('needs-you-item').textContent!.split(address)).toHaveLength(3);
   });
 
   it('NEGATIVE CONTROL: keeps the address of a machine with no host name', async () => {
     vi.mocked(getLeads).mockResolvedValue([lead({ ...seen, machine_names: {} })]);
     mountQueue();
     await waitFor(() => expect(screen.getByTestId('needs-you-item-title').textContent).toBe(`${address} Lead 16`));
-    expect(screen.getByTestId('needs-you-item-detail').textContent).toContain(` on ${address}`);
+    expect(screen.getByTestId('needs-you-item-reason').textContent).toContain(` on ${address}`);
+  });
+});
+
+// Plan 1.7.0-rc2, P-08. The result of the hunt took the place of the reason of
+// the server, so the row did not state what soc-ai observed.
+describe('the reason of a lead row', () => {
+  const REASON = 'jump01 opened a connection to a new external address on port 4443.';
+  const reasonOf = (row: HTMLElement) => within(row).getByTestId('needs-you-item-reason').textContent;
+  async function show(record: Partial<Lead>, item: Partial<NeedsYouItem> = {}) {
+    vi.mocked(getLeads).mockResolvedValue([lead(record)]);
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [{ ...ITEM, ...item }], total: 1 });
+    mountQueue();
+    const [row] = await screen.findAllByTestId('needs-you-item');
+    await within(row).findByTestId('lead-status');
+    return row;
+  }
+
+  it('states what soc-ai observed, and keeps the result of the hunt in the chip and in the open row', async () => {
+    const row = await show(HUNTED, { reasonShort: REASON, reasonShortLabel: 'why' });
+    expect(reasonOf(row)).toBe(`Why: ${REASON}`);
+    expect(within(row).getByTestId('lead-status')).toHaveTextContent('Threat found');
+    fireEvent.click(within(row).getByRole('button', { name: /^Show the full reason/ }));
+    expect(within(row).getByTestId('needs-you-item-detail-block')).toHaveTextContent('Hunt result: found a threat.');
+  });
+
+  it('states a long reason whole', async () => {
+    const long = `${REASON.slice(0, -1)}, and no other machine of the network used that port in the last 30 days.`;
+    expect(reasonOf(await show(HUNTED, { reasonShort: long, reasonShortLabel: 'why' }))).toBe(`Why: ${long}`);
+  });
+
+  it('NEGATIVE CONTROL: a reason that repeats the sentence of the wait gives way to the sentence of the Leads tab', async () => {
+    const row = await show(HUNTED, { reasonShort: ITEM.why, reasonShortLabel: 'why' });
+    expect(reasonOf(row)).toBe('Why: Hunt result: found a threat.');
+  });
+
+  it('NEGATIVE CONTROL: an older server sends no reason, and the row states the result of the hunt', async () => {
+    expect(reasonOf(await show(HUNTED))).toBe('Why: Hunt result: found a threat.');
   });
 });
 
@@ -268,7 +305,11 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     // Wait for it before the reads stop answering.
     const dismissButton = await within(row).findByRole('button', { name: /^Dismiss: / });
     // The lead states what formed it in a whole sentence (decide-y10).
-    expect(within(row).getByTestId('needs-you-item-extra')).toHaveTextContent(/^Formed from 1 alert\.$/);
+    // The open row states it.
+    const more = within(row).getByRole('button', { name: /^Show the full reason/ });
+    fireEvent.click(more);
+    expect(within(row).getByTestId('needs-you-item-detail')).toHaveTextContent(/^Formed from 1 alert\.$/);
+    fireEvent.click(more);
     vi.mocked(getNeedsYouCount).mockReturnValue(new Promise(() => {}));
     vi.mocked(getNeedsYouItems).mockReturnValue(new Promise(() => {}));
     vi.mocked(getLeads).mockReturnValue(new Promise(() => {}));
@@ -292,7 +333,7 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     expect(receipt.textContent?.match(/UTC/g)).toHaveLength(1);
     expect(row).toHaveAttribute('data-decided', 'true');
     // A decided lead row drops the line of what formed it.
-    expect(within(row).queryByTestId('needs-you-item-extra')).toBeNull();
+    expect(within(row).queryByTestId('needs-you-item-expand')).toBeNull();
     // The page marks the count in an effect of the receipt render. The reads
     // never land, so only the press moves the counts.
     await waitFor(() => expect(screen.getByTestId('needs-you-filter-lead')).toHaveTextContent('Leads0'));
@@ -335,8 +376,13 @@ describe('a lead row on Needs you holds the decision line of the Leads tab', () 
     ]);
     mountQueue();
     const [row] = await screen.findAllByTestId('needs-you-item');
-    await within(row).findByTestId('needs-you-lead-campaign-16');
-    expect(within(row).queryAllByRole('button')).toHaveLength(0);
+    fireEvent.click(await within(row).findByRole('button', { name: /^Show the full reason/ }));
+    // The row has the button before the lead record arrives, and the record
+    // holds the name of the campaign.
+    await waitFor(() =>
+      expect(within(row).getByTestId('needs-you-item-detail-block')).toHaveTextContent('192.0.2.30 against 192.0.2.31'),
+    );
+    expect(within(row).queryAllByRole('button').map((b) => b.textContent)).toEqual(['Hide the full reason']);
     expect(primaryOf(row)).toEqual([]);
   });
 });

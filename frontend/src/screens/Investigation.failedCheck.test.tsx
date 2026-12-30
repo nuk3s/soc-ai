@@ -3,7 +3,7 @@
 // timeline. It now folds as "A follow-up check could not run" with the error
 // behind the toggle. The negative control: a tool call that worked keeps its
 // title.
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -15,6 +15,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation, failedToolStep } from './Investigation';
 
 const RAW = "Event search: failed: unknown or forbidden field: 'system.auth.ssh.event'";

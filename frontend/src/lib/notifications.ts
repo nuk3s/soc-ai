@@ -334,7 +334,9 @@ export function dismissMany(ids: string[]): void {
   if (ids.length === 0) return;
   for (const id of ids) pageHide().hidden.add(id);
   announce();
-  void dismissNotifications(ids).catch(() => {
+  // The read of the first announcement can pass the write, and its count of the
+  // faults then holds the dismissed one. The second read holds the write.
+  void dismissNotifications(ids).then(() => announce(), () => {
     // The write failed. The rows stay hidden on this page, and the next load
     // shows them again.
   });
@@ -485,7 +487,7 @@ export function windowTotalText(total: WindowTotal): string {
  * `count` is the number that Dismiss all takes. It is no total alone: the
  * server lists 200 rows at most, 50 failed investigations at most among them.
  * An older server counts them before it leaves out the dismissed ones. The page stated
- * "12 loaded of 200" for a window of 260. So `whole` has to state that nothing
+ * a total of 200 for a window of 260. So `whole` has to state that nothing
  * is missing, and the larger number counts.
  *
  * Null for a whole list, and while `whole` is not read: the list then says
@@ -650,7 +652,7 @@ export function decisionsThatStay(data: NeedsYouCount | null): DecisionPart[] {
 
 function joinWords(words: string[]): string {
   if (words.length <= 1) return words.join('');
-  return `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`;
+  return `${words.slice(0, -1).join(', ')}${words.length > 2 ? ',' : ''} and ${words[words.length - 1]}`;
 }
 
 /**
@@ -831,44 +833,31 @@ export function notificationKind(n: { id: string; group?: unknown }): Notificati
   }
 }
 
-/** The noun for each row source, singular and plural. */
-const ROW_NOUN: Record<string, [string, string]> = {
-  'shadow-hit': ['shadow hit', 'shadow hits'],
-  // The budget moved an analytic to shadow. The row is a hunting row, and
-  // the header called it a system notice (dogfood 2026-10-19, R1-D15).
-  'analytic-held': ['analytic notice', 'analytic notices'],
-  lead: ['lead', 'leads'],
-  campaign: ['campaign change', 'campaign changes'],
-  inv: ['running investigation', 'running investigations'],
-  'inv-failed': ['failed triage', 'failed triages'],
-  'inv-done': ['completed investigation', 'completed investigations'],
-  // One row counts the false positive closures of the window.
-  'inv-fp': ['false positive summary', 'false positive summaries'],
-  'hunt-done': ['finished hunt', 'finished hunts'],
-  'hunt-sweep': ['catalog sweep', 'catalog sweeps'],
-  hunt: ['running hunt', 'running hunts'],
-  'lead-more': ['count of more leads', 'counts of more leads'],
-  'dossier-conflict': ['host disagreement', 'host disagreements'],
+/** What the rows of each type are about, in the count line. */
+const ABOUT: Record<NotificationKind, string> = {
+  system: 'the system',
+  host: 'hosts',
+  campaign: 'campaigns',
+  investigation: 'investigations',
+  hunting: 'hunts',
 };
-const SYSTEM_NOUN: [string, string] = ['system notice', 'system notices'];
 
 /** The server left rows of the window out, and no press loads them. A window
  *  that ends earlier does: the end applies before the server cuts. */
 const NOT_LOADABLE =
-  'More notifications can exist, but the page cannot load them. Select a custom time window that ends earlier to look for them.';
+  'More notifications can exist, but the page cannot show them. Select a custom time window that ends earlier to look for them.';
 
 /**
  * The header line of the Notifications screen.
  *
- * It names only the row types that are present, in list order, with a count
- * each. The header said "shadow hits, leads, hunts and investigations from the
- * last 24 h" whatever the list held, over 10 completed investigations out of
- * 65 (D3).
+ * It names only the types that are present, in the order of the tabs, with a
+ * count each. The parts read `notificationKind`, as the tabs do: the line said
+ * 17 completed investigations and 1 false positive summary over the tab
+ * "Investigations 18" (dogfood 2026-12-27, SS2-03).
  *
  * `more` is true when the API answered with a full list, so more rows can
- * exist. The header then says the count is what was loaded, and that "Show
- * more" loads the rest. It said "the 10 newest" over a list cut at 12 rows,
- * and nothing could load the rest (production 2026-10-14).
+ * exist. The line then names "Show more". It said "12 loaded of 25
+ * notifications", and "loaded" is a word of the mechanism (SS-04).
  *
  * Only finished runs have a window. A lead stays on the list until somebody
  * decides it, whenever it formed, so the window is said once, after the list,
@@ -878,7 +867,7 @@ const NOT_LOADABLE =
  * them. The sentence says so, and an empty list is then no empty window.
  */
 export function describeNotifications(
-  rows: ReadonlyArray<{ id: string }>,
+  rows: ReadonlyArray<{ id: string; group?: unknown }>,
   more: boolean,
   windowWords = 'the last 24 hours',
   /** The total of the window when the list holds a part of it (windowTotal). */
@@ -887,44 +876,40 @@ export function describeNotifications(
   // An empty list states its window once. "0 notifications.", the chip "All
   // 0" and the panel line stated zero three times (walk 4 2026-12-07,
   // decide-y8).
-  if (rows.length === 0 && more) {
-    return total !== null
-      ? `0 of ${windowTotalText(total)} notifications are loaded. Select Show more to load ${total.floor ? 'more' : 'the others'}.`
-      : 'No notification is loaded. More notifications can exist. Select Show more to load them.';
-  }
-  if (rows.length === 0 && total?.floor) return `No notification is loaded. ${NOT_LOADABLE}`;
-  if (rows.length === 0) {
+  if (rows.length === 0 && !more) {
+    if (total?.floor) return `The list shows no notification. ${NOT_LOADABLE}`;
     return windowWords === 'the last 24 hours'
       ? NO_NOTIFICATION_SENTENCE
       : `No notification. Finished investigations and hunts cover ${windowWords}.`;
   }
-  const order: string[] = [];
-  const counts = new Map<string, number>();
-  for (const r of rows) {
-    const prefix = r.id.split(':', 1)[0];
-    const key = prefix in ROW_NOUN ? prefix : 'system';
-    if (!counts.has(key)) order.push(key);
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const parts = order.map((key) => {
-    const n = counts.get(key)!;
-    const [one, many] = ROW_NOUN[key] ?? SYSTEM_NOUN;
-    return `${n} ${n === 1 ? one : many}`;
-  });
-  const list = joinWords(parts);
-  const finished = rows.some((r) => FINISHED_RUNS.has(r.id.split(':', 1)[0]));
-  const window = finished ? ` Finished investigations and hunts cover ${windowWords}.` : '';
+  const parts = NOTIFICATION_KINDS.map((k) => ({ id: k.id, n: rows.filter((r) => notificationKind(r) === k.id).length }))
+    .filter((k) => k.n > 0)
+    .map((k) => `${k.n} about ${ABOUT[k.id]}`);
+  const list = parts.length > 0 ? `: ${joinWords(parts)}` : '';
   // One row has one name on every surface: a notification. The header said
   // "items" and the bell said "events" (dogfood 2026-10-19, V1-S7).
-  const count = `${rows.length} notification${rows.length === 1 ? '' : 's'}`;
-  if (total !== null) {
-    const next = !more
-      ? ` ${rows.length >= NOTIFICATIONS_MAX ? `The page loads ${NOTIFICATIONS_MAX} notifications at most.` : NOT_LOADABLE}`
-      : ` Select Show more to load ${total.floor ? 'more' : 'the others'}.`;
-    return `${rows.length} loaded of ${windowTotalText(total)} notifications: ${list}.${next}${window}`;
-  }
-  if (!more) return `${count}: ${list}.${window}`;
-  return `${count} loaded: ${list}. More notifications exist. Select Show more to load them.${window}`;
+  const count =
+    total !== null
+      ? `${rows.length} of ${windowTotalText(total)} notifications`
+      : rows.length === 0
+        ? 'no notification'
+        : `${rows.length} notification${rows.length === 1 ? '' : 's'}`;
+  const next = more
+    ? total === null
+      ? ` More notifications ${rows.length === 0 ? 'can ' : ''}exist. Select Show more to see them.`
+      : ` Select Show more to see ${total.floor ? 'more' : 'the others'}.`
+    : total === null
+      ? ''
+      : ` ${rows.length >= NOTIFICATIONS_MAX ? `The page shows ${NOTIFICATIONS_MAX} notifications at most.` : NOT_LOADABLE}`;
+  const finished = rows.some((r) => FINISHED_RUNS.has(r.id.split(':', 1)[0]));
+  const window = finished ? ` Finished investigations and hunts cover ${windowWords}.` : '';
+  return `The list shows ${count}${list}.${next}${window}`;
+}
+
+/** The header line under a filter. The count line covers each type and each
+ *  urgency, and the filter shows a part of it. */
+export function describeFiltered(shown: number, held: number, line: string): string {
+  return `The filters show ${shown} of ${held} notifications. Without the filters, ${line.charAt(0).toLowerCase()}${line.slice(1)}`;
 }
 
 /** The rows that report a finished run. Only these have a 24 h window. */

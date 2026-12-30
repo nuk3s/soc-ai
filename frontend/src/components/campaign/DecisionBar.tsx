@@ -74,7 +74,7 @@ function errorText(err: unknown): string {
  *  that Security Onion refused states the reason in that bar. A request for
  *  a case with no readable answer reads calm, with the one button "Try
  *  again". A campaign with a case states since when, who, the link to the
- *  case, the alerts attached, the comments of soc-ai and "Reopen the decision". A closed campaign reads calm: who closed
+ *  case, the alerts attached, the comments of soc-ai and "Open the campaign again". A closed campaign reads calm: who closed
  *  it, when, the reason, the note, the alerts that soc-ai acknowledged, and
  *  the button "Open again". When alerts of the close are left to acknowledge,
  *  the button "Acknowledge the remaining alerts" stands in the row "Waits on

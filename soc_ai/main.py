@@ -59,6 +59,7 @@ from soc_ai.store.config_overrides import apply_to_settings, load_overrides
 from soc_ai.store.db import describe_store, make_engine, make_sessionmaker, run_migrations
 from soc_ai.store.secret_box import make_secret_box
 from soc_ai.tools.enrichment import MispClient
+from soc_ai.tools.write_exec import grid_write_record
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -1181,9 +1182,23 @@ async def _make_audit(settings: Any, elastic: ElasticClient, maker: Any) -> Audi
     if settings.soc_ai_demo:
         return AuditLogger(settings, elastic)
     outbox = AuditOutbox(maker)
+    # Before any writer works: the writes that the last process left open.
+    await outbox.load_stopped()
+    if shown := outbox.stopped.shown():
+        _LOGGER.warning(
+            "The results of earlier writes to Security Onion are not known. "
+            "Count: %d. Open Status to see what to check.",
+            len(shown),
+        )
     audit = AuditLogger(settings, elastic, outbox=outbox)
     audit.write_health.waiting = await outbox.waiting()
     return audit
+
+
+def _share_stopped_writes(state: Any, audit: AuditLogger) -> None:
+    """Give the Security Onion row of the Status page the writes that a stop cut."""
+    if audit.outbox is not None:
+        grid_write_record(state).stopped = audit.outbox.stopped
 
 
 async def _send_waiting_audit(app: Any, settings: Any) -> None:
@@ -2551,6 +2566,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:  # noqa: PLR0915 — li
     app.state.elastic = elastic
     app.state.misp = misp
     app.state.audit = audit
+    _share_stopped_writes(app.state, audit)
     app.state.enrichment = enrichment
     app.state.feed_reloader = feed_reload.FeedReloader(app.state, signature=feed_signature_at_start)
     app.state.decision_signer = decision_signer

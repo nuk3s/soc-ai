@@ -45,6 +45,8 @@ from soc_ai.store.models import EntityObservation, HostMachine
 from soc_ai.triage_models import Impact, InvestigationTranscript, TriageReport, WriteToolName
 from soc_ai.webui.probes import probe_model_fitness
 
+from tests.testbed_server import serve_in_thread
+
 REPO = Path(__file__).resolve().parents[1]
 CASE_SCRIPT = REPO / "scripts" / "testbed" / "fixtures" / "case_script.json"
 GUIDE = REPO / "scripts" / "testbed" / "README.md"
@@ -64,13 +66,13 @@ NEVER_OFFERED = {"t_beacon_profile", "t_get_playbooks"}
 RULE_IN_PROMPT = {"giGnNJ8BHgFdQVgfxbFA", "2CZJNZ8BHgFdQVgfPqK2"}
 # An evidence gate of soc-ai lowers these recorded verdicts. The last five made one
 # kind of lookup, and soc-ai refused it. A refused call is no evidence and resolves no
-# citation (F2 and F3 of the 1.6.2 panel). In the four alerts of NO_REASON_LEFT, each
-# sentence of the recorded summary names a machine, and no record of a copy holds a name.
+# citation (F2 and F3 of the 1.6.2 panel). In the two alerts of NO_REASON_LEFT, each
+# sentence of the recorded summary names a machine. No record of a copy holds a name, and
+# the recorded report gives no address for it. A report that gives an address of a record
+# keeps its sentences, with the address in the place of the name.
 NO_REASON_LEFT = {
-    "0yUv6WAMg6o2BrM6Gdtu",
     "2VoGT5YC551nh84C3k80",
     "6ddy5HXJwx936RC7RJ6o",
-    "iX0aY8OMjgpi6HSyZljK",
 }
 LOWERED = NO_REASON_LEFT | {
     "BrFAqUE5xphNCjf3as4J",
@@ -91,8 +93,7 @@ SAME_SESSION = ("4N6cTp8BwxVkvmc70vqu", "GhvZ9SLmlg8eboJf5JiD")
 
 @contextmanager
 def _serving[S: ThreadingHTTPServer](server: S) -> Iterator[S]:
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
+    thread = serve_in_thread(server)
     try:
         yield server
     finally:

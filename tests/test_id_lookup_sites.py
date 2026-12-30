@@ -501,7 +501,11 @@ def test_an_inherited_ack_carries_the_time_of_its_alert_event() -> None:
     from soc_ai.webui import autotriage
 
     inherited = SimpleNamespace(
-        id="run-1", rule_name="ET TEST", confidence=0.95, verdict="false_positive"
+        id="run-1",
+        rule_name="ET TEST",
+        status="complete",
+        confidence=0.95,
+        verdict="false_positive",
     )
     event = aq.AlertEvent(es_id="ev-1", timestamp=ISO_T, src="a", dst="b", severity="high", host="")
     settings = SimpleNamespace(auto_ack_fp_enabled=True, auto_ack_fp_threshold=0.7)

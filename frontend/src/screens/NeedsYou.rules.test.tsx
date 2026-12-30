@@ -98,16 +98,16 @@ beforeEach(() => {
 });
 
 describe('Needs you: the rules with open false positives', () => {
-  it('puts the rules in their own group after the other investigations and before the alert groups', async () => {
+  it('puts the rules in their own group after the threat decisions and before the alert groups', async () => {
     mount();
     const headings = await screen.findAllByTestId('needs-you-group-heading');
     expect(headings.map((h) => h.textContent)).toEqual([
-      'Other investigations',
+      'No severity · 1',
       'Rules with open false positives',
       'Alert groups with no verdict',
     ]);
     expect(screen.getByTestId('needs-you-scope')).toHaveTextContent(
-      'other investigations, rules with open false positives, then alert groups.',
+      'the rules with open false positives come before the alert groups.',
     );
   });
 

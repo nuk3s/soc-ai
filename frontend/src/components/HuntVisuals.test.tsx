@@ -40,7 +40,7 @@ function renderVisuals(charts: HuntChart[] = [], open = true) {
       <HuntVisuals findings={FINDINGS} charts={charts} />
     </MemoryRouter>,
   );
-  if (open) fireEvent.click(screen.getByRole('button', { name: 'Expand Counts by severity and by host' }));
+  if (open) fireEvent.click(screen.getByRole('button', { name: 'Counts by severity and by host', expanded: false }));
   return out;
 }
 
@@ -156,7 +156,7 @@ describe('HuntVisuals — View as table (non-hover path)', () => {
         <HuntVisuals findings={many} />
       </MemoryRouter>,
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Counts by severity and by host' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Counts by severity and by host', expanded: false }));
     expect(screen.getByText('top 8 of 10')).toBeInTheDocument();
   });
 
@@ -184,7 +184,7 @@ describe('HuntVisuals: the order of the pictures', () => {
     expect(screen.queryByText('Findings breakdown')).toBeNull();
     const map = screen.getByText('Host and finding map');
     expect(!!(map.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Counts by severity and by host' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Counts by severity and by host', expanded: false }));
     expect(screen.getByText('Findings breakdown')).toBeInTheDocument();
     expect(screen.getByText('Host involvement')).toBeInTheDocument();
   });

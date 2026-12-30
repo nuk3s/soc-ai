@@ -68,15 +68,16 @@ export function DataSourcesPanel({
       <div className="mb-1 flex items-center gap-2">
         <div className="text-lead font-semibold">Data sources</div>
         {onToggleCollapse && (
-          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Data sources" />
+          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="Data sources" />
         )}
       </div>
       {!collapsed && (
       <>
       <div className="mb-3 text-body leading-[1.5] text-dim">
         The first row is the grid. soc-ai reads every alert and event from it. soc-ai uses
-        two types of source for enrichment. A local feed sends nothing out of this network. An
-        online lookup is opt-in.{' '}
+        three types of source for enrichment. A local feed sends nothing out of this network. An
+        online lookup is opt-in. A MISP server is optional, and soc-ai sends each lookup to its
+        URL.{' '}
         <HelpText text="Set the provider keys in Settings > API keys. Turn on the online lookups in Settings > Online enrichment." />
       </div>
       <div className="overflow-hidden rounded-panel border border-border bg-surface-1 [container-type:inline-size]">

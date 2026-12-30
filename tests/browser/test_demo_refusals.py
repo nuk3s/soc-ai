@@ -17,6 +17,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 # The web shell investigation: its alert has no recording.
@@ -42,6 +44,10 @@ def _calm(page: Page, sentence: str) -> None:
     expect(page.get_by_text(sentence)).to_have_count(1)
     expect(page.get_by_text(sentence)).to_be_visible()
     text = page.locator("body").inner_text()
+    # The bell shows the faults of the demo first: "Triage failed: ET MALWARE". A title of a
+    # notification is no answer to the press (dogfood 2026-12-27, SS2-01).
+    for title in page.get_by_test_id("bell-title").all_inner_texts():
+        text = text.replace(title, "")
     assert "The API refused" not in text
     assert "failed:" not in text
     assert "aged out" not in text
@@ -107,7 +113,7 @@ def test_the_x_of_a_notification_keeps_the_row(
         rows = desk.get_by_test_id("notification-row")
         close = rows.get_by_role("button", name="Dismiss")
     else:
-        desk.goto(f"{demo_mode_stack['base_url']}/app/hosts", wait_until="networkidle")
+        open_page(desk, f"{demo_mode_stack['base_url']}/app/hosts")
         desk.get_by_role("button", name=re.compile("^Notifications")).first.click()
         rows = desk.get_by_role("button", name="Dismiss", exact=True)
         close = rows
@@ -134,10 +140,14 @@ def test_hunt_this_lead_on_needs_you_and_on_the_lead_page(
     _calm(desk, READ_ONLY)
 
 
-@pytest.mark.parametrize("place", ["page", "bell"])
 @pytest.mark.parametrize(
-    ("control", "sentence"),
-    [("notifications-mark-hits-read", READ_ONLY), ("notifications-dismiss-window", BLOCKED)],
+    ("place", "control", "sentence"),
+    [
+        # The page offers no press on a shadow hit (dogfood 2026-12-27, SS2-02).
+        ("bell", "notifications-mark-hits-read", READ_ONLY),
+        ("page", "notifications-dismiss-window", BLOCKED),
+        ("bell", "notifications-dismiss-window", BLOCKED),
+    ],
 )
 def test_the_two_presses_of_the_notifications(
     desk: Page, demo_mode_stack: dict, place: str, control: str, sentence: str
@@ -145,7 +155,7 @@ def test_the_two_presses_of_the_notifications(
     if place == "page":
         desk.goto(f"{demo_mode_stack['base_url']}/app/notifications?range=30d")
     else:
-        desk.goto(f"{demo_mode_stack['base_url']}/app/hosts", wait_until="networkidle")
+        open_page(desk, f"{demo_mode_stack['base_url']}/app/hosts")
         desk.get_by_role("button", name=re.compile("^Notifications")).first.click()
     desk.get_by_test_id(control).click()
     _calm(desk, sentence)

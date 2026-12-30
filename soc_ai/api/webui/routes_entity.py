@@ -625,7 +625,7 @@ async def _finding_verdicts(
 ) -> dict[tuple[str, int], str]:
     """The verdict on each ``(hunt id, finding ordinal)``, of the investigation that stands.
 
-    The rule of the hunt page (:func:`hunt_svc.can_stand_sql`): a new
+    The rule of the hunt page (:func:`hunt_svc.takes_the_finding`): a new
     investigation that failed with no verdict replaces no earlier one, so the
     earlier verdict stands. One in progress replaces it, and the finding then
     has no verdict.
@@ -638,6 +638,7 @@ async def _finding_verdicts(
             Investigation.status,
             Investigation.verdict,
             Investigation.is_fallback,
+            inv_svc.analyst_verdict_sql().label("person"),
         )
         .where(
             Investigation.hunt_id.in_({h for h, _o in wanted}),
@@ -645,14 +646,17 @@ async def _finding_verdicts(
             inv_svc.not_backtest(),
             hunt_svc.can_stand_sql(),
         )
-        .order_by(Investigation.created_at.desc(), Investigation.id.desc())
+        .order_by(Investigation.created_at, Investigation.id)
     )
     stands: dict[tuple[str, int], str] = {}
+    by_person: set[tuple[str, int]] = set()
     for row in rows.all():
+        group = (str(row.hunt_id), int(row.finding_ordinal))
+        if not hunt_svc.takes_the_finding(row.status, row.person, group in by_person):
+            continue
+        (by_person.add if row.person else by_person.discard)(group)
         judged = hunt_svc.holds_verdict(row.status, row.verdict, row.is_fallback)
-        stands.setdefault(
-            (str(row.hunt_id), int(row.finding_ordinal)), (row.verdict or "") if judged else ""
-        )
+        stands[group] = (row.verdict or "") if judged else ""
     return {group: verdict for group, verdict in stands.items() if verdict and group in wanted}
 
 

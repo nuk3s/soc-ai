@@ -52,6 +52,7 @@ from soc_ai.agent.models import build_investigator_model
 from soc_ai.agent.orchestrator import InvestigationContext, StepEvent, _walk_message
 from soc_ai.agent.prompts import oql_primer_block
 from soc_ai.agent.reasoning import extract_reasoning_trace
+from soc_ai.agent.run_deadline import run_deadline
 from soc_ai.agent.toolset import GRID_BACKED_TOOLS, GRID_UNAVAILABLE_REASON
 from soc_ai.api.hunt_recorder import HuntRecorder
 from soc_ai.api.runner import CancelToken
@@ -888,7 +889,7 @@ async def run_hunt(  # noqa: PLR0915 - one linear streaming flow, like the triag
         # On expiry the TimeoutError falls through to the same partial-report path
         # as budget exhaustion so the hunt lands a grounded PARTIAL report.
         async with (
-            asyncio.timeout(ctx.settings.hunt_run_timeout_s),
+            run_deadline(ctx.settings.hunt_run_timeout_s),
             agent.iter(user_msg, usage_limits=usage_limits) as run,
         ):
             agent_run = run
@@ -1225,6 +1226,9 @@ _GRID_OUTAGE_NOTE = (
     "grid unavailable: every grid query in this hunt failed. The hunt checked "
     "nothing and ruled out nothing."
 )
+# The hunt page reads this title for its next step (GRID_OUTAGE_TITLE in
+# frontend/src/lib/huntBrief.ts). The next step alone names the press, so the
+# card names none.
 _GRID_OUTAGE_TITLE = "Grid unavailable. The hunt read nothing"
 
 # The two evidence-count reasons beside the transport outage. Persisted on the
@@ -1387,8 +1391,7 @@ def _mark_grid_outage(report: Any, failures: int) -> Any:
         title=_GRID_OUTAGE_TITLE,
         detail=(
             f"{of_hunt[:1].upper()}{of_hunt[1:]} of this hunt failed. The hunt did "
-            "not confirm the objective and did not rule it out. Select Hunt again "
-            "when the grid is reachable."
+            "not confirm the objective and did not rule it out."
         ),
         note=_GRID_OUTAGE_NOTE,
         banner=(

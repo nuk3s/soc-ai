@@ -254,12 +254,16 @@ export class ApiError extends Error {
    * two rejections that read alike.
    */
   readonly reason?: string;
+  /** The whole `detail` object of the refusal, for a caller that needs a fact
+   *  beside the reason, such as the present owner of an alert group. */
+  readonly facts?: Record<string, unknown>;
 
-  constructor(message: string, status: number, reason?: string) {
+  constructor(message: string, status: number, reason?: string, facts?: Record<string, unknown>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.reason = reason;
+    this.facts = facts;
   }
 }
 
@@ -447,6 +451,7 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     let reason: string | undefined;
+    let facts: Record<string, unknown> | undefined;
     try {
       const body = await res.json();
       const hint =
@@ -466,7 +471,10 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
       // shard narrative was being flattened to the generic "502 Bad Gateway" one
       // layer from the screen. `??` only falls through when `hint` is absent, so
       // every existing {reason, hint} caller is unaffected.
-      if (typeof body?.detail?.reason === 'string') reason = body.detail.reason;
+      if (typeof body?.detail?.reason === 'string') {
+        reason = body.detail.reason;
+        facts = body.detail;
+      }
     } catch {
       /* non-JSON error body — keep the status line */
     }
@@ -478,7 +486,7 @@ async function request<T>(path: string, init?: RequestInit & RequestOpts): Promi
     // shows no error (saved views with sign-in off), so the 401 is no error.
     if (res.status !== 401) note(res.status, reason);
     if (res.status >= 502 && res.status <= 504) suspect();
-    throw new ApiError(detail, res.status, reason);
+    throw new ApiError(detail, res.status, reason, facts);
   }
   init?.onHeaders?.(res.headers);
   if (init?.method && init.method !== 'GET') demoWrote();
@@ -872,6 +880,9 @@ export interface CampaignSinceDecision {
   cause: CampaignReopenCause;
   reopenedAt: string;
   reopenedBy: string | null;
+  /** The note of Open again, or the reason of a revoke. An older server and
+   *  an older change send none. */
+  reopenedNote?: string | null;
   /** The last event of the basis of the earlier decision, else its time. */
   boundary: string;
   boundarySource: 'basis' | 'decision';
@@ -953,6 +964,8 @@ export interface CampaignDecision {
 export type CampaignChangeType =
   | 'formed'
   | 'stage'
+  // The stage went down, for example after an override. It starts no work.
+  | 'stage_lowered'
   | 'party'
   | 'decided'
   | 'reopened'
@@ -1094,7 +1107,8 @@ export interface CampaignLead {
   title: string;
   /** The stored status of the lead: open, hunting, dismissed, promoted. */
   state: string;
-  /** True when a hunt of its own ran on the lead. */
+  /** True when a hunt of its own ended on the lead. False while its hunt is
+   *  in progress. */
   hunted: boolean;
   related: boolean;
 }
@@ -1204,6 +1218,13 @@ export interface CampaignChangeDetail {
    *  reversed, and the id of the `decided` change of its close. */
   pressId?: number;
   undoes?: number;
+  /** `reopened` by Open again: the note of the analyst. `reason` holds the
+   *  reason of a revoke. */
+  note?: string | null;
+  /** `decided` with `authorized`: the label and the expiry of the
+   *  authorization. A change of an earlier release holds no expiry. */
+  label?: string | null;
+  expiresAt?: string | null;
   /** `acknowledged`: the alerts that soc-ai acknowledged, and the ones it
    *  could not. `case`: the alerts that soc-ai attached to the case. */
   alerts?: number;
@@ -1309,6 +1330,8 @@ export interface InvestigationCampaign {
   /** When the analyst made the decision in force, ISO-8601 UTC. Null with no
    *  decision. An earlier server sends none. */
   decidedAt?: string | null;
+  /** The person of that decision. An earlier server sends none. */
+  decidedBy?: string | null;
   /** True when the authorization of the campaign does not cover the
    *  investigation. Each list row sends it for the chip (final review F6).
    *  The investigation payload sends the answer of the campaign page, with
@@ -1317,6 +1340,9 @@ export interface InvestigationCampaign {
   /** True while an investigation beyond the authorization waits on the
    *  analyst: the rule of the campaign page. */
   beyondWaits?: boolean;
+  /** The stage that the investigation proves, as the campaign page states it.
+   *  Null when it proves none. An earlier server sends none. */
+  investigationStage?: CampaignStage | null;
   beyondWhy?: CampaignBeyondWhy | null;
   beyondMachine?: CampaignBeyondMachine | null;
 }
@@ -3814,6 +3840,9 @@ export interface ExecuteActionResult {
   /** The cause on the error of one write that each next write meets too:
    *  `audit` or `grid`. Null else. An older server sends none. */
   write_cause?: WriteCause | null;
+  /** True when the action was executed before this press, so the press wrote
+   *  nothing. An older server sends none. */
+  repeated?: boolean;
 }
 
 /** Execute one advisory (report-recommended) write action against Security Onion.
@@ -3908,6 +3937,9 @@ export interface ActionScope {
   /** The bar "No automatic action" only: an earlier press recorded a decision
    *  on the investigation. */
   recorded?: boolean;
+  /** The bar "No automatic action" only: a part of the grid did not answer the
+   *  read, so the count can be too low. An older server sends none. */
+  read_incomplete?: boolean;
 }
 
 export function getActionScope(invId: string, index: number): Promise<ActionScope> {
@@ -4354,6 +4386,9 @@ export interface AckGroupResult {
   /** True when the press recorded the decision on the investigation that it
    *  names. An older server sends none. */
   recorded?: boolean;
+  /** True when a part of the grid did not answer the read of the alert group,
+   *  so some alerts can still be open. An older server sends none. */
+  read_incomplete?: boolean;
 }
 
 export interface EscalateGroupResult {
@@ -4361,6 +4396,9 @@ export interface EscalateGroupResult {
   failed: number;
   total: number;
   capped: boolean;
+  /** True when a part of the grid did not answer the read of the alert group,
+   *  so other alerts can wait for a case. An older server sends none. */
+  read_incomplete?: boolean;
   /** Alerts a case was withheld from because one already exists. soc-ai's own
    *  escalation ledger, Security Onion's case links, or the alert's
    *  `event.escalated` flag says so. Each one is a duplicate case not opened,
@@ -4512,6 +4550,10 @@ export interface AssignResult {
   state?: TriageState | null;
   /** The person who set the state. Absent from an older server. */
   stateBy?: string | null;
+  /** The ISO time when the owner took the group. Absent from an older server. */
+  ownedAt?: string | null;
+  /** The owner before a take or a release. Absent from an older server. */
+  previousOwner?: string | null;
 }
 
 /**
@@ -4523,12 +4565,17 @@ export interface AssignResult {
  * - `assignAlert(rule, false, "in_review")` → set the triage state on an
  *   already-owned rule (owner unchanged). 404s if the rule has no owner.
  *
+ * `expectedOwner` is the owner that the page shows, or null for nobody. When
+ * another person owns the rule, the server answers 409 and changes nothing
+ * (see lib/groupOwner.ts). Give it on each take and on each release.
+ *
  * Returns the persisted owner + state (both null after unassign).
  */
 export function assignAlert(
   ruleName: string,
   unassign = false,
   state?: TriageState,
+  expectedOwner?: string | null,
 ): Promise<AssignResult> {
   return post<AssignResult>(
     '/alerts/assign',
@@ -4536,6 +4583,7 @@ export function assignAlert(
       rule_name: ruleName,
       unassign,
       ...(state ? { state } : {}),
+      ...(expectedOwner !== undefined ? { expected_owner: expectedOwner } : {}),
     },
     SO_WRITE_OPTS,
   );
@@ -5334,6 +5382,9 @@ export interface Lead {
    *  The pill read the newest hunt alone. Absent on an older server. */
   hunt_count?: number;
   hunt_threat_count?: number;
+  /** How many alerts of the lead have a true positive verdict. Absent on an
+   *  older server. */
+  true_positive_alerts?: number;
   /** The outcome code of the attached hunt: threats, clean, gap or failed,
    *  no_answer or suspicious, or a verdict outcome. `hunt_outcome_label` is
    *  the words for it. */
@@ -5425,6 +5476,15 @@ export interface RelatedLead {
   hunt_status?: 'running' | 'complete' | 'error' | 'interrupted' | 'cancelled' | null;
   /** The outcome label of that hunt, in the backend's own words. */
   hunt_outcome_label?: string | null;
+  /** The other facts of the pill, as `Lead` holds them, so the panel names a
+   *  lead with the words of its own page. Absent on an older server. */
+  hunt_outcome?: string | null;
+  hunt_answer?: string;
+  hunt_threat_count?: number;
+  true_positive_alerts?: number;
+  hunt_queued?: boolean;
+  reopened?: boolean;
+  campaign?: InvestigationCampaign | null;
 }
 
 /** One observation on the lead detail page, with its live weight. */
@@ -6447,6 +6507,10 @@ export interface NeedsYouCount {
   /** True when the grid left a part out of the alert read, so the alert part
    *  can be too low. Absent on an older server. */
   alert_incomplete?: boolean;
+  /** True when more true positives can wait than soc-ai read, so
+   *  `investigations_waiting` and each count that sums it are minimums. Absent
+   *  on an older server. */
+  investigations_floor?: boolean;
 }
 
 /** The needs-you count: every part and the total. */
@@ -6479,7 +6543,18 @@ export interface NeedsYouItem {
   verdict?: string | null;
   confidence?: number | null;
   impact?: ThreatImpact | null;
-  severity?: 'critical' | 'high' | 'medium' | 'low' | null;
+  severity?: 'critical' | 'high' | 'medium' | 'low' | 'info' | null;
+  /** The reason of the row, one whole sentence with no length limit
+   *  (P-08). The server takes an open question only when it has 160 characters
+   *  or less. Empty or absent on an older server. */
+  reasonShort?: string;
+  /** `open` when the reason is an open question. */
+  reasonShortLabel?: 'why' | 'open';
+  /** The person who owns the alert group, and since when. */
+  owner?: string | null;
+  ownerSince?: string | null;
+  /** The last change of the verdict by a person. */
+  verdictChange?: NeedsYouVerdictChange | null;
   /** At most three machines. `machinesMore` counts the rest. */
   machines?: NeedsYouMachine[] | null;
   machinesMore?: number;
@@ -6498,10 +6573,22 @@ export interface NeedsYouItem {
   newFacts?: string | null;
 }
 
+/** The change of a verdict by a person. */
+export interface NeedsYouVerdictChange {
+  by: string;
+  at: string | null;
+  fromVerdict: string | null;
+  toVerdict: string;
+  reason: string | null;
+}
+
 /** One machine of a Needs you item. Each part is null when soc-ai holds none. */
 export interface NeedsYouMachine {
   name: string | null;
   address: string | null;
+  /** The key of the machine page. Null when soc-ai holds no such machine.
+   *  Absent on an older server. */
+  machineKey?: string | null;
 }
 
 /** The action that waits on a Needs you item: the words of the button and
@@ -6624,8 +6711,14 @@ export interface NeedsYouItems {
   /** Each type that the server could not read. `total` is then a floor.
    *  Absent on an older server. */
   unknown?: NeedsYouItemType[];
+  /** More investigations can wait than soc-ai read, so `total` and
+   *  `window_total` are minimums. Absent on an older server. */
+  total_floor?: boolean;
   /** The items that match the filter of the read. */
   matching?: number;
+  /** The same fact for `matching` and for the investigations of
+   *  `counts_by_type`. Absent on an older server. */
+  matching_floor?: boolean;
   /** The whole of the header under a time window: `total` with the alert
    *  groups of the window in place of the groups of 7 days. `matching` is a
    *  part of it. Null at all time and when the server read no window groups. */
@@ -6639,6 +6732,67 @@ export interface NeedsYouItems {
   /** The list read fewer investigations than the filter matches, so
    *  `sweep_added` is a floor. */
   sweep_added_floor?: boolean;
+  /** The counts line: the alert groups of the range, as the Alerts list counts
+   *  them. Null when the read failed. Absent on an older server. */
+  alerts?: NeedsYouAlertCounts | null;
+}
+
+/** The alert groups of the range of Needs you (plan 1.7.0-rc2, P-01, P-02). */
+export interface NeedsYouAlertCounts {
+  /** The preset of the Alerts list, or `custom`. */
+  range: '24h' | '3d' | '7d' | '30d' | 'custom' | string;
+  /** "Last 7 days". */
+  label: string;
+  since: string;
+  until: string;
+  /** The Alerts list with the same range. `&verdict=<key>` filters it. */
+  href: string;
+  /** The counts hold only the last 30 days of a longer range. */
+  capped: boolean;
+  /** The grid stopped at its group limit, so each count is a minimum. */
+  floor: boolean;
+  /** What the grid left out of the read. Each count is then a minimum. */
+  incomplete: string | null;
+  groups: number;
+  events: number;
+  /** The groups by verdict. They add up to `groups`. */
+  verdicts: Record<string, number>;
+}
+
+/** One type of work that soc-ai did by itself (GET /by-itself). */
+export interface ByItselfWork {
+  type: string;
+  /** The newest time of the work: the start of an investigation or a hunt. */
+  at: string;
+  count: number;
+  /** At most five names, the newest first. */
+  subjects: string[];
+  subjectsTotal: number;
+  /** Hunts only: the count of each outcome. */
+  endings: Record<string, number>;
+  /** How many of `count` are in the archive now. The page of `href` leaves them
+   *  out, unless each one is there: the page is then the Archived view. Absent
+   *  on an older server. */
+  archived?: number;
+  /** The page that lists the work. */
+  href: string;
+}
+
+/** What soc-ai did in a range with no person (plan 1.7.0-rc2, P-03). */
+export interface ByItself {
+  investigated: number;
+  closed: number;
+  campaigns: number;
+  hunts: number;
+  leadsOpened: number;
+  leadsClosed: number;
+  rows: ByItselfWork[];
+  /** The codes of the work that the answer leaves out. */
+  unknown: string[];
+}
+
+export function getByItself(opts: { since?: string; until?: string }): Promise<ByItself> {
+  return request<ByItself>(withListWindow('/by-itself', opts));
 }
 
 export function getNeedsYouItems(opts?: ListWindowOpts): Promise<NeedsYouItems> {

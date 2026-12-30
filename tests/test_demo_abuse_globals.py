@@ -94,6 +94,7 @@ REASONS: dict[str, str] = {
     "store.leads._grid_error_types": STATIC,
     "store.leads._techniques_by_analytic": STATIC,
     "tools._registry._REGISTRY": STATIC,
+    "tools.write_exec._CUTS": TASKS,
     "webui.autotriage._HOLD_LOGGED": LOGGED,
     "webui.autotriage._NOT_ACKED_LOGGED": LOGGED,
     "webui.bulk_verbs._HANDLERS": STATIC,

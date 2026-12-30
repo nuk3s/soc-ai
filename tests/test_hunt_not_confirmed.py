@@ -146,7 +146,7 @@ def _row(client: TestClient, lead_id: int) -> dict[str, Any]:
         (
             ["true_positive", "needs_more_info"],
             "threats_confirmed",
-            "1 confirmed · 1 needs more info · of 2 threat findings",
+            "1 confirmed, 1 needs more info, of 2 threat findings",
         ),
     ],
 )

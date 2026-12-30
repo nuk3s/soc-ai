@@ -3,7 +3,8 @@ import { useEffect } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
 import type { NeedsYouItem, RelatedActivity, RelatedObject } from '../lib/api';
-import { OUTCOME_LABELS, verdictLabel } from '../lib/labels';
+import { OUTCOME_LABELS, outcomeMeta, verdictLabel } from '../lib/labels';
+import { EARLIER_THREAT_SHORT, SHORT_OUTCOME } from '../lib/leadState';
 import { plural } from '../lib/plural';
 import { scrollIntoViewSettled } from '../lib/scrollSettled';
 import type { Verdict } from '../lib/types';
@@ -27,10 +28,16 @@ const TYPE_LABEL: Record<RelatedObject['type'], string> = {
 /** The tone of the outcome words of a lead or a hunt. The server sends the
  *  words and no outcome code, so the words of a known hunt outcome take its
  *  tone, and all other words are neutral: a colour states a known condition
- *  only. */
-export function relatedOutcomeTone(words: string | null | undefined): StateTone {
+ *  only. A lead whose hunt ended has the short words of its pill, and they
+ *  take the tone of the pill. A lead reads "No threat confirmed" over a true
+ *  positive alert only, and its pill is neutral then (decision E-18). */
+export function relatedOutcomeTone(words: string | null | undefined, type?: RelatedObject['type']): StateTone {
+  if (type === 'lead' && words === OUTCOME_LABELS.no_threat_confirmed.label) return 'neutral';
   const hit = Object.values(OUTCOME_LABELS).find((m) => m.label === words);
-  return hit ? stateTone(hit.tone) : 'neutral';
+  if (hit) return stateTone(hit.tone);
+  if (words === EARLIER_THREAT_SHORT) return stateTone(outcomeMeta('threat_found').tone);
+  const short = Object.entries(SHORT_OUTCOME).find(([, label]) => label === words);
+  return short ? stateTone(outcomeMeta(short[0]).tone) : 'neutral';
 }
 
 /** "The verdicts on this activity differ: true positive, false positive,
@@ -120,7 +127,7 @@ export function RelatedVerdicts({
                   // and its time in the UTC form of the lists (review
                   // 2026-12-06, triage-x15).
                   o.outcome && (
-                    <StateChip tone={relatedOutcomeTone(o.outcome)} testId="related-verdicts-outcome">
+                    <StateChip tone={relatedOutcomeTone(o.outcome, o.type)} testId="related-verdicts-outcome">
                       {o.outcome}
                     </StateChip>
                   )

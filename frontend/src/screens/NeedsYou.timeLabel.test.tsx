@@ -11,7 +11,10 @@ vi.mock('../lib/api', async () => {
   return { ...actual, getNeedsYouItems: vi.fn(), getNeedsYouCount: vi.fn() };
 });
 import { getNeedsYouCount, getNeedsYouItems, type NeedsYouItem } from '../lib/api';
-import { withLocalTime } from '../lib/timeRange';
+import { rowTime } from '../lib/needsYouItems';
+import { utcStamp, withLocalTime } from '../lib/timeRange';
+
+const EVENT = new Date(Date.now() - 3 * 86_400_000).toISOString();
 
 const item = (type: NeedsYouItem['type'], over: Partial<NeedsYouItem> = {}): NeedsYouItem => ({
   type,
@@ -19,7 +22,7 @@ const item = (type: NeedsYouItem['type'], over: Partial<NeedsYouItem> = {}): Nee
   title: 'ET POLICY Example Client',
   detail: 'An example.',
   since: '2026-11-14T08:00:00Z',
-  eventAt: '2026-11-13T09:00:00Z',
+  eventAt: EVENT,
   href: `/x/${type}`,
   verdict: type === 'rule' ? 'false_positive' : 'needs_more_info',
   ...over,
@@ -48,8 +51,8 @@ describe('the label of the time under the wait', () => {
     ['campaign', 'Last activity'],
   ])('names the time of a waiting row of the type %s, on the row and in the hover', async (type, label) => {
     const [time] = await times([item(type)]);
-    expect(time.textContent).toBe(`${label}2026-11-13 09:00 UTC`);
-    expect(time).toHaveAttribute('title', withLocalTime(`${label} 2026-11-13 09:00 UTC`));
+    expect(time.textContent).toBe(`${label} ${rowTime(EVENT)}`);
+    expect(time).toHaveAttribute('title', withLocalTime(`${label} ${utcStamp(EVENT)}`));
   });
 
   it('NEGATIVE CONTROL: a row with no event time says so and has no label', async () => {

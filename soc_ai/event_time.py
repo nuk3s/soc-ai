@@ -175,12 +175,45 @@ def _text(value: Any) -> str | None:
     return text or None
 
 
+# The types of an SMB resource. Zeek writes the type in the service field of a
+# share record, so such a value is no share name.
+_SMB_RESOURCE_TYPES = frozenset({"IPC", "DISK", "PRINTER", "PRINT", "COMM", "A:", "LPT1:", "?????"})
+
+
+def _file_share_label(fields: Mapping[str, Any]) -> str | None:
+    """What an SMB record or a DCE-RPC record shows, or None for another record.
+
+    Zeek writes the action as ``SMB::FILE_WRITE``. The label reads it as words.
+    ``zeek_smb_path`` is the path of a share, which the page timeline reads from
+    the raw record. It comes before the service, which can hold the type of the
+    resource.
+    """
+    name = _text(fields.get("zeek_smb_name"))
+    action = (_text(fields.get("zeek_smb_action")) or "").rpartition("::")[2]
+    service = _text(fields.get("zeek_smb_mapping_service"))
+    if service and service.upper() in _SMB_RESOURCE_TYPES:
+        service = None
+    share = _text(fields.get("zeek_smb_path")) or service
+    if name or action:
+        head = " ".join(x for x in ("SMB", action.replace("_", " ").lower() or "file", name) if x)
+        return f"{head}, share {share}" if share else head
+    if share:
+        return f"SMB share {share}"
+    operation = _text(fields.get("zeek_dce_rpc_operation"))
+    endpoint = _text(fields.get("zeek_dce_rpc_endpoint"))
+    if operation:
+        head = f"DCE-RPC call {operation}"
+        return f"{head}, endpoint {endpoint}" if endpoint else head
+    return f"DCE-RPC call to the endpoint {endpoint}" if endpoint else None
+
+
 def document_label(fields: Mapping[str, Any]) -> str:
     """The label of one stored document, from its SoAlert JSON keys.
 
     In this order: the rule name; the HTTP method, the whole URI and the
-    status; the DNS query; the SSH result; the conn state; the file type; the
-    event action; the dataset. Empty when the document names none of them.
+    status; the DNS query; the SMB file, the SMB share or the DCE-RPC call; the
+    SSH result; the conn state; the file type; the event action; the dataset. Empty
+    when the document names none of them.
     """
     rule = _text(fields.get("rule_name"))
     if rule:
@@ -193,6 +226,9 @@ def document_label(fields: Mapping[str, Any]) -> str:
     query = _text(fields.get("dns_query")) or _text(fields.get("zeek_dns_query"))
     if query:
         return f"DNS query {query}"
+    shared = _file_share_label(fields)
+    if shared:
+        return shared
     dataset = _text(fields.get("event_dataset"))
     ssh = fields.get("zeek_ssh_auth_success")
     if ssh is True:

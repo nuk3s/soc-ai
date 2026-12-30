@@ -167,11 +167,13 @@ interface SelectProps {
    *  compact controls in a selection strip, where a caption costs more room
    *  than it earns. */
   label?: string;
+  /** For a caller that gives the focus back to the select. */
+  id?: string;
   /** Kept for the callers that set it. Every Select now has the 32 px
    *  height of the shared filter controls (review 2026-12-07, shell-y4). */
   filter?: boolean;
 }
-export function Select({ value, options, onChange, label }: SelectProps) {
+export function Select({ value, options, onChange, label, id }: SelectProps) {
   const opts = (options ?? []).map((o) => (typeof o === 'string' ? { value: o, label: o } : o));
   if (opts.length <= 1) {
     return (
@@ -188,6 +190,7 @@ export function Select({ value, options, onChange, label }: SelectProps) {
     // 500 (walk 4, 2026-12-07, shell-y4).
     <div className="relative flex h-8 items-center rounded-control border border-border-input bg-bg pr-2">
       <select
+        id={id}
         value={value}
         aria-label={label}
         onChange={(e) => onChange?.(e.target.value)}
@@ -251,7 +254,10 @@ export function Checkbox({ checked, onClick, onChange, title, indeterminate, dis
       data-testid={testId}
       title={title}
       onClick={handleClick}
-      className={`flex h-4 w-4 flex-none items-center justify-center rounded-chip border-[1.5px] p-0 ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
+      // On a phone a press counts up to 6 px outside the drawn box: 28 px, the
+      // height of the chips of a row. The inset starts inside the 1.5 px border
+      // (WK2-15 of the 1.6.2 dogfood).
+      className={`relative flex h-4 w-4 flex-none items-center justify-center rounded-chip border-[1.5px] p-0 max-sm:before:absolute max-sm:before:-inset-[7.5px] max-sm:before:content-[''] ${disabled ? 'cursor-not-allowed opacity-40' : 'cursor-pointer'}`}
       style={{
         borderColor: active ? 'rgb(var(--accent))' : 'rgb(var(--border-input))',
         background: active ? 'rgb(var(--accent))' : 'transparent',

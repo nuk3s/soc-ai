@@ -5,9 +5,9 @@ sweep, and the cell printed the newer of a grid read and the stored value, so
 "16h ago" stood above "now" (study 2026-11-22, C14). The last seen sort now
 reads the newest grid event of each machine, and the row states the source of
 the value. The ``attention`` sort orders the true positives that wait, the open
-leads, the departures of 7 days and the campaigns. The Findings cell mixed a
-count of 7 days with a count at any age (C15), and the row now sends each count
-with its window.
+leads, the campaigns that wait, the departures of 7 days and the other
+campaigns. The Findings cell mixed a count of 7 days with a count at any age
+(C15), and the row now sends each count with its window.
 """
 
 from __future__ import annotations
@@ -267,13 +267,14 @@ def test_the_attention_order(estate: TestClient) -> None:
     keys = _keys(body)
     rows = {row["key"]: row for row in body["rows"]}
     # The true positives that wait come first, then the open leads, then the
-    # departure, then the campaign. The machine with none of them is last.
+    # campaign that waits, then the departure (E-25). The machine with none of
+    # them is last.
     assert rows["agent:a-proxy"]["waiting"]["count"] > 0
     assert keys == [
         "agent:a-proxy",
         "agent:a-nexus",
-        "ip:10.60.0.9",
         "ip:10.60.0.10",
+        "ip:10.60.0.9",
         "mac:02:00:5e:10:00:27",
     ]
 

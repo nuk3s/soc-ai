@@ -162,7 +162,7 @@ async def _member_alerts(
                     select(Investigation).where(
                         Investigation.id.in_(ids),
                         Investigation.verdict == TRUE_POSITIVE,
-                        Investigation.status == "complete",
+                        inv_svc.ended_with_verdict_sql(),
                     )
                 )
             ).all()

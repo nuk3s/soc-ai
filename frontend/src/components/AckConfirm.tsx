@@ -11,10 +11,14 @@ export const ASK_ABOVE_GROUPS = 20;
 /** The true positives that the question names. It counts the others. */
 const NAMES_SHOWN = 3;
 
-/** A question before an acknowledge on Alerts. `go` sends the write. */
+/** A question before a write on Alerts. `go` sends the write. */
 export interface AckAsk {
   title: string;
   text: string;
+  /** The words of the button of a write that stays in soc-ai, such as the
+   *  release of an owner. Absent for an acknowledge, which writes to Security
+   *  Onion and has no undo. */
+  confirm?: string;
   go: () => void;
 }
 
@@ -57,7 +61,8 @@ export function bulkAckAsk(
 }
 
 /** The question before an acknowledge of a true positive or of a large
- *  selection (panel 1.6.2, F1). The focus goes to Cancel, which writes
+ *  selection (panel 1.6.2, F1), and before a press on the owner mark of
+ *  another person (P-09). The focus goes to Cancel, which writes
  *  nothing, so Enter after a stray key writes nothing. */
 export function AckConfirm({ ask, onClose }: { ask: AckAsk; onClose: () => void }) {
   const boxRef = useRef<HTMLDivElement>(null);
@@ -74,15 +79,15 @@ export function AckConfirm({ ask, onClose }: { ask: AckAsk; onClose: () => void 
         ref={boxRef}
         role="dialog"
         aria-modal="true"
-        aria-label="Confirm acknowledge"
-        data-testid="ack-confirm"
+        aria-label={ask.confirm ? ask.title : 'Confirm acknowledge'}
+        data-testid={ask.confirm ? 'owner-confirm' : 'ack-confirm'}
         className="relative w-[460px] max-w-[calc(100vw-32px)] rounded-panel border border-border-strong bg-surface-card p-6"
       >
         <div className="mb-4 text-body font-semibold">{ask.title}</div>
         <div className="mb-5 flex items-start gap-2 text-body leading-[1.5] text-text-2">
           <AlertTriangle size={13} className="mt-1 flex-none text-warn" />
           <span className="min-w-0 break-words">
-            This writes to Security Onion. {ask.text} {NO_UNDO}
+            {ask.confirm ? ask.text : `This writes to Security Onion. ${ask.text} ${NO_UNDO}`}
           </span>
         </div>
         <div className="flex justify-end gap-2.5">
@@ -90,14 +95,14 @@ export function AckConfirm({ ask, onClose }: { ask: AckAsk; onClose: () => void 
             Cancel
           </Button>
           <Button
-            variant="danger"
+            variant={ask.confirm ? 'primary' : 'danger'}
             size="md"
             onClick={() => {
               onClose();
               ask.go();
             }}
           >
-            Acknowledge
+            {ask.confirm ?? 'Acknowledge'}
           </Button>
         </div>
       </div>

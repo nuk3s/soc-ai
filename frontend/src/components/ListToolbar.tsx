@@ -4,6 +4,7 @@ import { cn } from '../lib/cn';
 import { SkeletonBar } from './States';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
+import { ViewMenu } from './ViewMenu';
 
 /**
  * The list layer's one toolbar.
@@ -83,6 +84,8 @@ export interface ListToolbarSelection {
 
 export interface ListToolbarMatching {
   total: number;
+  /** More records can match than `total` states, so the words say "at least". */
+  floor?: boolean;
   /** True after the press: the selection is every record that matches. */
   active: boolean;
   /** Whether every visible row is selected. The offer shows only then. */
@@ -132,6 +135,11 @@ export interface ListToolbarProps {
    *  the sort. The facet row then keeps its filters on one line. Without a
    *  row of views they go to the facet row. */
   viewsTrailing?: ReactNode;
+  /** The controls of how the list looks, such as the density and the sort. The
+   *  toolbar then draws one "View" menu at the end of the row of the views, with
+   *  these controls and Save view in it (P-14). Optional; without it Save view
+   *  stands in the row. */
+  viewMenu?: ReactNode;
   selection?: ListToolbarSelection;
   /** A class for the selection strip, such as the height of a column head
    *  row of two lines that the strip must cover. */
@@ -283,6 +291,7 @@ export function ListToolbar({
   children,
   trailing: facetTrailing,
   viewsTrailing,
+  viewMenu,
   selection,
   selectionClassName,
   note,
@@ -300,11 +309,18 @@ export function ListToolbar({
 
   // A screen that CANNOT save a view still gets the row, because that is the
   // only place the reason can be said.
-  const hasChips = !!presets?.length || !!views?.length || !!onSaveView || !!saveViewUnavailable;
+  const hasChips = !!presets?.length || !!views?.length || !!onSaveView || !!saveViewUnavailable || !!viewMenu;
   const trailing = facetTrailing ?? (hasChips ? undefined : viewsTrailing);
   const selecting = (selection?.count ?? 0) > 0;
 
-  const commitName = () => {
+  const closeNaming = () => {
+    setDraft('');
+    setNaming(false);
+  };
+  /** The composer goes away with its focus. In the menu the panel takes the
+   *  focus, so Escape and Tab still act on the menu. */
+  const focusMenu = (from: HTMLElement) => from.closest<HTMLElement>('[data-testid="view-menu"]')?.focus();
+  const commitName = (done: () => void) => {
     const name = draft.trim();
     if (!name || saving) return;
     const out = onSaveView?.(name);
@@ -312,21 +328,83 @@ export function ListToolbar({
     // typed name away on every refusal, so a real `too_many_views` produced no
     // chip, no name and no message.
     if (!out || typeof (out as Promise<void>).then !== 'function') {
-      setDraft('');
-      setNaming(false);
+      closeNaming();
+      done();
       return;
     }
     setSaving(true);
     void (out as Promise<void>)
       .then(() => {
-        setDraft('');
-        setNaming(false);
+        closeNaming();
+        done();
       })
       .catch(() => {
         /* stay open with the name; `viewError` says why */
       })
       .finally(() => setSaving(false));
   };
+
+  // Save view and its composer, in the row of the views or in the View menu.
+  // `done` runs after the write landed.
+  const saveControl = (done: () => void) => (
+    <>
+      {onSaveView &&
+        (naming ? (
+          <span className={cn('flex items-center gap-1.5', viewMenu ? 'flex-wrap' : '')}>
+            <input
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitName(done);
+                if (e.key === 'Escape') {
+                  // In the menu this Escape ends the name and not the menu.
+                  if (viewMenu) e.preventDefault();
+                  focusMenu(e.currentTarget);
+                  closeNaming();
+                }
+              }}
+              placeholder="Name this view"
+              aria-label="Name this view"
+              className="w-[190px] rounded-control border border-border-input bg-bg px-2.5 py-1 text-meta text-text outline-none focus:border-accent"
+            />
+            <Button variant="primary" onClick={() => commitName(done)} disabled={saving}>
+              {saving ? 'Saving' : 'Save'}
+            </Button>
+            <Button
+              variant="quiet"
+              onClick={(e) => {
+                focusMenu(e.currentTarget);
+                closeNaming();
+              }}
+            >
+              Cancel
+            </Button>
+          </span>
+        ) : (
+          <Button
+            variant="quiet"
+            icon={<Plus size={12} />}
+            onClick={() => setNaming(true)}
+            title="Save the filters currently applied as a named view. Views follow you between workstations."
+          >
+            Save view
+          </Button>
+        ))}
+      {/* Unavailable, and saying so. The control stays visible and inert so
+          the analyst learns the feature exists and what it needs, instead
+          of finding a blank strip and drawing the other conclusion. */}
+      {!onSaveView && saveViewUnavailable && (
+        <>
+          <Button variant="quiet" icon={<Plus size={12} />} disabled title={saveViewUnavailable}>
+            Save view
+          </Button>
+          {!saveViewNoteInHover && <span className="text-meta text-faint">{saveViewUnavailable}</span>}
+        </>
+      )}
+    </>
+  );
+  const canSaveHere = !!onSaveView || !!saveViewUnavailable;
 
   return (
     <div>
@@ -380,65 +458,33 @@ export function ListToolbar({
               />
             ),
           )}
-          {onSaveView &&
-            (naming ? (
-              <span className="flex items-center gap-1.5">
-                <input
-                  autoFocus
-                  value={draft}
-                  onChange={(e) => setDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') commitName();
-                    if (e.key === 'Escape') {
-                      setDraft('');
-                      setNaming(false);
-                    }
-                  }}
-                  placeholder="Name this view"
-                  aria-label="Name this view"
-                  className="w-[190px] rounded-control border border-border-input bg-bg px-2.5 py-1 text-meta text-text outline-none focus:border-accent"
-                />
-                <Button variant="primary" onClick={commitName} disabled={saving}>
-                  {saving ? 'Saving' : 'Save'}
-                </Button>
-                <Button
-                  variant="quiet"
-                  onClick={() => {
-                    setDraft('');
-                    setNaming(false);
-                  }}
-                >
-                  Cancel
-                </Button>
-              </span>
-            ) : (
-              <Button
-                variant="quiet"
-                icon={<Plus size={12} />}
-                onClick={() => setNaming(true)}
-                title="Save the filters currently applied as a named view. Views follow you between workstations."
-              >
-                Save view
-              </Button>
-            ))}
-          {/* Unavailable, and saying so. The control stays visible and inert so
-              the analyst learns the feature exists and what it needs, instead
-              of finding a blank strip and drawing the other conclusion. */}
-          {!onSaveView && saveViewUnavailable && (
-            <>
-              <Button variant="quiet" icon={<Plus size={12} />} disabled title={saveViewUnavailable}>
-                Save view
-              </Button>
-              {!saveViewNoteInHover && <span className="text-meta text-faint">{saveViewUnavailable}</span>}
-            </>
-          )}
+          {!viewMenu && saveControl(() => undefined)}
+          {/* The menu states a refused save beside the name. The row keeps
+              the error too, because the menu can close. */}
           {viewError && (
-            <PressError as="span" alert text={viewError} className="text-meta text-danger" />
+            <PressError as="span" alert={!(viewMenu && naming)} text={viewError} className="text-meta text-danger" />
           )}
-          {viewsTrailing && (
+          {(viewsTrailing || viewMenu) && (
             <>
               <div className="flex-1" />
               {viewsTrailing}
+              {viewMenu && (
+                <ViewMenu>
+                  {(close) => (
+                    <>
+                      {viewMenu}
+                      {canSaveHere && (
+                        <div className="flex flex-wrap items-center gap-1.5 border-t border-border-faint pt-2">
+                          {saveControl(close)}
+                          {viewError && naming && (
+                            <PressError as="span" alert text={viewError} className="text-meta text-danger" />
+                          )}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </ViewMenu>
+              )}
             </>
           )}
         </div>
@@ -545,6 +591,9 @@ export function SelectionStrip({
   );
 }
 
+/** The words after the count of the selected rows that the page does not show. */
+export const OFF_PAGE_WORDS = 'not on this page';
+
 /** The count of a selection, "Select all N that match the filter" and the
  *  marker of the selected rows that the page does not show. The strip of a
  *  list and the bulk bar at the bottom of the window state them with these
@@ -563,7 +612,7 @@ export function SelectionSummary({
         {selection.matching?.active ? (
           (selection.matching.whole?.selected ?? (
             <>
-              All <span className="font-mono text-accent">{selection.matching.total.toLocaleString('en-US')}</span>{' '}
+              {selection.matching.floor ? 'At least' : 'All'} <span className="font-mono text-accent">{selection.matching.total.toLocaleString('en-US')}</span>{' '}
               {selection.matching.noun ?? 'items'} that match the filter are selected.
             </>
           ))
@@ -582,7 +631,9 @@ export function SelectionSummary({
           selection.matching.total > selection.count && (
             <Button variant="quiet" data-testid="select-all-matching" onClick={selection.matching.onSelectAll}>
               {selection.matching.whole?.offer ??
-                `Select all ${selection.matching.total.toLocaleString('en-US')} that match the filter`}
+                (selection.matching.floor
+                  ? `Select all that match the filter, at least ${selection.matching.total.toLocaleString('en-US')}`
+                  : `Select all ${selection.matching.total.toLocaleString('en-US')} that match the filter`)}
             </Button>
           )}
         {/* Selection outlives a filter change on purpose — but silently, it is
@@ -597,7 +648,7 @@ export function SelectionSummary({
             className="flex items-center gap-1.5 rounded-chip border border-warn/40 bg-warn/10 px-2 py-0.5 text-meta font-semibold text-warn enabled:hover:border-warn"
           >
             <EyeOff size={11} className="flex-none" />
-            {selection.offPageCount} not on this page
+            {selection.offPageCount} {OFF_PAGE_WORDS}
             {selection.onClearOffPage && <X size={11} className="flex-none" />}
           </button>
         )}

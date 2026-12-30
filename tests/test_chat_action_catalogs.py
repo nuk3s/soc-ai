@@ -134,7 +134,7 @@ def _refused(answer: dict[str, Any], reason: str) -> None:
 # ── one action of each catalog ────────────────────────────────────────────────
 
 
-def test_alerts_assign_replays_the_assign_route_and_its_undo_clears_the_owner(
+def test_alerts_assign_replays_the_assign_route_and_its_undo_names_the_card(
     client: TestClient, inner: Inner
 ) -> None:
     ref = card(
@@ -145,13 +145,17 @@ def test_alerts_assign_replays_the_assign_route_and_its_undo_clears_the_owner(
     assert ref["action"] == "alerts.assign"
     _press(client, ref)
     assert inner.calls == [
-        ("POST", "/api/v1/alerts/assign", {"rule_name": "ET SCAN Test", "state": None})
+        (
+            "POST",
+            "/api/v1/alerts/assign",
+            {"rule_name": "ET SCAN Test", "state": None, "expected_owner": None},
+        )
     ]
     _undo(client, ref)
     assert inner.calls[-1] == (
         "POST",
         "/api/v1/alerts/assign",
-        {"rule_name": "ET SCAN Test", "unassign": True},
+        {"rule_name": "ET SCAN Test", "unassign": True, "undo_of_card": ref["id"]},
     )
 
 

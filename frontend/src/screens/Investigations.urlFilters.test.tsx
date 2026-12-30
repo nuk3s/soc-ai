@@ -158,7 +158,7 @@ describe('the filters in the URL', () => {
     );
     // The on state is aria-pressed, with no check mark in the label (shell-x3).
     expect(screen.getByRole('button', { name: 'Group by detection' })).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByRole('button', { name: 'Show backtest replays' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.getByRole('button', { name: 'Show replays' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('investigations-count').textContent).toContain('in the last 7 days');
     // The screen does not rewrite an address that already holds its filters.
     expect(params().get('range')).toBe('7d');

@@ -31,6 +31,7 @@
  "/bulk/presses/{press_id}/stop",
  "/bulk/presses/{press_id}/undo",
  "/bulk/preview",
+ "/by-itself",
  "/campaigns",
  "/campaigns/{campaign_id}",
  "/campaigns/{campaign_id}/acknowledge",

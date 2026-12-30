@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, Route, expect
 
+from tests.browser.quiet_page import open_page, pass_time, wait_until_quiet
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -31,7 +32,7 @@ PAGE_HEADING = "This page did not load"
 PAGE_SENTENCE = "soc-ai does not answer, is busy or has a new version."
 NO_ANSWER = "soc-ai did not answer. Try again in a minute."
 BUTTON = "Load the page again"
-WATCH_MS = 30_000
+WATCH_S = 30
 SCREEN = re.compile(r"/app/assets/Alerts-[^/]+\.js$")
 COPY_BAR = re.compile(r"/app/assets/DemoCopyBar-[^/]+\.js$")
 # A browser that gives a page no status of its files.
@@ -85,6 +86,11 @@ def console(request: pytest.FixtureRequest, page: Page) -> Callable[[str], tuple
             stack = request.getfixturevalue("demo_stack")
             base = stack["base_url"]
             _login(page, base, stack["manifest"])
+        # The clock of the tests gives a page no list of its files, and the console reads
+        # the status of a refused file there. The page gets its own function back.
+        page.add_init_script("window.__files = performance.getEntriesByType.bind(performance)")
+        page.clock.install()
+        page.add_init_script("performance.getEntriesByType = window.__files")
         return Watch(page), base
 
     return open_tab
@@ -98,8 +104,8 @@ def test_a_busy_server_starts_no_reload(
     tab, base = console(server)
     page = tab.page
     tab.refuse(SCREEN, status)
-    page.goto(f"{base}/app/alerts")
-    page.wait_for_timeout(WATCH_MS)
+    open_page(page, f"{base}/app/alerts")
+    pass_time(page, WATCH_S)
     assert (tab.loads, tab.refused) == (1, 1)
     state = page.locator("main").get_by_test_id("page-not-loaded")
     expect(state.get_by_role("heading", name=PAGE_HEADING)).to_be_visible()
@@ -122,8 +128,8 @@ def test_a_refused_banner_leaves_the_page(
     tab, base = console("copies")
     page = tab.page
     tab.refuse(COPY_BAR, status)
-    page.goto(f"{base}/app/alerts")
-    page.wait_for_timeout(WATCH_MS)
+    open_page(page, f"{base}/app/alerts")
+    pass_time(page, WATCH_S)
     assert (tab.loads, tab.refused) == (1, 1)
     banner = page.get_by_test_id("demo-banner")
     expect(banner.get_by_test_id("part-not-loaded")).to_contain_text(SENTENCE)
@@ -140,8 +146,8 @@ def test_a_browser_with_no_status_reloads_once(
     page = tab.page
     page.add_init_script(NO_STATUS)
     tab.refuse(SCREEN, 503)
-    page.goto(f"{base}/app/alerts")
-    page.wait_for_timeout(WATCH_MS)
+    open_page(page, f"{base}/app/alerts")
+    pass_time(page, WATCH_S)
     assert (tab.loads, tab.refused) == (2, 2)
     expect(page.locator("main").get_by_test_id("page-not-loaded")).to_be_visible()
 
@@ -156,7 +162,8 @@ def test_one_reload_repairs_the_page_after_a_deploy(
     tab.refuse(SCREEN, gone, times=1)
     page.goto(f"{base}/app/alerts")
     expect(page.locator("main").get_by_role("heading", name="Alerts").first).to_be_visible()
-    page.wait_for_timeout(5_000)
+    wait_until_quiet(page)
+    pass_time(page, 5)
     assert (tab.loads, tab.refused) == (2, 1)
     expect(page.get_by_test_id("page-not-loaded")).to_have_count(0)
     tab.picture(f"deploy-{server}-{gone}")

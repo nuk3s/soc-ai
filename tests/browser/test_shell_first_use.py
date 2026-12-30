@@ -12,6 +12,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -20,7 +22,7 @@ _WAIT_MS = 15000
 def test_the_palette_opens_on_the_first_key(page: Page, demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{base}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts")
     page.keyboard.press("Control+k")
     palette = page.get_by_role("dialog", name="Command palette")
     expect(palette).to_be_visible(timeout=_WAIT_MS)
@@ -38,7 +40,7 @@ def test_the_ask_panel_and_the_glossary_open_on_the_first_press(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1280, "height": 900})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     bar = page.get_by_test_id("topbar")
     bar.locator("[data-tour='ask']").click()
     expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)

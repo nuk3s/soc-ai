@@ -79,7 +79,8 @@ describe('the presses before an analyst verdict', () => {
     expect(screen.getByTestId('earlier-receipt')).toHaveTextContent(
       'admin put the alert on the case case-7 in Security Onion. The verdict does not close the case.',
     );
-    expect(screen.queryByTestId('override-receipt')).toBeNull();
+    // The receipt of the verdict itself names the chat (P-09).
+    expect(screen.getByTestId('override-receipt')).toHaveTextContent('in chat.');
   });
 
   it('NEGATIVE CONTROL: no line with no earlier press, and from an older server', () => {

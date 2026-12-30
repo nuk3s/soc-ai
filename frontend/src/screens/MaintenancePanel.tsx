@@ -38,7 +38,7 @@ export function MaintenancePanel({
           <CollapseChevron
             collapsed={collapsed}
             onToggle={onToggleCollapse}
-            label="Toggle Feed files and backups"
+            section="Feed files and backups"
           />
         )}
       </div>

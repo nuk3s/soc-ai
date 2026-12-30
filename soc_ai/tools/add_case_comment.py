@@ -21,7 +21,7 @@ from typing import Any
 import httpx
 
 from soc_ai.errors import SoApiError
-from soc_ai.so_client.auth import SoAuthClient
+from soc_ai.so_client.auth import SoAuthClient, sent_once
 from soc_ai.tools._registry import tool
 
 # SOC/ES case ids are URL-safe doc-id tokens (e.g. ``case-001`` or a 20-char
@@ -49,11 +49,15 @@ async def add_case_comment(
     if not comment.strip():
         raise ValueError("comment must not be empty")
 
-    resp = await auth.request(
-        "POST",
-        _COMMENT_URL,
-        json={"caseId": case_id, "description": comment.strip()},
-    )
+    # Security Onion can store the comment and then answer the generic 400. A
+    # retry of the client then makes a second comment, or its answer hides that
+    # the first one landed (P-13).
+    with sent_once():
+        resp = await auth.request(
+            "POST",
+            _COMMENT_URL,
+            json={"caseId": case_id, "description": comment.strip()},
+        )
     if resp.status_code >= httpx.codes.BAD_REQUEST:
         raise SoApiError(
             f"add_case_comment returned {resp.status_code}: {resp.text[:200]}",

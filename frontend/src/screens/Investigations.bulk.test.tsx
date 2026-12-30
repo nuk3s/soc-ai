@@ -347,7 +347,7 @@ describe('the selection after a press of the bottom bar', () => {
     fireEvent.click(screen.getAllByRole('checkbox')[2]);
     expect(checked()).toBe(1);
     fireEvent.click(undo);
-    await screen.findByText(/Restored 1 item\./);
+    await screen.findByText(/Undid the dismissal of 1 item\./);
     expect(checked()).toBe(1);
     expect(screen.getByTestId('inv-bulk-bar')).toBeTruthy();
   });

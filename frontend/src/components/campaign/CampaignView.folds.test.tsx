@@ -58,7 +58,7 @@ describe('the open folds in the address', () => {
 
   it('writes a toggle to the address and opens the folds the address names', () => {
     const first = mount(CAMPAIGN);
-    fireEvent.click(screen.getByRole('button', { name: 'Expand Investigations' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Investigations', expanded: false }));
     expect(screen.getByTestId('search')).toHaveTextContent('?open=beyond%2Cinvestigations');
     first.unmount();
     // A Back to the address gives the same folds.

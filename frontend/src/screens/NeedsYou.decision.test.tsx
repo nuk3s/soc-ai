@@ -379,6 +379,7 @@ describe('the header of the home page', () => {
   });
 
   it('finds every anchor of the page tour', async () => {
+    vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [TP, NMI], total: 2, unknown: [], counts_by_type: BY_TYPE, alerts: null });
     mount();
     await screen.findAllByTestId('needs-you-item');
     // The gap strip is absent with no gap: the tour skips a step with no anchor.
@@ -411,7 +412,7 @@ describe('a row of the queue', () => {
 
   // Finding queue-9: the stored form of an analyst verdict led the row in
   // the heaviest type: "Verdict set by anonymous: Same SMB exchange ...".
-  it('states the verdict of an analyst first, and the person in the dim line', async () => {
+  it('states the reason of an analyst verdict without the store prefix, and the person on a line', async () => {
     const set = { ...TP, headline: 'Verdict set by anonymous: same SMB exchange as the WMIExec true positive.' };
     expect(rowBottomLine(set)).toEqual({
       line: 'Same SMB exchange as the WMIExec true positive.',
@@ -421,8 +422,8 @@ describe('a row of the queue', () => {
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [set], total: 1, unknown: [] });
     mount();
     const row = (await screen.findAllByTestId('needs-you-item'))[0];
-    expect(within(row).getByTestId('needs-you-item-headline')).toHaveTextContent(
-      /^Same SMB exchange as the WMIExec true positive\.$/,
+    expect(within(row).getByTestId('needs-you-item-reason')).toHaveTextContent(
+      /^Why: Same SMB exchange as the WMIExec true positive\.$/,
     );
     expect(within(row).getByTestId('needs-you-item-set-by')).toHaveTextContent('Verdict set by anonymous.');
     // The title keeps its own element: a check reads it whole.
@@ -446,7 +447,7 @@ describe('a row of the queue', () => {
     const actions = within(row).getByTestId('needs-you-item-actions');
     // An open row states its wait too, so its event time has a label (decision
     // D-29 of the visual dogfood 2026-12-25).
-    expect(within(row).getByTestId('needs-you-item-event').textContent).toBe('Event2026-11-22 09:00 UTC');
+    expect(within(row).getByTestId('needs-you-item-event').textContent).toBe('Event 09:00 UTC');
     fireEvent.click(within(actions).getByRole('button', { name: /Escalate to case/ }));
     // The confirm states the write before the press that writes.
     const confirm = await within(actions).findByTestId('waiting-action-confirm');
@@ -464,7 +465,7 @@ describe('a row of the queue', () => {
     expect(receipt).toHaveTextContent('Case opened.');
     // A decided row shows two times, so each time has a word (panel of 1.6.2, L16).
     expect(receipt.textContent).toMatch(/Decided \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC/);
-    expect(within(row).getByTestId('needs-you-item-event').textContent).toBe('Event2026-11-22 09:00 UTC');
+    expect(within(row).getByTestId('needs-you-item-event').textContent).toBe('Event 09:00 UTC');
     expect(within(receipt).queryByRole('button')).toBeNull();
   });
 
@@ -507,7 +508,11 @@ describe('a row of the queue', () => {
   it('NEGATIVE CONTROL: states no leave while the server keeps the investigation in Needs you', async () => {
     const two = { ...TP, actions: [ESCALATE, { ...ESCALATE, index: 1, actionId: 'a1' }] };
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [two], total: 1, unknown: [] });
-    vi.mocked(dismissAction).mockResolvedValue({ dismissed: true, by: 'analyst', at: '2026-11-22T12:00:00Z' } as never);
+    // The list follows the write: a read after it holds the other action only.
+    vi.mocked(dismissAction).mockImplementation(async () => {
+      vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [{ ...two, actions: [ESCALATE] }], total: 1, unknown: [] });
+      return { dismissed: true, by: 'analyst', at: '2026-11-22T12:00:00Z' } as never;
+    });
     mount();
     const line = await screen.findByTestId('waiting-action-run-tp-1');
     fireEvent.click(within(line).getByRole('button', { name: /Dismiss/ }));
@@ -791,9 +796,6 @@ describe('a row of the queue', () => {
     // The label keeps one width for both words (decide-w11).
     const label = within(toggle).getByTestId('needs-you-item-expand-label');
     expect(label.className).toMatch(/\bmin-w-\[/);
-    // Both labels end at the edge of the column, under the time above them
-    // (walk 3 2026-12-06, decide-x10).
-    expect(label).toHaveClass('md:text-right');
     expect(toggle).toHaveClass('md:-mr-2.5');
     fireEvent.click(toggle);
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -913,19 +915,19 @@ describe('the items of one activity', () => {
     expect(toTp).toHaveTextContent('True positive');
   });
 
-  // Review 2026-11-23, R44: the worst verdict leads also when the true
-  // positive is older than the other verdict of the activity.
-  it('shows the "needs more info" row after the older true positive of its activity', async () => {
+  // P-05 of 1.7.0-rc2: the page keeps the order of the server, so an item of
+  // this week stays above the older true positive of its activity.
+  it('keeps the "needs more info" row of this week above the older true positive of its activity', async () => {
     const oldTp = { ...TP, eventAt: '2026-11-13T09:00:00Z', ageGroup: 'older' as const };
     vi.mocked(getNeedsYouItems).mockResolvedValue({ items: [NMI, oldTp, OLD_RULE], total: 3, unknown: [] });
     mount();
     const rows = await screen.findAllByTestId('needs-you-item');
     expect(rows.map((r) => r.id)).toEqual([
-      'queue-investigation-run-tp',
       'queue-investigation-run-nmi',
+      'queue-investigation-run-tp',
       'queue-rule-rule-old',
     ]);
-    expect(rows[1].closest('section[data-age]')).toHaveAttribute('data-age', 'older');
+    expect(rows[0].closest('section[data-age]')).toHaveAttribute('data-age', 'week');
   });
 });
 

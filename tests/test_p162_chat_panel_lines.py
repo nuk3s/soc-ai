@@ -8,10 +8,10 @@ from soc_ai.webui.chat_fixed import CARD_LINE_MANY, CARD_LINE_ONE, align_with_ca
 
 def test_the_fixed_lines_name_the_button_of_the_card() -> None:
     assert CARD_LINE_ONE == (
-        "Nothing changed yet. Read the card under this answer, then press its button."
+        "The card under this answer makes the change. Read it, then press its button."
     )
     assert CARD_LINE_MANY == (
-        "Nothing changed yet. Read each card under this answer, then press its button."
+        "Each card under this answer makes one change. Read it, then press its button."
     )
 
 

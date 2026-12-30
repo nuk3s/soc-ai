@@ -12,7 +12,8 @@ vi.mock('../lib/chatActions', async (importOriginal) => ({
   discardChatAction: vi.fn(),
 }));
 
-import { confirmChatAction, getChatAction } from '../lib/chatActions';
+import { ApiError } from '../lib/api';
+import { confirmChatAction, getChatAction, undoChatAction } from '../lib/chatActions';
 import { ActionProposalCard } from './ActionProposalCard';
 import { makeCard } from './chatCardFixtures';
 
@@ -43,6 +44,32 @@ describe('the order of an open card (HHC-24)', () => {
     mount();
     await button();
     const ids = ['action-note-line', 'action-warning', 'action-press', 'action-window', 'action-sample', 'action-console'];
+    expect(order(ids)).toEqual(ids);
+  });
+});
+
+// A card can be taller than the panel. The reason of a refused press stood at the
+// foot of the card, out of view (review 2 of lane df2-chat, finding 1).
+describe('the place of the reason of a refused press', () => {
+  it('stands under the button that was pressed, above the samples', async () => {
+    vi.mocked(getChatAction).mockResolvedValue(makeCard({}));
+    vi.mocked(confirmChatAction).mockRejectedValue(new ApiError('The audit trail does not work.', 503, 'audit_stopped'));
+    mount();
+    fireEvent.click(await button());
+    await screen.findByTestId('action-error');
+    const ids = ['action-press', 'action-error', 'action-reason', 'action-window', 'action-sample'];
+    expect(order(ids)).toEqual(ids);
+  });
+
+  it('stands under Undo on a finished card, above the samples', async () => {
+    vi.mocked(getChatAction).mockResolvedValue(
+      makeCard({ state: 'done', resultLine: 'Archived 21 investigations.', canUndo: true }),
+    );
+    vi.mocked(undoChatAction).mockRejectedValue(new ApiError('The audit trail does not work.', 503, 'audit_stopped'));
+    mount();
+    fireEvent.click(await screen.findByTestId('action-undo'));
+    await screen.findByTestId('action-error');
+    const ids = ['action-undo', 'action-error', 'action-samples'];
     expect(order(ids)).toEqual(ids);
   });
 });

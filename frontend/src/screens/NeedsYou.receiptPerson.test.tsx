@@ -162,7 +162,7 @@ describe('the receipt of a press that wrote nothing', () => {
     expect(receipt).not.toHaveTextContent('casey');
     // The heading above the receipt names no page: robin decided on another one (NY-05).
     expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toEqual([
-      'True positive investigations · 0 wait · 1 decided',
+      'No severity · 0 wait · 1 decided',
     ]);
     await noStoredReceipt();
   });

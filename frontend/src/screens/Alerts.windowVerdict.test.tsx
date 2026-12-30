@@ -190,7 +190,7 @@ describe('the row pill shows the window verdict', () => {
     expect(within(r).getByText('True positive')).toBeTruthy();
     expect(within(r).getByText('0.62')).toBeTruthy();
     const mix = within(r).getByTestId('verdict-mix');
-    expect(mix.textContent).toBe('Investigated alerts: 1 true positive, 2 false positives');
+    expect(mix.textContent).toBe('Investigations: 1 true positive, 2 false positives');
     expect(within(mix).queryByRole('button')).toBeNull();
   });
 

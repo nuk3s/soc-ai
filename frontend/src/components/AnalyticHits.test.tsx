@@ -655,8 +655,9 @@ describe('the card', () => {
     expect(shadow.textContent!.split(words)).toHaveLength(2);
     expect(within(shadow).queryByTestId('analytic-hit-summary')).toBeNull();
     // The number of ids stays with the evidence.
-    expect(within(shadow).getByText('3 document ids')).toBeTruthy();
-    expect(shadow.textContent).not.toContain('3 documents');
+    expect(within(shadow).getByText('3 event ids')).toBeTruthy();
+    if (words !== '3 events') expect(shadow.textContent).not.toContain('3 events');
+    expect(shadow.textContent).not.toContain('document');
   });
 
   it('keeps the quoted fields of a summary, without the entity and the count', async () => {
@@ -1022,12 +1023,12 @@ describe('the fold', () => {
   it('draws the cards again when it is open', async () => {
     mountFolded(false);
     expect(await screen.findByTestId('analytic-hit-41')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Collapse Analytic hits' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Analytic hits', expanded: true })).toBeTruthy();
   });
 
   it('carries no chevron where the page offers no fold', async () => {
     mount();
     await card(41);
-    expect(screen.queryByRole('button', { name: /^Collapse /})).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Analytic hits' })).toBeNull();
   });
 });

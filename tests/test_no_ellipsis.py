@@ -26,6 +26,7 @@ An entry that matches nothing fails the gate, so the list only shrinks.
 from __future__ import annotations
 
 import ast
+import functools
 import sys
 from pathlib import Path
 
@@ -55,14 +56,14 @@ ALLOWLIST: dict[str, str] = {
 }
 
 
-def _bare_string_ids(tree: ast.AST) -> set[int]:
+def _bare_string_ids(nodes: list[ast.AST]) -> set[int]:
     """Ids of the string constants that stand alone as a statement.
 
     A docstring is one. An attribute docstring under a field is another. No
     such string is a value at run time.
     """
     ids: set[int] = set()
-    for node in ast.walk(tree):
+    for node in nodes:
         if (
             isinstance(node, ast.Expr)
             and isinstance(node.value, ast.Constant)
@@ -88,10 +89,11 @@ def _fstring_text(node: ast.JoinedStr) -> str:
 def find_ellipses(source: str, filename: str = "<source>") -> list[tuple[int, str]]:
     """(line, text) for each string in ``source`` that the ban covers."""
     tree = ast.parse(source, filename=filename)
-    skip = _bare_string_ids(tree)
+    nodes = list(ast.walk(tree))
+    skip = _bare_string_ids(nodes)
     fstring_parts: set[int] = set()
     found: list[tuple[int, str]] = []
-    for node in ast.walk(tree):
+    for node in nodes:
         if not isinstance(node, ast.JoinedStr):
             continue
         parts = [p for p in node.values if isinstance(p, ast.Constant)]
@@ -105,7 +107,7 @@ def find_ellipses(source: str, filename: str = "<source>") -> list[tuple[int, st
         inside = any(isinstance(p.value, str) and ELLIPSIS in p.value for p in parts)
         if trailing or inside:
             found.append((node.lineno, _fstring_text(node)))
-    for node in ast.walk(tree):
+    for node in nodes:
         if (
             isinstance(node, ast.Constant)
             and isinstance(node.value, str)
@@ -117,6 +119,7 @@ def find_ellipses(source: str, filename: str = "<source>") -> list[tuple[int, st
     return sorted(found)
 
 
+@functools.cache  # two tests read the result, and a parse of the backend is slow
 def scan() -> dict[str, list[tuple[int, str]]]:
     """Offending strings per backend file, keyed by the repository-relative path."""
     out: dict[str, list[tuple[int, str]]] = {}

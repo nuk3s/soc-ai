@@ -17,6 +17,8 @@ type. Each takes the ids of the items it fills.
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -28,15 +30,24 @@ from sqlalchemy import select
 
 from soc_ai.campaigns.facts import chunked
 from soc_ai.store import first_line as first_line_svc
-from soc_ai.store.models import CampaignMember, Investigation, InvestigationEvent
+from soc_ai.store.models import (
+    AlertAssignment,
+    CampaignMember,
+    EntityObservation,
+    Hunt,
+    Investigation,
+    InvestigationEvent,
+)
 from soc_ai.triage_models import IMPACT_ORDER, TRUE_POSITIVE, is_pipeline_fallback, stored_impact
+
+_LOGGER = logging.getLogger(__name__)
 
 # The most machines one row names. The rest is a count.
 MAX_MACHINES = 3
 
 # The severities a stored alert document can state, the worst first. Any other
 # value, and a document with none, is a severity soc-ai does not hold.
-SEVERITY_ORDER: tuple[str, ...] = ("critical", "high", "medium", "low")
+SEVERITY_ORDER: tuple[str, ...] = ("critical", "high", "medium", "low", "info")
 
 # The stored context events that hold the alert document of a run.
 _CONTEXT_KINDS = ("enriched_alert_context", "alert_context")
@@ -46,10 +57,62 @@ _MACHINE_ENTITY_KINDS = frozenset({"host", "ip", "address"})
 
 
 class NeedsYouMachineOut(BaseModel):
-    """One machine of an item: its name and its address, each None when not held."""
+    """One machine of an item: its name and its address, each None when not held.
+
+    ``machineKey`` is the key of the machine page, ``/hosts/{machineKey}``. It
+    is None for an address that no machine of the Hosts data holds.
+    """
 
     name: str | None = None
     address: str | None = None
+    machineKey: str | None = None
+
+
+class NeedsYouVerdictChangeOut(BaseModel):
+    """The last change of a verdict by a person (decision P-09).
+
+    ``by`` is the name of the person as the console shows it, and ``at`` the
+    time, ISO-8601 UTC. ``fromVerdict`` is None when the record holds no
+    earlier verdict. ``reason`` is None when the person gave none, and when a
+    later entry without a change replaced it.
+    """
+
+    by: str
+    at: str | None = None
+    fromVerdict: str | None = None
+    toVerdict: str
+    reason: str | None = None
+
+
+class NeedsYouAlertCountsOut(BaseModel):
+    """The counts line of Needs you: the alert groups of the range (decisions P-01, P-02).
+
+    The numbers come from the read of the Alerts list that counts the groups
+    with no verdict: muted rules and groups with no open alert are hidden, as
+    the list hides them. ``groups`` and ``events`` count the rows and their
+    alert events. ``verdicts`` counts the groups under each value of the
+    verdict filter of Alerts, so ``{href}&verdict={key}`` opens a list of that
+    many groups. The five values add up to ``groups``.
+
+    ``range`` is the range word of Alerts (``7d``) or ``custom``, ``label``
+    its words, and ``since`` and ``until`` its bounds, ISO-8601 UTC. ``capped``
+    is True when the range of the page is longer than 30 days, and the numbers
+    then cover its last 30 days. ``floor`` is True when the group limit of the
+    grid cut the list, and ``incomplete`` states what the grid left out of the
+    read. Each number is then a minimum.
+    """
+
+    range: str
+    label: str
+    since: str
+    until: str
+    href: str
+    capped: bool = False
+    floor: bool = False
+    incomplete: str | None = None
+    groups: int
+    events: int
+    verdicts: dict[str, int]
 
 
 class NeedsYouActionOut(BaseModel):
@@ -490,9 +553,12 @@ async def open_questions_by_run(db: Any, runs: Sequence[Investigation]) -> dict[
     (:func:`_timeline._open_questions_out`): the evidence that a gate found
     missing, then the questions of the report, else of the transcript. The
     transcript is large, so the read takes its ``open_questions`` key alone.
+    The evidence that a gate found missing is no question, so its entries have
+    their own type (:class:`reason_short.MissingEvidence`).
     """
     from soc_ai.agent.gates import VERDICT_CHANGE_GATES  # noqa: PLC0415 - heavy
     from soc_ai.api.webui import _timeline  # noqa: PLC0415 - the module is large
+    from soc_ai.api.webui.reason_short import MissingEvidence  # noqa: PLC0415 - lazy
 
     gate_kinds = [key for key, _field in VERDICT_CHANGE_GATES]
     events: dict[str, list[tuple[int, Any]]] = {}
@@ -524,7 +590,12 @@ async def open_questions_by_run(db: Any, runs: Sequence[Investigation]) -> dict[
     for inv in runs:
         report = inv.report if isinstance(inv.report, dict) else {}
         ordered = [e for _seq, e in sorted(events.get(str(inv.id), []), key=lambda p: p[0])]
-        out[str(inv.id)] = _timeline._open_questions_out(report, ordered)
+        change = _timeline._verdict_change_of(report, ordered) or {}
+        missing = {str(m).strip() for m in change.get("missing") or []}
+        out[str(inv.id)] = [
+            MissingEvidence(q) if q in missing else q
+            for q in _timeline._open_questions_out(report, ordered)
+        ]
     return out
 
 
@@ -549,6 +620,60 @@ def beyond_why(title: str, count: int) -> str:
     return f"{head}, and {waits} for a person."
 
 
+# The verdicts of the verdict filter of Alerts, the worst first.
+ALERT_VERDICTS: tuple[str, ...] = (
+    "true_positive",
+    "needs_more_info",
+    "inconclusive",
+    "false_positive",
+    "untriaged",
+)
+
+
+@dataclass(frozen=True)
+class AlertCounts:
+    """The alert groups of one read of the Alerts list, their events and their verdicts."""
+
+    groups: int
+    events: int
+    verdicts: Mapping[str, int]
+
+
+def group_outcome(group: Any) -> str:
+    """The verdict that a row of Alerts counts under, ``untriaged`` for none.
+
+    The rule of ``outcomeOf`` in frontend/src/lib/alertFilters.ts: the
+    verdict of the investigations in the window, else the standing verdict. A
+    pipeline fallback reached no verdict. ``untriaged`` holds the groups of
+    ``routes_alerts._waits_for_verdict``, the rule of the Alert groups chip.
+    """
+    in_window = getattr(group, "windowVerdict", None)
+    if in_window in ALERT_VERDICTS:
+        return str(in_window)
+    if getattr(group, "fallback", False):
+        return "untriaged"
+    return group.verdict if group.verdict in ALERT_VERDICTS else "untriaged"
+
+
+def alert_counts(groups: Iterable[Any]) -> AlertCounts:
+    """The counts of the rows of the Alerts list.
+
+    A group in two reads counts once, with the events of the first read: a cut
+    read is followed by one read for each severe severity.
+    """
+    rows: dict[tuple[str, str], Any] = {}
+    for group in groups:
+        rows.setdefault((group.kind, group.name), group)
+    verdicts = dict.fromkeys(ALERT_VERDICTS, 0)
+    for group in rows.values():
+        verdicts[group_outcome(group)] += 1
+    return AlertCounts(
+        groups=len(rows),
+        events=sum(int(getattr(g, "count", 0) or 0) for g in rows.values()),
+        verdicts=verdicts,
+    )
+
+
 @dataclass(frozen=True)
 class UntriagedGroups:
     """The alert groups with no verdict in one window, from the reads of the Alerts list.
@@ -559,7 +684,8 @@ class UntriagedGroups:
     a cut read can leave one out. ``incomplete`` states what the grid left out
     of the read, or None. It stands apart from ``floor``, whose text on the
     page names the group limit (panel 1.6.2, F4). ``failed`` counts the groups
-    whose newest investigation failed.
+    whose newest investigation failed. ``alerts`` holds the counts of every
+    group of the read, for the counts line, or None when the read gave none.
     """
 
     count: int
@@ -568,6 +694,7 @@ class UntriagedGroups:
     severe_floor: bool = False
     incomplete: str | None = None
     failed: int = 0
+    alerts: AlertCounts | None = None
 
 
 # The severities that the item of the alert groups names, the worst first.
@@ -577,9 +704,15 @@ _SEVERE_NAMES = 2
 
 
 def alert_group_title(groups: UntriagedGroups) -> str:
-    """The title of the item: its Critical and High groups, else the plain words."""
+    """The title of the item: its Critical and High groups, else the count of the groups.
+
+    The plain words "Alert groups with no verdict" are the heading of the group
+    above the row, so the row said them twice (NY2-13).
+    """
     if not groups.severe:
-        return "Alert groups with no verdict"
+        lead = "At least " if groups.floor or groups.incomplete else ""
+        have = _plural(groups.count, "alert group has", "alert groups have")
+        return f"{lead}{have} no verdict"
     held = {severity for severity, _ in groups.severe}
     words = " or ".join(s.capitalize() for s in SEVERE if s in held)
     lead = "At least " if groups.severe_floor or groups.incomplete else ""
@@ -636,12 +769,14 @@ def worst_severity(values: Iterable[str | None]) -> str | None:
 async def run_severities(db: Any, run_ids: Iterable[str]) -> dict[str, str]:
     """The severity of the alert document that each run stored, keyed by run id.
 
-    The severity is ``severity_label`` of the stored alert context. A run with
-    no context, and a label outside :data:`SEVERITY_ORDER`, has no entry.
+    The severity is ``severity_label`` of the stored alert context. A run of a
+    hunt finding with no such label has the severity of the finding (P-02). A
+    word outside :data:`SEVERITY_ORDER` gives no entry.
     """
     label = InvestigationEvent.payload["alert"]["severity_label"].as_string()
     out: dict[str, str] = {}
-    for ids in chunked(sorted({str(r) for r in run_ids if r})):
+    wanted = sorted({str(r) for r in run_ids if r})
+    for ids in chunked(wanted):
         rows = await db.execute(
             select(InvestigationEvent.investigation_id, label).where(
                 InvestigationEvent.investigation_id.in_(ids),
@@ -653,6 +788,36 @@ async def run_severities(db: Any, run_ids: Iterable[str]) -> dict[str, str]:
             if word in SEVERITY_ORDER:
                 current = out.get(str(run_id))
                 out[str(run_id)] = worst_severity([current, word]) or word
+    out.update(await _finding_severities(db, [r for r in wanted if r not in out]))
+    return out
+
+
+async def _finding_severities(db: Any, run_ids: Sequence[str]) -> dict[str, str]:
+    """The severity of the hunt finding of each run, from the report of the hunt."""
+    out: dict[str, str] = {}
+    for ids in chunked(run_ids):
+        rows = await db.execute(
+            select(Investigation.id, Investigation.finding_ordinal, Investigation.hunt_id).where(
+                Investigation.id.in_(ids),
+                Investigation.hunt_id.is_not(None),
+                Investigation.finding_ordinal.is_not(None),
+            )
+        )
+        found = rows.all()
+        # One read for each hunt: many findings can share one report.
+        hunts = await db.execute(
+            select(Hunt.id, Hunt.report).where(Hunt.id.in_({hunt for _, _, hunt in found}))
+        )
+        reports = {hunt: report for hunt, report in hunts.all() if isinstance(report, dict)}
+        for run_id, ordinal, hunt in found:
+            findings = reports.get(hunt, {}).get("findings")
+            if not isinstance(findings, list) or not 0 <= ordinal < len(findings):
+                continue
+            finding = findings[ordinal]
+            stated = finding.get("severity") if isinstance(finding, dict) else None
+            word = str(stated or "").strip().lower()
+            if word in SEVERITY_ORDER:
+                out[str(run_id)] = word
     return out
 
 
@@ -706,9 +871,10 @@ def machine_of(
     if not text:
         return None
     label = labels.get(text)
+    key = label.machine_key if label else None
     if first_line_svc.is_address(text):
-        return NeedsYouMachineOut(name=label.name if label else None, address=text)
-    return NeedsYouMachineOut(name=text, address=label.address if label else None)
+        return NeedsYouMachineOut(name=label.name if label else None, address=text, machineKey=key)
+    return NeedsYouMachineOut(name=text, address=label.address if label else None, machineKey=key)
 
 
 def capped(
@@ -810,6 +976,305 @@ async def labels_for(db: Any, settings: Any, values: Iterable[str]) -> dict[str,
     return await first_line_svc.labels_for_settings(db, wanted, settings)
 
 
+# ── The persons of a row ───────────────────────────────────────────────────
+
+
+async def group_owners(db: Any, runs: Sequence[Any]) -> dict[str, tuple[str, str | None]]:
+    """(owner, since) of the alert group of each investigation, keyed by run id.
+
+    The owner mark is one for each rule. An investigation of a hunt finding
+    has no alert group. The time is when the owner took the group. A change
+    of the triage state keeps it.
+    """
+    rules = {
+        str(inv.id): str(inv.rule_name)
+        for inv in runs
+        if inv.rule_name and getattr(inv, "finding_ordinal", None) is None
+    }
+    marks: dict[str, tuple[str, str | None]] = {}
+    for names in chunked(sorted(set(rules.values()))):
+        rows = await db.scalars(select(AlertAssignment).where(AlertAssignment.rule_name.in_(names)))
+        for row in rows.all():
+            marks[row.rule_name] = (row.owner, iso(row.assigned_at))
+    return {run_id: marks[rule] for run_id, rule in rules.items() if rule in marks}
+
+
+def _reason_of(rationale: str | None, by: str) -> str | None:
+    """The reason that a person gave, without the lead "Verdict set by {name}"."""
+    text = (rationale or "").strip()
+    head = f"Verdict set by {by}"
+    if text == f"{head}.":
+        return None
+    return text.removeprefix(f"{head}: ").strip() or None
+
+
+def verdict_change(inv: Any) -> NeedsYouVerdictChangeOut | None:
+    """The last change of the verdict by a person, or None.
+
+    ``report["resolution"]`` is the newest record, and
+    ``report["resolution_history"]`` holds the older ones. A record states the
+    verdict that it replaced, so the verdict that it set is the one that the
+    next record replaced. A record that set the same verdict again is no
+    change. The store keeps the reason of the newest record only.
+    """
+    from soc_ai.store.investigations import ANALYST_RESOLUTIONS  # noqa: PLC0415 - lazy
+
+    report = getattr(inv, "report", None)
+    if not isinstance(report, dict):
+        return None
+    older = report.get("resolution_history")
+    records = [*(older if isinstance(older, list) else []), report.get("resolution")]
+    to = getattr(inv, "verdict", None)
+    for age, record in enumerate(reversed(records)):
+        if not isinstance(record, dict) or not to:
+            return None
+        before = record.get("original_verdict")
+        by = str(record.get("resolved_by") or "")
+        if by and record.get("resolved_via") in ANALYST_RESOLUTIONS and before != to:
+            moment = _moment(str(record.get("resolved_at") or ""))
+            return NeedsYouVerdictChangeOut(
+                by=by,
+                at=iso(datetime.fromtimestamp(moment, UTC)) if moment is not None else None,
+                fromVerdict=before,
+                toVerdict=str(to),
+                reason=_reason_of(inv.rationale, by) if age == 0 else None,
+            )
+        to = before
+    return None
+
+
+# ── The reason of a campaign and of a lead (P-08) ──────────────────────────
+
+_ALERT_VERDICT_FACTS = {
+    "true_positive": "The alert {rule} is a true positive.",
+    "needs_more_info": "The verdict of the alert {rule} needs more info.",
+}
+
+
+# "<title>: <scope> (3 events). threat: Trojan:Win64/Example; action: Quarantine."
+_CATALOG_QUOTE = re.compile(r"(?:(?<= event\)\.)|(?<= events\)\.)) (?=[a-z][\w ]*: ).*$", re.DOTALL)
+
+
+def observation_fact(observation: Any) -> str | None:
+    """What soc-ai saw in one observation of a lead and why it is unusual, or None.
+
+    One or two whole sentences, with at most ``MAX_CHARS`` characters together.
+    A new value comes from the stored fields (:func:`wording.novelty_reason`).
+    The observation of an alert stores "<rule>: true positive at 0.92", which is
+    no sentence, so code writes one from its rule and its verdict. Each other
+    text starts with what soc-ai saw, and its second sentence says why that is
+    unusual: "This host is not normally active then." None when no whole
+    sentence fits.
+    """
+    from soc_ai.api.webui.reason_short import (  # noqa: PLC0415 - lazy
+        MAX_CHARS,
+        first_sentence,
+    )
+    from soc_ai.hunting.wording import (  # noqa: PLC0415 - lazy
+        novelty_reason,
+        reword_legacy_summary,
+    )
+    from soc_ai.secret_scrub import scrub_secrets  # noqa: PLC0415 - lazy
+    from soc_ai.sentence_end import first_sentences  # noqa: PLC0415 - lazy
+    from soc_ai.store.leads import alert_rule_of  # noqa: PLC0415 - lazy
+
+    if observation.source == "alert":
+        evidence = observation.evidence_json
+        verdict = evidence.get("verdict") if isinstance(evidence, dict) else None
+        rule = alert_rule_of(observation)
+        fired = _ALERT_VERDICT_FACTS.get(str(verdict), "The alert {rule} fired.").format(rule=rule)
+        return fired if rule and len(fired) <= MAX_CHARS else None
+    if observation.source == "profile" and (novel := novelty_reason(observation, MAX_CHARS)):
+        return scrub_secrets(novel)
+    text = reword_legacy_summary(
+        observation.summary, observed_at=observation.observed_at, source=observation.source
+    )
+    if observation.source == "catalog":
+        # The fields that a catalog row quotes after its count are no sentence.
+        text = _CATALOG_QUOTE.sub("", text or "")
+    sentence = first_sentence(text, complete=True)
+    if sentence is None or len(sentence) > MAX_CHARS:
+        return None
+    both = first_sentences(" ".join((text or "").split()), 2, MAX_CHARS)
+    # The second part counts only when it is a whole sentence too.
+    more = both.removeprefix(sentence).strip() if both.startswith(sentence) else ""
+    whole = bool(more) and more[:1].isupper() and first_sentence(more, complete=True) == more
+    return scrub_secrets(both if whole else sentence)
+
+
+def _observation_type_fact(observation: Any) -> str:
+    """The type of an observation as a sentence, when no stored sentence fits the row.
+
+    A machine name that is too long for the limit stays on line 1 of the row.
+    """
+    from soc_ai.api.webui.kind_labels import kind_label  # noqa: PLC0415 - lazy
+    from soc_ai.api.webui.reason_short import first_that_fits  # noqa: PLC0415 - lazy
+
+    label = kind_label(observation.kind) or "unusual activity"
+    return first_that_fits(
+        f"soc-ai observed this on {observation.entity_key}: {label}.",
+        f"soc-ai observed this: {label}.",
+        "soc-ai observed unusual activity.",
+    )
+
+
+async def lead_facts(db: Any, lead_ids: Iterable[int]) -> dict[int, str]:
+    """What soc-ai observed for each lead, by lead id. One read for the page.
+
+    The strongest observation states it, then the newest one. An observation
+    of an alert comes last: it names a rule, and the others name what a machine
+    did. When no observation has a sentence that fits, the type of the strongest
+    one stands. A lead with no observation is not in the answer.
+    """
+    out: dict[int, str] = {}
+    wanted = sorted(set(lead_ids))
+    if not wanted:
+        return out
+    found = (
+        await db.scalars(
+            select(EntityObservation).where(
+                EntityObservation.lead_id.in_(wanted), EntityObservation.dismissed_at.is_(None)
+            )
+        )
+    ).all()
+    ranked = sorted(found, key=lambda o: (o.birth_weight or 0.0, o.born_at, o.id), reverse=True)
+    for observation in sorted(ranked, key=lambda o: o.source == "alert"):
+        lead_id = int(observation.lead_id or 0)
+        if lead_id not in out and (fact := observation_fact(observation)):
+            out[lead_id] = fact
+    for observation in ranked:
+        out.setdefault(int(observation.lead_id or 0), _observation_type_fact(observation))
+    return out
+
+
+def _names_one_of(text: str, names: Iterable[str]) -> bool:
+    return any(
+        re.search(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text, re.IGNORECASE)
+        for name in names
+    )
+
+
+# A time stamp at the start of a text: "2026-12-28 17:49 UTC: ", or "17:49 ".
+_TIME_STAMP = re.compile(
+    r"(?:\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?)?|\d{1,2}:\d{2}(?::\d{2})?)"
+    r"(?:Z\b|\s*[+-]\d{2}(?::?\d{2})?\b|\s*[A-Z]{2,5}\b)?[:,]?\s*"
+)
+
+_VERDICT_ORDER = (TRUE_POSITIVE, "needs_more_info", "inconclusive", "false_positive")
+
+
+async def _worst_first(db: Any, runs: Iterable[Investigation]) -> list[Investigation]:
+    """The investigations with a verdict: true positive first, then the severity.
+
+    The impact and the time of the event decide between two of one severity.
+    """
+    rated = [r for r in runs if r.verdict in _VERDICT_ORDER and not is_pipeline_fallback(r.report)]
+    severities = await run_severities(db, [r.id for r in rated])
+
+    def rank(run: Investigation) -> tuple[int, int, int, float, str]:
+        severity, impact = severities.get(str(run.id)), run_impact(run)
+        return (
+            _VERDICT_ORDER.index(str(run.verdict)),
+            SEVERITY_ORDER.index(severity) if severity else len(SEVERITY_ORDER),
+            IMPACT_ORDER.index(impact) if impact in IMPACT_ORDER else len(IMPACT_ORDER),
+            -(_moment(iso(run.event_at)) or 0.0),
+            str(run.id),
+        )
+
+    return sorted(rated, key=rank)
+
+
+async def campaign_fact(db: Any, campaign_id: int) -> str | None:
+    """What the machines of a campaign did, or None for no campaign.
+
+    With a stage, the investigation that proves the stage says it best:
+    "jump01 ran PsExec on fs01 over SMB." Its first sentence stands when it is a
+    true positive, soc-ai wrote the reason, and the sentence names one of its
+    machines. Else code writes the sentence from the stage and the machines
+    (:func:`soc_ai.campaigns.story.stage_fact`).
+
+    With no stage, the most severe investigation says it (:func:`_worst_first`).
+    The sentence "{source} acted against {target}." stood there. It repeated
+    the title, and it stated the wrong direction when the source of the alert
+    was the target of the attack.
+    """
+    from soc_ai.api.webui._timeline import list_headline  # noqa: PLC0415 - lazy
+    from soc_ai.api.webui.reason_short import (  # noqa: PLC0415 - lazy
+        MAX_CHARS,
+        activity_sentence,
+        first_sentence,
+        set_by_a_person,
+    )
+    from soc_ai.campaigns import service, story  # noqa: PLC0415 - lazy
+    from soc_ai.store import authorized_activity as authorized_svc  # noqa: PLC0415 - lazy
+
+    view = await service.get_campaign(db, campaign_id)
+    if view is None:
+        return None
+
+    async def told(run: Investigation, names: Sequence[str]) -> str | None:
+        """The first sentence of soc-ai about ``run``, when it fits and names one of ``names``."""
+        if set_by_a_person(run.report):
+            return None
+        marks = await authorized_svc.marks_for(db, [run.authorization_id])
+        headline = list_headline(
+            run.report,
+            rationale=run.rationale,
+            summary=run.summary,
+            mark=marks.get(run.authorization_id or 0),
+        )
+        sentence = first_sentence(headline)
+        if sentence is None or len(sentence) > MAX_CHARS or _TIME_STAMP.match(sentence):
+            return None
+        return sentence if _names_one_of(sentence, names) else None
+
+    if (fact := story.stage_fact(view, MAX_CHARS)) is not None:
+        proof = story.stage_proof(view)
+        run = await db.get(Investigation, proof.run_id) if proof is not None else None
+        if run is not None and run.verdict == TRUE_POSITIVE:
+            return await told(run, story.proof_machines(view)) or fact
+        return fact
+    ids = [m.run_id for m in view.members]
+    runs = [
+        run
+        for chunk in chunked(ids)
+        for run in await db.scalars(select(Investigation).where(Investigation.id.in_(chunk)))
+    ]
+    worst = await _worst_first(db, runs)
+    ends = {m.run_id: story.machine_names(view, m) for m in view.members}
+    for run in worst:
+        if run.verdict == worst[0].verdict and (said := await told(run, ends[run.id])):
+            return said
+    return next((fired for run in worst if (fired := activity_sentence(run))), None)
+
+
+async def state_facts(maker: Any, items: Sequence[Any]) -> None:
+    """Set the short reason of each campaign and each lead of one page (P-08).
+
+    The reason stated the stage with a time stamp, or the state of the hunt of
+    the lead. The row holds the time, and the chip holds the state. It now
+    states what the machines did, or what soc-ai observed. A read that fails
+    keeps the reason that the item has, without a time stamp at its start.
+    """
+    leads = [int(i.id) for i in items if i.type == "lead" and i.id.isdigit()]
+    campaigns = [int(i.id) for i in items if i.type == "campaign" and i.id.isdigit()]
+    facts: dict[tuple[str, str], str] = {}
+    try:
+        async with maker() as db:
+            for lead_id, fact in (await lead_facts(db, leads)).items():
+                facts["lead", str(lead_id)] = fact
+            for campaign_id in campaigns:
+                if told := await campaign_fact(db, campaign_id):
+                    facts["campaign", str(campaign_id)] = told
+    except Exception:
+        _LOGGER.warning("needs-you items: the reasons were not read (continuing)", exc_info=True)
+    for item in items:
+        if told := facts.get((item.type, item.id)):
+            item.reasonShort, item.reasonShortLabel = told, "why"
+        elif item.type == "campaign":
+            item.reasonShort = _TIME_STAMP.sub("", item.reasonShort, count=1)
+
+
 # ── Times ──────────────────────────────────────────────────────────────────
 
 
@@ -837,35 +1302,9 @@ def _moment(value: str | None) -> float | None:
 
 # ── The order of the list ──────────────────────────────────────────────────
 
-# The groups of the list, the most important first (NY2). A campaign is the
-# unit of work. A true positive investigation comes before a lead, because its
-# verdict is a fact and a lead is a question. The alert groups end the list:
-# they are one item for many groups with no verdict. A rule with open false
-# positives comes after the other investigations and before the alert groups
-# (round 3, RS3).
-GROUP_CAMPAIGN = 0
-GROUP_TRUE_POSITIVE = 1
-GROUP_LEAD = 2
-GROUP_OTHER = 3
-GROUP_RULE = 4
-GROUP_ALERTS = 5
-
 # An impact that the item does not state sorts as "unknown": the rule of the
 # verdict sort of the Investigations list (inv_svc.SORT_VERDICT).
 _UNKNOWN_IMPACT = IMPACT_ORDER.index("unknown")
-
-
-def group_of(item_type: str, verdict: str | None) -> int:
-    """The group of an item in the order of the list."""
-    if item_type == "campaign":
-        return GROUP_CAMPAIGN
-    if item_type == "investigation":
-        return GROUP_TRUE_POSITIVE if verdict == TRUE_POSITIVE else GROUP_OTHER
-    if item_type == "lead":
-        return GROUP_LEAD
-    if item_type == "rule":
-        return GROUP_RULE
-    return GROUP_ALERTS
 
 
 # ── The two parts and the two age groups (lab round 2026-11-22, QU2) ─────────
@@ -1122,48 +1561,45 @@ def rule_facts(window_rows: Sequence[Any], counts: Sequence[int]) -> NeedsYouRul
     )
 
 
-def order_key(item: Any) -> tuple[int, int, int, int, float, str, str]:
-    """The sort key of one item: the age group, then the order inside an age group.
+def order_key(item: Any) -> tuple[int, int, int, int, int, float, str, str]:
+    """The sort key of one item: the age group, the part, then the order inside the part.
 
     ``week`` comes before ``older`` (QU2), so the cap of the list cuts the old
-    items first. The two parts are two blocks of groups, so inside each part
-    ``week`` comes before ``older`` too. Inside an age group the order is
-    :func:`_group_order_key`.
+    items first. Inside an age group the threat decisions come before the
+    housekeeping, so inside each part ``week`` comes before ``older`` too.
+
+    The threat decisions sort by severity, the worst first (decision P-05). An
+    item with no severity comes after them, and a lead comes last. Then the
+    impact: succeeded, attempted, unknown, none, and no stated impact is
+    unknown. Then a true positive before a verdict that needs more info, then
+    the newest event, with no event time last. The type does not count, so a
+    campaign takes the place of its severity. The type and the id keep the
+    order stable.
+
+    In the housekeeping the rules come first, by the count of the group
+    ``confident``, the largest first, and then the newest event. The alert
+    groups end the list.
     """
+    kind = str(getattr(item, "type", ""))
     age = getattr(item, "ageGroup", None)
-    rank = AGE_ORDER.index(age) if age in AGE_ORDER else len(AGE_ORDER)
-    return (rank, *_group_order_key(item))
-
-
-def _group_order_key(item: Any) -> tuple[int, int, int, float, str, str]:
-    """The sort key inside an age group: group, impact, severity, newest event, type and id.
-
-    Inside a group the impact decides first: succeeded, attempted, unknown,
-    none. An item with no impact sorts as unknown, so a group with no impact
-    at all sorts by severity and time. Then the severity, the worst first,
-    with no severity last. Then the newest event first, with no event time
-    last. The type and the id keep the order stable.
-
-    Inside the group of the rules, the count of the group ``confident``
-    decides first, the largest first, and then the newest event.
-    """
+    moment = _moment(getattr(item, "eventAt", None))
+    newest = -moment if moment is not None else float("inf")
+    tail = (newest, kind, str(getattr(item, "id", "")))
+    age_rank = AGE_ORDER.index(age) if age in AGE_ORDER else len(AGE_ORDER)
+    if part_of(kind) == PART_HOUSEKEEPING:
+        confident = int(getattr(item, "confident", 0) or 0) if kind == "rule" else 0
+        return (age_rank, 1, 0 if kind == "rule" else 1, -confident, 0, *tail)
     impact = getattr(item, "impact", None)
     severity = getattr(item, "severity", None)
-    moment = _moment(getattr(item, "eventAt", None))
-    if str(getattr(item, "type", "")) == "rule":
-        return (
-            GROUP_RULE,
-            -int(getattr(item, "confident", 0) or 0),
-            0,
-            -moment if moment is not None else float("inf"),
-            "rule",
-            str(getattr(item, "id", "")),
-        )
+    if severity in SEVERITY_ORDER:
+        severity_rank = SEVERITY_ORDER.index(severity)
+    else:
+        severity_rank = len(SEVERITY_ORDER) + (kind == "lead")
     return (
-        group_of(str(getattr(item, "type", "")), getattr(item, "verdict", None)),
+        age_rank,
+        0,
+        severity_rank,
         IMPACT_ORDER.index(impact) if impact in IMPACT_ORDER else _UNKNOWN_IMPACT,
-        SEVERITY_ORDER.index(severity) if severity in SEVERITY_ORDER else len(SEVERITY_ORDER),
-        -moment if moment is not None else float("inf"),
-        str(getattr(item, "type", "")),
-        str(getattr(item, "id", "")),
+        0 if getattr(item, "verdict", None) == TRUE_POSITIVE else 1,
+        *tail,
     )

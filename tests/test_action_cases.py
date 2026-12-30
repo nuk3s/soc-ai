@@ -26,6 +26,7 @@ from tests.test_needs_you_count import client  # noqa: F401 - the shared fixture
 from tests.test_pending_action_rows import _ACK, _COMMENT, _ESCALATE, _ESCALATE_2, _ago, _seed
 
 _GRID = "soc_ai.webui.case_links.all_case_ids_for_alert"
+_COUNT = "soc_ai.api.webui.routes_actions._pair_count"
 
 
 def _ledger(client: TestClient, alert_id: str, case_id: str) -> None:  # noqa: F811
@@ -183,12 +184,13 @@ def test_the_scope_of_an_escalate_has_one_time_limit(client: TestClient) -> None
     began = time.monotonic()
     with (
         patch(_GRID, _never),
-        patch(f"{routes}._pair_count", _never),
+        patch(_COUNT, _never),
         patch(f"{routes}._pair_lost_note", _never),
     ):
         scope = _scope(client, "INV-SLOW")
     assert time.monotonic() - began < 5
-    assert (scope["count"], scope["pairAlerts"]) == (1, 0)
+    # The count did not arrive, so the scope states none (NY2-05).
+    assert (scope["count"], scope["pairAlerts"]) == (None, 0)
 
 
 def test_a_page_that_offers_no_escalate_asks_the_grid_nothing(client: TestClient) -> None:  # noqa: F811
@@ -216,7 +218,8 @@ def test_the_case_of_another_alert_of_the_pair_is_named(client: TestClient) -> N
     for run_id in ("INV-FIRST", "INV-SECOND", "INV-THIRD"):
         _pair(client, run_id, **_FLOW)
     _ledger(client, "es-first", "case-7")
-    with patch(_GRID, AsyncMock(return_value=[])):
+    # The grid of this file answers no search, so the count of the pair is set here.
+    with patch(_GRID, AsyncMock(return_value=[])), patch(_COUNT, AsyncMock(return_value=0)):
         scope = _scope(client, "INV-SECOND")
         detail = _detail(client, "INV-SECOND")
         bare = _detail(client, "INV-THIRD")
@@ -312,6 +315,7 @@ def test_a_failed_read_of_the_pair_keeps_the_scope(client: TestClient) -> None: 
     _pair(client, "INV-BROKEN", **_FLOW)
     with (
         patch(_GRID, AsyncMock(return_value=[])),
+        patch(_COUNT, AsyncMock(return_value=0)),
         patch("soc_ai.webui.pair_cases._read", AsyncMock(side_effect=RuntimeError("store"))),
     ):
         scope = _scope(client, "INV-BROKEN")

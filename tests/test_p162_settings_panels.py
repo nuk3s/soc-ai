@@ -77,8 +77,9 @@ def test_the_triage_automation_texts_use_the_word_sweep(
 def test_the_automatic_acknowledge_help_leaves_the_backlog_to_the_note() -> None:
     text = _spec("auto_ack_fp_enabled")[1]
     assert "backlog" not in text
-    # Control: the default and the standing rule decision stay (F13 of the 1.6.2 panel).
-    assert "The default is off." in text
+    # The line under the row states the default (SS-33).
+    assert "The default is off." not in text
+    # Control: the standing rule decision stays (F13 of the 1.6.2 panel).
     assert "A standing rule decision lifts this hold for one rule." in text
 
 

@@ -41,7 +41,7 @@ def test_an_unrecognised_connection_text_keeps_the_scrubbed_cause() -> None:
     """Inventing a diagnosis is the failure to avoid: an unknown shape stays as is."""
     exc = _transport_error("[Errno 104] Connection reset by peer")
     _kind, reason = probes._grid_failure(exc)
-    assert reason.startswith("the grid could not be reached: ")
+    assert reason.startswith("Elasticsearch could not be reached: ")
     assert "Connection reset by peer" in reason
 
 

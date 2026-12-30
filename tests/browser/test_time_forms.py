@@ -37,6 +37,8 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Browser, Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -187,7 +189,7 @@ def test_each_page_states_its_times_in_one_form(page: Page, demo_mode_stack: dic
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1440, "height": 1000})
     for name, (path, wanted) in _pages(base).items():
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         first = "relative" if "relative" in wanted else "absolute"
         expect(page.locator(f'[data-time="{first}"]').first).to_be_visible(timeout=_WAIT_MS)
         if name == "alerts":
@@ -225,7 +227,7 @@ def test_each_absolute_time_gives_the_local_time(browser: Browser, demo_mode_sta
     try:
         bare: list[str] = []
         for name, path in _object_pages(base).items():
-            page.goto(f"{base}/app{path}", wait_until="networkidle")
+            open_page(page, f"{base}/app{path}")
             expect(page.locator("main [data-time]").first).to_be_visible(timeout=_WAIT_MS)
             shown = page.evaluate(_SHOWN)
             assert shown, f"{name} shows no absolute time"
@@ -265,7 +267,7 @@ def test_a_time_never_breaks_in_its_date_or_before_its_zone(
     page.set_viewport_size({"width": width, "height": 900})
     broken: list[str] = []
     for name, path in _object_pages(base).items():
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         expect(page.locator("main [data-time]").first).to_be_visible(timeout=_WAIT_MS)
         shown = page.evaluate(_SHOWN)
         assert shown, f"{name} shows no absolute time"
@@ -287,7 +289,7 @@ def test_a_stale_fact_of_a_host_keeps_its_date_on_one_line(
     broken: list[str] = []
     dated = 0
     for row in _get(base, "/api/v1/hosts?limit=200")["rows"]:
-        page.goto(f"{base}/app/hosts/{quote(row['key'], safe='')}", wait_until="networkidle")
+        open_page(page, f"{base}/app/hosts/{quote(row['key'], safe='')}")
         facts = page.get_by_test_id("host-facts")
         expect(facts).to_be_visible(timeout=_WAIT_MS)
         dated += len(re.findall(r"stale since \d{4}-\d{2}-\d{2}", facts.inner_text()))
@@ -305,12 +307,12 @@ def test_the_checks_of_status_state_their_times_in_one_form(
     1440 px."""
     base, manifest = demo_stack["base_url"], demo_stack["manifest"]
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/login", wait_until="networkidle")
+    open_page(page, f"{base}/app/login")
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
     page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
-    page.goto(f"{base}/app/operate", wait_until="networkidle")
+    open_page(page, f"{base}/app/operate")
     # The first read of the checks waits for each timeout of the dead hosts.
     dated = page.get_by_test_id("setup-health-row").filter(has_text=re.compile(_UTC))
     expect(dated.first).to_be_visible(timeout=60000)

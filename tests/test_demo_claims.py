@@ -425,9 +425,8 @@ CHECKS: dict[str, dict[str, Check]] = {
         "9 hours": _upload,
         "nightly": _each_night("bkp01", st.BACKUP_PROVIDER),
         "10 minutes": _upload_order,
-        # The follow-up comment on the case names the account of both.
-        "same account": lambda g, r: _dcsync(g, r) and _upload_order(g, r),
-        "two days": _dcsync,
+        # The title of the case is the name of the rule.
+        "first-seen": _new_pair,
     },
     **{
         build_story.demo_id(f"dropbox-{name}"): _SYNC
@@ -599,6 +598,8 @@ def test_the_upload_ends_before_a_report_states_its_size(grid: Grid) -> None:
     for run in runs:
         assert "4.2 GB" in run["summary"]
         assert _upload_order(grid, run)
+    # The recorded chat of the second one says that the account ran DCSync two days ago.
+    assert _dcsync(grid, runs[1])
     # The control: a report one hour before the alert is one before the end of the upload.
     early = {**runs[0], "created_at": _shift(grid.at(runs[0]), hours=-1)[:19]}
     assert not _upload_order(grid, early)
@@ -630,7 +631,7 @@ def test_each_action_agrees_with_the_verdict_of_its_record(grid: Grid) -> None:
         for action in (run["report"] or {}).get("recommended_actions") or []:
             assert _action_fits(run["verdict"], action), (run["id"], action["rationale"])
             held += 1
-    assert held >= 30
+    assert held >= 29
     # The control: the text that stood on a replay with no settled verdict.
     old = {"tool_name": "escalate_to_case", "rationale": "The replay found the threat again."}
     assert _action_fits("true_positive", old)
@@ -1207,7 +1208,7 @@ def test_each_first_time_of_an_observation_is_the_first_time_of_the_grid(grid: G
                 if r["alert_es_id"] == row["evidence_json"]["alert_id"]
                 and r["confidence"] == row["evidence_json"]["confidence"]
             )
-            assert text == f"{run['rule_name']}: true positive at {run['confidence']}"
+            assert text == f"{run['rule_name']}: true positive at {run['confidence']:.2f}"
             continue
         else:
             continue

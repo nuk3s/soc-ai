@@ -398,7 +398,7 @@ describe('Notifications — what the header says the list holds', () => {
     await screen.findByText(/ET SCAN Suspicious inbound/);
     // Only the types on the list, each with its count (D3).
     expect(container.textContent).toContain(
-      '5 notifications: 1 system notice, 1 host disagreement, 1 running investigation, 1 completed investigation and 1 finished hunt. Finished investigations and hunts cover the last 24 hours.',
+      'The list shows 5 notifications: 1 about the system, 1 about hosts, 2 about investigations, and 1 about hunts. Finished investigations and hunts cover the last 24 hours.',
     );
     expect(container.textContent).not.toMatch(/shadow hit|lead/);
   });

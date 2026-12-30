@@ -499,6 +499,28 @@
   text-align: start;
 }
 
+/* The bulk bar takes at most 40 percent of the window and scrolls inside that
+   height. Under 640 px a shade above the fixed row of Clear says that more
+   text follows (visual dogfood, NY2-02, components/SelectionBar.tsx). The
+   shade takes no pointer. */
+@media (max-width: 639.98px) {
+  [data-selection-bar][data-more] .bar-fixed::before {
+    content: '';
+    position: absolute;
+    inset-inline: 0;
+    bottom: 100%;
+    height: 1.5rem;
+    background: linear-gradient(to top, rgb(var(--surface-3)), transparent);
+    pointer-events: none;
+  }
+}
+
+/* The key b gives the focus to the bulk bar. The window ends at the edge of the
+   bar, so its ring stands inside. */
+[data-selection-bar]:focus-visible {
+  outline-offset: -2px;
+}
+
 /* A block of text that keeps the height of its longest form, so a control
    under it does not move when the text changes. The longest form sits in the
    same grid cell as the text, hidden, and wraps at the same width. The scope

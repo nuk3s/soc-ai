@@ -1,5 +1,6 @@
 import type { EntityObservation, Lead } from './api';
 import { huntOutcome, OUTCOME_LABELS, type HuntOutcomeKey } from './labels';
+import { HUNT_RUNNING } from './leadState';
 import { LEAD_OUTCOME_WORDS } from './leadWords';
 import { plural } from './plural';
 import type { HostActivity, TruePositiveParts } from './types';
@@ -40,16 +41,17 @@ export const SCOPE_OPEN_LEADS = 'at any age';
  *  the window of the Alerts card. */
 export const VERDICT_DAYS = 7;
 export const SCOPE_VERDICTS = `last ${VERDICT_DAYS} days`;
+/** The scope words of a page of 24 hours, the label of `pageWindow`. */
+export const SCOPE_DAY = 'last 24 hours';
 /** The days and the scope words of the verdict lines for a page window. The
  *  host page read the observations of its old 24h and 7d buttons (dogfood
  *  2026-11-17, AB1). */
 export function verdictWindow(range: '24h' | '7d'): { days: number; scope: string } {
-  return range === '7d' ? { days: VERDICT_DAYS, scope: SCOPE_VERDICTS } : { days: 1, scope: 'last 24 hours' };
+  return range === '7d' ? { days: VERDICT_DAYS, scope: SCOPE_VERDICTS } : { days: 1, scope: SCOPE_DAY };
 }
 
 /** The lead statuses that still wait on soc-ai or on the analyst. */
 const OPEN = new Set(['open', 'hunting']);
-const HUNT_RUNNING = new Set(['running', 'queued']);
 
 type OpenState = 'decision' | 'new' | 'queued' | 'hunting' | 'campaign';
 
@@ -368,6 +370,10 @@ export function alertVerdicts(observations: readonly EntityObservation[]): Entit
   return observations.filter((o) => o.source === 'alert' && !!o.verdict);
 }
 
+/** The noun of `alertVerdicts`. The Alerts card of the host page counts the same
+ *  alerts, so both say the same words. */
+export const INVESTIGATED_ALERT = 'investigated alert';
+
 /** When a set of verdicts happened: "5 days ago" when all fall on one day,
  *  else "the newest 2 days ago". */
 function whenPhrase(rows: readonly EntityObservation[], now: number): string {
@@ -379,19 +385,39 @@ function whenPhrase(rows: readonly EntityObservation[], now: number): string {
   return days.size <= 1 ? daysAgo(newest, now) : `the newest ${daysAgo(newest, now)}`;
 }
 
+/** The count of the true positives that `investigationLines` states, for
+ *  `verdictLines`. It is 0 when a true positive of the host is in no line: the
+ *  analyst handled it, an authorization holds it, or its verdict does not
+ *  stand. An alert of the window can be that one, so its line stays. A
+ *  superseded investigation has a newer one, which holds the verdict. */
+export function statedTruePositives(truePositives: number, parts?: TruePositiveParts | null): number {
+  if (!parts) return truePositives;
+  const unstated = parts.authorized + (parts.handled ?? 0) + parts.other;
+  return unstated > 0 ? 0 : parts.waiting + (parts.earlier ?? 0) + parts.decided;
+}
+
 /** The verdict lines: the true positives first, then the verdicts that need
- *  more information. "5 true positive alerts, 5 days ago." */
+ *  more information. "5 investigated alerts with the verdict True positive, 5
+ *  days ago." On a page of 24
+ *  hours the scope beside the line states the time, so the text leaves it out:
+ *  the line stated the last 24 hours two times (HHC2-05).
+ *
+ *  `stated` is the count of the true positives that the investigation lines
+ *  state. When they state as many as the alerts or more, the alert line is
+ *  left out: one true positive read as two (HHC2-06). */
 export function verdictLines(
   observations: readonly EntityObservation[],
   now = Date.now(),
   scope: string = SCOPE_VERDICTS,
+  stated = 0,
 ): SituationLine[] {
   const verdicts = alertVerdicts(observations);
   const lines: SituationLine[] = [];
+  const when = (rows: readonly EntityObservation[]) => (scope === SCOPE_DAY ? '' : `, ${whenPhrase(rows, now)}`);
   const tp = verdicts.filter((o) => o.verdict === 'true_positive');
-  if (tp.length > 0) {
+  if (tp.length > stated) {
     lines.push({
-      text: `${plural(tp.length, 'true positive alert')}, ${whenPhrase(tp, now)}.`,
+      text: `${plural(tp.length, INVESTIGATED_ALERT)} with the verdict True positive${when(tp)}.`,
       tone: 'alarm',
       scope,
     });
@@ -399,7 +425,7 @@ export function verdictLines(
   const nmi = verdicts.filter((o) => o.verdict === 'needs_more_info');
   if (nmi.length > 0) {
     lines.push({
-      text: `${plural(nmi.length, 'alert')} ${nmi.length === 1 ? 'needs' : 'need'} more information, ${whenPhrase(nmi, now)}.`,
+      text: `${plural(nmi.length, INVESTIGATED_ALERT)} with the verdict Needs more info${when(nmi)}.`,
       tone: 'info',
       scope,
     });
@@ -655,7 +681,7 @@ export function noWorkLine(r: WorkReads): NoWorkLine {
     // that needs more information, and each one gives a line. It records none
     // for a false positive, so the read cannot tell that no verdict exists.
     sentences.push(
-      `The ${r.verdictScope} hold no true positive alert and no alert that needs more information on this machine.`,
+      `The ${r.verdictScope} hold no ${INVESTIGATED_ALERT} with the verdict True positive or Needs more info on this machine.`,
     );
   }
   return { state: failed.length > 0 ? 'failed' : 'read', text: sentences.join(' ') };

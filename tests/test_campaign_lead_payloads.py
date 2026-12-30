@@ -41,6 +41,7 @@ _LINK = {
     "state",
     "beyondAuthorization",
     "beyondWaits",
+    "investigationStage",
 }
 
 
@@ -145,6 +146,43 @@ def test_the_campaign_lists_its_leads_and_its_related_leads(client: TestClient) 
     # of no campaign, list no lead.
     assert seeded["late"] not in {lead["id"] for lead in leads}
     assert seeded["other"] not in {lead["id"] for lead in leads}
+
+
+@pytest.mark.parametrize(
+    ("status", "hunted"),
+    [("running", False), ("investigating", False), ("complete", True), ("error", True)],
+)
+def test_a_lead_of_the_campaign_page_is_hunted_when_its_hunt_ended(
+    client: TestClient, status: str, hunted: bool
+) -> None:
+    """The page read "Hunted" over a hunt in progress (review 1 of P-09)."""
+    seeded = _seed(client)
+    own, related = seeded["own"][0], seeded["related"]
+
+    async def work(db: Any) -> None:
+        for lead_id in (own, related):
+            # An earlier hunt of the lead ended. The newest hunt sets the state.
+            for hunt_id, state in ((f"old-{lead_id}", "complete"), (f"new-{lead_id}", status)):
+                db.add(
+                    Hunt(
+                        id=hunt_id,
+                        objective="look at this lead",
+                        objective_hash="x",
+                        started_by="auto-hunt",
+                        kind="lead",
+                        status=state,
+                        lead_id=lead_id,
+                    )
+                )
+            await db.flush()
+            lead = await db.get(Lead, lead_id)
+            lead.hunt_id, lead.status = f"new-{lead_id}", "hunting"
+        await db.commit()
+
+    _do(client, work)
+    leads = client.get(f"/api/v1/campaigns/{seeded['campaign']}").json()["leads"]
+    found = {lead["id"]: lead["hunted"] for lead in leads}
+    assert (found[own], found[related]) == (hunted, hunted)
 
 
 def test_the_campaign_lists_its_hunts_newest_first(client: TestClient) -> None:

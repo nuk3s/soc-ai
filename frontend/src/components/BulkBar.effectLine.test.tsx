@@ -51,7 +51,7 @@ const ONE_CAMPAIGN: BulkPreview = {
 };
 
 const DISMISS_LINE = 'Closes 1 campaign with the reason. Writes nothing to Security Onion.';
-const ARCHIVE_LINE = 'Takes 1 item out of Needs you and out of the lists. Writes nothing to Security Onion.';
+const ARCHIVE_LINE = 'Takes 1 item out of the lists. If it waits, it leaves Needs you too. Writes nothing to Security Onion.';
 
 function renderBar() {
   render(

@@ -267,7 +267,7 @@ export function DetectionTuningPanel({
       <div className="mb-1 flex items-center gap-2">
         <div className="text-lead font-semibold">Detection tuning</div>
         {onToggleCollapse && (
-          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Detection tuning" />
+          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="Detection tuning" />
         )}
       </div>
       {!collapsed && (

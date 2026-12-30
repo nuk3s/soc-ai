@@ -1,6 +1,6 @@
 import { Send, Wrench } from 'lucide-react';
 import { Button } from './ui/Button';
-import { type ReactNode, type RefObject, useEffect, useRef } from 'react';
+import { type MouseEvent, type ReactNode, type RefObject, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { DocumentChip } from './DocumentDrawer';
 import { Markdown } from './Markdown';
@@ -76,6 +76,8 @@ interface ChatThreadViewProps<M extends ChatDockMessage> {
 
 /** The space around the messages in the list, in px: the class `p-4`. */
 const LIST_PAD = 16;
+/** The px from the end of the list that still count as its end. */
+const END_GAP = 4;
 
 // Tool name -> what the analyst would call it, as a step in progress. Unknown
 // tools fall back to "Running <name>" so a new tool still reads as a step.
@@ -190,6 +192,19 @@ export function toolsSummary(tools: string | null | undefined): string | null {
   }
   const parts = [...counts.entries()].map(([one, n]) => `${n} ${n === 1 ? one : manyOf.get(one)}`);
   return `Tools used: ${parts.join(', ')}`;
+}
+
+/** The tools that put a card under an answer. */
+const CARD_TOOLS = new Set(['propose_bulk', 'propose_action']);
+
+/** The tools of an answer with no card. A refused proposal leaves no card, and the
+ *  footer "Tools used: 1 proposed change" stated a change that the answer denied
+ *  (visual dogfood, HHC2-12). */
+function toolsWithNoCard(tools: string | null | undefined): string {
+  return (tools ?? '')
+    .split(',')
+    .filter((t) => !CARD_TOOLS.has(t.trim()))
+    .join(',');
 }
 
 /** The line under an answer that lacks data, because the grid did not answer a
@@ -335,8 +350,23 @@ export function ChatThreadView<M extends ChatDockMessage>({
   const away = useRef(false);
   const lastTop = useRef(0);
   const goal = useRef<number | null>(null);
+  // The scroll to a card, again. An earlier card that loads on the way moves the card.
+  const aim = useRef<(() => void) | null>(null);
+  // Whether the list is at its end, or on its way there. False at the top of a card
+  // that does not fit, where the reader did not scroll up.
+  const atEnd = useRef(true);
+  // Whether the reader opened more content in the thread, for example "Show the sample
+  // records". That content then moves nothing. The button of a card opens nothing, so
+  // the reason of a refused press comes into view.
+  const opened = useRef(false);
+  // Whether the reader pressed something and did not scroll after it.
+  const waits = useRef(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
   const scrollList = (el: HTMLElement, top: number) => {
-    goal.current = Math.min(top, el.scrollHeight - el.clientHeight);
+    const end = el.scrollHeight - el.clientHeight;
+    goal.current = Math.min(top, end);
+    aim.current = null;
+    atEnd.current = end - goal.current <= END_GAP;
     el.scrollTo({ top, behavior: 'smooth' });
   };
   const onListScroll = () => {
@@ -346,21 +376,30 @@ export function ChatThreadView<M extends ChatDockMessage>({
     const was = lastTop.current;
     lastTop.current = top;
     const ours = goal.current != null && Math.abs(goal.current - top) < Math.abs(goal.current - was);
+    if (!ours && top !== was) waits.current = false;
     if (!ours || goal.current === top) goal.current = null;
-    if (el.scrollHeight - el.clientHeight - top <= 4) away.current = false;
-    else if (top < was && !ours) away.current = true;
+    if (el.scrollHeight - el.clientHeight - top <= END_GAP) {
+      away.current = false;
+      atEnd.current = true;
+      opened.current = false;
+    } else if (top < was && !ours) {
+      away.current = true;
+      atEnd.current = false;
+    }
   };
 
   // autoscroll on new messages / typing indicator (skip the initial mount)
   useEffect(() => {
+    const el = listRef.current;
     if (!didMountRef.current) {
       didMountRef.current = true;
       seedLengthRef.current = messages.length;
+      if (el) atEnd.current = el.scrollHeight - el.clientHeight - el.scrollTop <= END_GAP;
       return;
     }
-    const el = listRef.current;
     if (!el) return;
     away.current = false;
+    opened.current = false;
     scrollList(el, el.scrollHeight);
   }, [messages.length, pending]);
 
@@ -368,14 +407,19 @@ export function ChatThreadView<M extends ChatDockMessage>({
   // title bar and the buttons were out of view (visual dogfood, HHC-23). The
   // whole card comes into view. A card that does not fit shows its top, which
   // holds the buttons.
-  useEffect(() => {
+  const toCard = (id: number) => {
     const el = listRef.current;
-    const card = showCard && el?.querySelector(`[data-chat-card="${showCard.id}"]`);
+    const card = el?.querySelector(`[data-chat-card="${id}"]`);
     if (!el || !card || away.current) return;
     const box = card.getBoundingClientRect();
     const top = box.top - el.getBoundingClientRect().top + el.scrollTop;
     const fits = box.height + 2 * LIST_PAD <= el.clientHeight;
     scrollList(el, Math.max(0, fits ? top + box.height + LIST_PAD - el.clientHeight : top - LIST_PAD));
+    aim.current = () => toCard(id);
+  };
+  useEffect(() => {
+    if (showCard) toCard(showCard.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- a new object asks again, a render does not
   }, [showCard]);
 
   useEffect(() => {
@@ -391,6 +435,64 @@ export function ChatThreadView<M extends ChatDockMessage>({
     el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [draft, inputRef]);
 
+  // The last line stays whole. The state line above the input and the first step of a
+  // turn hid 20 to 25 px of it (visual dogfood, HHC2-04), and so did a longer question.
+  // The list goes to its end again when it was there. This effect stands after the one that
+  // sets the height of the input, because it measures the list.
+  const step = pending ? (progressTools?.length ?? 0) : 0;
+  const lastView = useRef({ height: 0, step: 0 });
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const was = lastView.current;
+    lastView.current = { height: el.clientHeight, step };
+    if (atEnd.current && (el.clientHeight < was.height || step > was.step)) scrollList(el, el.scrollHeight);
+  });
+
+  // Away from the end, a press at the lower edge has its refusal under that edge.
+  const toRefusal = (el: HTMLElement) => {
+    const foot = el.getBoundingClientRect().bottom;
+    for (const line of el.querySelectorAll('[role="alert"]')) {
+      const box = line.getBoundingClientRect();
+      const under = box.bottom - foot;
+      if (under > 0 && box.top - foot < LIST_PAD) scrollList(el, el.scrollTop + under + LIST_PAD);
+    }
+  };
+
+  // The content also grows with no render of this list: a card loads, and the text of an
+  // answer takes its form. A window that gets lower takes room too. The last line stood
+  // out of view when the panel opened again on a thread with cards.
+  useEffect(() => {
+    const el = listRef.current;
+    const body = bodyRef.current;
+    if (!el || !body || typeof ResizeObserver === 'undefined') return;
+    let was = { body: body.offsetHeight, view: el.clientHeight };
+    const sizes = new ResizeObserver(() => {
+      const now = { body: body.offsetHeight, view: el.clientHeight };
+      const grew = now.body > was.body;
+      const lower = now.view < was.view;
+      const shrank = now.body < was.body;
+      was = now;
+      if (grew && opened.current) atEnd.current = false;
+      // The content that opened can close again with no scroll event.
+      if (shrank && goal.current == null && el.scrollHeight - el.clientHeight - el.scrollTop <= END_GAP) {
+        away.current = false;
+        atEnd.current = true;
+        opened.current = false;
+      }
+      if (atEnd.current && (grew || lower)) scrollList(el, el.scrollHeight);
+      else if (grew && !opened.current && goal.current != null && aim.current) aim.current();
+      else if (waits.current && (grew || lower)) toRefusal(el);
+    });
+    sizes.observe(body);
+    sizes.observe(el);
+    return () => sizes.disconnect();
+  }, []);
+  const onPress = (e: MouseEvent<HTMLElement>) => {
+    waits.current = true;
+    if ((e.target as Element).closest('[aria-expanded]')) opened.current = true;
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* role="log" makes the list a polite live region: a screen reader
@@ -401,58 +503,60 @@ export function ChatThreadView<M extends ChatDockMessage>({
         role="log"
         aria-live="polite"
         aria-label={label}
-        className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4"
+        className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4"
       >
-        {emptyHint != null && messages.length === 0 && !pending && emptyHint}
-        {messages.map((m, i) => {
-          // Messages that arrived after the panel mounted get a subtle fade-in.
-          // History / seed messages (present at mount) render immediately.
-          const isNew = i >= seedLengthRef.current;
+        <div ref={bodyRef} onClickCapture={onPress} className="flex flex-none flex-col gap-3">
+          {emptyHint != null && messages.length === 0 && !pending && emptyHint}
+          {messages.map((m, i) => {
+            // Messages that arrived after the panel mounted get a subtle fade-in.
+            // History / seed messages (present at mount) render immediately.
+            const isNew = i >= seedLengthRef.current;
 
-          const special = renderSpecial?.(m, i);
-          if (special != null) return special;
+            const special = renderSpecial?.(m, i);
+            if (special != null) return special;
 
-          return m.role === 'user' ? (
-            <div
-              key={i}
-              className="max-w-[82%] min-w-0 self-end break-words rounded-panel rounded-br-chip border border-accent-deep bg-accent-deep/30 px-3 py-2 text-body leading-[1.5]"
-            >
-              {m.text}
+            return m.role === 'user' ? (
+              <div
+                key={i}
+                className="max-w-[82%] min-w-0 self-end break-words rounded-panel rounded-br-chip border border-accent-deep bg-accent-deep/30 px-3 py-2 text-body leading-[1.5]"
+              >
+                {m.text}
+              </div>
+            ) : (
+              <div
+                key={i}
+                className={`flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start${isNew ? ' animate-fadeUp' : ''}`}
+              >
+                <AssistantBubble
+                  text={m.text}
+                  tools={toolsWithNoCard(m.tools)}
+                  linkIds={linkIds}
+                  linkEntities={linkEntities}
+                  consoleHref={m.consoleHref}
+                  failedTools={m.failedTools}
+                  rejectedTools={m.rejectedTools}
+                />
+              </div>
+            );
+          })}
+          {pending && (
+            <div className="flex flex-col items-start gap-1 self-start">
+              <div className="flex items-center gap-1 rounded-panel rounded-bl-chip border border-border-2 bg-surface-3 px-3.5 py-3">
+                <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" />
+                <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" style={{ animationDelay: '.2s' }} />
+                <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" style={{ animationDelay: '.4s' }} />
+              </div>
+              {/* What the agent is actually DOING. A long multi-tool turn used to
+                  look identical to a hung one (dogfood 2026-08-06). */}
+              {progressTools != null && progressTools.length > 0 && (
+                <span className="pl-1 text-micro text-faint">
+                  {toolLabel(progressTools[progressTools.length - 1])}
+                  {progressTools.length > 1 && ` · ${progressTools.length} steps`}
+                </span>
+              )}
             </div>
-          ) : (
-            <div
-              key={i}
-              className={`flex min-w-0 max-w-[88%] flex-col gap-1.5 self-start${isNew ? ' animate-fadeUp' : ''}`}
-            >
-              <AssistantBubble
-                text={m.text}
-                tools={m.tools}
-                linkIds={linkIds}
-                linkEntities={linkEntities}
-                consoleHref={m.consoleHref}
-                failedTools={m.failedTools}
-                rejectedTools={m.rejectedTools}
-              />
-            </div>
-          );
-        })}
-        {pending && (
-          <div className="flex flex-col items-start gap-1 self-start">
-            <div className="flex items-center gap-1 rounded-panel rounded-bl-chip border border-border-2 bg-surface-3 px-3.5 py-3">
-              <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" />
-              <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" style={{ animationDelay: '.2s' }} />
-              <span className="h-1.5 w-1.5 animate-blink rounded-full bg-faint" style={{ animationDelay: '.4s' }} />
-            </div>
-            {/* What the agent is actually DOING. A long multi-tool turn used to
-                look identical to a hung one (dogfood 2026-08-06). */}
-            {progressTools != null && progressTools.length > 0 && (
-              <span className="pl-1 text-micro text-faint">
-                {toolLabel(progressTools[progressTools.length - 1])}
-                {progressTools.length > 1 && ` · ${progressTools.length} steps`}
-              </span>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </div>
       {(blockedReason || stateNote) && (
         <div

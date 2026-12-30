@@ -52,8 +52,9 @@ import { TimeText } from './TimeText';
 // Auto-Investigate and of the dossier sweep stand in their status answers, so an
 // analyst reads On or Off (decision D-35 of the dogfood of 1.6.2). They come
 // from GET /config only for an older server. That route is admin-only, as are
-// the discovery, eval and backup reads. An analyst sees those three rows as
-// "unknown", with the reason. Never as "on".
+// the discovery, eval and backup reads. An analyst sees no row for those three:
+// "Unknown" read as a fault of the job (dogfood 2, E-24). One line under the
+// list names them. A read that failed for another reason keeps its row.
 //
 // The loader never rejects. Each read settles to a value, so a failed read
 // turns its row "unknown" on the next poll. A rejecting loader would let
@@ -63,9 +64,10 @@ import { TimeText } from './TimeText';
 // Polls on the page's 5-minute cadence.
 // ---------------------------------------------------------------------------
 
-/** `recent` and `old` state the age of the newest backup archive. They are not
- *  the state of a job: soc-ai cannot see what starts the backup. */
-export type JobState = 'on' | 'off' | 'running' | 'failed' | 'unknown' | 'recent' | 'old';
+/** `recent` and `old` state the age of the newest backup archive, and `not
+ *  found` states that soc-ai finds none. They are not the state of a job:
+ *  soc-ai cannot see what starts the backup. */
+export type JobState = 'on' | 'off' | 'running' | 'failed' | 'unknown' | 'recent' | 'old' | 'not found';
 
 export interface JobRow {
   id: 'auto-investigate' | 'auto-ack' | 'auto-hunts' | 'dossier' | 'discovery' | 'audit' | 'eval' | 'backup';
@@ -79,6 +81,8 @@ export interface JobRow {
   /** The row states a switch, so its last run cell is empty: "never" and
    *  "unknown" would both be false. */
   noLastRun?: boolean;
+  /** The words of the last run cell in place of a time. */
+  lastRunWords?: string;
   /** The last result in one short sentence. */
   result: string;
   /** The raw reason behind a failed result, for the title. */
@@ -150,13 +154,25 @@ export async function readJobs(): Promise<JobsRead> {
 
 const READ_FAILED = 'soc-ai could not read this job.';
 
+/** The result of a job whose read the server refused for the role. The panel
+ *  shows no row for it. */
+const ADMIN_ONLY = 'Only an admin can read this job.';
+
+/** "Only an admin can read these jobs: A, B, and C." */
+function adminOnlyWords(names: string[]): string {
+  if (names.length === 1) return `Only an admin can read this job: ${names[0]}.`;
+  const last = names[names.length - 1];
+  const list = names.length === 2 ? names.join(' and ') : `${names.slice(0, -1).join(', ')}, and ${last}`;
+  return `Only an admin can read these jobs: ${list}.`;
+}
+
 function readFailure(error: unknown): string {
   // The public demo refuses every admin read, and no visitor can sign in there.
   if (error instanceof ApiError && error.reason === 'demo_mode') {
     return 'The demo does not show this job.';
   }
   return error instanceof ApiError && error.status === 403
-    ? 'Only an admin can read this job.'
+    ? ADMIN_ONLY
     : READ_FAILED;
 }
 
@@ -287,18 +303,10 @@ export function lastSweepWords(s: Pick<AutoTriageStatus, 'total' | 'skipped' | '
   return `The last sweep checked ${plural(s.total + s.skipped, 'alert')}. It investigated ${s.hunted}.`;
 }
 
-/** The words of a sweep in progress. While the sweep reads the grid, the
- *  counts are still those of the last sweep, and `finished_at` still holds
- *  its finish. "0 of 0 alerts" read as a stuck job. */
-export function sweepInProgressWords(
-  s: Pick<AutoTriageStatus, 'total' | 'skipped' | 'hunted' | 'finished_at'>,
-): string {
-  const head = 'A sweep is in progress.';
-  if (s.finished_at) return `${head} It reads the alerts.`;
-  if (s.total > 0) return `${head} It investigated ${s.hunted} of ${plural(s.total, 'alert')}.`;
-  const checked = s.total + s.skipped;
-  return checked > 0 ? `${head} It checked ${plural(checked, 'alert')}. None needs an investigation.` : head;
-}
+/** A sweep in progress. The Auto-Investigate panel of the same page gives the
+ *  count. Each panel makes its own read, so two counts of one sweep stood on
+ *  one screen (dogfood 2, WK2-05). */
+const SWEEP_IN_PROGRESS = 'A sweep is in progress.';
 
 // ---- one function per job -------------------------------------------------
 
@@ -320,7 +328,7 @@ function autoInvestigate(read: JobsRead, now: number): JobRow {
   const lastRun = s.last_finished_at !== undefined ? s.last_finished_at : s.finished_at;
   const facts = { enabled, intervalMinutes, running: s.active, lastRun, dueFrom: s.pause_ends };
   if (s.active) {
-    return finish(base, { ...facts, outcome: 'ok', result: sweepInProgressWords(s) }, now);
+    return finish(base, { ...facts, outcome: 'ok', result: SWEEP_IN_PROGRESS }, now);
   }
   // Five failed investigations in a row pause the scheduled runs
   // (autotriage_health.py). On this row "sweep" is one scheduled pass, so the
@@ -500,7 +508,7 @@ function dossier(read: JobsRead, now: number): JobRow {
   }
   const s = r.data;
   const facts = { enabled, intervalMinutes, running: s.running, lastRun: s.last_run };
-  if (s.running) return finish(base, { ...facts, outcome: 'ok', result: 'A sweep is in progress.' }, now);
+  if (s.running) return finish(base, { ...facts, outcome: 'ok', result: SWEEP_IN_PROGRESS }, now);
   if (!s.last_run) return finish(base, { ...facts, outcome: 'never', result: 'No sweep since soc-ai started.' }, now);
   if (s.degraded) {
     return finish(base, { ...facts, outcome: 'failed', result: `The last sweep recorded ${plural(s.error_count, 'error')}.` }, now);
@@ -662,9 +670,10 @@ function backup(read: JobsRead, now: number): JobRow {
   const r = read.maintenance;
   if (!r.ok) return row('unknown', undefined, readFailure(r.error));
   // No archive is no evidence either way: a job can write to another
-  // directory. So the last run is unknown too, and not "never".
+  // directory. So the time cell says "none", and not "never". "Unknown" is
+  // for a read that failed (dogfood 2, SS-22).
   const newest = r.data.backups[0];
-  if (!newest) return row('unknown', undefined, 'soc-ai finds no backup archive.');
+  if (!newest) return { ...row('not found', null, 'soc-ai finds no backup archive.'), lastRunWords: 'none' };
   const age = now - Date.parse(newest.modified);
   if (Number.isFinite(age) && age > BACKUP_OLD_MS) {
     return row('old', newest.modified, `The newest archive is ${agoWords(newest.modified).replace(/ ago$/, '')} old.`);
@@ -698,6 +707,7 @@ export const JOB_TONE: Record<JobState, StateTone> = {
   unknown: 'neutral',
   recent: 'ok',
   old: 'waits',
+  'not found': 'neutral',
 };
 
 function StateChip({ state }: { state: JobState }) {
@@ -711,11 +721,11 @@ function StateChip({ state }: { state: JobState }) {
   );
 }
 
-function LastRun({ iso }: { iso: string | null | undefined }) {
-  if (iso === undefined) {
+function LastRun({ iso, words }: { iso: string | null | undefined; words?: string }) {
+  if (words || iso === undefined) {
     return (
       <span data-testid="job-last-run" className="text-faint">
-        unknown
+        {words ?? 'unknown'}
       </span>
     );
   }
@@ -734,7 +744,9 @@ const GRID = 'md:grid md:grid-cols-[minmax(170px,220px)_88px_84px_1fr_auto] md:i
 export function StatusJobsPanel({ settingsLinks = true }: { settingsLinks?: boolean } = {}) {
   const demo = useDemo();
   const read = useAsync(readJobs, [], { refetchInterval: 300_000 });
-  const rows = read.data ? jobRows(read.data, demo) : null;
+  const all = read.data ? jobRows(read.data, demo) : null;
+  const rows = all?.filter((r) => r.result !== ADMIN_ONLY);
+  const adminOnly = (all ?? []).filter((r) => r.result === ADMIN_ONLY).map((r) => r.name);
   const triage = read.data?.autoTriage;
   const ackOn = triage?.ok === true && triage.data.auto_ack_enabled === true;
   return (
@@ -772,7 +784,7 @@ export function StatusJobsPanel({ settingsLinks = true }: { settingsLinks?: bool
                 </div>
                 <StateChip state={r.state} />
                 {/* The empty cell keeps the columns in line. */}
-                {r.noLastRun ? <span aria-hidden className="hidden md:block" /> : <LastRun iso={r.lastRun} />}
+                {r.noLastRun ? <span aria-hidden className="hidden md:block" /> : <LastRun iso={r.lastRun} words={r.lastRunWords} />}
                 <div
                   data-testid="job-result"
                   className="min-w-0 break-words text-text-2"
@@ -788,6 +800,11 @@ export function StatusJobsPanel({ settingsLinks = true }: { settingsLinks?: bool
               </li>
             ))}
           </ul>
+          {adminOnly.length > 0 && (
+            <p data-testid="jobs-admin-only" className="border-t border-border px-4 py-2.5 text-meta text-dim">
+              {adminOnlyWords(adminOnly)}
+            </p>
+          )}
           {/* Closed at the end of the panel (design rule 3, review
               2026-12-05). */}
           <details data-testid="jobs-explainer" className="border-t border-border px-4 py-3">

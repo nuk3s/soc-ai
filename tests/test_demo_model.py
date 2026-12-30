@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import fcntl
 import functools
 import json
 import os
@@ -488,10 +489,25 @@ GRID_ENV = {**os.environ, "SOC_AI_DEMO": "true", "PYTHONPATH": str(REPO)}
 
 
 def write_history(folder: Path) -> Path:
-    """The generated history as an indexed file, in the form that the image holds."""
-    history = folder / "history.db"
-    build_history.write_history(history, build_history.documents())
-    subprocess.run([*GRID, "--index-history", str(history)], env=GRID_ENV, check=True)
+    """The generated history as an indexed file, in the form that the image holds.
+
+    The builder gives the same bytes each time, and the grid opens the file to read only. So
+    the first caller of a test session writes one file, and each worker of the session uses
+    it. ``folder`` comes from the ``mktemp`` of pytest, directly below the folder of the
+    worker. The file has no write permission, so no test can change it for another test.
+    """
+    session = folder.parent
+    if "PYTEST_XDIST_WORKER" in os.environ:
+        session = session.parent
+    history = session / "demo-history.db"
+    with (session / "demo-history.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not history.exists():
+            new = session / "demo-history.new"
+            build_history.write_history(new, build_history.documents())
+            subprocess.run([*GRID, "--index-history", str(new)], env=GRID_ENV, check=True)
+            new.chmod(0o400)
+            new.rename(history)
     return history
 
 

@@ -56,6 +56,8 @@ from soc_ai.tools.analytics import (
 )
 from soc_ai.tools.get_alert_context import AlertContext
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 # Reuse the analytics suite's typed EsSearchResult fakes — same harness, no
 # parallel one (precedent: tests/test_toolset.py importing test_tool_surface).
 from tests.test_analytics_tools import _make_elastic, _result

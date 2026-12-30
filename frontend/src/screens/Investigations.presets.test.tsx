@@ -194,6 +194,31 @@ describe('the preset views', () => {
     expect(chip(/^Needs you/).getAttribute('aria-pressed')).toBe('true');
   });
 
+  it('states the count as a minimum when more can wait than soc-ai read', async () => {
+    const floor = { ...COUNT, investigations_waiting: 500, decisions: 500, investigations_floor: true };
+    getNeedsYouCount.mockResolvedValue(floor);
+    listInvestigations.mockResolvedValue(list([row({})], { total: 500 }));
+    const { unmount } = mount('/investigations?view=needs_you&range=30d');
+    await screen.findByTestId('inv-name-INV-X');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs youat least 500'));
+    expect(screen.getByTestId('investigations-count').textContent).toContain('At least 500 investigations match');
+    expect(screen.getByText('1 to 50 of at least 500')).toBeInTheDocument();
+    unmount();
+    // The chip under another window marks the count of the badge alone.
+    const second = mount('/investigations?range=24h');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you1 in 24 hours · at least 500 in 30 days'));
+    second.unmount();
+    // NEGATIVE CONTROL: a whole count, and a list that is not the Needs you view.
+    getNeedsYouCount.mockResolvedValue({ ...floor, investigations_floor: false });
+    const third = mount('/investigations?view=needs_you&range=30d');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs you500'));
+    third.unmount();
+    getNeedsYouCount.mockResolvedValue(floor);
+    mount('/investigations?range=all');
+    await waitFor(() => expect(chip(/^Needs you/).textContent).toBe('Needs youat least 500'));
+    expect(screen.getByTestId('investigations-count').textContent).not.toContain('At least');
+  });
+
   it('links the Needs you view to the Needs you page with the total of the top bar', async () => {
     mount('/investigations?view=needs_you&range=30d');
     // The note stands before its count lands.
@@ -224,6 +249,13 @@ describe('the preset views', () => {
         'This view lists the investigations that wait on you. The Needs you page lists at least 3 decisions.',
       ),
     );
+  });
+
+  it('keeps the place of the note when soc-ai cannot read the count (X-15)', async () => {
+    getNeedsYouCount.mockRejectedValue(new Error('no answer'));
+    mount('/investigations?view=needs_you&range=30d');
+    const note = await screen.findByTestId('needs-you-page-note');
+    await waitFor(() => expect(note.textContent).toMatch(/The Needs you page lists every decision\.$/));
   });
 
   it('states no Needs you note outside the Needs you view', async () => {

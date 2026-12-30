@@ -175,7 +175,7 @@ describe('the timeline of an authorized campaign', () => {
     // its time (objects-w5).
     expect(within(expiry).getByTestId('timeline-decision-label').textContent).toBe(
       // The expiry is no decision (objects-f14).
-      '1 decision and 1 other mark after the activity.',
+      '1 decision and 1 expiry after the activity.',
     );
     expect(expiry.querySelector('title')).toHaveTextContent('2026-11-14 22:00 UTC');
     expect(expiry.querySelector('line')).toBeNull();

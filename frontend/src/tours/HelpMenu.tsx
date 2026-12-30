@@ -39,7 +39,7 @@ const REPORT_WAIT_MS = 2500;
  * No tour starts by itself, so this menu is the one way to open a tour.
  *
  * - Keyboard shortcuts: the shortcut sheet.
- * - Glossary: one plain sentence for each term of the console, in a drawer.
+ * - Glossary: each term of the console in plain words, in a drawer.
  * - Open the guide on the docs site: the console guide on the docs site, in a new tab.
  * - Release notes: the notes of the running version, in a new tab.
  * - Copy test report: the facts of this tab for a report, as text. The menu
@@ -218,7 +218,7 @@ export function HelpMenu() {
             </>
           )}
           <MenuItem onSelect={run(openShortcuts)}>Keyboard shortcuts</MenuItem>
-          <MenuItem hint="Each term of the console in one sentence." onSelect={run(() => setGlossaryOpen(true))}>
+          <MenuItem hint="Each term of the console in plain words." onSelect={run(() => setGlossaryOpen(true))}>
             Glossary
           </MenuItem>
           <a

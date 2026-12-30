@@ -79,7 +79,7 @@ describe('ActionCard comment and its case', () => {
     mount({ ...comment, case: { id: 'case-own', url: null }, caseFrom: 'escalate' });
     const scope = screen.getByTestId('action-scope');
     expect(scope.textContent).toBe(
-      'Add a comment to Security Onion case case-own. The escalate of this investigation recorded the case.',
+      'Add a comment to Security Onion case case-own. soc-ai recorded this case when a person escalated this investigation.',
     );
     expect(scope).not.toHaveTextContent('opened the case');
     // A case with no page reads as its id.
@@ -87,7 +87,7 @@ describe('ActionCard comment and its case', () => {
     fireEvent.click(screen.getByRole('button', { name: /Add comment/ }));
     const confirm = screen.getByTestId('action-confirm');
     expect(confirm).toHaveTextContent(
-      'This writes to Security Onion. Add a comment to Security Onion case case-own. The escalate of this investigation recorded the case.',
+      'This writes to Security Onion. Add a comment to Security Onion case case-own. soc-ai recorded this case when a person escalated this investigation.',
     );
     expect(confirm).not.toHaveTextContent('opened the case');
   });

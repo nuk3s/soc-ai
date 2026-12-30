@@ -994,8 +994,160 @@ def test_a_lookup_finding_on_the_client_has_the_client_as_its_source() -> None:
 def test_a_finding_about_the_dns_server_keeps_its_ends() -> None:
     assert first_line.finding_ends(CLIENT, RESOLVER, [RESOLVER], port=53) == (CLIENT, RESOLVER)
     assert first_line.relay_via(CLIENT, RESOLVER, 53, hosts=[RESOLVER]) is None
-    # Negative control: the same finding on another port keeps the old rule.
-    assert first_line.finding_ends(CLIENT, RESOLVER, [CLIENT], port=445) == (RESOLVER, CLIENT)
+    # Negative control: a session to another service has its client as the source.
+    assert first_line.finding_ends(CLIENT, RESOLVER, [CLIENT], port=445) == (CLIENT, RESOLVER)
+
+
+# ── A finding that names one end of the flow ─────────────────────────────
+#
+# A finding names the hosts that it concerns. The hunt of a lead on an
+# attacker names the attacker, and a hunt of a web attack names the server.
+
+ATTACKER, VICTIM = "10.20.0.50", "10.20.0.20"
+OUTSIDE = "203.0.113.21"
+
+
+@pytest.mark.parametrize("port", [445, 135, 88, 80, 5985, 32767])
+def test_a_request_of_the_named_host_keeps_the_direction_of_the_anchor(port: int) -> None:
+    """A PsExec attack: the finding names the attacker, and the anchor is its session."""
+    expected = (ATTACKER, VICTIM)
+    assert first_line.finding_ends(ATTACKER, VICTIM, [ATTACKER], port=port) == expected
+    # The finding on the target and the alert on the same record say the same.
+    assert first_line.finding_ends(ATTACKER, VICTIM, [VICTIM], port=port) == expected
+    assert first_line.alert_ends(ATTACKER, VICTIM, None, port=port) == expected
+
+
+@pytest.mark.parametrize("port", [32768, 40000, 49731, 65535, None, 0])
+def test_an_answer_of_the_named_server_has_the_server_as_the_victim(port: int | None) -> None:
+    """The destination of an answer is the client port of the attacker."""
+    assert first_line.finding_ends(VICTIM, ATTACKER, [VICTIM], port=port) == (ATTACKER, VICTIM)
+
+
+@pytest.mark.parametrize("named", [ATTACKER, VICTIM])
+@pytest.mark.parametrize("source_port", [50321, 40000, 49670])
+def test_a_request_to_a_high_service_port_keeps_the_direction_of_the_anchor(
+    source_port: int, named: str
+) -> None:
+    """A Windows remote service call goes to port 49670 of the target.
+
+    A Linux client can have a source port below the port of the service.
+    """
+    ends = first_line.finding_ends(ATTACKER, VICTIM, [named], port=49670, source_port=source_port)
+    assert ends == (ATTACKER, VICTIM)
+    assert ends == first_line.alert_ends(ATTACKER, VICTIM, None, port=49670)
+
+
+@pytest.mark.parametrize("named", [ATTACKER, VICTIM])
+@pytest.mark.parametrize("source_port", [445, 135, 32767])
+def test_an_answer_from_a_service_port_has_the_server_as_the_victim(
+    source_port: int, named: str
+) -> None:
+    """The two ports prove the answer, so the named host does not decide."""
+    ends = first_line.finding_ends(VICTIM, ATTACKER, [named], port=50321, source_port=source_port)
+    assert ends == (ATTACKER, VICTIM)
+
+
+def test_an_answer_from_a_high_service_port_has_the_server_as_its_source() -> None:
+    """The known limit of two ports in the client range: nothing shows the answer.
+
+    The ends then say who sent the traffic, as for the alert on the record.
+    """
+    ends = first_line.finding_ends(VICTIM, ATTACKER, [VICTIM], port=50321, source_port=49670)
+    assert ends == (VICTIM, ATTACKER)
+    assert ends == first_line.alert_ends(VICTIM, ATTACKER, None, port=50321)
+
+
+@pytest.mark.parametrize("named", [ATTACKER, VICTIM])
+def test_a_request_from_a_low_client_port_to_a_high_service_port_is_reversed(named: str) -> None:
+    """The known limit of the answer rule: a client port below the client range.
+
+    A client with a fixed low source port, or with a changed port range, sends
+    a request with the shape of an answer. The target then reads as the
+    attacker, and the alert on the same record keeps the direction.
+    """
+    ends = first_line.finding_ends(ATTACKER, VICTIM, [named], port=49670, source_port=20000)
+    assert ends == (VICTIM, ATTACKER)
+    assert first_line.alert_ends(ATTACKER, VICTIM, None, port=49670) == (ATTACKER, VICTIM)
+
+
+@pytest.mark.parametrize("port", [443, 4782, 49731, None])
+def test_a_session_to_an_external_host_keeps_the_named_host_as_the_victim(
+    port: int | None,
+) -> None:
+    """An infected host opens the session to its external control server."""
+    assert first_line.finding_ends(VICTIM, OUTSIDE, [VICTIM], port=port) == (OUTSIDE, VICTIM)
+
+
+@pytest.mark.parametrize("port", [80, 443, 49731, None])
+@pytest.mark.parametrize("named", [OUTSIDE, VICTIM])
+def test_an_external_host_that_asks_an_internal_server_is_the_attacker(
+    named: str, port: int | None
+) -> None:
+    """A web attack: the finding can name only the external attacker."""
+    assert first_line.finding_ends(OUTSIDE, VICTIM, [named], port=port) == (OUTSIDE, VICTIM)
+
+
+@pytest.mark.parametrize("named", [OUTSIDE, VICTIM])
+def test_the_answer_to_an_external_host_has_the_internal_server_as_the_victim(named: str) -> None:
+    """The anchor is the answer of the web server to the client port of the attacker."""
+    assert first_line.finding_ends(VICTIM, OUTSIDE, [named], port=50343) == (OUTSIDE, VICTIM)
+
+
+@pytest.mark.parametrize("port", [443, None])
+def test_a_session_to_the_external_host_that_a_finding_names_keeps_its_direction(
+    port: int | None,
+) -> None:
+    """The stored data does not tell a control server from an attacked external host."""
+    assert first_line.finding_ends(VICTIM, OUTSIDE, [OUTSIDE], port=port) == (VICTIM, OUTSIDE)
+
+
+def test_a_session_of_a_named_victim_to_an_internal_attacker_has_the_victim_as_its_source() -> None:
+    """The known limit of the request rule: a reverse shell between two internal hosts.
+
+    The record has the shape of an attack by the named host. The ends then
+    say who opened the session, as for an alert run on the same record.
+    """
+    ends = first_line.finding_ends(VICTIM, ATTACKER, [VICTIM], port=4444)
+    assert ends == (VICTIM, ATTACKER)
+    assert ends == first_line.alert_ends(VICTIM, ATTACKER, None, port=4444)
+
+
+async def test_the_run_of_a_finding_on_an_external_attacker_starts_with_the_attacker() -> None:
+    enriched = _lookup_enriched(
+        source_ip=OUTSIDE,
+        source_port=50343,
+        destination_ip=VICTIM,
+        destination_port=80,
+        dns_query=None,
+    )
+    subject = hs._subject(
+        findings=[hs.SubjectFinding(ordinal=0, title="Web shell", hosts=[OUTSIDE], promoted=True)]
+    )
+    out = await _first_line_fields(_no_store(), _report(), "attempted", enriched, subject)
+    assert out["ends"] == {"source": OUTSIDE, "target": VICTIM}
+    assert out["first_line"] == f"True positive. Impact: attempted. {OUTSIDE} to {VICTIM}."
+
+
+@pytest.mark.parametrize("port", [445, 49670])
+async def test_the_finding_run_and_the_alert_run_of_one_record_store_the_same_ends(
+    port: int,
+) -> None:
+    enriched = _lookup_enriched(
+        source_ip=ATTACKER,
+        source_port=50321,
+        destination_ip=VICTIM,
+        destination_port=port,
+        dns_query=None,
+    )
+    subject = hs._subject(
+        findings=[
+            hs.SubjectFinding(ordinal=0, title="Unusual contact", hosts=[ATTACKER], promoted=True)
+        ]
+    )
+    for of_run in (subject, None):
+        out = await _first_line_fields(_no_store(), _report(), "unknown", enriched, of_run)
+        assert out["ends"] == {"source": ATTACKER, "target": VICTIM}
+        assert out["first_line"] == f"True positive. Impact: unknown. {ATTACKER} to {VICTIM}."
 
 
 RELAY_LABELS = {

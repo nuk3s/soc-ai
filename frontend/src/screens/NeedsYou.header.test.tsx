@@ -30,7 +30,7 @@ import {
   type NeedsYouCount,
   type NeedsYouItem,
 } from '../lib/api';
-import { HEALTH_POLL_MS, HEALTH_RETRY_MS } from '../lib/systemState';
+import { HEALTH_POLL_MS, HEALTH_RETRY_MS, HEALTH_TROUBLE_POLL_MS } from '../lib/systemState';
 import type { GridGaps } from '../lib/types';
 import { NeedsYou } from './NeedsYou';
 
@@ -125,7 +125,7 @@ describe('the top of the home page', () => {
     await mount();
     const line = await screen.findByTestId('needs-you-fault');
     // The setup checks are no fault of now: the line leaves them to Status.
-    expect(within(line).getByTestId('needs-you-fault-sentence').textContent).toBe('The grid is not reachable.');
+    expect(within(line).getByTestId('needs-you-fault-sentence').textContent).toBe('Elasticsearch is not reachable.');
     expect(within(line).getByTestId('needs-you-fault-mark').getAttribute('class')).toContain('text-danger');
     expect(within(line).getByRole('link', { name: 'Open Status' })).toHaveAttribute('href', '/operate');
   });
@@ -153,16 +153,16 @@ describe('the top of the home page', () => {
     } as never);
     await mount();
     expect((await screen.findByTestId('needs-you-fault-sentence')).textContent).toBe(
-      'The model gateway is not reachable. The Security Onion API is not reachable.',
+      'The model gateway is not reachable. Security Onion is not reachable.',
     );
     expect(screen.getByTestId('needs-you-fault-mark').getAttribute('class')).toContain('text-danger');
   });
 
   // One outage read as one fact twice (visual dogfood 2026-12-25, NY-25).
-  it('states one sentence when the grid and the Security Onion API are both not reachable', async () => {
+  it('states one sentence when Elasticsearch and Security Onion are both not reachable', async () => {
     vi.mocked(getHealth).mockResolvedValue({ ...OK, es: DOWN, so: DOWN } as never);
     await mount();
-    const both = 'The grid and the Security Onion API are not reachable. soc-ai cannot read alerts or write to Security Onion.';
+    const both = 'Elasticsearch and Security Onion are not reachable. soc-ai cannot read alerts or write to Security Onion.';
     expect((await screen.findByTestId('needs-you-fault-sentence')).textContent).toBe(both);
     cleanup();
     // Another fault keeps its own sentence.
@@ -215,7 +215,7 @@ describe('the top of the home page', () => {
     expect(within(line).getByTestId('needs-you-fault-mark').getAttribute('class')).toContain('text-danger');
     expect(within(line).getByRole('link', { name: 'Open Status' })).toBeInTheDocument();
     vi.mocked(getHealth).mockResolvedValue(OK as never);
-    await act(() => vi.advanceTimersByTimeAsync(HEALTH_POLL_MS));
+    await act(() => vi.advanceTimersByTimeAsync(HEALTH_TROUBLE_POLL_MS));
     expect(screen.queryByTestId('needs-you-fault')).toBeNull();
   });
 

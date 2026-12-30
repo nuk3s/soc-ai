@@ -53,7 +53,7 @@ const WITH_RECORDS = summary({
   newestLead: CLOSED,
 });
 
-function open(value: string, type: string, s: EntitySummary, over: Record<string, unknown> = {}) {
+function open(value: string, type: string, s: EntitySummary, over: Record<string, unknown> = {}, query = '') {
   vi.mocked(getEntity).mockResolvedValue({
     value,
     kind: type === 'external_address' ? 'ip' : 'host',
@@ -65,7 +65,7 @@ function open(value: string, type: string, s: EntitySummary, over: Record<string
     ...over,
   } as never);
   return render(
-    <MemoryRouter initialEntries={[`/entity/${value}?type=${type}`]}>
+    <MemoryRouter initialEntries={[`/entity/${value}?type=${type}${query}`]}>
       <Routes>
         <Route path="/entity/:value" element={<Entity />} />
       </Routes>
@@ -187,8 +187,21 @@ describe('Entity: the answer leads', () => {
     const link = within(line).getByRole('link', { name: 'Open the investigation' });
     expect(link.getAttribute('href')).toBe('/investigation/01INV');
     expect(screen.getByTestId('entity-header').getAttribute('data-tone')).toBe('waits');
-    // The last line of the page does not deny the investigation above.
-    expect(screen.getByTestId('entity-records-empty').textContent).toBe(
+    // The page ends with no sentence that denies the investigation above
+    // (HHC2-01). The sentence was true, and it read as a contradiction.
+    expect(screen.queryByTestId('entity-records-empty')).toBeNull();
+  });
+
+  it('keeps the link to the machine page beside an investigation that waits', async () => {
+    vi.mocked(resolveMachine).mockResolvedValue({ key: 'agent:a1', primary_ip: '192.0.2.10', matched: 'address' });
+    open('192.0.2.10', 'address', { ...WITH_RECORDS, waitingCount: 1 }, {}, '&view=entity');
+    const line = await screen.findByTestId('entity-records-empty');
+    expect(line.textContent).toBe('Open the machine page for 192.0.2.10.');
+  });
+
+  it('NEGATIVE CONTROL: states that no record names the value when nothing waits', async () => {
+    open('svc-replicator', 'user', WITH_RECORDS);
+    expect((await screen.findByTestId('entity-records-empty')).textContent).toBe(
       'No hunt finding and no investigated alert of the last 24 hours names svc-replicator.',
     );
   });

@@ -75,6 +75,7 @@ from soc_ai.hunting.priors import (
 )
 from soc_ai.hunting.spec import CATALOG_DIR, HuntSpec, load_catalog
 from soc_ai.store.db import (
+    SQLITE_CONNECT_ARGS,
     SQLITE_DRIVER,
     SQLITE_FILENAME,
     StoreUrlError,
@@ -629,7 +630,9 @@ def _read_only_engine(url: URL) -> AsyncEngine:
 
         return engine
     path = urllib.parse.quote(str(Path(str(url.database)).resolve()))
-    return create_async_engine(f"{SQLITE_DRIVER}:///file:{path}?mode=ro&uri=true")
+    return create_async_engine(
+        f"{SQLITE_DRIVER}:///file:{path}?mode=ro&uri=true", connect_args=SQLITE_CONNECT_ARGS
+    )
 
 
 def _live_url(settings: Any) -> URL:

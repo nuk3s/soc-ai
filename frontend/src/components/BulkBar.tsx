@@ -58,10 +58,14 @@ import {
 import { useDemoCopy } from '../lib/demoCopy';
 import { bulkEffectLine, bulkLabel, bulkResultLine, bulkTone, countNoun } from '../lib/bulkWords';
 import { useToast, type ToastTone } from '../lib/toast';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { SelectionSummary, type ListToolbarSelection } from './ListToolbar';
 import { SelectionBarFrame, focusPageAfterPress, focusPageFromBar } from './SelectionBar';
 import { Button } from './ui/Button';
 import { PressError } from './PressError';
+
+/** The button of a bar that counts at a press. */
+export const COUNT_ALERTS = 'Count the alerts';
 
 /** The hover of the count, in the demo with private copies, and on a page that
  *  does not know the form of the demo yet. */
@@ -132,8 +136,11 @@ export interface BulkBarProps {
   /** More controls after the verbs, such as Re-investigate. */
   extra?: ReactNode;
   /** A press ended, or its undo ended. The page reads its list again. The
-   *  bar announces the change of Needs you itself. */
-  onDone?: (press: BulkPress) => void;
+   *  bar announces the change of Needs you itself. `pressed` holds the records
+   *  of the press, because the selection can change while the press works. It
+   *  is null for a press on the whole filter, and absent for an undo and for a
+   *  press that this bar did not start. */
+  onDone?: (press: BulkPress, pressed?: readonly BulkTarget[] | null) => void;
   /** Each new preview of the server, or null when the bar has none. A page
    *  can state a fact of the plan, such as the cap of the alerts. */
   onPreview?: (preview: BulkPreview | null) => void;
@@ -191,6 +198,16 @@ function weakOptionLabel(n: number, alertsKnown: boolean): string {
   const what = alertsKnown ? countNoun(n, 'alert', 'alerts') : countNoun(n, 'false positive', 'false positives');
   return `Include ${what} with weak evidence`;
 }
+
+/** The empty option of a reason list with its label in view. */
+const PICK_A_REASON = 'Pick a reason';
+
+/** The first sentence of the line while a Dismiss and an Archive both wait
+ *  for a reason (visual dogfood, NY2-10). */
+const PICK_BOTH_LINE = 'Pick a reason to dismiss or to archive.';
+
+/** The width from which the bar shows each verb and each label (Tailwind `sm`). */
+const SM_QUERY = '(min-width: 640px)';
 
 /** The label of the select of the lead reasons in a mixed Dismiss. */
 export const LEAD_REASON_LABEL = 'Reason for the leads';
@@ -256,6 +273,9 @@ export function BulkBar({
   noFilledVerb = false,
 }: BulkBarProps) {
   const { toast } = useToast();
+  // The bar at the bottom of a phone. A bar in place on the page, such as the
+  // banner of the failed acknowledges, keeps its form.
+  const phone = !useMediaQuery(SM_QUERY) && !!selection;
   // The plan of the server with the selection that it answers. A plan of
   // another selection counts as no plan: the bar shows the plain verbs and
   // waits, so it states no count of zero and no refusal of an older
@@ -288,6 +308,10 @@ export function BulkBar({
   const [leadReason, setLeadReason] = useState('');
   const [note, setNote] = useState('');
   const [options, setOptions] = useState<Record<string, boolean>>({});
+  // The verb of each press that offers an Undo here, by its id.
+  const undoneVerbs = useRef(new Map<number, string>());
+  // The records of each press of this bar until it ends, by its id.
+  const pressedTargets = useRef(new Map<number, readonly BulkTarget[] | null>());
   const asked = useRef(0);
   const [again, setAgain] = useState(0);
 
@@ -450,7 +474,12 @@ export function BulkBar({
   // The Undo of one press. A refused undo, or an undo that left records,
   // reads the press again: the server gives the undo back to the press, and
   // the toast offers Undo again (integrated review 2026-12-15).
-  function undoAction(pressId: number) {
+  //
+  // An undo answers with the verb `restore` for each press, so the bar keeps
+  // the verb of the press that it takes back: the undo of a Dismiss says
+  // "Undid the dismissal of 1 item." here and in the fold of presses.
+  function undoAction({ press_id: pressId, verb }: BulkPress) {
+    undoneVerbs.current.set(pressId, verb);
     return {
       label: 'Undo',
       onClick: () => {
@@ -463,10 +492,16 @@ export function BulkBar({
     };
   }
 
+  /** The words of a press, or of the undo of a press of this bar. */
+  function resultWords(press: BulkPress): string {
+    const undone = press.undo_of != null ? undoneVerbs.current.get(press.undo_of) : null;
+    return bulkResultLine(press, resultType, undone);
+  }
+
   function offerUndoAgain(pressId: number, message: string, tone: ToastTone) {
     getBulkPress(pressId)
       .then((first) =>
-        toast({ message, tone, action: first.can_undo ? undoAction(first.press_id) : undefined }),
+        toast({ message, tone, action: first.can_undo ? undoAction(first) : undefined }),
       )
       .catch(() => toast({ message, tone }));
   }
@@ -475,16 +510,17 @@ export function BulkBar({
     setRunning(null);
     setPollFails(0);
     setAgain((k) => k + 1);
-    const message = bulkResultLine(press, resultType);
+    const message = resultWords(press);
     const tone = bulkTone(press);
     if (press.undo_of != null && press.state !== 'done') {
       offerUndoAgain(press.undo_of, message, tone);
     } else {
-      toast({ message, tone, action: press.can_undo ? undoAction(press.press_id) : undefined });
+      toast({ message, tone, action: press.can_undo ? undoAction(press) : undefined });
       // The next Tab reaches the Undo of the message, so the focus stays.
       if (!press.can_undo) focusPageAfterPress(pressClearsSelection(press));
     }
-    onDone?.(press);
+    onDone?.(press, pressedTargets.current.get(press.press_id));
+    pressedTargets.current.delete(press.press_id);
     emitNeedsYouChanged();
   }
 
@@ -498,6 +534,8 @@ export function BulkBar({
         ? Object.fromEntries(Object.entries(options).filter(([key]) => !optionDisabled(plan.options?.[key])))
         : {};
     const reason = verb === 'archive' ? archivePick : verb === 'dismiss' && hasDismissType ? dismissPick : '';
+    // The selection of this press. The operator can change it before the answer.
+    const pressed = allMatching ? null : targets;
     const sent: Record<string, unknown> =
       verb === 'dismiss' && mixedDismiss
         ? { lead_reason: leadPick, ...(campaignReasons ? { campaign_reason: dismissPick } : {}) }
@@ -511,6 +549,7 @@ export function BulkBar({
         note: reason === 'other' || (verb === 'dismiss' && mixedDismiss && leadPick === 'other') ? note : '',
         options: sent,
       });
+      pressedTargets.current.set(answer.press_id, pressed);
       if (answer.state === 'running') {
         setPollFails(0);
         setRunning(answer);
@@ -599,8 +638,17 @@ export function BulkBar({
             : needsWords
               ? 'Write the reason.'
               : bulkEffectLine(verb, plan, byType);
-    return { verb, plan, label, off, needsReason, hint, alerts: plan?.alerts_known ? (count?.alerts ?? null) : null };
+    const items = count?.items ?? 0;
+    // An Acknowledge of nothing can still grow with an option that stands in
+    // the bar.
+    const grows =
+      verb === 'acknowledge' && ackOptions.some(([, extra]) => !optionDisabled(extra) && (extra?.adds_items ?? 0) > 0);
+    return { verb, plan, label, off, needsReason, hint, items, takes: items > 0 || grows, alerts: plan?.alerts_known ? (count?.alerts ?? null) : null };
   });
+  // A phone hides a verb that takes nothing. Three verbs that are off and
+  // their lists took 338 px of a window of 844 px (visual dogfood, WK2-08).
+  // This reverses decision D-27 under 640 px only (decision E-07).
+  const shown = phone && preview ? buttons.filter((b) => b.takes) : buttons;
   // The line: the verb under the pointer or with the focus, else the first
   // verb that works. A disabled verb states the reason why it is off.
   // The emphasis goes to the first verb that applies to the selection. The
@@ -612,25 +660,42 @@ export function BulkBar({
   // M1). The emphasis does not move to Archive. A page can ask for no filled
   // verb too (decision D-01).
   const filled = noFilledVerb || (lead === 'dismiss' && dismissesInvestigations) ? null : lead;
-  const pointed = focus ? buttons.find((b) => b.verb === focus && b.plan) : undefined;
+  const pointed = focus ? shown.find((b) => b.verb === focus && b.plan) : undefined;
   // While the bar reads the plan again, the line keeps the sentence of the
   // first verb that applies, and the bar keeps its form.
   const shownButton =
     pointed ??
-    buttons.find((b) => !b.off) ??
-    (loading ? buttons.find((b) => b.verb === lead) : undefined) ??
-    // An Archive that waits for its reason states its true positives in view.
-    (demo ? undefined : buttons.find((b) => b.verb === 'archive' && b.plan && b.plan.applies > 0 && b.needsReason));
-  const shownLine = shownButton?.hint ?? null;
+    shown.find((b) => !b.off) ??
+    (loading ? shown.find((b) => b.verb === lead && !b.needsReason) : undefined);
+  // An Archive that waits for its reason states its true positives in view.
+  // The line named the Archive alone while the Dismiss waited too (visual
+  // dogfood, NY2-10).
+  const waits = demo ? undefined : shown.find((b) => b.verb === 'archive' && b.items > 0 && b.needsReason);
+  const dismissWaits = shown.some((b) => b.verb === 'dismiss' && b.items > 0 && b.needsReason);
+  const waitLine =
+    waits?.plan && dismissWaits ? `${PICK_BOTH_LINE} ${bulkEffectLine('archive', waits.plan, byType)}` : waits?.hint;
+  // With no verb left on a phone, the line states why.
+  const noneLine = shown.length === 0 && buttons.length > 0 ? buttons.map((b) => b.hint).join(' ') : null;
+  const shownLine = shownButton?.hint ?? waitLine ?? noneLine;
 
   // Each reason stands beside its verb, with a label in view. The Dismiss
   // reason stood after Archive and its reason, and neither select had a
   // visible label (dogfood round 2, R2-BAR-09).
   const reasonClass = 'flex min-w-0 max-w-full items-center gap-1.5 text-meta text-dim';
-  const selectClass = 'h-7 min-w-0 max-w-full rounded-control border border-border-input bg-bg px-2 text-meta text-text';
+  const selectClass = 'h-7 min-w-0 max-w-full rounded-control border border-border-input bg-bg px-2 text-meta text-text max-sm:px-1';
+  // On a phone a list with no reason has no label beside it: its empty option
+  // prints the words of the label, so the list keeps a name in view (decision
+  // E-07). A list with a reason keeps the label.
+  const listWords = (label: string, canBeEmpty: boolean, value: string) => {
+    const inList = phone && canBeEmpty && !value;
+    return { label: inList ? null : label, none: inList ? label : PICK_A_REASON };
+  };
+  const archiveWords = listWords('Archive reason', archiveTps, archivePick);
+  const dismissWords = listWords('Dismiss reason', true, dismissPick);
+  const leadWords = listWords(LEAD_REASON_LABEL, true, leadPick);
   const archiveSelect = !empty && verbs.includes('archive') && plans.has('archive') && (
     <label className={reasonClass}>
-      Archive reason
+      {archiveWords.label}
       <select
         aria-label="Archive reason"
         data-testid="bulk-archive-reason"
@@ -638,7 +703,7 @@ export function BulkBar({
         onChange={(e) => setArchiveReason(e.target.value ? { value: e.target.value, withTps: archiveTps } : null)}
         className={selectClass}
       >
-        {archiveTps && <option value="">Pick a reason</option>}
+        {archiveTps && <option value="">{archiveWords.none}</option>}
         {ARCHIVE_REASONS.map((r) => (
           <option key={r.value} value={r.value}>
             {r.label}
@@ -651,7 +716,7 @@ export function BulkBar({
     <>
       {!empty && verbs.includes('dismiss') && hasDismissType && plans.has('dismiss') && (
         <label className={reasonClass}>
-          Dismiss reason
+          {dismissWords.label}
           <select
             aria-label="Dismiss reason"
             data-testid="bulk-dismiss-reason"
@@ -659,7 +724,7 @@ export function BulkBar({
             onChange={(e) => setDismissReason(e.target.value)}
             className={selectClass}
           >
-            <option value="">Pick a reason</option>
+            <option value="">{dismissWords.none}</option>
             {dismissReasons.map((r) => (
               <option key={r.value} value={r.value}>
                 {r.label}
@@ -670,7 +735,7 @@ export function BulkBar({
       )}
       {!empty && verbs.includes('dismiss') && mixedDismiss && plans.has('dismiss') && leadReasons && (
         <label className={reasonClass}>
-          {LEAD_REASON_LABEL}
+          {leadWords.label}
           <select
             aria-label={LEAD_REASON_LABEL}
             data-testid="bulk-dismiss-lead-reason"
@@ -678,7 +743,7 @@ export function BulkBar({
             onChange={(e) => setLeadReason(e.target.value)}
             className={selectClass}
           >
-            <option value="">Pick a reason</option>
+            <option value="">{leadWords.none}</option>
             {leadReasons.map((r) => (
               <option key={r.value} value={r.value}>
                 {r.label}
@@ -694,18 +759,19 @@ export function BulkBar({
     <>
       {waitsForPress && (
         <Button data-testid="bulk-count" title={countHint ?? undefined} onClick={() => setCountAsked(true)}>
-          Count the alerts
+          {COUNT_ALERTS}
         </Button>
       )}
-      {!empty && !waitsForPress && buttons.map(({ verb, plan, label, off, hint, alerts }) => (
+      {!empty && !waitsForPress && shown.map(({ verb, plan, label, off, hint, alerts }) => (
         // A verb and its reason wrap as one unit. As two items of the row the
         // Dismiss reason stood beside Archive at 900 px, and the Archive
         // reason stood alone on a line at 1280 px (recheck of round 2,
-        // RC-CON-08, WALK-09).
+        // RC-CON-08, WALK-09). On a phone the small gap keeps the two on one
+        // line (visual dogfood, WK2-08).
         <span
           key={verb}
           data-testid={`bulk-unit-${verb}`}
-          className={verb === 'acknowledge' ? 'contents' : 'flex min-w-0 max-w-full flex-wrap items-center gap-2'}
+          className={verb === 'acknowledge' ? 'contents' : 'flex min-w-0 max-w-full flex-wrap items-center gap-2 max-sm:gap-x-1'}
         >
           <Button
             data-testid={`bulk-${verb}`}
@@ -787,7 +853,7 @@ export function BulkBar({
     ? 'The demo changes no record.'
     : running
       ? <>
-          {bulkResultLine(running, resultType)}
+          {resultWords(running)}
           {pollFails >= POLL_FAILS_SHOWN && (
             <span data-testid="bulk-poll-failed" className="text-warn">
               {` ${POLL_FAILED_LINE}`}
@@ -805,7 +871,8 @@ export function BulkBar({
   // of the list (recheck of round 2, RC-CON-01). Each sentence of a verb sits
   // hidden in the same grid cell as the line, as an empty span with the text
   // in a pseudo element, so it adds no text to the page.
-  const reserves = [...new Set(buttons.filter((b) => b.plan).map((b) => b.hint))];
+  const hints = shown.filter((b) => b.plan).map((b) => b.hint);
+  const reserves = [...new Set(waitLine ? [...hints, waitLine] : hints)];
   const line = (
     <div className="stable-stack min-h-4 text-meta text-dim">
       <div data-testid="bulk-line">{lineText}</div>
@@ -867,7 +934,9 @@ export function BulkBar({
       onEscape={selecting ? (armed ? armed.onCancel : selection.onClear) : undefined}
     >
       <div data-testid="bulk-bar" className="flex flex-col gap-1">
-        <div data-testid="list-toolbar-selection" className="flex flex-col gap-1">
+        {/* On a phone the fixed row is the last item of the bar, also after the
+            lines of the page, so the shade above it stands over hidden text. */}
+        <div data-testid="list-toolbar-selection" className="flex flex-col gap-1 max-sm:contents">
           {(selecting || !empty) && (
             <div data-testid="bulk-bar-controls" className={`bar-controls flex flex-wrap items-center gap-2 ${BAR_GUTTER.row}`}>
               {selecting && <SelectionSummary selection={selection} countClassName={BAR_GUTTER.count} />}
@@ -881,11 +950,13 @@ export function BulkBar({
             </div>
           )}
           {/* The row of Clear stays at the bottom of a bar that scrolls, so
-              Clear takes a click at each height (dogfood round 2, R2-BAR-01). */}
+              Clear takes a click at each height (dogfood round 2, R2-BAR-01).
+              On a phone the row covers the lower padding of the bar, where cut
+              text showed under Clear (visual dogfood, NY2-02). */}
           {hasLine && (stopButton || clearButton) && (
             <div
               data-testid="bulk-bar-fixed"
-              className="sticky bottom-0 flex justify-end border-t border-border bg-surface-3 sm:pointer-events-none sm:-mt-8 sm:border-t-0 sm:bg-transparent"
+              className="bar-fixed max-sm:order-last max-sm:-bottom-2 max-sm:-mb-2 max-sm:pb-2 sticky bottom-0 flex justify-end border-t border-border bg-surface-3 sm:pointer-events-none sm:-mt-8 sm:border-t-0 sm:bg-transparent"
             >
               <span className="pointer-events-auto flex items-center gap-x-3 bg-surface-3">
                 {stopButton}

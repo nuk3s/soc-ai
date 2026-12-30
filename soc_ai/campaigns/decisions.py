@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -61,6 +61,10 @@ REASONS: Mapping[str, str] = {
 
 CHANGE_FORMED = "formed"
 CHANGE_STAGE = "stage"
+# The stage went down, for example after an override of the investigation that
+# proved it (E-16). It has its own type because "stage" is a rise: a rise can
+# start a hunt, a bell line and a case comment. A fall is a record only.
+CHANGE_STAGE_LOWERED = "stage_lowered"
 CHANGE_PARTY = "party"
 CHANGE_DECIDED = "decided"
 CHANGE_REOPENED = "reopened"
@@ -82,6 +86,7 @@ CHANGE_CASE_COMMENT = "case_comment"
 CHANGE_TYPES = (
     CHANGE_FORMED,
     CHANGE_STAGE,
+    CHANGE_STAGE_LOWERED,
     CHANGE_PARTY,
     CHANGE_DECIDED,
     CHANGE_REOPENED,
@@ -385,8 +390,12 @@ def write_authorize(
     by: str,
     basis: Mapping[str, Any],
     now: datetime,
+    expires_at: datetime | None = None,
 ) -> None:
     """Set the ``authorized`` decision of a campaign and add one ``decided`` change.
+
+    The change keeps the label and the expiry, so Changes states them after a
+    revoke or a later authorization too.
 
     The caller read the row, checked that it is active with no decision,
     and commits.
@@ -398,19 +407,18 @@ def write_authorize(
     row.decided_by = by
     row.decided_at = now
     row.decision_basis = dict(basis)
-    db.add(
-        change(
-            row.id,
-            CHANGE_DECIDED,
-            {
-                "decision": DECISION_AUTHORIZED,
-                "authorizationId": authorization_id,
-                "label": label,
-                "by": by,
-            },
-            now,
-        )
-    )
+    detail: dict[str, Any] = {
+        "decision": DECISION_AUTHORIZED,
+        "authorizationId": authorization_id,
+        "label": label,
+        "by": by,
+    }
+    if expires_at is not None:
+        # The store holds UTC with no zone. The console reads the text of the
+        # change as it is, so the text names the zone.
+        aware = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=UTC)
+        detail["expiresAt"] = aware.astimezone(UTC).isoformat()
+    db.add(change(row.id, CHANGE_DECIDED, detail, now))
 
 
 def write_case(
@@ -440,14 +448,24 @@ def write_case(
 
 
 def write_revoked(
-    db: AsyncSession, row: Campaign, *, by: str, now: datetime, label: str | None = None
+    db: AsyncSession,
+    row: Campaign,
+    *,
+    by: str,
+    now: datetime,
+    label: str | None = None,
+    reason: str | None = None,
 ) -> None:
     """Clear the decision of a campaign and add one ``reopened`` change with the cause ``revoked``.
 
     The campaign keeps ``authorization_id``, so its page names the revoked
-    record. ``label`` is the label of the revoked record. The caller commits.
+    record. ``label`` is the label of the revoked record. ``reason`` is why the
+    analyst revoked it, and the change keeps it. The caller commits.
     """
-    db.add(reopen(row, CAUSE_REVOKED, now, by=by, label=label))
+    extra: dict[str, Any] = {"by": by}
+    if reason and reason.strip():
+        extra["reason"] = reason.strip()
+    db.add(reopen(row, CAUSE_REVOKED, now, label=label, **extra))
 
 
 def write_reopen(db: AsyncSession, row: Campaign, *, by: str, note: str, now: datetime) -> None:
@@ -549,6 +567,7 @@ __all__ = [
     "CHANGE_PARTY",
     "CHANGE_REOPENED",
     "CHANGE_STAGE",
+    "CHANGE_STAGE_LOWERED",
     "CHANGE_TYPES",
     "DECISIONS",
     "DECISION_AUTHORIZED",

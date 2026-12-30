@@ -2145,6 +2145,9 @@ describe('HostDetail — the KPI strip', () => {
 // The activity row (unchanged component, re-pinned against the new page)
 // ---------------------------------------------------------------------------
 
+/** The labels of the map. A list for a phone holds the same names as links. */
+const MAP_ONLY = { ignore: 'a' };
+
 describe('HostDetail — the activity row', () => {
   const seeded = () =>
     activity({
@@ -2167,8 +2170,8 @@ describe('HostDetail — the activity row', () => {
     const graph = await screen.findByTestId('host-peer-graph');
     // The layout settles after the panel mounts, so wait for the labels. A
     // synchronous read failed on a loaded GitHub runner (2026-10-22).
-    expect(await within(graph).findByText('gw')).toBeTruthy();
-    expect(await within(graph).findByText('198.51.100.7')).toBeTruthy();
+    expect(await within(graph).findByText('gw', MAP_ONLY)).toBeTruthy();
+    expect(await within(graph).findByText('198.51.100.7', MAP_ONLY)).toBeTruthy();
   });
 
   it('draws an alerted peer differently from a quiet one', async () => {
@@ -2246,14 +2249,14 @@ describe('HostDetail — the activity row', () => {
     vi.mocked(getHostActivity).mockResolvedValueOnce(seeded());
     mount();
     // The graph draws its labels after its layout settles. Wait for them.
-    expect(await within(await screen.findByTestId('host-peer-graph')).findByText('gw')).toBeTruthy();
+    expect(await within(await screen.findByTestId('host-peer-graph')).findByText('gw', MAP_ONLY)).toBeTruthy();
 
     vi.mocked(getHostActivity).mockRejectedValue(new Error('grid down'));
     fireEvent.click(screen.getByRole('button', { name: /refresh host/i }));
 
     const stale = await screen.findByTestId('activity-stale');
     expect(stale).toHaveTextContent(/grid down/i);
-    expect(await within(screen.getByTestId('host-peer-graph')).findByText('gw')).toBeTruthy();
+    expect(await within(screen.getByTestId('host-peer-graph')).findByText('gw', MAP_ONLY)).toBeTruthy();
     expect(within(screen.getByTestId('kpi-alerts')).getByText('1')).toBeTruthy();
     expect(screen.queryByTestId('activity-degraded')).toBeNull();
   });

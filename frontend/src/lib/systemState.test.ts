@@ -27,10 +27,10 @@ describe('downDeps', () => {
       }),
     );
     expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
-      ['es', 'The grid is slow. Counts can be late.', 'warn'],
+      ['es', 'Elasticsearch is slow. Counts can be late.', 'warn'],
       ['llm', 'The model gateway is not reachable.', 'danger'],
       // Overloaded is degraded on the health pill: amber (walk 2026-12-12).
-      ['so', 'The Security Onion API is overloaded. Retry later.', 'warn'],
+      ['so', 'Security Onion is overloaded. Retry later.', 'warn'],
     ]);
   });
 
@@ -64,12 +64,12 @@ describe('downDeps', () => {
   it('names a failed write to Security Onion, in amber', () => {
     const deps = downDeps(health({ so: { ok: false, detail: 'x', kind: 'writes_refused' } as never }));
     expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
-      ['so', 'A write to the Security Onion API failed.', 'warn'],
+      ['so', 'A write to Security Onion failed.', 'warn'],
     ]);
   });
 
   // Panel of 1.6.2, F10: an acknowledge and an escalate that landed and lost
-  // their answer read "A write to the Security Onion API failed."
+  // their answer read "A write to Security Onion failed."
   it('names a write that Security Onion did not confirm, in amber', () => {
     const deps = downDeps(health({ so: { ok: false, detail: 'x', kind: 'writes_unconfirmed' } as never }));
     expect(deps.map((d) => [d.key, d.headline, d.tone])).toEqual([
@@ -144,7 +144,7 @@ describe('systemWarningCount', () => {
     const both = state({ health: health({ es: down, pcap: down }), preflight: checks(3, 6) });
     expect(systemWarningCount(both)).toBe(2);
     expect(systemStateSentence(both)).toBe(
-      'The grid is not reachable. The sensor PCAP is not reachable. Setup health lists the checks that fail or warn.',
+      'Elasticsearch is not reachable. The sensor PCAP is not reachable. Setup health lists the checks that fail or warn.',
     );
     // NEGATIVE CONTROL: PCAP is optional, so alone it adds nothing to the count.
     const alone = state({ health: health({ pcap: down }), preflight: checks(1, 0) });
@@ -154,10 +154,11 @@ describe('systemWarningCount', () => {
     expect(systemWarningCount(state({ health: health({ es: down, pcap: UP }) }))).toBe(1);
   });
 
-  // NEGATIVE CONTROLS: with no dependency down, each check counts.
-  it('adds the checks that fail or warn while no dependency is down', () => {
+  // NEGATIVE CONTROL: with no dependency down or degraded, each check counts. A
+  // degraded one leaves the checks out since decision E-19 of 2026-12-27.
+  it('counts the checks that fail or warn while each dependency answers', () => {
     const slow = health({ es: { ok: false, detail: 'late', kind: 'slow' } });
-    expect(systemWarningCount(state({ health: slow, preflight: checks(1, 2) }))).toBe(4);
+    expect(systemWarningCount(state({ health: slow, preflight: checks(1, 2) }))).toBe(1);
     expect(systemWarningCount(state({ health: health(), preflight: checks(1, 2) }))).toBe(3);
   });
 
@@ -176,14 +177,14 @@ describe('systemStateSentence', () => {
   it('states each failure and each count of checks', () => {
     expect(
       systemStateSentence(state({ health: health({ es: { ok: false, detail: 'refused' } }), preflight: checks(1, 2) })),
-    ).toBe('The grid is not reachable. Setup health lists the checks that fail or warn.');
+    ).toBe('Elasticsearch is not reachable. Setup health lists the checks that fail or warn.');
     // With no check to list, the sentence states the outage alone.
     const down = health({ es: { ok: false, detail: 'refused' } });
-    expect(systemStateSentence(state({ health: down, preflight: checks(0, 0) }))).toBe('The grid is not reachable.');
-    expect(systemStateSentence(state({ health: down }))).toBe('The grid is not reachable.');
+    expect(systemStateSentence(state({ health: down, preflight: checks(0, 0) }))).toBe('Elasticsearch is not reachable.');
+    expect(systemStateSentence(state({ health: down }))).toBe('Elasticsearch is not reachable.');
     const slow = health({ es: { ok: false, detail: 'late', kind: 'slow' } });
     expect(systemStateSentence(state({ health: slow, preflight: checks(1, 2) }))).toBe(
-      'The grid is slow. Counts can be late. 1 setup check fails. 2 setup checks warn.',
+      'Elasticsearch is slow. Counts can be late. Setup health lists the checks that fail or warn.',
     );
   });
 

@@ -30,7 +30,7 @@ export function RunbooksPanel({
         <div className="flex items-center gap-2">
           <div className="text-lead font-semibold">Runbooks</div>
           {onToggleCollapse && (
-            <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Runbooks" />
+            <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="Runbooks" />
           )}
         </div>
       </div>

@@ -104,6 +104,8 @@ export interface AlertEvent {
   /** The person who set the verdict of the run behind `invId`. null when soc-ai
    *  reached the verdict. Absent on an older server. */
   verdictBy?: string | null;
+  /** The ISO time when that person set it. Absent on an older server. */
+  verdictSetAt?: string | null;
   /** Security Onion stored the flag on this alert (read from `_source`).
    *  False or absent means the grid states nothing: an index mapped without
    *  the field reads false (review 2026-12-06, triage-w11). */
@@ -148,6 +150,8 @@ export interface CaseLink {
   /** The person who opened the case through soc-ai: a user name or
    *  "token:<name>". Absent when soc-ai has no record of it. */
   escalatedBy?: string | null;
+  /** The ISO time of that escalate. Absent from an older server. */
+  escalatedAt?: string | null;
 }
 
 /** How many of the checked citations of a report are in its evidence. */
@@ -182,8 +186,10 @@ export interface AlertGroup {
   latestTs?: string;
   /** verdict inherited from a sibling/parent group (dashed pill, "· inherited"). */
   inherited: boolean;
-  /** default owner initials, if any. */
+  /** The user name of the owner, if any. */
   owner?: string;
+  /** The ISO time when the owner took the group. Absent on an older server. */
+  ownedAt?: string | null;
   /** human triage state on the assignment (E2.3): "owned" | "in_review" | "done".
    * null/undefined when the rule is unassigned (no owner) — "unassigned" is the
    * absence of an owner, so state is only meaningful alongside an owner. */
@@ -213,9 +219,14 @@ export interface AlertGroup {
    *  alerts of the group in the window. It does not say who acknowledged the
    *  others. Absent when soc-ai has no record. */
   ackedBy?: string | null;
+  /** The ISO time of that press. Absent on an older server. */
+  ackedAt?: string | null;
   /** The person who deleted the investigation of an alert of the group. Null
    *  once a new investigation of that alert exists. */
   deletedBy?: string | null;
+  /** The ISO time of that delete. Null with no delete. Absent on an older
+   *  server. */
+  deletedAt?: string | null;
   /** How many alerts of the group hold an escalate that Security Onion did
    *  not answer. Absent from an older server. */
   unconfirmedEscalations?: number;
@@ -249,6 +260,8 @@ export interface AlertGroup {
    *  it, the analyst, and that run. Absent from an older server. */
   analystVerdict?: string | null;
   analystBy?: string | null;
+  /** The ISO time when that analyst set it. Absent from an older server. */
+  analystSetAt?: string | null;
   analystInvId?: string | null;
   /** The window verdict: the worst verdict among the runs made inside the
    *  page window, and the run that holds it. null when the group has no run
@@ -283,6 +296,13 @@ export interface AlertGroup {
    *  its reason line. Absent on an older server. */
   headline?: string | null;
   windowHeadline?: string | null;
+  /** The reason of the row in one whole sentence, and its label: "open" for a
+   *  question that waits, else "why" (P-08). A sentence has no length limit. The
+   *  server takes a question only when it has 160 characters or less. It is of
+   *  the investigation whose verdict the row shows. Null when the group has no
+   *  verdict. Absent on an older server. */
+  reasonShort?: string | null;
+  reasonShortLabel?: 'why' | 'open' | null;
   /** The answer of the citation check on the run behind `invId` and on the
    *  run behind `windowInvId`: how many of its checked citations are in the
    *  evidence. null when the check judged no citation, on a pipeline error
@@ -297,6 +317,9 @@ export interface AlertGroup {
   /** The campaign of the investigation that the group names as its verdict.
    *  Null when it is in no campaign. Absent on an older server. */
   campaign?: InvestigationCampaign | null;
+  /** The campaign of the investigation behind `windowInvId`. Null when it is in
+   *  no campaign. Absent on an older server. */
+  windowCampaign?: InvestigationCampaign | null;
   /** The source and the target of the run behind `invId` and of the run
    *  behind `windowInvId`. The row shows the hosts of the run whose verdict
    *  the pill shows. Absent on an older server. */
@@ -314,6 +337,10 @@ export interface AlertGroup {
    *  older server. */
   verdictBy?: string | null;
   windowBy?: string | null;
+  /** The ISO times when these two persons set their verdicts, on the page or in
+   *  the chat. Absent on an older server. */
+  verdictSetAt?: string | null;
+  windowSetAt?: string | null;
 }
 
 /** Returned by GET /api/v1/alerts/empty-reason: why the queue is showing nothing.
@@ -517,6 +544,10 @@ export interface RecommendedAction {
   /** why a PENDING ack is waiting for a human while auto-ack is armed
    * (severity/exploit-class guard, or confidence below threshold). */
   pendingNote?: string | null;
+  /** A pending escalate: until this time, ISO UTC, soc-ai opens no case for the
+   *  alert, because an earlier escalate got no answer. The card offers no write
+   *  before it. Null when nothing holds the alert. Absent on an older server. */
+  heldUntil?: string | null;
   /** Who or what carried the action out: "auto-ack" or a user name. Also set
    *  on an ack the grid no longer shows acknowledged, to name the earlier write. */
   appliedBy?: string | null;
@@ -796,6 +827,9 @@ export interface EventTimelineEntry {
   host?: string | null;
   label: string;
   cited: boolean;
+  /** The citations that name the document. A Zeek uid differs from `id`, so
+   *  the page joins a citation to its entry here. An older server sends none. */
+  citedAs?: string[];
   findings: number[];
   wave: number;
 }
@@ -956,6 +990,9 @@ export interface Investigation {
   oracle?: OracleAdjudication | null;
   /** One-line blast-radius summary shown in the collapsed entity-graph bar. */
   graphNote?: string;
+  /** True when no malware feed was loaded, so soc-ai checked the reputation of
+   *  no address. An older server sends none. */
+  reputationUnchecked?: boolean;
   /** The direction of the alert's flow: `lateral` (internal to internal),
    *  `inbound`, `outbound` or `external`. Null when an end is unknown. Only
    *  `lateral` is lateral movement. Absent from an older server. */
@@ -1306,6 +1343,10 @@ export interface InvestigationRow {
    *  a comment, or a dismissal that no undo ended. Null when no person
    *  acted. Absent on an older server (review 2 B6). */
   handled?: RowHandled | null;
+  /** How many checked citations of the verdict are in the evidence. Null when
+   *  the check judged no citation, on a pipeline error and after a manual
+   *  override. Absent on an older server (M7). */
+  citations?: CitationCount | null;
   laterVerdict?: LaterVerdict | null;
 }
 

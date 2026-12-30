@@ -76,7 +76,7 @@ describe('observationsReason', () => {
   it('counts the observations and names the first one', () => {
     expect(observationsReason([])).toBe('');
     expect(observationsReason([FIVE])).toBe('Hunted on: The connection rate on Friday 10:00 EST is 19 per hour.');
-    expect(observationsReason(['ET SCAN Nmap: true positive', 'x'])).toBe('One of 2 observations: ET SCAN Nmap');
+    expect(observationsReason(['ET SCAN Nmap: true positive', 'x'])).toBe('One of the 2 observations that the hunt read: ET SCAN Nmap');
   });
 
   it('states no count when the list can hold more', () => {
@@ -87,7 +87,7 @@ describe('observationsReason', () => {
 describe('leadReason', () => {
   it('reads the observations of the objective of a lead hunt', () => {
     expect(leadReason(lead(FIVE, 'b'))).toBe(
-      'One of 2 observations: The connection rate on Friday 10:00 EST is 19 per hour.',
+      'One of the 2 observations that the hunt read: The connection rate on Friday 10:00 EST is 19 per hour.',
     );
     // The server writes at most 12 observations, so 12 lines state no count.
     expect(leadReason(lead(...Array.from({ length: 12 }, () => 'a')))).toBe('One of the observations: a');

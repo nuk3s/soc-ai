@@ -545,13 +545,13 @@ def test_control_all_time_with_no_link_stays() -> None:
     assert console_prose(answer, _READS) == answer
 
 
-def test_the_list_tool_reserves_all_time_for_a_read_of_all_time() -> None:
+def test_the_list_tool_reserves_any_age_for_a_read_with_no_limit() -> None:
     import inspect
 
     from soc_ai.agent import chat_store_tools
 
     source = inspect.getsource(chat_store_tools.register_chat_store_tools)
-    assert 'Write "all time" only when the `window` of' in source
+    assert 'Write "at any age" only when the `window` of' in source
 
 
 # ── CHAT2-13: a notification has no read state, and Dismiss hides it ─────────

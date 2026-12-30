@@ -101,5 +101,7 @@ def test_three_new_actors_keep_their_places() -> None:
     row = _row(_parties("ws-1", "ws-2", "ws-3", "ws-4"), _parties("srv-1"))
     since = SimpleNamespace(actors=_parties("ws-2", "ws-3", "ws-4"), targets=())
     machines, more, _ = _campaign_machines(row, since)
-    assert machines == [NeedsYouMachineOut(name=n) for n in ("ws-2", "ws-3", "ws-4")]
+    assert machines == [
+        NeedsYouMachineOut(name=n, machineKey=f"agent:{n}") for n in ("ws-2", "ws-3", "ws-4")
+    ]
     assert more == 2

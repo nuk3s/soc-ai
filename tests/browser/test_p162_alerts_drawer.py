@@ -24,6 +24,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
+from tests.browser.alerts_view import view_menu
 from tests.browser.held_reads import no_read_limit
 from tests.browser.test_bulk_needs_you import _login
 from tests.browser.test_focus_ring_rows import _RING, _walk_to, _whole_ring
@@ -127,7 +128,7 @@ def test_the_case_button_of_the_drawer_is_whole(
 def test_the_density_switch_shows_its_whole_ring(page: Page, alerts: Callable[..., None]) -> None:
     alerts(1440, 900)
     for name in ("Comfortable density", "Compact density"):
-        button = page.get_by_role("button", name=name)
+        button = view_menu(page).get_by_role("button", name=name)
         _walk_to(page, button)
         _whole_ring(button)
         # NEGATIVE CONTROL: the ring outside the button does not fit in the frame.
@@ -374,7 +375,7 @@ def test_the_host_names_move_no_row_under_the_pointer(
     assert not held
 
 
-@pytest.mark.parametrize(("width", "height"), [(390, 844), (390, 1500), (1440, 500)])
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (390, 1500), (1280, 500)])
 def test_a_late_host_name_leaves_the_row_in_view(
     page: Page, alerts: Callable[..., None], width: int, height: int
 ) -> None:
@@ -419,8 +420,10 @@ def test_a_late_plan_moves_no_row_after_a_scroll(
     if scroll == "wheel":
         _wheel(page, -60)
     else:
-        # One page is more than the list scrolled, so the key goes to the top.
-        _scrolled(page, lambda: page.keyboard.press(scroll), -700)
+        # Two pages are more than the list scrolled, so the key goes to the top.
+        page.keyboard.press(scroll)
+        page.evaluate(_TWO_FRAMES)
+        _scrolled(page, lambda: page.keyboard.press(scroll), -900)
     before = _box(row)["y"]
     _late_plan(page, held)
     assert abs(_box(row)["y"] - before) < 1

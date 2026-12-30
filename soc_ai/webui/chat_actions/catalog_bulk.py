@@ -619,17 +619,36 @@ def _true_positives(plan: Mapping[str, Any]) -> int:
     return raw if isinstance(raw, int) and not isinstance(raw, bool) else 0
 
 
+def _leaves_needs_you(n: int) -> str:
+    """The part of an Archive that leaves Needs you, as ``leavesNeedsYou`` of ``bulkWords.ts``.
+
+    The line said that each archived record leaves Needs you, and most of them
+    did not wait there (visual dogfood, HHC-24).
+    """
+    if n == 1:
+        return "If it waits, it leaves Needs you too."
+    return "Those that wait leave Needs you too."
+
+
+def _comes_to_needs_you(n: int) -> str:
+    """The part of a Restore that comes back to Needs you, as ``comesToNeedsYou`` of the console."""
+    if n == 1:
+        return "If it waits, it comes back to Needs you too."
+    return "Those that wait come back to Needs you too."
+
+
 def _archive_sentence(n: int, true_positives: int, by_type: Mapping[str, int]) -> str:
     """The effect of an Archive that takes true positives, as ``bulkWords.ts`` states it.
 
     The line counted items and named no true positive (visual dogfood, HHC-24).
     """
     what = bulk_noun(n, by_type)
-    out = "out of Needs you and out of the lists"
+    out = "out of the lists"
+    waits = _leaves_needs_you(n)
     words = "a true positive" if true_positives == 1 else "true positives"
     if true_positives < n:
-        return f"Takes {what} {out}, {count_text(true_positives)} of them {words}."
-    return f"Takes {what}, {words if n == 1 else f'all {words}'}, {out}."
+        return f"Takes {what} {out}, {count_text(true_positives)} of them {words}. {waits}"
+    return f"Takes {what}, {words if n == 1 else f'all {words}'}, {out}. {waits}"
 
 
 def dismiss_effects(
@@ -751,12 +770,15 @@ def _verb_effect(
         if outside:
             return f"Takes {items} out of the lists. Writes nothing to Security Onion."
         return (
-            f"Takes {items} out of Needs you and out of the lists. "
+            f"Takes {items} out of the lists. {_leaves_needs_you(applies)} "
             "Writes nothing to Security Onion."
         )
     if outside:
         return f"Puts {items} back in the lists. Writes nothing to Security Onion."
-    return f"Puts {items} back in Needs you and in the lists. Writes nothing to Security Onion."
+    return (
+        f"Puts {items} back in the lists. {_comes_to_needs_you(applies)} "
+        "Writes nothing to Security Onion."
+    )
 
 
 def scope_of(item_types: Sequence[str], texts: Sequence[str]) -> str | None:
@@ -1583,16 +1605,21 @@ def top_check(params: BulkParams, phrases: Sequence[TopPhrase]) -> str | None:
     return None
 
 
-def top_line(item_type: str, n: int, verb: str | None = None) -> str | None:
+def top_line(
+    item_type: str, n: int, verb: str | None = None, *, windowed: bool = True
+) -> str | None:
     """The line of a card that states the order of a top. Fixed words and a count.
 
     A Restore picks the rules with the most archived false positives: the
-    rule handler reads the archived ones for that verb.
+    rule handler reads the archived ones for that verb. ``windowed`` is false for
+    a read with no limit of time: the card then says "at any age", so its order
+    line names no window. A read of alert groups always has a window.
     """
     if item_type == "rule":
         what = "the rule" if n == 1 else f"the {count_text(n)} rules"
         state = "archived" if verb == "restore" else "open"
-        return f"The card takes {what} with the most {state} false positives in the window."
+        where = " in the window" if windowed else ""
+        return f"The card takes {what} with the most {state} false positives{where}."
     if item_type == "alert_group":
         what = "the alert group" if n == 1 else f"the {count_text(n)} alert groups"
         return f"The card takes {what} with the most open alerts in the window."
@@ -1653,7 +1680,8 @@ def filter_lines(params: Mapping[str, Any], *, verb: str | None = None) -> list[
     types = [str(t) for t in params.get("item_types") or []]
     top = params.get("top")
     if isinstance(top, int) and not isinstance(top, bool) and top > 0 and len(types) == 1:
-        order = top_line(types[0], top, verb)
+        windowed = any(params.get(key) for key in ("since", "until", "older_than_days"))
+        order = top_line(types[0], top, verb, windowed=windowed)
         if order is not None:
             lines.append(order)
     if types:
@@ -2283,12 +2311,29 @@ async def _card_sample(
     return out
 
 
-async def _changed_investigations(state: Any, targets: Sequence[Mapping[str, Any]]) -> int:
-    """How many investigations of an open card the press leaves with the reason ``changed``.
+def _still_worked(target: Mapping[str, Any]) -> bool:
+    """Whether an investigation had no result at the freeze.
+
+    No verb takes it, so the count of the card leaves it out. ``seen`` holds
+    the status first (``_seen`` of ``bulk_handlers/investigation.py``).
+    """
+    return str(target.get("seen") or "").startswith("running|")
+
+
+async def _changed_investigations(
+    state: Any, verb: str, targets: Sequence[Mapping[str, Any]], count: int
+) -> int:
+    """How many investigations of an open card changed after it, so the press leaves them.
 
     The comparison is the one of the press: the frozen ``seen`` against the
     state of the row now. An investigation that is gone counts too. A card can
-    freeze thousands of them, so the read takes no report.
+    freeze thousands of them, so the read takes no report. An investigation
+    that still worked at the freeze does not count: the card never took it.
+
+    When the card took each record that it holds (:func:`press_total`), a
+    record that the press leaves now changed after the card. So an
+    investigation that a colleague archived or restored counts, and the line
+    states the count of the press (review of the lane bulk-bar, finding 1).
     """
     from sqlalchemy import select  # noqa: PLC0415 - lazy
 
@@ -2296,24 +2341,51 @@ async def _changed_investigations(state: Any, targets: Sequence[Mapping[str, Any
     from soc_ai.store.models import Investigation  # noqa: PLC0415 - lazy
     from soc_ai.webui import bulk_verbs  # noqa: PLC0415 - lazy
 
-    frozen = {str(t.get("id")): t.get("seen") for t in targets if t.get("type") == "investigation"}
+    frozen = {
+        str(t.get("id")): t.get("seen")
+        for t in targets
+        if t.get("type") == "investigation" and not _still_worked(t)
+    }
     handler: Any = bulk_verbs.handler_for("investigation")
     if not frozen or handler is None:
         return 0
-    now: dict[str, str | None] = {}
+    took_each = press_total(targets, count) is not None
+    same: list[str] = []
     ids = list(frozen)
     async with state.db_sessionmaker() as db:
         for at in range(0, len(ids), archive_store.WRITE_CHUNK):
             chunk = ids[at : at + archive_store.WRITE_CHUNK]
             found = await db.execute(
-                select(Investigation.id, Investigation.status, Investigation.verdict).where(
-                    Investigation.id.in_(chunk)
-                )
+                select(
+                    Investigation.id,
+                    Investigation.status,
+                    Investigation.verdict,
+                    Investigation.archived_at,
+                ).where(Investigation.id.in_(chunk))
             )
-            now.update({str(row.id): handler.seen_of(row) for row in found.all()})
-    return sum(
-        1 for i, seen in frozen.items() if i not in now or (seen is not None and now[i] != seen)
-    )
+            for row in found.all():
+                seen = frozen[str(row.id)]
+                if seen is not None and handler.seen_of(row) != seen:
+                    continue
+                # A Restore takes an archived record, and an Archive and a
+                # Dismiss take a live one. An Acknowledge takes both.
+                archived = row.archived_at is not None
+                if took_each and verb != "acknowledge" and archived != (verb == "restore"):
+                    continue
+                same.append(str(row.id))
+    changed = len(frozen) - len(same)
+    if verb == "dismiss" and took_each and changed and same:
+        # A Dismiss takes a record that still waits, and only its plan reads
+        # that. The plan reads the reports, so the card reads it only when it
+        # states a count.
+        left = await handler.plan(
+            state,
+            "dismiss",
+            [bulk_verbs.Target("investigation", i, frozen[i], "", None) for i in same],
+            bulk_verbs.BulkFilter(),
+        )
+        changed += len(left.empty_ids) if left is not None else 0
+    return changed
 
 
 async def _reread_bulk(
@@ -2327,22 +2399,57 @@ async def _reread_bulk(
     A sweep can judge an investigation while the card is open. The card kept
     the verdict of the freeze, so it said "false positive" for a true positive
     (review of the returned parts, HHC-24). The other types state no verdict,
-    and an investigation that is gone keeps its title.
+    and an investigation that is gone keeps its title. ``facts`` holds the
+    verb and the count of the card.
     """
     return Reread(
         sample=tuple(await _card_sample(state, sample, {})),
-        changed=await _changed_investigations(state, targets),
+        changed=await _changed_investigations(
+            state, str(facts.get("verb") or ""), targets, int(facts.get("count") or 0)
+        ),
     )
 
 
-def changed_words(count: int) -> str:
-    """The sentence of an open card that holds investigations that changed after it."""
-    if count == 1:
-        return "1 investigation changed after this card. The press leaves it. Ask again."
-    return (
-        f"{count_text(count)} investigations changed after this card. "
-        "The press leaves them. Ask again."
-    )
+def press_total(targets: Sequence[Any], count: int) -> int | None:
+    """The investigations that the press of a card takes, or None when the count is not exact.
+
+    A card can hold a record that the press skips, and a record of another
+    type. The count of the changed investigations does not say which of them
+    the press takes, so the rest of such a card is not known.
+    """
+    taken = [t for t in targets if isinstance(t, Mapping) and not _still_worked(t)]
+    known = len(taken) == count and all(t.get("type") == "investigation" for t in taken)
+    return count if known else None
+
+
+def changed_words(count: int, total: int | None = None) -> str:
+    """The sentence of an open card that holds investigations that changed after it.
+
+    ``total`` is the count of the card (:func:`press_total`). The button keeps
+    that count, so the sentence states how many the press takes now. It said
+    "The press leaves it. Ask again.", which is two instructions (visual
+    dogfood, HHC2-23, and decision E-10).
+    """
+    if total is not None and count >= total:
+        which = "The investigation" if total == 1 else "Each investigation"
+        return f"{which} changed after this card. Ask again."
+    one = count == 1
+    head = "1 investigation" if one else f"{count_text(count)} investigations"
+    rest = f" and takes the other {count_text(total - count)}" if total is not None else ""
+    return f"{head} changed after this card. The press leaves {'it' if one else 'them'}{rest}."
+
+
+def changed_line(verb: str, count: int, targets: Sequence[Any], expected: int) -> str:
+    """The sentence of an open card of ``verb`` with ``count`` changed investigations.
+
+    ``expected`` is the count of the card. The press of an Acknowledge reads
+    the grid for each alert, and the card does not. So its sentence states no
+    count of the rest.
+    """
+    total = press_total(targets, expected)
+    if verb == "acknowledge" and total is not None and count < total:
+        total = None
+    return changed_words(count, total)
 
 
 async def freeze_bulk(
@@ -2607,9 +2714,9 @@ _BULK_TARGET = TargetSpec(
 _NOTES = {
     "acknowledge": "This writes the acknowledge to Security Onion. No undo exists.",
     "dismiss": "Declines what soc-ai asks for. Writes nothing to Security Onion.",
-    "archive": "Takes the records out of Needs you and out of the lists. "
+    "archive": "Takes the records out of the lists. Those that wait leave Needs you too. "
     "Writes nothing to Security Onion.",
-    "restore": "Puts the records back in Needs you and in the lists. "
+    "restore": "Puts the records back in the lists. Those that wait come back to Needs you too. "
     "Writes nothing to Security Onion.",
 }
 
@@ -2707,6 +2814,7 @@ __all__ = [
     "bulk_label",
     "bulk_noun",
     "bulk_request_check",
+    "changed_line",
     "changed_words",
     "effect_line",
     "filter_lines",
@@ -2715,6 +2823,7 @@ __all__ = [
     "named_literals",
     "plan_count",
     "press_title",
+    "press_total",
     "scope_of",
     "top_check",
     "top_line",

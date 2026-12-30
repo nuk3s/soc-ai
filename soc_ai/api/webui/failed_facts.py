@@ -189,7 +189,7 @@ async def _later_of_alert(
     """The newest later run with a verdict in the group of each failed run."""
     by_group: dict[str, list[Any]] = {}
     for ref in refs:
-        if ref.alert_es_id and ref.status == "complete":
+        if ref.alert_es_id and (ref.status == "complete" or ref.analyst_set):
             by_group.setdefault(str(ref.alert_es_id), []).append(ref)
     wanted: dict[str, list[str]] = {}
     for inv in runs:

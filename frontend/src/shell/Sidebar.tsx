@@ -24,6 +24,7 @@ import {
   NEEDS_YOU_PAGE,
   alertCountLow,
   campaignsWaiting,
+  investigationsFloor,
   investigationsWaiting,
   needsYouPart,
   reviewCount,
@@ -64,7 +65,12 @@ interface NavGroup {
   items: NavItem[];
 }
 
-/** The page that the Operator entry opens. */
+/** The name of the group of Status and its pages, for each role. It was
+ *  "Operator", the name of a role, and an analyst sees the group too (dogfood
+ *  2026-12-27, SS-38, decision E-21). Each label of the group reads this name. */
+const OPERATIONS_GROUP = 'Operations';
+
+/** The page that the Operations entry opens. */
 const STATUS_PAGE = '/operate';
 /** The page that only an admin can read. */
 const SETTINGS_PAGE = '/config';
@@ -101,7 +107,7 @@ const NAV_GROUPS: NavGroup[] = [
     // warnings, so a folded group hides no failure (usability study
     // 2026-11-22, E8). Its pages stay folded (see OPERATE_NAV_KEY) until the
     // operator opens the entry or a page of the group.
-    label: 'Operator',
+    label: OPERATIONS_GROUP,
     collapsible: true,
     items: [
       { to: STATUS_PAGE, label: 'Status', icon: <Wrench size={16} /> },
@@ -437,7 +443,7 @@ export function Sidebar() {
   // O13). To open only the items that wait, use a line of the bell or the type
   // filter of the Needs you page.
   const needsYou = useNeedsYouCount();
-  // The count of system warnings on the Operator entry. The mark is a
+  // The count of system warnings on the Operations entry. The mark is a
   // triangle with a number and no chip: a count chip in this list is a
   // decision that waits on the analyst.
   // For a role with no admin controls, the mark and its words leave out the
@@ -448,6 +454,23 @@ export function Sidebar() {
   const system = noAdmin ? { ...shared, preflight: null } : shared;
   const systemWarnings = systemWarningCount(system);
   const systemDown = downDeps(system.health).some((d) => d.tone === 'danger');
+  // A failed read of the count keeps the last number for a moment. When the
+  // health read fails too, soc-ai does not answer, and an old number is no
+  // count of now (dogfood 2026-12-27, SS-18). The two reads are apart, so a
+  // health read that fails alone keeps the number.
+  const badgeFailed = needsYou.failed && (shared.healthFailed || !needsYou.data);
+  // The count has a poll of 60 seconds. A health read that fails or answers
+  // again starts a read of the count at once, and so does a change of
+  // Elasticsearch: the header said "connected", and the badge of Alerts kept
+  // its "?" (dogfood 2026-12-27, WK2-02).
+  const refetchCount = needsYou.refetch;
+  const countSource = shared.health ? `${shared.healthFailed}:${shared.health.es.ok}` : null;
+  const seenSource = useRef(countSource);
+  useEffect(() => {
+    const before = seenSource.current;
+    seenSource.current = countSource;
+    if (before !== null && before !== countSource) refetchCount();
+  }, [countSource, refetchCount]);
   const verdictScope = scopeWords(needsYou.data?.verdict_window ?? '30d');
   const badges: Record<string, NavBadge[]> = {
     // The decision badge counts the threat decisions: the campaigns, the
@@ -495,6 +518,7 @@ export function Sidebar() {
       {
         testId: 'sidebar-needs-you-investigations',
         value: investigationsWaiting(needsYou.data),
+        floor: investigationsFloor(needsYou.data),
         scope: `Investigations that need more info or have a recommended action that waits on you, ${verdictScope}. An investigation of a campaign waits on the campaign`,
         tone: 'decision',
         noun: needYou,
@@ -618,7 +642,7 @@ export function Sidebar() {
           return (
             <div key={group.label}>
               {/* The collapsed rail keeps the group structure: a divider and
-                  12 px above the Operator icons (review 2026-12-05,
+                  12 px above the Operations icons (review 2026-12-05,
                   system-21). */}
               {collapsed && group.collapsible && (
                 <div data-testid="rail-divider" aria-hidden className="mx-2 mb-2 mt-3 border-t border-border-2" />
@@ -650,7 +674,7 @@ export function Sidebar() {
                         type="button"
                         onClick={toggleOperateCollapsed}
                         aria-expanded={!groupCollapsed}
-                        aria-label={groupCollapsed ? 'Show the Operator pages' : 'Hide the Operator pages'}
+                        aria-label={groupCollapsed ? `Show the ${group.label} pages` : `Hide the ${group.label} pages`}
                         className="flex rounded-chip p-1 text-faint hover:bg-surface-3 hover:text-text"
                       >
                         {groupCollapsed ? <ChevronRight size={13} /> : <ChevronDown size={13} />}
@@ -661,7 +685,6 @@ export function Sidebar() {
               {(collapsed || !groupCollapsed) &&
                 group.items.filter((n) => !noAdmin || n.to !== SETTINGS_PAGE).map((n) => {
                   const active = isItemActive(n, location.pathname, location.search);
-                  const badgeFailed = needsYou.failed && !needsYou.data;
                   const badgeLoaded = needsYou.data !== null;
                   // The link carries its badges in words, on the rail and
                   // in the wide sidebar, because the badges are hidden

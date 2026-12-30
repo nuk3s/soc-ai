@@ -203,7 +203,7 @@ async def cases_of(db: AsyncSession, campaign_ids: Iterable[int]) -> dict[int, C
     ``case`` change of that campaign holds the same id. A campaign that is not
     active, a row with no case id, and a case id that no ``case`` change holds
     have no entry. The decision of the campaign does not count: the case
-    stays in Security Onion after "Reopen the decision".
+    stays in Security Onion after "Open the campaign again".
     """
     out: dict[int, CaseRecord] = {}
     for campaign_id in sorted({int(c) for c in campaign_ids}):

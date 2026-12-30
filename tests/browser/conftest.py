@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections import Counter
 from collections.abc import Iterator
@@ -36,6 +37,7 @@ import pytest
 from tests.browser.shard import read_shard, split
 from tests.browser.stack_servers import (
     PY,
+    RATE_LIMIT,
     REPO,
     hold_ports,
     running,
@@ -85,6 +87,11 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
     shard = read_shard(os.environ)
     of_item = {item: item.nodeid.split("::")[0] for item in items if _SUITE in item.path.parents}
     files = Counter(of_item.values())
+    # pytest puts the first case of each parametrized test of every file before the second
+    # cases, so it left and entered a file up to 9 times. A stack of module scope stopped
+    # and started each time. The tests of one file stay together here. The sort is stable.
+    place = {file: number for number, file in enumerate(files)}
+    items.sort(key=lambda item: place.get(of_item.get(item, ""), -1))
     if shard is None:
         line = f"Browser tests with no shard. Files: {len(files)}, tests: {len(of_item)}."
         config.stash[_SHARD_LINE] = line
@@ -171,6 +178,7 @@ def demo_stack() -> Iterator[dict]:
                 "SO_PASSWORD": "demo-password-unused",
                 "ES_HOSTS": mock_base,
                 "LITELLM_BASE_URL": mock_base,
+                "API_RATE_LIMIT_PER_MIN": RATE_LIMIT,
             }
             # cwd OUTSIDE the repo: no .env is reachable.
             servers.append(start_app(APP_PORT, log, cwd=work, env=env))
@@ -228,6 +236,7 @@ def demo_mode_stack() -> Iterator[dict]:
                 "SO_USERNAME": "demo",
                 "SO_PASSWORD": "demo-placeholder-unused",
                 "LITELLM_BASE_URL": mock_base,
+                "API_RATE_LIMIT_PER_MIN": RATE_LIMIT,
             }
             servers.append(start_app(DEMO_APP_PORT, log, cwd=work, env=env))
             base_url = f"http://127.0.0.1:{DEMO_APP_PORT}"
@@ -249,7 +258,22 @@ def _copies_options() -> list[str]:
 
 
 @pytest.fixture(scope="session")
-def demo_copies_stack() -> Iterator[str]:
+def demo_history(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The history file of the demo grid. Its records are always equal, so one build is
+    enough for the session. Each stack takes a copy."""
+    scripts = REPO / "scripts" / "demo"
+    history = tmp_path_factory.mktemp("history") / "history.db"
+    for step in (
+        ["build_history.py", "--out", str(history)],
+        ["demo_grid.py", "--index-history", str(history)],
+    ):
+        command = [PY, str(scripts / step[0]), *step[1:]]
+        subprocess.run(command, check=True, cwd=str(REPO), capture_output=True)
+    return history
+
+
+@pytest.fixture(scope="session")
+def demo_copies_stack(demo_history: Path) -> Iterator[str]:
     """The demo with a private copy for each visitor, as docker/demo-entrypoint.sh starts it.
 
     The grid is ``demo_grid.py`` with a new history file. Yields the address of the app.
@@ -257,13 +281,7 @@ def demo_copies_stack() -> Iterator[str]:
     scripts = REPO / "scripts" / "demo"
     with TemporaryDirectory(prefix="soc-ai-copies-") as workdir:
         work = Path(workdir)
-        history = work / "history.db"
-        for step in (
-            ["build_history.py", "--out", str(history)],
-            ["demo_grid.py", "--index-history", str(history)],
-        ):
-            command = [PY, str(scripts / step[0]), *step[1:]]
-            subprocess.run(command, check=True, cwd=str(REPO), capture_output=True)
+        history = Path(shutil.copy(demo_history, work / "history.db"))
         grid = f"http://127.0.0.1:{COPIES_GRID_PORT}"
         env = {
             "PATH": "/usr/bin:/bin",

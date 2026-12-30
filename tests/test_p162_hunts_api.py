@@ -296,8 +296,7 @@ def test_an_outage_counts_its_queries_in_words(n: int, banner: str, card: str) -
     out = hunt_runner._mark_grid_outage(_report(), n)
     assert f"** {banner} Nothing below rules anything out." in out.narrative
     assert out.findings[0].detail == (
-        f"{card} The hunt did not confirm the objective and did not rule it out. "
-        "Select Hunt again when the grid is reachable."
+        f"{card} The hunt did not confirm the objective and did not rule it out."
     )
 
 
@@ -333,7 +332,8 @@ def test_a_rejection_counts_its_queries_in_words(n: int, banner: str, card: str)
 @pytest.mark.parametrize(
     "marked",
     [
-        lambda: hunt_runner._mark_grid_outage(_report(), 2),
+        # The outage card names no press: the next step of the page names it
+        # (HHC2-16). The exact text is in the test of the outage above.
         lambda: hunt_runner._mark_queries_rejected(_report(), 2),
         lambda: hunt_runner._mark_no_grid_reads(_report()),
     ],

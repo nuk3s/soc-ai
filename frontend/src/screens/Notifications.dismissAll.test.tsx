@@ -117,7 +117,7 @@ describe('Notifications: the read of the list', () => {
   it('sends the window of the page, and shows no Needs-you block', async () => {
     vi.mocked(getNotifications).mockResolvedValue(runs(2));
     renderScreen();
-    await screen.findByRole('button', { name: 'Mark 300 shadow hits read' });
+    await screen.findByText(/ET RUN 0$/);
     expect(screen.queryByTestId('needs-you-block')).toBeNull();
     // 24 hours by default.
     expect(getNotifications).toHaveBeenCalledWith(
@@ -133,7 +133,7 @@ describe('Notifications: paging', () => {
     const { container } = renderScreen();
     await screen.findByText(/ET RUN 0$/);
     expect(container.textContent).toContain(
-      '12 notifications loaded: 12 completed investigations. More notifications exist. Select Show more to load them.',
+      'The list shows 12 notifications: 12 about investigations. More notifications exist. Select Show more to see them.',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     await waitFor(() => expect(rows()).toHaveLength(15));
@@ -142,7 +142,7 @@ describe('Notifications: paging', () => {
       { since: expect.any(String) },
     );
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
-    expect(container.textContent).toContain('15 notifications: 15 completed investigations.');
+    expect(container.textContent).toContain('The list shows 15 notifications: 15 about investigations.');
   });
 
   // Range 2026-12-21, R2C-01: a cap of one source cut a hunt, and the folded
@@ -153,12 +153,12 @@ describe('Notifications: paging', () => {
     const { container } = renderScreen();
     await screen.findByText(/ET RUN 0$/);
     expect(container.textContent).toContain(
-      '7 notifications loaded: 7 completed investigations. More notifications exist. Select Show more to load them.',
+      'The list shows 7 notifications: 7 about investigations. More notifications exist. Select Show more to see them.',
     );
     fireEvent.click(screen.getByRole('button', { name: 'Show more' }));
     await waitFor(() => expect(rows()).toHaveLength(8));
     expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull();
-    expect(container.textContent).toContain('8 notifications: 8 completed investigations.');
+    expect(container.textContent).toContain('The list shows 8 notifications: 8 about investigations.');
   });
 });
 
@@ -371,17 +371,6 @@ describe('Notifications: Dismiss all in this window', () => {
     expect(executeBulk).toHaveBeenCalledWith({ token: 'tok', verb: 'dismiss', expected: 2 });
   });
 
-  it('marks the shadow hits read with a press of its own', async () => {
-    vi.mocked(getNotifications).mockResolvedValue(runs(2));
-    renderWithToasts();
-    await screen.findByText(/ET RUN 0$/);
-    fireEvent.click(await screen.findByRole('button', { name: 'Mark 300 shadow hits read' }));
-    await waitFor(() => expect(markAllShadowHitsRead).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(markAllShadowHitsRead).mock.calls[0][1]).toBe(300);
-    expect(executeBulk).not.toHaveBeenCalled();
-    expect(await screen.findByText('300 shadow hits are read.')).toBeTruthy();
-  });
-
   it('sends the selected rows to the bulk bar as one Dismiss', async () => {
     vi.mocked(getNotifications).mockResolvedValue([...runs(2), tamper]);
     renderScreen();
@@ -400,20 +389,15 @@ describe('Notifications: Dismiss all in this window', () => {
   });
 });
 
-describe('the two presses in the demo', () => {
-  it('state a refusal once, as a status and no alert', async () => {
-    const hint = 'The demo is read-only. It replays stored investigations. This action is off.';
+describe('Dismiss all in the demo', () => {
+  it('states a refusal once, as a status and no alert', async () => {
     vi.mocked(getNotifications).mockResolvedValue(runs(2));
     vi.mocked(previewBulk).mockReset().mockRejectedValue(new ApiError('The demo is read-only.', 403, 'demo_mode'));
-    vi.mocked(markAllShadowHitsRead).mockReset().mockRejectedValue(new ApiError(hint, 403, 'demo_mode'));
     renderScreen();
     await pressDismissWithNoCount();
     expect((await screen.findByTestId('demo-refusal')).textContent).toBe(DEMO_ACTION_NOTE);
     expect(screen.queryByRole('alert')).toBeNull();
     expect(rows()).toHaveLength(2);
-    fireEvent.click(screen.getByRole('button', { name: 'Mark 300 shadow hits read' }));
-    await waitFor(() => expect(screen.getByTestId('demo-refusal').textContent).toBe(hint));
-    expect(screen.queryByRole('alert')).toBeNull();
   });
 });
 

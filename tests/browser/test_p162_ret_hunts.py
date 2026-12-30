@@ -13,6 +13,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 20000
@@ -72,7 +74,7 @@ def test_the_buttons_cover_no_label_of_the_peers_map(
     for row in rows:
         if row["name"] not in ("ws-it-02", "hv01.demo.example.com"):
             continue
-        page.goto(f"{base}/app{row['href']}", wait_until="networkidle")
+        open_page(page, f"{base}/app{row['href']}")
         _check(_measure(page), width)
         checked += 1
     assert checked > 0
@@ -90,13 +92,13 @@ def test_the_buttons_cover_no_label_of_the_hunt_map_and_the_entity_map(
             continue
         report = page.request.get(f"{base}/api/v1/hunts/{hunt['id']}").json()
         if any(f["hosts"] for f in report["findings"]):
-            page.goto(f"{base}/app/hunts/{hunt['id']}", wait_until="networkidle")
+            open_page(page, f"{base}/app/hunts/{hunt['id']}")
             break
     else:
         pytest.fail("no hunt with a map")
     _check(_measure(page), width)
     investigation = next(iter(demo_mode_stack["fixtures"]["investigations"]))["id"]
-    page.goto(f"{base}/app/investigation/{investigation}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{investigation}")
     scope = page.get_by_role("button", name="Entity scope").first
     expect(scope).to_be_visible(timeout=_WAIT_MS)
     if scope.get_attribute("aria-expanded") == "false":

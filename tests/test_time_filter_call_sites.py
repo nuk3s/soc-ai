@@ -56,7 +56,10 @@ def test_no_call_site_uses_the_pair_as_a_filter_clause() -> None:
     offenders: list[str] = []
     seen = 0
     for path in sorted(_SRC.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        source = path.read_text(encoding="utf-8")
+        if _NAME not in source:
+            continue  # a file without the name holds no call of it, so the parse finds nothing
+        tree = ast.parse(source)
         seen += len(_calls(tree))
         offenders.extend(
             f"{path.relative_to(_SRC.parent)}:{call.lineno}" for call in _consumed_whole(tree)

@@ -24,7 +24,9 @@ import { VerdictPill } from './Badges';
 // The server decides what a shared flow is (soc_ai/webui/alert_siblings.py):
 // an alert of each group with the same network.community_id within 1 hour of
 // the other, or an alert of each group between the same two hosts within 5
-// minutes of the other. A community id repeats across days for fixed-port
+// minutes of the other. So two rows of one pair of machines can count
+// different groups, and each sentence states the time limit (AL2-02). The box
+// gives the exact limits. A community id repeats across days for fixed-port
 // traffic such as NTP, so the flow signal has a time bound too. The first rule compared the spans
 // of the two groups, and 50 of 64 rows of a 90 day window carried a chip
 // (V3-N5). When a size limit of the read cut data, the count is a floor and
@@ -36,6 +38,9 @@ export const PARTIAL_NOTE = 'The read of the grid stopped at a size limit. The l
 
 /** The two machines, as the box of a row names them. */
 const THE_PAIR = 'the same two machines';
+
+/** The time limit of each count, at the end of each sentence (E-02). */
+const NEAR = 'at about the same time';
 
 /** The sentence for the opposite verdicts between the two machines, or null.
  *
@@ -53,25 +58,26 @@ export function oppositeVerdictSentence(
   const n = opposite ? siblings.filter((s) => s.verdict === opposite).length : 0;
   if (n === 0) return null;
   const word = opposite === 'true_positive' ? 'true positive' : 'false positive';
-  if (n === 1) return `A ${word} is between ${THE_PAIR}.`;
-  return `${floor ? 'At least ' : ''}${plural(n, word)} are between ${THE_PAIR}.`;
+  if (n === 1) return `A ${word} is between ${THE_PAIR} ${NEAR}.`;
+  return `${floor ? 'At least ' : ''}${plural(n, word)} are between ${THE_PAIR} ${NEAR}.`;
 }
 
 /** The count with its noun: "2 other alert groups". */
-function othersWords(count: number, partial: boolean): string {
-  return `${partial ? 'At least ' : ''}${plural(count, 'other alert group')}`;
+function othersWords(count: number, partial: boolean, atLeast = 'At least'): string {
+  return `${partial ? `${atLeast} ` : ''}${plural(count, 'other alert group')}`;
 }
 
-/** "2 other alert groups are between the same two machines.", with "At least"
- *  before it when the read was cut and the count is a floor. */
+/** "2 other alert groups are between the same two machines at about the same
+ *  time.", with "At least" before it when the read was cut and the count is a
+ *  floor. */
 export function shareSentence(count: number, partial: boolean, pair = THE_PAIR): string {
-  return `${othersWords(count, partial)} ${count === 1 ? 'is' : 'are'} between ${pair}.`;
+  return `${othersWords(count, partial)} ${count === 1 ? 'is' : 'are'} between ${pair} ${NEAR}.`;
 }
 
 /** The groups that the list leaves out: "3 more alert groups are between the
- *  same two machines." */
+ *  same two machines at about the same time." */
 export function moreSentence(more: number): string {
-  return `${plural(more, 'more alert group')} ${more === 1 ? 'is' : 'are'} between ${THE_PAIR}.`;
+  return `${plural(more, 'more alert group')} ${more === 1 ? 'is' : 'are'} between ${THE_PAIR} ${NEAR}.`;
 }
 
 /** How the server linked a sibling, in words. */
@@ -174,20 +180,12 @@ export function SameFlowChip({ verdict, siblings, count, partial = false, onShow
           {opposite ? <AlertTriangle size={11} aria-hidden /> : <Link2 size={11} aria-hidden />}
         </span>
         {opposite ? (
-          // The bare number after this sentence read as a count of the
-          // opposite verdicts, so the number has its noun. The opposite
-          // verdicts are part of it, so it is the total (AL-20).
-          <span>
-            {opposite} <span className="opacity-80">{othersWords(count, partial)} in total.</span>
-          </span>
+          // The opposite verdicts alone (E-02). The hover and the box state
+          // the count of the other alert groups.
+          <span>{opposite}</span>
         ) : (
-          <>
-            <span>Same two machines</span>
-            <span className="font-mono tabular-nums opacity-80">
-              {count}
-              {partial ? '+' : ''}
-            </span>
-          </>
+          // The count has its noun and the time limit (AL-20, E-02).
+          <span>Same two machines, about the same time: {othersWords(count, partial, 'at least')}</span>
         )}
       </button>
       {open && (

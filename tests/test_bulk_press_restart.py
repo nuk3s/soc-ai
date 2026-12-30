@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -23,12 +24,14 @@ import pytest
 from fastapi.testclient import TestClient
 from soc_ai.config import Settings
 from soc_ai.main import _reap_orphans_at_startup, create_app
+from soc_ai.store import action_proposals
 from soc_ai.store.models import ActionProposal, BulkPress
 from soc_ai.webui import bulk_verbs, bulk_writes, needs_you_clear
 from soc_ai.webui.inproc import Caller
 from sqlalchemy import select
 
 from tests.test_campaign_facts import OUTSIDE, seed_run
+from tests.test_investigation_bulk_handler import _preview, _seed_ack
 
 ORIGIN = {"Origin": "http://testserver"}
 
@@ -189,6 +192,98 @@ def test_a_hard_stop_keeps_the_results_of_the_last_second(client: TestClient) ->
     res = client.post(f"/api/v1/bulk/presses/{press_id}/undo", headers=ORIGIN)
     assert res.status_code in (200, 202), res.text
     assert _waiting(client) == 30
+
+
+@pytest.mark.parametrize("hard", [True, False], ids=["hard stop", "cancelled task"])
+def test_the_acknowledge_that_a_restart_cut_is_not_confirmed(
+    client: TestClient, hard: bool
+) -> None:
+    """The write of the second investigation can have landed, and the third got none (P-13).
+
+    The press read "2 alerts got no write", and Security Onion can hold one of them.
+    """
+    found = _preview(client, ids=_seed_ack(client, 3))
+    by = _owner(client)
+    calls: list[str] = []
+    reached, hold = asyncio.Event(), asyncio.Event()
+
+    async def call(self: Any, method: str, path: str, **_kw: Any) -> tuple[int, Any]:
+        calls.append(path)
+        if len(calls) == 2:
+            reached.set()
+            await hold.wait()
+            raise _Die
+        return 200, {"status": "executed", "count": 1}
+
+    async def go() -> None:
+        work = bulk_verbs.execute(
+            client.app,
+            Caller(username=by, role="anonymous"),
+            token=found["token"],
+            verb="acknowledge",
+            expected=3,
+        )
+        with patch.object(bulk_verbs.PressCtx, "call", call):
+            _status, press = await work
+            await reached.wait()
+            task = bulk_verbs._running(client.app.state)[press["press_id"]][0]  # type: ignore[attr-defined]
+            assert task is not None
+            if hard:
+                hold.set()
+            else:
+                task.cancel()
+            with pytest.raises(_Die if hard else asyncio.CancelledError):
+                await task
+
+    client.portal.call(go)  # type: ignore[union-attr]
+    client.app.state._bulk_presses_running = {}  # type: ignore[attr-defined]
+    row = client.get("/api/v1/bulk/presses").json()["rows"][0]
+    assert len(calls) == 2
+    assert (row["state"], row["cause"]) == ("stopped", "restart")
+    assert (row["done"], row["unconfirmed"], row["held_back"]) == (1, 1, 1)
+    parts = ("alerts", "alerts_failed", "alerts_unconfirmed", "alerts_no_write")
+    assert [row[key] for key in parts] == [1, 0, 1, 1]
+
+
+def test_control_a_press_that_stopped_on_the_grid_has_no_cut_target() -> None:
+    """The handler held back the rest already, so no write was open at the restart."""
+    held = [{"type": "alert_group", "id": "a", "status": "held_back", "reason": "grid"}]
+    left: list[Any] = [("alert_group", "b"), ("alert_group", "c")]
+    assert [i["status"] for i in bulk_verbs._cut_targets("acknowledge", held, left)] == [
+        "held_back",
+        "held_back",
+    ]
+    assert [i["status"] for i in bulk_verbs._cut_targets("acknowledge", [], left)] == [
+        "unconfirmed",
+        "held_back",
+    ]
+    # A Dismiss writes to the store of soc-ai only.
+    assert [i["status"] for i in bulk_verbs._cut_targets("dismiss", [], left)] == [
+        "held_back",
+        "held_back",
+    ]
+
+
+def test_the_cut_target_of_a_press_with_mixed_types_follows_the_order_of_the_work(
+    client: TestClient,
+) -> None:
+    """The work takes the types in the order of ITEM_TYPES. The proposal keeps the pressed order."""
+    pressed = [("alert_group", "g"), ("campaign", "c"), ("investigation", "i")]
+    proposal = SimpleNamespace(targets=[{"type": t, "id": i} for t, i in pressed])
+    row: Any = SimpleNamespace(undo_of=None, proposal_id=1, results={"count": 3})
+
+    async def go() -> Any:
+        with patch.object(action_proposals, "get", AsyncMock(return_value=proposal)):
+            return await bulk_verbs._unreached(client.app.state, row, [])  # type: ignore[attr-defined]
+
+    left = client.portal.call(go)  # type: ignore[union-attr]
+    assert [t for t, _id in left] == ["investigation", "campaign", "alert_group"]
+    cut = bulk_verbs._cut_targets("acknowledge", [], left)
+    assert [(i["type"], i["status"]) for i in cut] == [
+        ("investigation", "unconfirmed"),
+        ("campaign", "held_back"),
+        ("alert_group", "held_back"),
+    ]
 
 
 def _orphan(client: TestClient, *, done: int) -> int:

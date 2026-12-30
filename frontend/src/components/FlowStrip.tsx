@@ -94,10 +94,12 @@ export function FlowStrip({ steps, label = 'The flow', className }: FlowStripPro
             title={stepTitle(step)}
             className="inline-flex items-center gap-x-1"
           >
-            {i > 0 && <ChevronRight size={12} aria-hidden className="flex-none text-ghost" />}
             <span className={cn(BASE, STATE_CLASS[step.state], step.tone === 'warn' && 'border-warn/60')}>
               <StepBody step={step} />
             </span>
+            {/* The arrow ends its step. As the first part of the next step, it
+                started the second line of a strip that wraps (CI2-15). */}
+            {i < steps.length - 1 && <ChevronRight size={12} aria-hidden className="flex-none text-ghost" />}
           </li>
         ))}
       </ol>

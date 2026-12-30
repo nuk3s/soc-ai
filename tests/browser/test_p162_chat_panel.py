@@ -19,6 +19,7 @@ import pytest
 from playwright.sync_api import Page, Route, expect
 
 from tests.browser.held_reads import no_read_limit
+from tests.browser.quiet_page import open_page, reload_page
 from tests.browser.test_chat_action_card import (
     _WAIT_MS,
     _login,
@@ -70,7 +71,7 @@ def test_the_buttons_of_a_card_that_arrives_are_in_view(
     page.set_viewport_size({"width": size[0], "height": size[1]})
     base = card_stack["base_url"]
     _login(page, base, card_stack["manifest"])
-    page.goto(f"{base}/app/hosts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hosts")
     page.locator("[data-ask-soc-ai]").first.click()
     expect(page.get_by_label("Your question")).to_be_visible(timeout=_WAIT_MS)
     for _ in range(3):
@@ -81,7 +82,7 @@ def test_the_buttons_of_a_card_that_arrives_are_in_view(
     page.wait_for_function(_CARD_ENDS_IN_VIEW, timeout=5000)
 
     # The panel opens with the card that waits. The browser holds the key of the card.
-    page.reload(wait_until="networkidle")
+    reload_page(page)
     if page.locator("[data-ask-panel]").count() == 0:
         page.locator("[data-ask-soc-ai]").first.click()
     expect(page.get_by_test_id("action-press").last).to_be_visible(timeout=_WAIT_MS)
@@ -104,7 +105,7 @@ def test_clear_conversation_asks_in_place(
     page.set_viewport_size({"width": width, "height": 844})
     base = card_stack["base_url"]
     _login(page, base, card_stack["manifest"])
-    page.goto(f"{base}/app/hosts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hosts")
     # The case before this one can leave a conversation, so the read says which of the
     # two controls to press. The panel shows neither one before its read lands.
     with page.expect_response(re.compile(r"/api/v1/chat$"), timeout=_WAIT_MS) as thread:
@@ -142,7 +143,7 @@ def test_a_late_read_takes_no_press_and_no_question(
     page.set_viewport_size({"width": 1440, "height": 844})
     base = card_stack["base_url"]
     _login(page, base, card_stack["manifest"])
-    page.goto(f"{base}/app/hosts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hosts")
     page.locator("[data-ask-soc-ai]").first.click()
     expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
     _say(page, "What does the list of investigations hold?")
@@ -195,7 +196,7 @@ def test_the_header_ends_past_the_edge_only_during_the_slide(
     page.set_viewport_size({"width": 430, "height": 844})
     base = card_stack["base_url"]
     _login(page, base, card_stack["manifest"])
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     # Hold the slide of the panel itself, so the check reads its first frame.
     page.add_style_tag(content="[data-ask-panel] { animation-play-state: paused !important; }")
     page.locator("[data-ask-soc-ai]").first.click()

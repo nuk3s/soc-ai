@@ -54,13 +54,15 @@ export function observationLine(summary: string): string {
 
 /** The line for the observations of a hunted lead: the first one, and how many
  *  there are. It claims no order. `whole` is false when the list can hold only
- *  a part of the observations, and the line then states no count. Empty for no
+ *  a part of the observations, and the line then states no count. The count
+ *  names its limit, because Needs you counts each observation of the lead and
+ *  the two numbers read as a fault (dogfood 2026-12-27, P-11). Empty for no
  *  observation. */
 export function observationsReason(summaries: readonly string[], whole = true): string {
   if (summaries.length === 0) return '';
   const first = observationLine(summaries[0]);
   if (summaries.length === 1) return `Hunted on: ${first}`;
-  return whole ? `One of ${summaries.length} observations: ${first}` : `One of the observations: ${first}`;
+  return whole ? `One of the ${summaries.length} observations that the hunt read: ${first}` : `One of the observations: ${first}`;
 }
 
 /** The observation that a lead hunt started on: the first one of the stored

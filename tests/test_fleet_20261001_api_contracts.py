@@ -434,16 +434,20 @@ def _health_settings(settings_kratos: Settings) -> Settings:
 def test_a_leg_that_answers_late_is_slow_not_ok(
     monkeypatch: pytest.MonkeyPatch, settings_kratos: Settings
 ) -> None:
+    from types import SimpleNamespace
+
     from soc_ai.api.webui import routes_meta
 
-    # A leg is slow past 60 percent of its budget. The late leg answers at
-    # 1.3 s of a 2 s budget: it can never answer under 1.2 s, and a loaded
-    # runner has 0.7 s before the leg reads as a timeout. The old 0.4 s of a
-    # 0.5 s budget left 0.1 s.
-    monkeypatch.setattr(routes_meta, "_HEALTH_PROBE_LEG_TIMEOUT_S", 2.0)
+    # A leg is slow past 60 percent of its budget. The late leg moves the clock
+    # that the probe reads to 65 percent of the budget. No real time passes, so
+    # a busy machine changes neither the slow leg nor the fast one.
+    budget = 2.0
+    now = [100.0]
+    monkeypatch.setattr(routes_meta, "_HEALTH_PROBE_LEG_TIMEOUT_S", budget)
+    monkeypatch.setattr(routes_meta, "time", SimpleNamespace(monotonic=lambda: now[0]))
 
     async def late() -> dict[str, Any]:
-        await asyncio.sleep(1.3)
+        now[0] += 0.65 * budget
         return {"ok": True, "detail": "up"}
 
     async def fast() -> dict[str, Any]:

@@ -88,7 +88,95 @@ The waiting records are in the backup of the store. After a restart or a restore
 the index for each waiting record before it writes the record. A record that is in the index does
 not go again. When the search fails, the record waits. The command line and the MCP server keep no waiting records.
 
-A stop of soc-ai during a write to Security Onion can still leave an intent with no result.
+## Stop during a write
+
+The table of the waiting records is also the journal of the open writes. soc-ai saves a row
+before it writes the intent of an acknowledge, an escalation, a case or a comment. soc-ai deletes
+the row after the result of the write. The intent and the result have the same
+`payload.write_id`.
+
+When soc-ai stops during such a write, the row stays. The next start of soc-ai turns it into a
+waiting record. soc-ai then searches the audit index for the `write_id`:
+
+| Audit index | Action of soc-ai |
+| --- | --- |
+| An intent and no result | soc-ai writes one result with `ok: null` and `outcome: not_known`. |
+| An intent and a result | soc-ai writes nothing and deletes the row. It keeps the row of a result with `outcome: not_known`. |
+| No intent, `AUDIT_FAIL_CLOSED=true` | soc-ai waits one hour for a late intent. Then it deletes the row, because the write did not go out. |
+| No intent, `AUDIT_FAIL_CLOSED=false` | soc-ai waits one hour for a late intent. Then it writes the result `not_known`, because the write can have gone out. |
+
+A failed search changes nothing, and the row waits. A write whose request is cancelled gets the
+same result with no restart.
+
+The result `not_known` makes no statement about Security Onion. The stop can come before the write
+or after it. For an acknowledge with a known alert time, soc-ai reads the alert.
+`payload.grid_acknowledged` is the state that the read found. The field is absent when the read
+fails.
+
+soc-ai does not send the write again by itself:
+
+- The same rules hold for an acknowledge or a campaign comment that Security Onion did not confirm.
+  [Writes with no clear answer](#writes-with-no-clear-answer) gives the details.
+- The Security Onion row on the Status page names the write, its time, and what to check in
+  Security Onion. The text stays for 24 hours after soc-ai writes the result.
+- The text goes away earlier when a read finds the alert acknowledged, or when the same write
+  succeeds.
+- Automatic acknowledge leaves the alert open for a person. The automatic comment on a campaign
+  case does not go again. This hold has no time limit.
+- When the audit index holds a result with `ok: true` for a campaign comment, the comment is on
+  the case. The campaign then records the comment, and soc-ai sends no second one.
+- An analyst can do the action again in the console.
+
+The journal has these limits:
+
+- When the store does not take the row, soc-ai logs a warning and sends no automatic write. The
+  action of a person goes on. A stop during that action can leave an intent with no result, and
+  Status does not name the write.
+- The loss cases in [Records that wait](#records-that-wait) also apply to a result.
+- The command line and the MCP server keep no journal.
+
+### Writes with no clear answer
+
+A write can land in Security Onion while its answer gets lost. For an acknowledge and for a
+campaign comment, the result then has `ok: false`, `outcome: not_known` and `unconfirmed: true`.
+The journal keeps the row of these two writes:
+
+- A campaign comment is unconfirmed after a timeout, a lost connection, an answer of 5xx, or the
+  general answer 400 of Security Onion. soc-ai does not send it again, with or without a restart.
+  Status names it.
+- An acknowledge is unconfirmed after a timeout, a lost connection, an answer of 5xx, or the
+  general answer 400. Before a restart, soc-ai can send the automatic acknowledge again. After a
+  restart, soc-ai does not send it again, and Status names it.
+
+The journal keeps no such row for these writes:
+
+- An escalation or a case whose create got a timeout, an answer of 5xx, or the general answer 400.
+  The result has `ok: false` and `create_unknown: true`, because the case can exist. Status says
+  that Security Onion did not confirm the write. The text goes away when Security Onion takes a
+  later write, or after a restart of soc-ai.
+- A comment that a person adds. The result has `ok: false`.
+
+soc-ai sends the request of a comment one time. The general answer 400 brings no second request,
+because Security Onion can store the comment before that answer. One exception is the answer 401.
+soc-ai then logs in and sends the request again. soc-ai assumes that Security Onion gives that
+answer before it reads the comment. No test on a live grid proves this.
+
+soc-ai sends a comment again later only when the last request of the write did not reach Security
+Onion, or when Security Onion refused it. These are the cases:
+
+- The login failed, or the connection did not open.
+- The answer was a 4xx other than the general answer 400.
+
+One write can send an acknowledge more than one time before a restart. The general answer 400 also
+means an expired token or a time range with no match. A second acknowledge changes nothing in
+Security Onion. If one of these requests gets the general answer 400 and the write fails, the
+write is unconfirmed. The last answer does not change this.
+
+After a restart, soc-ai sends an automatic acknowledge again only when each request of the earlier
+write failed in one of these ways:
+
+- The login failed, or the connection did not open.
+- The answer was a 4xx other than the general answer 400.
 
 ## Types of break
 

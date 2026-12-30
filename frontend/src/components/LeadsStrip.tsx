@@ -81,7 +81,6 @@ import {
   TAB_IN_PROGRESS,
   TAB_NEEDS_DECISION,
   DISMISS_REASON_EFFECT,
-  leadsOfCampaignNote,
   leadsQueuedNote,
 } from '../lib/tooltips';
 import { useAsync } from '../lib/useAsync';
@@ -181,10 +180,6 @@ export type { LeadState, DismissThreat };
 // not let anything here trigger a playbook before a shadow week has been read,
 // and a week nobody can read is not a shadow week.
 // ---------------------------------------------------------------------------
-
-/** The block the chevron folds. The anchor `leads` stays on the strip, so a
- *  link still reaches the header of a folded section. */
-const LEADS_BODY_ID = 'leads-body';
 
 /** The sentence under the shortcut sheet while the lead list has row keys. */
 const LEAD_KEY_NOTE =
@@ -422,12 +417,12 @@ const EMPTY_STATE: Record<LeadTab, string> = {
 
 /** The scope of each tab, in visible words. The Hunts page and the host page
  *  both have a time filter, and the leads follow neither: a backlog keeps its
- *  full scope. The two tabs of open work say "all open". The tabs that hold
- *  closed leads or fleet conditions say "at any age": "All time" is the name
- *  of a preset of the time filter (HHC-33). */
+ *  full scope. Each tab says "at any age": "All time" is the name of a preset
+ *  of the time filter (HHC-33), and "all open" named the same scope a second
+ *  way (term T-29, X-01). */
 export const TAB_SCOPE: Record<LeadTab, string> = {
-  needs_decision: 'all open',
-  in_progress: 'all open',
+  needs_decision: 'at any age',
+  in_progress: 'at any age',
   closed: 'at any age',
   fleet_condition: 'at any age',
   all: 'at any age',
@@ -1322,12 +1317,9 @@ const BULK_NONE_TITLE: Record<LeadBulkAction, string> = {
 };
 
 /** True while the lead's hunt runs. An investigating hunt still runs: it
- *  investigates its findings. */
+ *  investigates its findings (HUNT_RUNNING of lib/leadState.ts). */
 function huntInFlight(lead: Lead): boolean {
-  return (
-    leadState(lead) === 'in_progress' ||
-    (lead.hunt_status as string | null | undefined) === 'investigating'
-  );
+  return leadState(lead) === 'in_progress';
 }
 
 /** What a press does with the selected leads, from the rows on screen. */
@@ -1920,8 +1912,6 @@ export function LeadsStrip({
   paramBound = false,
   window: pageWindow,
   onRows,
-  collapsed = false,
-  onToggleCollapsed,
   rowKeys = false,
 }: {
   /** The list takes the row keys of lib/triageKeys.ts (hunt-17). The Leads
@@ -1951,11 +1941,6 @@ export function LeadsStrip({
    *  them. The hunt list uses it to name the leads that reach a hunt older
    *  than its window. One fetch, read twice. */
   onRows?: (rows: Lead[]) => void;
-  /** The fold of the section. The page holds it, because a Needs-you link has
-   *  to open this block before it scrolls to it. */
-  collapsed?: boolean;
-  /** When the page passes this, the header carries the chevron. */
-  onToggleCollapsed?: () => void;
 } = {}) {
   const [params, setParams] = useSearchParams();
   // On the Hunts page a host page link names one host. The strip keeps the
@@ -2217,9 +2202,9 @@ export function LeadsStrip({
   const [command, setCommand] = useState<{ id: number; kind: 'open' | 'dismiss' | 'hunt-again'; n: number } | null>(null);
   const focusedIndex = focusedId == null ? -1 : shown.findIndex((r) => r.lead.id === focusedId);
   // The shell shortcut sheet lists the row keys while the key layer is on.
-  useRowKeyHelp(LEAD_ROW_KEY_HELP, LEAD_KEY_NOTE, rowKeys && !collapsed);
+  useRowKeyHelp(LEAD_ROW_KEY_HELP, LEAD_KEY_NOTE, rowKeys);
   useEffect(() => {
-    if (!rowKeys || collapsed) return;
+    if (!rowKeys) return;
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       // Enter on a focused control presses that control.
@@ -2453,7 +2438,7 @@ export function LeadsStrip({
       <div className="relative flex min-h-[54px] flex-wrap items-start gap-x-3 gap-y-2 border-b border-border-2 px-4 py-3">
         {/* The box selects every lead on the list. A bulk action takes the
             selected leads. */}
-        {selectable && !collapsed && pickable.length > 0 && (
+        {selectable && pickable.length > 0 && (
           <span data-testid="leads-select-all" className="inline-flex min-h-7 items-center">
             <Checkbox
               checked={sel.allVisibleSelected}
@@ -2488,15 +2473,9 @@ export function LeadsStrip({
               )
             ) : undefined
           }
-          open={onToggleCollapsed ? !collapsed : undefined}
-          onToggle={onToggleCollapsed}
-          controls={onToggleCollapsed ? LEADS_BODY_ID : undefined}
-          toggleLabel={onToggleCollapsed ? `${collapsed ? 'Expand' : 'Collapse'} Leads` : undefined}
           actions={
             <>
-              {/* The tabs filter a list. A folded section has none, so they go
-                  with it and the count in the heading keeps the tab's own word. */}
-              {!collapsed && !archivedOnly && (
+              {!archivedOnly && (
                 <span className="inline-flex flex-wrap items-center gap-x-1 gap-y-0.5">
                   {LEAD_TABS.map((t) => (
                     <button
@@ -2548,7 +2527,7 @@ export function LeadsStrip({
               {/* The Archived view, as on the hunt list of the same page.
                   The press puts the tabs away, and a second press brings
                   them back. */}
-              {selectable && !collapsed && (
+              {selectable && (
                 <FilterChip
                   testId="leads-archived-chip"
                   label={LEADS_ARCHIVED_CHIP}
@@ -2574,18 +2553,14 @@ export function LeadsStrip({
             </>
           }
         />
-        {/* The four state tabs and these counts sum to the All count. */}
-        {!collapsed && archivedOnly && (
+        {archivedOnly && (
           <span data-testid="leads-archived-note" className="basis-full text-meta text-dim">
             {archivedNoteText(win?.label ?? null, Boolean(paramEntity))}
           </span>
         )}
-        {!collapsed && !archivedOnly && ((outsideTabs !== null && outsideTabs > 0) || inCampaign > 0) && (
-          <span className="basis-full text-meta text-dim">
-            {outsideTabs !== null && outsideTabs > 0 && (
-              <span data-testid="leads-queued-note">{leadsQueuedNote(outsideTabs)}</span>
-            )}{' '}
-            {inCampaign > 0 && <span data-testid="leads-campaign-note">{leadsOfCampaignNote(inCampaign)}</span>}
+        {!archivedOnly && outsideTabs !== null && outsideTabs > 0 && (
+          <span data-testid="leads-queued-note" className="basis-full text-meta text-dim">
+            {leadsQueuedNote(outsideTabs)}
           </span>
         )}
       </div>
@@ -2654,119 +2629,115 @@ export function LeadsStrip({
           }
         />
       )}
-      {collapsed ? (
-        <div id={LEADS_BODY_ID} className="pb-2" />
-      ) : (
-        <div id={LEADS_BODY_ID}>
-          {/* The result line of the last press, in the flow of the list. It
-              shows after a write. The selection strip draws over the head
-              row of the list (see there). */}
-          {selectable && bulk && !selecting && (
-            <div
-              data-testid="leads-bulk-bar"
-              className="sticky top-0 z-20 border-b border-border-faint bg-surface-1 px-4 pt-2"
-            >
-              {bulk && (
-                <LeadBulkResultLine
-                  entry={bulk}
-                  undoBusy={undoBusy}
-                  onUndo={() => {
-                    void runUndo();
-                  }}
-                  onClose={() => setBulk(null)}
-                />
-              )}
+      <div>
+        {/* The result line of the last press, in the flow of the list. It
+            shows after a write. The selection strip draws over the head
+            row of the list (see there). */}
+        {selectable && bulk && !selecting && (
+          <div
+            data-testid="leads-bulk-bar"
+            className="sticky top-0 z-20 border-b border-border-faint bg-surface-1 px-4 pt-2"
+          >
+            {bulk && (
+              <LeadBulkResultLine
+                entry={bulk}
+                undoBusy={undoBusy}
+                onUndo={() => {
+                  void runUndo();
+                }}
+                onClose={() => setBulk(null)}
+              />
+            )}
+          </div>
+        )}
+        {confirm && (
+          <LeadBulkConfirm
+            action={confirm.action}
+            plan={leadBulkPlan(confirm.action, confirm.leads)}
+            offList={confirm.offList}
+            busy={bulkBusy}
+            onCancel={closeConfirm}
+            onConfirm={(reason, note) => {
+              void runPress(reason, note);
+            }}
+          />
+        )}
+        {!leads.data || (shown.length === 0 && readPending && !leads.error) ? (
+          // The one failed state and the one loading state of every list:
+          // a Retry, and rows of fixed height that hold the place (review
+          // 2026-12-06, objects-x1, shell-x4, hunt-x15). A list with no
+          // row states no empty sentence while its read is pending
+          // (objects-y3).
+          leads.error ? (
+            <div className="p-4">
+              <ErrorState error={leads.error} label="the leads" onRetry={() => setReload((n) => n + 1)} />
             </div>
-          )}
-          {confirm && (
-            <LeadBulkConfirm
-              action={confirm.action}
-              plan={leadBulkPlan(confirm.action, confirm.leads)}
-              offList={confirm.offList}
-              busy={bulkBusy}
-              onCancel={closeConfirm}
-              onConfirm={(reason, note) => {
-                void runPress(reason, note);
-              }}
-            />
-          )}
-          {!leads.data || (shown.length === 0 && readPending && !leads.error) ? (
-            // The one failed state and the one loading state of every list:
-            // a Retry, and rows of fixed height that hold the place (review
-            // 2026-12-06, objects-x1, shell-x4, hunt-x15). A list with no
-            // row states no empty sentence while its read is pending
-            // (objects-y3).
-            leads.error ? (
-              <div className="p-4">
-                <ErrorState error={leads.error} label="the leads" onRetry={() => setReload((n) => n + 1)} />
-              </div>
-            ) : (
-              <SkeletonRows label="Reading the leads" rows={4} />
-            )
-          ) : shown.length === 0 ? (
-            // Absence is stated, with the reason it is not an all-clear, in
-            // the one empty state of every list (review 2026-12-05, shell-f11).
-            <EmptyState>
-              {archivedOnly
-                ? archivedEmptyText(win?.label ?? null, Boolean(paramEntity))
-                : (win && windowEmptyText(tab, win.label, tabCounts.data ? closedAnyAgeRef.current : null)) ||
-                  EMPTY_STATE[tab]}
-            </EmptyState>
           ) : (
-            <>
-              <ul>
-                {shown.map(({ lead, receipt }) => (
-                  <LeadRow
-                    key={lead.id}
-                    lead={lead}
-                    autoHunt={autoHunt}
-                    onChanged={() => setReload((n) => n + 1)}
-                    selectable={selectable}
-                    selected={!receipt && sel.isSelected(String(lead.id))}
-                    onToggleSelect={() => sel.toggle(String(lead.id))}
-                    receipt={receipt}
-                    onDismissed={(decision) => dismissedHere(lead, decision)}
-                    onReopened={() => reopenedHere(lead.id)}
-                    onClosed={(decision) => closedHere(lead, decision)}
-                    onRowReopened={(decision) => rowReopenedHere(lead, decision)}
-                    onRedismissed={() => redismissedHere(lead.id)}
-                    active={rowKeys && lead.id === focusedId}
-                    // Each row that waits on a decision holds its primary,
-                    // as on Needs you. The keyboard place is the accent rail
-                    // of the row, never the fill of a button (review
-                    // 2026-12-06, hunt-w4, shell-w8, LEAD RULING).
-                    emphasis={!receipt}
-                    command={command && command.id === lead.id ? command : null}
-                  />
-                ))}
-              </ul>
-              {totalCount > rows.length && (
-                <div
-                  data-testid="leads-capped"
-                  className="border-t border-border-faint px-4 py-2 text-meta text-faint"
-                >
-                  The list shows the newest {rows.length} of {plural(totalCount, 'lead')}.
-                </div>
-              )}
-            </>
-          )}
-          {/* What a fleet condition is, under the list of the tab: it stood
-              before the empty sentence (review 2026-12-06, hunt-x7). The line
-              stays over an empty list. */}
-          {tab === 'fleet_condition' && !archivedOnly && (
-            <div
-              data-testid="leads-fleet-line"
-              className="border-t border-border-faint px-4 py-2 text-meta text-text-2"
-            >
-              {FLEET_CONDITION_LINE}
-            </div>
-          )}
-        </div>
-      )}
+            <SkeletonRows label="Reading the leads" rows={4} />
+          )
+        ) : shown.length === 0 ? (
+          // Absence is stated, with the reason it is not an all-clear, in
+          // the one empty state of every list (review 2026-12-05, shell-f11).
+          <EmptyState>
+            {archivedOnly
+              ? archivedEmptyText(win?.label ?? null, Boolean(paramEntity))
+              : (win && windowEmptyText(tab, win.label, tabCounts.data ? closedAnyAgeRef.current : null)) ||
+                EMPTY_STATE[tab]}
+          </EmptyState>
+        ) : (
+          <>
+            <ul>
+              {shown.map(({ lead, receipt }) => (
+                <LeadRow
+                  key={lead.id}
+                  lead={lead}
+                  autoHunt={autoHunt}
+                  onChanged={() => setReload((n) => n + 1)}
+                  selectable={selectable}
+                  selected={!receipt && sel.isSelected(String(lead.id))}
+                  onToggleSelect={() => sel.toggle(String(lead.id))}
+                  receipt={receipt}
+                  onDismissed={(decision) => dismissedHere(lead, decision)}
+                  onReopened={() => reopenedHere(lead.id)}
+                  onClosed={(decision) => closedHere(lead, decision)}
+                  onRowReopened={(decision) => rowReopenedHere(lead, decision)}
+                  onRedismissed={() => redismissedHere(lead.id)}
+                  active={rowKeys && lead.id === focusedId}
+                  // Each row that waits on a decision holds its primary,
+                  // as on Needs you. The keyboard place is the accent rail
+                  // of the row, never the fill of a button (review
+                  // 2026-12-06, hunt-w4, shell-w8, LEAD RULING).
+                  emphasis={!receipt}
+                  command={command && command.id === lead.id ? command : null}
+                />
+              ))}
+            </ul>
+            {totalCount > rows.length && (
+              <div
+                data-testid="leads-capped"
+                className="border-t border-border-faint px-4 py-2 text-meta text-faint"
+              >
+                The list shows the newest {rows.length} of {plural(totalCount, 'lead')}.
+              </div>
+            )}
+          </>
+        )}
+        {/* What a fleet condition is, under the list of the tab: it stood
+            before the empty sentence (review 2026-12-06, hunt-x7). The line
+            stays over an empty list. */}
+        {tab === 'fleet_condition' && !archivedOnly && (
+          <div
+            data-testid="leads-fleet-line"
+            className="border-t border-border-faint px-4 py-2 text-meta text-text-2"
+          >
+            {FLEET_CONDITION_LINE}
+          </div>
+        )}
+      </div>
       {/* What a lead is, the four states and who starts a hunt, behind one
           closed disclosure at the end of the list (dogfood 2026-11-17, N8).
           No explainer comes before the first row (review 2026-12-05,
-          hunt-15). The disclosure stays while the section is folded. */}
+          hunt-15). */}
       <HowLeadsWork autoHunt={autoHunt} rowKeys={rowKeys} className="border-t border-border-2 px-4 py-2" />
     </div>
   );

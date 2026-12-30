@@ -18,6 +18,8 @@ from datetime import UTC, datetime
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -29,7 +31,7 @@ _TEXT_X = """e => { const r = document.createRange(); r.selectNodeContents(e);
 
 def _open(page: Page, stack: dict, width: int, height: int = 900) -> None:
     page.set_viewport_size({"width": width, "height": height})
-    page.goto(f"{stack['base_url']}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{stack['base_url']}/app/needs-you")
     expect(page.get_by_test_id("needs-you-item").first).to_be_visible(timeout=_WAIT_MS)
 
 
@@ -40,39 +42,46 @@ def _true_positive(page: Page) -> Locator:
     ).first
 
 
-def test_the_marks_take_two_lines_at_most_at_390(page: Page, demo_mode_stack: dict) -> None:
-    _open(page, demo_mode_stack, 390, 844)
-    # The verdict, the impact, the severity and the confidence. A fifth mark, the
-    # tag of an authorization, can take a third line.
-    marks = (
+@pytest.mark.parametrize("width", [390, 1440])
+def test_the_marks_take_two_lines_at_most(page: Page, demo_mode_stack: dict, width: int) -> None:
+    _open(page, demo_mode_stack, width, 844)
+    # The verdict and the impact, then the confidence and the authorization. The
+    # heading states the severity (P-07 of 1.7.0-rc2).
+    rows = (
         page.get_by_test_id("needs-you-item-marks")
         .filter(has=page.locator("[data-verdict=true_positive]"))
-        .filter(has_not=page.get_by_test_id("needs-you-item-beyond"))
-        .first
+        .filter(visible=True)
     )
-    assert marks.evaluate("e => e.children.length") == 4
-    # A mark of 20 px and a mark of 18 px on one line differ by 1 px at the top.
-    lines = marks.evaluate(
-        """e => { const mid = [...e.children].map(c => { const r = c.getBoundingClientRect();
-             return r.top + r.height / 2; }).sort((a, b) => a - b);
-             return mid.filter((y, i) => i === 0 || y - mid[i - 1] > 6).length; }"""
-    )
-    assert lines <= 2, lines
+    expect(rows.filter(has=page.get_by_test_id("needs-you-item-beyond")).first).to_be_visible()
+    for marks in rows.all():
+        # A mark of 20 px and a mark of 18 px on one line differ by 1 px at the top.
+        found = marks.evaluate(
+            """e => { const marks = [...e.children].flatMap(line => [...line.children]);
+                 const mid = marks.map(c => { const r = c.getBoundingClientRect();
+                 return r.top + r.height / 2; }).sort((a, b) => a - b);
+                 return [marks.length,
+                   mid.filter((y, i) => i === 0 || y - mid[i - 1] > 6).length]; }"""
+        )
+        assert found[0] >= 3, found
+        assert found[1] == 2, found
 
 
 @pytest.mark.parametrize("width", [390, 1440])
-def test_the_wait_stands_above_the_time_at_each_width(
+def test_the_wait_stands_before_the_time_on_one_line(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
+    """P-07 of 1.7.0-rc2 puts both on line 1. One digit of the wait moves neither."""
     _open(page, demo_mode_stack, width)
     row = _true_positive(page)
     age = row.get_by_test_id("needs-you-item-age")
-    # One digit gave the pair one line, and two digits gave it two.
-    age.evaluate("e => { e.textContent = 'Waits 1 day'; }")
-    wait = age.bounding_box()
-    time = row.get_by_test_id("needs-you-item-event").bounding_box()
-    assert wait and time
-    assert wait["y"] + wait["height"] <= time["y"] + 1, (wait, time)
+    time = row.get_by_test_id("needs-you-item-event")
+    for words in ("Waits for 1 day", "Waits for 30 days"):
+        age.evaluate("(e, words) => { e.textContent = words; }", words)
+        wait, event = age.bounding_box(), time.bounding_box()
+        assert wait and event
+        assert wait["x"] + wait["width"] <= event["x"], (words, wait, event)
+        middle = [box["y"] + box["height"] / 2 for box in (wait, event)]
+        assert abs(middle[0] - middle[1]) <= 3, (words, wait, event)
 
 
 def test_the_evidence_and_the_fold_start_in_the_column_of_the_headline(
@@ -98,7 +107,7 @@ def test_the_evidence_and_the_fold_start_in_the_column_of_the_headline(
     )
     _open(page, demo_mode_stack, 1440)
     row = _true_positive(page)
-    head = row.get_by_test_id("needs-you-item-headline").evaluate(_TEXT_X)
+    head = row.get_by_test_id("needs-you-item-title").evaluate(_TEXT_X)
     row.get_by_test_id("needs-you-item-expand").click()
     evidence = row.locator("[data-row-detail] h5", has_text="Cited evidence")
     expect(evidence).to_be_visible(timeout=_WAIT_MS)
@@ -127,7 +136,7 @@ def test_the_check_box_and_the_rings_have_the_look_of_the_console(
     expect(box).to_have_attribute("aria-checked", "false")
     radius = "e => parseFloat(getComputedStyle(e).borderTopLeftRadius)"
     flows = page.get_by_role("link", name="How this flows")
-    title = _true_positive(page).get_by_test_id("needs-you-item-headline").get_by_role("link")
+    title = _true_positive(page).get_by_test_id("needs-you-item-title").get_by_role("link")
     assert flows.evaluate(radius) > 0
     assert title.evaluate(radius) > 0
 
@@ -148,7 +157,7 @@ def test_a_headline_is_80_characters_wide_at_most_at_1920(
     page: Page, demo_mode_stack: dict
 ) -> None:
     _open(page, demo_mode_stack, 1920, 1080)
-    over = page.get_by_test_id("needs-you-item-headline").evaluate_all(
+    over = page.get_by_test_id("needs-you-item-title").evaluate_all(
         """all => all.map(e => {
              const probe = document.createElement('span');
              probe.style.cssText = 'position:absolute;width:80ch';
@@ -168,7 +177,7 @@ def test_each_list_of_the_shared_row_fits(
     page: Page, demo_mode_stack: dict, path: str, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{demo_mode_stack['base_url']}/app{path}", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app{path}")
     # The body of a Row: the headline box is in the second cell of its grid.
     expect(page.locator("main li").first).to_be_visible(timeout=_WAIT_MS)
     page.wait_for_timeout(300)

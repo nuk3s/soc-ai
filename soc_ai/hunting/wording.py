@@ -29,6 +29,7 @@ __all__ = [
     "estate_sentence",
     "local_hour",
     "noun",
+    "novelty_reason",
     "peer_sentence",
     "phrase",
     "plural",
@@ -281,6 +282,50 @@ def phrase(kind: Kind, departure: Any, *, window_hours: int = DEFAULT_RECENT_HOU
         holders = getattr(departure, "peer_holders", 0)
         text += f". {peer_sentence(holders, peers, getattr(departure, 'peer_role', None))}"
     return text
+
+
+# The noun of a new value, by the start of its kind. A rate and an hour of the day
+# are no new value.
+_NEW_VALUE_DIMENSIONS = frozenset(_DIMENSION_NOUN) - {"connection_rate", "active_hours"}
+
+
+def novelty_reason(observation: Any, limit: int) -> str | None:
+    """A new value of one host and how many hosts hold it, from the stored fields.
+
+    "New outbound port for this host: 4443. None of the 107 profiled hosts holds
+    it." The count is there when the observation stores that statistic and the
+    text has at most ``limit`` characters. A value that is too long leaves the
+    sentence: "New DNS name for this host." None for another observation, and
+    for one of an older build that stores no fields.
+    """
+    evidence = getattr(observation, "evidence_json", None)
+    block = evidence.get("baseline") if isinstance(evidence, dict) else None
+    kind = str(getattr(observation, "kind", "") or "")
+    if not isinstance(block, dict) or not (
+        kind.startswith("novel_") or kind == Kind.RARE_FOR_PEERS.value
+    ):
+        return None
+    dimension, member = (
+        str(block.get("dimension") or ""),
+        " ".join(str(block.get("member") or "").split()),
+    )
+    if dimension not in _NEW_VALUE_DIMENSIONS or not member:
+        return None
+    head = f"New {noun(dimension)} for this host: {member}."
+    if len(head) > limit:
+        return f"New {noun(dimension)} for this host."
+    held = {"estate_hosts": estate_sentence, "peer_share": _peer_share}.get(
+        str(getattr(observation, "statistic", None) or "")
+    )
+    value, of = observation.statistic_value, observation.baseline_value
+    if held is None or value is None or of is None:
+        return head
+    both = f"{head} {held(value, of)}."
+    return both if len(both) <= limit else head
+
+
+def _peer_share(holders: Any, peers: Any) -> str:
+    return peer_sentence(holders, peers, None)
 
 
 def peer_sentence(holders: Any, peers: Any, role: Any) -> str:

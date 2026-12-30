@@ -1,4 +1,4 @@
-// The glossary of the console: one plain sentence for each product term
+// The glossary of the console: each product term in plain words
 // (review 1 F3, review 2 E5 and finding 12). The Help menu opens it. The
 // sentences come from docs/WEBUI_GUIDE.md and docs/HUNTING.md where those
 // define the term, and from the tooltips of lib/tooltips.ts. A term keeps
@@ -41,7 +41,8 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   },
   {
     term: 'Archive',
-    definition: 'Archive takes a record out of Needs you and out of the default lists. Restore puts it back.',
+    definition:
+      'Archive takes a record out of the default lists, and a record that waits also leaves Needs you. Restore puts it back.',
   },
   {
     term: 'Attack class',
@@ -56,7 +57,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     term: 'Beyond the authorization',
     definition:
-      'An investigation is beyond the authorization when an authorized campaign holds it and the authorization does not cover it. It waits on a decision.',
+      'An investigation is beyond the authorization when an authorized campaign holds it and the authorization does not cover it. It waits on a decision, and its row on Needs you shows "Not authorized".',
   },
   {
     term: 'Blind',
@@ -151,7 +152,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     term: 'Lead',
     definition:
-      'A lead holds the observations on one entity. soc-ai hunts each new lead, or the analyst hunts it by hand.',
+      'A lead holds the observations on a machine, an address, a user or a domain. soc-ai hunts each new lead, or the analyst hunts it by hand.',
   },
   {
     term: 'Left to you',
@@ -175,7 +176,7 @@ export const GLOSSARY: readonly GlossaryEntry[] = [
   {
     term: 'Observation',
     definition:
-      'An observation is the record that an analytic hit writes on one entity. The observations on one entity form a lead.',
+      'An observation is the record that an analytic hit writes on a machine, an address, a user or a domain. The observations on the same machine, address, user or domain form a lead.',
   },
   {
     term: 'Open false positive',

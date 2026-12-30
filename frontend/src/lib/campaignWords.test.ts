@@ -463,8 +463,8 @@ describe('the words of the review of 2026-12-05 (objects-6, objects-16)', () => 
   // objects-f14: the timeline edge counted every mark as a decision.
   it('counts only the decisions at an edge of the timeline and names the other marks', async () => {
     const { offAxisWords } = await import('./campaignWords');
-    expect(offAxisWords(12, 'after', 1)).toBe('12 decisions and 1 other mark after the activity.');
-    expect(offAxisWords(0, 'before', 2)).toBe('2 marks before the activity.');
+    expect(offAxisWords(12, 'after', { hunts: 1 })).toBe('12 decisions and 1 hunt after the activity.');
+    expect(offAxisWords(0, 'before', { comments: 2 })).toBe('2 comments before the activity.');
     // NEGATIVE CONTROL: with no other mark, the words name the decisions only.
     expect(offAxisWords(3, 'after')).toBe('3 decisions after the activity.');
     // The edge states no time: the decision in force states it (objects-w5).

@@ -77,6 +77,15 @@ describe('isOneAlert', () => {
     expect(isOneAlert({ ...one, status: 'ended' } as CampaignDetail)).toBe(true);
   });
 
+  // Dogfood 2, CI2-13: Open again and Revoke brought the timeline and the ladder
+  // back with no new activity.
+  it('stays true after a reopen with no new activity', () => {
+    const since = (over: object) => ({ sinceDecision: { runIds: [], investigations: 0, ...over } as unknown as CampaignDetail['sinceDecision'] });
+    expect(isOneAlert({ ...one, ...since({ laterAlerts: 0 }) })).toBe(true);
+    // An older server sends no count of later alerts.
+    expect(isOneAlert({ ...one, ...since({}) })).toBe(true);
+  });
+
   const cases: [string, Partial<CampaignDetail>][] = [
     ['no investigation', { members: [] }],
     ['two investigations', { members: [MEMBER, { ...MEMBER, runId: 'run-2' }] }],
@@ -92,7 +101,11 @@ describe('isOneAlert', () => {
     ['activity beyond the authorization', { beyond: CAMPAIGN_AUTHORIZED.beyond }],
     [
       'activity since the earlier decision',
-      { sinceDecision: { boundary: '2026-10-24T01:00:00Z', runIds: [] } as unknown as CampaignDetail['sinceDecision'] },
+      { sinceDecision: { boundary: '2026-10-24T01:00:00Z', runIds: ['run-new'], investigations: 1 } as unknown as CampaignDetail['sinceDecision'] },
+    ],
+    [
+      'a later alert since the earlier decision',
+      { sinceDecision: { investigations: 0, laterAlerts: 2 } as unknown as CampaignDetail['sinceDecision'] },
     ],
     [
       'two stages with proof',

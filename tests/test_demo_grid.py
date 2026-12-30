@@ -580,7 +580,7 @@ def test_the_same_probe_finds_the_controls_of_the_testbed(monkeypatch):
     monkeypatch.setattr(mock_es, "MEMORY", memory)
     monkeypatch.setattr(mock_es, "CONTROL_ENABLED", True)
     testbed = mock_es.ThreadingHTTPServer(("127.0.0.1", 0), mock_es.TestbedHandler)
-    threading.Thread(target=testbed.serve_forever, daemon=True).start()
+    threading.Thread(target=testbed.serve_forever, args=(0.02,), daemon=True).start()
     try:
         for path in ("/__writes", "/__degrade"):
             assert _ask(testbed.server_address[1], "GET", path)[0] == 200

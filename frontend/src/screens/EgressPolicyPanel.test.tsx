@@ -20,7 +20,6 @@ const POLICY = vi.hoisted(
           'none. The model gateway gets the real identifiers. If the gateway routes to a cloud model, turn on "Redact internal identifiers for a cloud model" in Settings > Agent.',
         detail: 'soc-ai sends every investigation to the model m.',
         count_7d: null,
-        count_reason: 'soc-ai writes no audit record type for this destination, so it cannot count it.',
         always_on: true,
         via_gateway: true,
       },
@@ -121,14 +120,15 @@ describe('EgressPolicyPanel', () => {
 
   // F11 of the 1.6.2 panel. The model row read a green "off" and a dash while
   // the gateway got each investigation.
-  it('reads "in use" on the model row, and "no count" with its reason', async () => {
+  it('reads "in use" on the model row, and "no count" with one sentence under the table', async () => {
     await renderPolicy({});
     expect(stateOf('analyst_cloud')).toBe('in use');
     expect(stateOf('update_check')).toBe('off');
     const counts = screen.getAllByText('no count');
     expect(counts).toHaveLength(2);
-    expect(screen.getByTestId('egress-count-reason-analyst_cloud').textContent).toContain(
-      'writes no audit record type',
+    expect(screen.queryByTestId('egress-count-reason-analyst_cloud')).toBeNull();
+    expect(screen.getByTestId('egress-intro').textContent).toContain(
+      'soc-ai does not count the calls of a row that says "no count".',
     );
   });
 

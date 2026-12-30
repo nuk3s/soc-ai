@@ -53,7 +53,8 @@ import {
   listSavedViews,
 } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
-import { Alerts } from './Alerts';
+import { utcStamp } from '../lib/timeRange';
+import { Alerts, WHO_ABSENT } from './Alerts';
 import { ShellProvider } from '../shell/ShellContext';
 
 const group = (n: number, invId: string | undefined): AlertGroup => ({
@@ -120,10 +121,10 @@ function Back() {
   return <button onClick={() => navigate(-1)}>Browser back</button>;
 }
 
-const mount = () =>
+const mount = (path = '/alerts?drawer=inv-1') =>
   render(
     <ToastProvider>
-      <MemoryRouter initialEntries={['/alerts?drawer=inv-1']}>
+      <MemoryRouter initialEntries={[path]}>
         <ShellProvider>
           <Back />
           <Alerts />
@@ -258,5 +259,81 @@ describe('the drawer of an investigation in progress', () => {
     }
     expect(reads).toBe(3);
     await waitFor(() => expect(within(drawer()).getByText(A.rationale)).toBeInTheDocument());
+  });
+});
+
+// The drawer named no person of the alert group, and the row named them with no
+// time (P-09).
+describe('who acted on the alert group of the drawer', () => {
+  const ownedAt = new Date(Date.now() - 2 * 3_600_000).toISOString();
+  const words = `analyst2 owns this alert group since ${utcStamp(ownedAt)}.`;
+
+  it('states the owner and the time over the report', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([{ ...GROUPS[0], owner: 'analyst2', ownedAt }, GROUPS[2]]));
+    answer(() => Promise.resolve(B));
+    mount();
+    await showsA();
+    expect(await within(drawer()).findByTestId('drawer-who')).toHaveTextContent(words);
+  });
+
+  it('states them for a group with no investigation', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([GROUPS[0], { ...GROUPS[1], owner: 'analyst2', ownedAt }]));
+    answer(() => Promise.resolve(B));
+    mount();
+    await showsA();
+    await waitFor(() => expect(screen.getByTestId('drawer-next')).toBeEnabled());
+    fireEvent.click(screen.getByTestId('drawer-next'));
+    expect(within(await screen.findByTestId('group-peek')).getByTestId('group-acts')).toHaveTextContent(words);
+  });
+
+  const setAt = new Date(Date.now() - 3_600_000).toISOString();
+  const byPerson = { ...GROUPS[0], owner: 'analyst2', ownedAt, verdictBy: 'analyst3', verdictSetAt: setAt };
+
+  it('leaves the verdict of a person to the report, which states it one time', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([byPerson]));
+    vi.mocked(getInvestigation).mockResolvedValue({
+      ...A,
+      resolution: { resolved_via: 'manual', resolved_by: 'analyst3', resolved_at: setAt, original_verdict: 'needs_more_info' },
+    } as unknown as Inv);
+    mount();
+    expect(await within(await screen.findByRole('dialog')).findByTestId('drawer-who')).toHaveTextContent(words);
+    expect(within(drawer()).getByTestId('override-receipt')).toHaveTextContent('analyst3');
+    expect(within(drawer()).queryByTestId('group-act-verdict')).toBeNull();
+    expect(within(drawer()).getAllByText(/set the verdict to true positive/)).toHaveLength(1);
+  });
+
+  it('NEGATIVE CONTROL: keeps the verdict of a person that the report does not state', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([byPerson]));
+    answer(() => Promise.resolve(B));
+    mount();
+    await showsA();
+    expect(await within(drawer()).findByTestId('group-act-verdict')).toHaveTextContent(
+      `analyst3 set the verdict to true positive at ${utcStamp(setAt)}.`,
+    );
+  });
+
+  it('states them for a group that a filter of the page hides', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([{ ...GROUPS[0], owner: 'analyst2', ownedAt }, GROUPS[2]]));
+    answer(() => Promise.resolve(B));
+    mount('/alerts?drawer=inv-1&sev=low');
+    await showsA();
+    expect(await within(drawer()).findByTestId('drawer-who')).toHaveTextContent(words);
+    // The list shows no row of the group.
+    expect(screen.queryByRole('button', { name: 'Show the events of Rule 1' })).toBeNull();
+  });
+
+  it('says why they are absent for a group that the list read does not hold', async () => {
+    vi.mocked(getAlerts).mockResolvedValue(queueOf([GROUPS[2]]));
+    answer(() => Promise.resolve(B));
+    mount();
+    await showsA();
+    expect(await within(drawer()).findByTestId('drawer-who')).toHaveTextContent(WHO_ABSENT);
+  });
+
+  it('NEGATIVE CONTROL: shows no block when no person acted', async () => {
+    answer(() => Promise.resolve(B));
+    mount();
+    await showsA();
+    expect(screen.queryByTestId('drawer-who')).toBeNull();
   });
 });

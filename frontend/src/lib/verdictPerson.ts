@@ -45,6 +45,6 @@ export function verdictPerson(g: AlertGroup): string | null {
 export function setByLead(person: string | null, reason: string): string {
   if (!person) return '';
   const named =
-    /^Before .+? set the verdict, soc-ai wrote:/.test(reason) || / set the verdict\.$/.test(reason);
+    /^Before .+? set the verdict, soc-ai wrote:/.test(reason) || / set the verdict( and gave no reason)?\.$/.test(reason);
   return named ? '' : `${person} set the verdict: `;
 }

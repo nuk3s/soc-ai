@@ -13,6 +13,9 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
+from tests.browser.still_page import HOST_READS, boxes, wait_until_still
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -39,7 +42,7 @@ def test_the_health_panel_and_the_bell_panel_open_inside_the_window(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 800})
-    page.goto(f"{base}/app/hunts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts")
     bar = page.get_by_test_id("topbar")
     bar.locator("button[aria-haspopup='dialog'][data-state]").click()
     _inside(page, page.get_by_role("dialog", name="Dependencies"))
@@ -56,7 +59,7 @@ def test_the_two_panels_keep_their_width_on_a_wide_window(
 ) -> None:
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 800})
-    page.goto(f"{base}/app/hunts", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts")
     bar = page.get_by_test_id("topbar")
     for button, name, wide in (
         ("button[aria-haspopup='dialog'][data-state]", "Dependencies", 360),
@@ -80,8 +83,9 @@ def _open_host(page: Page, base: str, name: str = "ws-it-02") -> None:
     """The page of one machine. ws-it-02 has a full profile."""
     rows = page.request.get(f"{base}/api/v1/hosts?limit=200").json()["rows"]
     href = next(r["href"] for r in rows if r["name"] == name)
-    page.goto(f"{base}/app{href}", wait_until="networkidle")
+    open_page(page, f"{base}/app{href}")
     expect(page.get_by_test_id("host-addresses")).to_be_visible(timeout=_WAIT_MS)
+    wait_until_still(page, *HOST_READS)
 
 
 @pytest.mark.parametrize("width", _WIDTHS)
@@ -93,10 +97,7 @@ def test_each_value_of_the_behavior_profile_has_room(
     rows = page.get_by_test_id("behavioural-profile").locator("li")
     assert rows.count() > 0
     for row in rows.all():
-        label, value, state = (row.locator("> span").nth(i).bounding_box() for i in range(3))
-        assert label
-        assert value
-        assert state
+        label, value, state = boxes(*(row.locator("> span").nth(i) for i in range(3)))
         if width < 640:
             assert value["width"] > 200, value
             # The label and the state share line 1, and the value is under them.
@@ -121,9 +122,7 @@ def _scroll_to_the_right_end(box: Locator) -> None:
 
 
 def _inside_box(inner: Locator, outer: Locator) -> None:
-    i, o = inner.bounding_box(), outer.bounding_box()
-    assert i
-    assert o
+    i, o = boxes(inner, outer)
     assert i["x"] >= o["x"] - 1, (i, o)
     assert i["x"] + i["width"] <= o["x"] + o["width"] + 1, (i, o)
 
@@ -188,10 +187,7 @@ def test_the_text_of_the_address_facts_stays_inside_the_panel(
     ]
     assert not cut, (cut, outer)
     # From 640 px the label and the value stay side by side.
-    label = facts.locator("dt").first.bounding_box()
-    value = facts.locator("dd").first.bounding_box()
-    assert label
-    assert value
+    label, value = boxes(facts.locator("dt").first, facts.locator("dd").first)
     if width >= 640:
         assert label["x"] + label["width"] <= value["x"], (label, value)
 
@@ -201,7 +197,7 @@ def test_the_analytics_table_scrolls_inside_its_panel(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics")
     box = page.get_by_test_id("analytics-table-scroll")
     expect(box).to_be_visible(timeout=_WAIT_MS)
     _no_sideways_scroll(page)
@@ -222,15 +218,12 @@ def test_the_text_of_a_hit_group_keeps_its_width_beside_the_buttons(
     page: Page, demo_mode_stack: dict, width: int
 ) -> None:
     page.set_viewport_size({"width": width, "height": 844})
-    page.goto(f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics", wait_until="networkidle")
+    open_page(page, f"{demo_mode_stack['base_url']}/app/hunts?tab=analytics")
     buttons = page.get_by_role("button", name="Approve analytic")
     expect(buttons.first).to_be_visible(timeout=_WAIT_MS)
     for button in buttons.all():
         actions = button.locator("xpath=..")
-        text = actions.locator("xpath=preceding-sibling::div[1]").bounding_box()
-        row = actions.bounding_box()
-        assert text
-        assert row
+        text, row = boxes(actions.locator("xpath=preceding-sibling::div[1]"), actions)
         assert text["width"] >= 250, (text, row)
         if width < 640:
             assert row["y"] >= text["y"] + text["height"], (text, row)

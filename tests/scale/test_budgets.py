@@ -17,13 +17,13 @@ to read a failure.
 from __future__ import annotations
 
 import asyncio
-import time
 from dataclasses import dataclass
 
 import pytest
 from scripts.scale import run as harness
 from soc_ai.store import host_machines as hm
 
+from tests.scaling import cpu_seconds
 from tests.test_host_machines_indexed import _inputs, _prior
 
 pytestmark = pytest.mark.scale
@@ -63,7 +63,7 @@ BUDGETS: dict[str, Budget] = {
 # Peak resident memory of the whole process, the estate and the grid included.
 PEAK_MB_BASE = 400
 PEAK_MB_PER_K = 35
-# The pure clustering on 20,000 hosts, with 6,780 machines to merge.
+# The CPU time of the pure clustering on 20,000 hosts, with 6,780 machines to merge.
 CLUSTER_20000_SECONDS = 10.0
 
 
@@ -145,8 +145,7 @@ def test_cluster_machines_on_20000_hosts_stays_under_its_budget() -> None:
     inputs = _inputs(20_000)
     first = hm.cluster_machines(**inputs)
     prior = _prior(first)
-    started = time.perf_counter()
     second = hm.cluster_machines(**inputs, prior=prior)
-    seconds = time.perf_counter() - started
     assert len(second.merged) > 6000
+    seconds = cpu_seconds(lambda each: hm.cluster_machines(**inputs, prior=each), prior, rounds=2)
     assert seconds <= CLUSTER_20000_SECONDS, f"{seconds:.1f} s"

@@ -343,7 +343,15 @@ export function includeWeakLabel(weak: number): string {
   return `Also the ${weak.toLocaleString()} with weak evidence`;
 }
 
-export const INCLUDE_WEAK_HINT = 'soc-ai is not sure of these verdicts. Read the samples first.';
+export const WEAK_NOT_SURE = 'soc-ai is not sure of these verdicts.';
+/** The link of the rule page to the samples of the weak group. */
+export const READ_SAMPLES_FIRST = 'Read the samples first.';
+export const INCLUDE_WEAK_HINT = `${WEAK_NOT_SURE} ${READ_SAMPLES_FIRST}`;
+
+/** The place of the samples of one group on the rule page. */
+export function samplesId(group: RuleDecisionGroupName): string {
+  return `rule-samples-${group}`;
+}
 
 const alertsWords = (n: number) => `${n.toLocaleString()} ${plural(n, 'alert', 'alerts')}`;
 

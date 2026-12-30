@@ -9,39 +9,111 @@ import { isKnownTool, toolNoun } from './toolLabels';
 // to the cited evidence chips. A tool id reads as what the tool is.
 // ---------------------------------------------------------------------------
 
-/** The roots of the alert and event fields a report cites. */
-const FIELD_ROOTS = new Set([
-  'alert',
-  'event',
-  'source',
-  'destination',
-  'network',
-  'process',
-  'host',
-  'user',
-  'file',
-  'dns',
-  'http',
-  'tls',
-  'ssl',
-  'zeek',
-  'suricata',
-  'winlog',
-  'rule',
-  'message',
-  'observer',
+/** The roots that name a field with each second part: the alert record, a
+ *  Zeek log and the records of the sensors. */
+const RECORD_ROOTS = new Set(['alert', 'zeek', 'suricata', 'winlog']);
+
+/** The other roots of the alert and event fields, each with the second parts
+ *  that Security Onion writes. The root alone does not decide: "dns.google" is
+ *  a domain and "user.smith" is an account (review 2 of the lane action-cards). */
+const FIELD_PARTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
+  Object.entries({
+    agent: 'ephemeral_id id name type version',
+    client: 'address bytes domain ip ip_bytes mac oui packets port user',
+    connection: 'bytes history local state state_description',
+    data_stream: 'dataset namespace type',
+    dce_rpc: 'endpoint named_pipe operation',
+    destination: 'address as bytes domain geo ip mac packets port user',
+    dns: 'answers authoritative highest_registered_domain id parent_domain query query_name query_type_name question rcode rcode_name recursion reserved resolved_ip response response_code response_code_name rrname subdomain top_level_domain truncated ttls type',
+    event: 'acknowledged action category code created dataset duration end escalated id ingested kind module original outcome payload provider reason sequence severity severity_label start timezone type url',
+    file: 'analyzer bytes directory extension extracted hash is_orig local_orig mime_type name owner path size source target_path type',
+    hash: 'hassh ja3 ja3s ja4 ja4h ja4l ja4s md5 sha1 sha256 ssdeep',
+    host: 'architecture domain hostname id ip mac name os type uptime',
+    http: 'client cookie host hostname http_refer http_user_agent method proxied referrer request response server status_code status_message trans_depth uri url user_agent useragent version virtual_host',
+    kerberos: 'cipher client error_message msg_type_name realm request_type service service_name success ticket',
+    message: 'alert dns flow http payload_printable tls',
+    network: 'application bytes community_id data direction name packets protocol transport type vlan',
+    observer: 'hostname ingress ip name product serial_number type vendor version',
+    payload: 'printable',
+    process: 'args args_count command_line entity_id executable exit_code hash name parent pe pid thread title uptime user working_directory',
+    rule: 'action author category classtype description gid id metadata name reference rev rule ruleset severity signature signature_id uuid version',
+    server: 'address bytes domain ip ip_bytes mac packets port user',
+    smb: 'file host_name mapping name path service share_type',
+    source: 'address as bytes domain geo ip mac packets port user',
+    ssh: 'auth_attempts auth_success authentication client direction hassh server user version',
+    ssl: 'cipher curve established ja3 ja3s next_protocol resumed server_name subject validation_status version',
+    tls: 'cipher client curve established ja3 ja3s next_protocol resumed server server_name sni subject version version_protocol',
+    user: 'changes domain effective email full_name group hash id name roles target',
+  }).map(([root, parts]) => [root, new Set(parts.split(' '))]),
+);
+
+/** The parts of the alert context that a report cites (AlertContext in
+ *  soc_ai/tools/get_alert_context.py), and the actions of soc-ai. A list, not a
+ *  form: "svc_sql_prod" and "sql_injection_attempt" have the form of a context
+ *  key, and they are evidence. */
+const CONTEXT_KEYS = new Set([
+  'event_raw',
   'community_id_events',
-  'payload',
+  'host_events',
+  'user_events',
+  'process_events',
+  'file_events',
+  'subject_documents',
+  'pivot_summary',
+  'host_alert_profile',
+  'host_alert_profiles',
+  'host_alert_window_hours',
+  'host_coverage',
+  'host_pivot_note',
+  'prefetch_gaps',
+  'target_follow_on',
+  'typed_zeek',
+  'network_community_id',
+  'escalate_to_case',
+  'add_case_comment',
 ]);
 
-/** One dotted field path, such as `alert.rule_metadata.metadata_tags`. A
- *  domain such as `example.com` is not one: a path has an underscore, an
- *  index or a known root. */
+/** The fields of the alert record that a report names with no path (SoAlert
+ *  and RuleMetadata in soc_ai/so_client/models.py), and the columns of the
+ *  sensors. A field of one plain word, such as "message", is a word of prose,
+ *  so it is not here. */
+const BARE_FIELDS = new Set(
+  (
+    'alert_action app_proto attack_target auth_attempts auth_success command_line community_id conn_state dest_ip ' +
+    'dest_port destination_ip destination_port dns_query dns_rcode_name event_action event_category event_dataset ' +
+    'event_module file_hash_sha256 flow_id host_ip host_name metadata_tags mime_type orig_bytes orig_pkts ' +
+    'payload_printable performance_impact prefetch_parse_errors process_entity_id qtype_name query_name rcode_name ' +
+    'request_type resp_bytes resp_pkts rule_metadata rule_name rule_uuid server_name service_name ' +
+    'severity_label severity_score signature_id signature_severity source_ip source_port src_ip src_port ' +
+    'status_code total_bytes user_agent user_name virtual_host'
+  ).split(' '),
+);
+
+/** A context key, a field of the alert record, or a field of a Zeek log such as
+ *  `zeek_dns_query`. */
+export const isContextKey = (x: string): boolean =>
+  CONTEXT_KEYS.has(x) || BARE_FIELDS.has(x) || /^zeek_[a-z0-9_]+$/.test(x);
+
+// The endings of a file name and of a domain. An ending of two letters is one
+// too (".py", ".de"), except the few that are fields ("host.ip"). The endings
+// "name", "type" and "code" are fields, so they are not here.
+const FILE_ENDINGS =
+  '7z|apk|asp|aspx|bak|bat|bin|bz2|cab|cer|cfg|cmd|com|conf|config|cpl|crt|csv|dat|deb|dll|dmg|dmp|doc|docm|docx|elf|eml|etl|evtx|exe|gif|hta|htm|html|ico|inf|ini|iso|jar|jpeg|jpg|jse|json|jsonl|jsp|jspx|kdbx|key|lnk|log|mdb|msc|msg|msi|msix|ocx|old|one|ova|p12|pcap|pcapng|pdf|pem|pfx|php|png|ppt|pptm|pptx|ps1|psd1|psm1|rar|reg|rpm|rtf|rules|scr|sql|sqlite|svg|swf|sys|tar|tgz|tmp|toml|txt|vbe|vbs|vhd|vhdx|vmdk|war|wsf|xls|xlsm|xlsx|xml|yaml|yml|zip';
+const DOMAIN_ENDINGS =
+  'app|arpa|biz|buzz|cloud|club|corp|dev|edu|example|gov|home|icu|info|internal|intranet|invalid|lan|live|local|localdomain|localhost|mil|net|onion|online|org|pro|shop|site|space|store|tech|test|top|vip|website|work|xyz';
+const NAME_ENDING = new RegExp(String.raw`\.(?:${FILE_ENDINGS}|${DOMAIN_ENDINGS}|(?!(?:as|id|ip|os|ts)$)[a-z]{2})$`, 'i');
+
+/** One dotted field path, such as `alert.rule_metadata.metadata_tags`. Its root
+ *  and its second part are known ones, or it holds an index before a field. A file name and a
+ *  domain are no path, also with an underscore or a known root in them:
+ *  "update_svc.exe" and "host.corp.local" are evidence (second visual dogfood,
+ *  review 1 of CI2-01). */
 export function isFieldPath(token: string): boolean {
   const t = token.trim();
-  if (!/^[A-Za-z_][\w]*(\.[\w]+)+$/.test(t)) return false;
-  const root = t.split('.')[0];
-  return t.includes('_') || /\.\d+(\.|$)/.test(t) || FIELD_ROOTS.has(root);
+  if (!/^[A-Za-z_][\w]*(\.[\w]+)+$/.test(t) || NAME_ENDING.test(t)) return false;
+  const [root, part] = t.split('.');
+  if (RECORD_ROOTS.has(root) || isContextKey(root) || isKnownTool(root)) return true;
+  return (FIELD_PARTS.get(root)?.has(part) ?? false) || /\.\d+\.[A-Za-z_]\w*$/.test(t);
 }
 
 /** The words for a tool a headline names: "the event search". They come from
@@ -55,7 +127,47 @@ export function toolWords(id: string): string {
 // "tool t_web_search:result.results" or "t_prevalence:result.is_novel". The
 // word "tool" and the result path are mechanics, and the words of the tool
 // replace all of it (dogfood 2026-11-17, F20 and N9).
-const TOOL_REF = /(?:\btool\s+)?\b(t_[a-z][a-z0-9_]*)(?::[A-Za-z0-9_.=\[\]]+)?/g;
+//
+// The result path can hold a hyphen, "rarity=first-seen", and it never ends
+// with a full stop: that stop ends the sentence.
+const RESULT_PATH = String.raw`(?::[A-Za-z0-9_.=\[\]-]*[A-Za-z0-9_=\]])?`;
+const TOOL_REF = new RegExp(String.raw`(?:\btool\s+)?\b(t_[a-z][a-z0-9_]*)(${RESULT_PATH})`, 'g');
+const TOOL_CITATION = new RegExp(`^t_[a-z][a-z0-9_]*(${RESULT_PATH})$`);
+
+// The text after the colon can also be the result in words: "no DNS records",
+// "0 hits" or "none". "(tool t_query_zeek_logs:no DNS records)" read "(the Zeek
+// logs DNS records)", the opposite of the record (review 2 of the lane
+// action-cards). Such a text stays.
+const RESULT_FIELD = /^(?:count|events|hits|internal|noisiness|observations|observed|rarity|results?|total)$/;
+const NO_WORD = /^(?:no|not|non|none|nil|null|never|nothing|empty|zero|false|absent|missing|without|failed|error)(?![a-z])/i;
+const NO_VALUE = /^(?:\[\]|0(?![\d.]*[1-9]))/;
+
+/** True when the text after a tool id is the path of a result, which the words
+ *  of the tool replace. *next* is the text after it. Absent, the citation
+ *  stands alone in a bracket, and a pair such as "total=0" is a part of it. */
+function isResultPath(result: string, next?: string): boolean {
+  if (result === '') return true;
+  const at = result.lastIndexOf('=');
+  if (at >= 0) {
+    const value = result.slice(at + 1);
+    return next === undefined || !(NO_WORD.test(value) || NO_VALUE.test(value));
+  }
+  if (/^\d/.test(result) || NO_WORD.test(result.slice(result.lastIndexOf('.') + 1))) return false;
+  if (/^results?(?:[.[]|$)/.test(result)) return true;
+  // "t_enrich_domain:cdn.example.com" names a domain.
+  if (/[._[]/.test(result)) return !NAME_ENDING.test(result);
+  return RESULT_FIELD.test(result) && !/^\s+\w/.test(next ?? '');
+}
+
+/** One citation of a tool, with the path of its result. */
+function isToolCitation(x: string): boolean {
+  const m = TOOL_CITATION.exec(x);
+  return m !== null && isResultPath(m[1].slice(1));
+}
+
+// The word in front of a citation in a bracket: "(id X)", "(tool t_x)" and
+// "(citations: X, Y)" (second visual dogfood, CI2-01).
+const CITE_LABEL = /^(?:cites?|citations?|ids?|tools?|paths?|fields?)\b:?\s*/i;
 
 /** One part of a text: plain text, or the words of a tool with the text that
  *  the model wrote for it. */
@@ -73,12 +185,15 @@ export function toolSegments(text: string): ToolSegment[] {
   let last = 0;
   for (const m of text.matchAll(TOOL_REF)) {
     const at = m.index ?? 0;
+    // "t_update.exe" is a file name.
+    if (!isKnownTool(m[1]) && /^\.\w/.test(text.slice(at + m[0].length))) continue;
     if (at > last) out.push({ text: text.slice(last, at) });
     const before = text.slice(0, at);
     const words = toolWords(m[1]);
     const start = /(^|[.!?]\s+)$/.test(before);
     out.push({ text: start ? words.charAt(0).toUpperCase() + words.slice(1) : words, tool: m[0] });
     last = at + m[0].length;
+    if (!isResultPath(m[2].slice(1), text.slice(last))) out.push({ text: `: ${m[2].slice(1)}` });
   }
   if (last < text.length) out.push({ text: text.slice(last) });
   return out;
@@ -193,22 +308,21 @@ export function closeSigns(text: string): string {
  *  it: the answer read "confirm command execution (X5-PX6ABvPAn45WM9juR,
  *  Rp-cX6ABvPAn45WMoUt2)" and "(host_alert_profile)" (review 2026-12-06,
  *  triage-x7). The Cited evidence block holds the ids. A parenthesis such as
- *  (CVE-2023-46604) stays. */
+ *  (CVE-2023-46604) stays. The word in front of a citation, such as "tool" or
+ *  "id", goes with it. A bracket that holds one other word stays whole. */
 export function plainHeadline(
   text: string,
   cited: Iterable<string> = [],
 ): { text: string; paths: string[] } {
   const paths: string[] = [];
   const citedSet = new Set(cited);
-  // A context key of the model names three words or more, such as
-  // host_alert_profile. A name such as svc_backup has two, and stays.
-  const quiet = (x: string) =>
-    citedSet.has(x) || isKnownTool(x.startsWith('t_') ? x : `t_${x}`) || /^[a-z][a-z0-9]*(?:_[a-z0-9]+){2,}$/.test(x);
+  const quiet = (x: string) => citedSet.has(x) || isToolCitation(x) || isKnownTool(x) || isContextKey(x);
   let out = text.replace(/(\s+cit(?:es|ing|ed))?\s*\(([^()]*)\)/g, (whole, _word: string | undefined, inner: string) => {
     const items = inner
-      .replace(/^\s*cites?:?\s+/i, '')
+      .trim()
+      .replace(CITE_LABEL, '')
       .split(/[,;]\s*|\s+and\s+/)
-      .map((x) => x.trim())
+      .map((x) => x.trim().replace(CITE_LABEL, ''))
       .filter(Boolean);
     if (items.length > 0 && items.every(isFieldPath)) {
       paths.push(...items);
@@ -223,4 +337,19 @@ export function plainHeadline(
   });
   out = plainText(out);
   return { text: closeSigns(out).trim(), paths };
+}
+
+/** A Security Onion document id: 20 letters, digits, "_" or "-", in two
+ *  cases. */
+const DOC_ID = /^[A-Za-z0-9_-]{20}$/;
+const isDocId = (x: string) => DOC_ID.test(x) && /[a-z]/.test(x) && /[A-Z]/.test(x);
+
+/** The reason of an action in plain words, with no citation. The decision line
+ *  printed "a confirmed Kerberoasting signature (yQRpbKABrLbNECWivgi1)" (review
+ *  2026-12-06, triage-y5), and a reason with no document id kept
+ *  "(alert.rule_name, event_raw.signature_severity)" and "(tool t_prevalence)"
+ *  (second visual dogfood, CI2-01). A bracket that holds a word other than a
+ *  citation stays. */
+export function withoutDocIds(text: string): string {
+  return plainHeadline(text, (text.match(/[A-Za-z0-9_-]{20}/g) ?? []).filter(isDocId)).text;
 }

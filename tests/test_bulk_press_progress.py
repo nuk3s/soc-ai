@@ -6,8 +6,9 @@ rules read done 0 and alerts 0 while it wrote to Security Onion. A restart
 then left a record of zero alerts and zero held back for writes that landed.
 
 * An Acknowledge press saves its progress after each result.
-* After a restart, each target with no result is held back with the cause
-  ``restart``.
+* After a restart, the target that the work was on is ``unconfirmed``, because
+  Security Onion can hold its acknowledge (P-13). Each later target is held
+  back with the cause ``restart``.
 
 The grid and the Security Onion write are fakes, and the data is synthetic.
 """
@@ -84,4 +85,6 @@ def test_an_acknowledge_press_states_its_progress_and_its_restart(client: TestCl
             client.portal.call(asyncio.sleep, 0.01)  # type: ignore[union-attr]
     assert after["state"] == "stopped"
     assert after["cause"] == "restart"
-    assert (after["done"], after["alerts"], after["held_back"]) == (2, 2, 1)
+    assert (after["done"], after["alerts"]) == (2, 2)
+    assert (after["unconfirmed"], after["held_back"]) == (1, 0)
+    assert (after["alerts_unconfirmed"], after["alerts_no_write"]) == (1, 0)

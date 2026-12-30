@@ -10,22 +10,23 @@
 //   - a field path in the sentence, which becomes its words. A path that
 //     vanished would break the sentence ("confirms in with").
 import { fieldWords } from './citations';
-import { closeSigns, isFieldPath, plainHeadline, splitHeadline } from './headline';
+import { closeSigns, isContextKey, isFieldPath, plainHeadline, splitHeadline } from './headline';
 import { isKnownTool } from './toolLabels';
 
 // The roots of a field path in a sentence. A version such as "v4.1" or a
 // name such as "java.lang.Runtime" is no field path.
-const INLINE_ROOTS = /^(alert|event|source|destination|network|process|host|user|file|dns|http|tls|zeek|suricata|winlog|rule|observer|payload|community_id_events)\./;
+const INLINE_ROOTS = /^(alert|event|source|destination|network|process|host|user|file|dns|http|tls|zeek|suricata|winlog|rule|observer|payload|community_id_events|agent|kerberos|smb|connection|data_stream)\./;
 
 function isInlinePath(token: string): boolean {
   return isFieldPath(token) && (INLINE_ROOTS.test(token) || /_/.test(token.split('.')[0]));
 }
 
-// A tool or a profile named by its id: lower case words joined by
-// underscores, such as host_alert_profile. Prose holds no such word.
+// A tool or a part of the alert context named by its id, such as
+// host_alert_profile. An account such as svc_backup has the same form, so the
+// known names decide.
 function isToolName(token: string): boolean {
   const t = token.trim();
-  return isKnownTool(`t_${t}`) || /^[a-z][a-z0-9]*(_[a-z0-9]+)+$/.test(t);
+  return isKnownTool(t) || isContextKey(t);
 }
 
 // A grid document id, as Elasticsearch writes it: 20 characters of

@@ -128,7 +128,7 @@ describe('Needs you: the floor of the alert groups of the page window', () => {
     );
     await screen.findAllByTestId('needs-you-item');
     // The chip and the header read the list after the count read lands.
-    await screen.findByText(/of (at least )?200 items/);
+    await screen.findByText(/^(At least )?\d+ items, /);
   };
 
   it('states an exact count of the window with no mark when the 7 day read is a floor', async () => {
@@ -136,8 +136,8 @@ describe('Needs you: the floor of the alert groups of the page window', () => {
     const group = screen.getByRole('region', { name: 'Alert groups with no verdict' });
     expect(within(group).getByTestId('needs-you-group-heading').textContent).not.toContain('+');
     expect(screen.getByTestId('needs-you-filter-alerts').textContent).toBe('Alert groups5');
-    // The total is the whole queue with the 7 day read, so it stays a floor.
-    expect(screen.getByTestId('needs-you-total').textContent).toBe('5 of at least 200 items, in the last 24 hours.');
+    // The total is the sum of the chips, so the 7 day read marks nothing (E-04).
+    expect(screen.getByTestId('needs-you-total').textContent).toBe('5 items, in the last 24 hours.');
   });
 
   it('marks the count of the window as a floor when the read of the window is a floor', async () => {
@@ -155,7 +155,7 @@ describe('Needs you: the floor of the alert groups of the page window', () => {
     const group = screen.getByRole('region', { name: 'Alert groups with no verdict' });
     expect(within(group).getByTestId('needs-you-group-heading').textContent).toBe('Alert groups with no verdict · 12+');
     expect(screen.getByTestId('needs-you-filter-alerts').textContent).toBe('Alert groups12+');
-    expect(screen.getByTestId('needs-you-total').textContent).toBe('At least 12 of 200 items, in the last 24 hours.');
+    expect(screen.getByTestId('needs-you-total').textContent).toBe('At least 12 items, in the last 24 hours.');
   });
 });
 
@@ -164,7 +164,7 @@ describe('Needs you: the floor of the alert groups of the page window', () => {
 // and no text on screen said that a cap cut the window. The server now puts
 // the sentence in `why` too (tests/test_needs_you_alert_window.py).
 describe('Needs you: the cap of the alert groups is on screen', () => {
-  const CAP = 'The item counts at most the last 30 days of the window.';
+  const CAP = 'soc-ai counts only the last 30 days of this time range.';
   const line = '12 alert groups have no verdict from 2026-09-23 12:00 UTC to 2026-10-23 12:00 UTC.';
   const CAPPED: NeedsYouItem = {
     ...WINDOW_ALERTS,
@@ -196,8 +196,8 @@ describe('Needs you: the cap of the alert groups is on screen', () => {
 
 // Integrated review 2026-12-15: under 30 days the list counted 60 groups of
 // the window, and the total counted the 4 groups of the 7 days of the badge.
-// The header read "62 of 6 items". The server now sends `window_total`, the
-// whole with the groups of the window, and the header states that whole.
+// The header read "62 of 6 items". The header now states the sum of the chips
+// (decision E-04 of 2026-12-27), and `window_total` stays for an older server.
 describe('Needs you: the whole of the header under a page window', () => {
   const mountMonth = async (route: string, matching: number, windowTotal: number | undefined) => {
     vi.mocked(getNeedsYouCount).mockResolvedValue({ ...COUNT, alert_floor: false });
@@ -219,13 +219,13 @@ describe('Needs you: the whole of the header under a page window', () => {
 
   it('states the whole with the groups of the window', async () => {
     await mountMonth('/needs-you?range=30d', 62, 62);
-    expect((await screen.findByTestId('needs-you-total')).textContent).toBe('62 of 62 items, in the last 30 days.');
+    expect((await screen.findByTestId('needs-you-total')).textContent).toBe('62 items, in the last 30 days.');
   });
 
   it('never states a part larger than the whole', async () => {
     await mountMonth('/needs-you?range=older:30d', 60, 62);
     const text = (await screen.findByTestId('needs-you-total')).textContent ?? '';
-    expect(text).toMatch(/^60 of 62 items, /);
+    expect(text).toMatch(/^60 items, /);
   });
 });
 
@@ -266,7 +266,7 @@ describe('Needs you: the header under a type filter', () => {
     );
     expect(await screen.findAllByTestId('needs-you-item')).toHaveLength(5);
     expect((await screen.findByTestId('needs-you-total')).textContent).toBe(
-      '5 of 20 items, of the type investigation, in the last 24 hours.',
+      '5 of 15 items, of the type investigation, in the last 24 hours.',
     );
   });
 });

@@ -56,10 +56,10 @@ const inv = (over: Partial<Inv>): Inv =>
     ...over,
   }) as Inv;
 
-const mount = (i: Inv) =>
+const mount = (i: Inv, layout: 'page' | 'drawer' = 'page') =>
   render(
     <MemoryRouter>
-      <Investigation inv={i} layout="page" />
+      <Investigation inv={i} layout={layout} />
     </MemoryRouter>,
   );
 
@@ -171,6 +171,16 @@ describe('a refuted claim', () => {
     expect(screen.getByTestId('gate-line').textContent).toBe(
       'Verdict change: soc-ai changed the verdict from true positive to false positive.',
     );
+  });
+
+  // The drawer put the summary below the action, so the verdict block held no
+  // reason of the gate (CI2-08).
+  it.each(['page', 'drawer'] as const)('states the reason one time in the verdict block of the %s', (layout) => {
+    const { container } = mount(refuted(), layout);
+    const last = 'The rule matched packet content only.';
+    expect(screen.getByTestId('investigation-answer').textContent).toContain(last);
+    expect((container.textContent ?? '').split(last)).toHaveLength(2);
+    expect(screen.queryByTestId('investigation-summary')).toBeNull();
   });
 
   it('control: an analyst verdict hides the label with the gate line', () => {

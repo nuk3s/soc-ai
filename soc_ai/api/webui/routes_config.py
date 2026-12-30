@@ -1465,10 +1465,10 @@ async def api_egress_policy(
         count_7d: int | None
         count_reason: str | None
         if not kinds:
+            # No reason in the row: the console states one time under the table
+            # that soc-ai does not count these rows. A reason marks a failure.
             count_7d = None
-            count_reason = (
-                "soc-ai writes no audit record type for this destination, so it cannot count it."
-            )
+            count_reason = None
         else:
             per = [counts_by_kind.get(k) for k in kinds]
             count_7d = None if any(c is None for c in per) else sum(c or 0 for c in per)

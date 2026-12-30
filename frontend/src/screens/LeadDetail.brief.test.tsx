@@ -146,13 +146,13 @@ describe('the brief of the lead page', () => {
       status: 'promoted',
       closed_by_hunt_verdicts: true,
       hunt_outcome: 'threats_confirmed',
-      hunt_outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+      hunt_outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
       hunt_answer: 'No malicious indication: one failed SSH login attempt.',
       hunts: [
         {
           ...HUNTED.hunts[0],
           outcome: 'threats_confirmed',
-          outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+          outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
           answer: 'No malicious indication: one failed SSH login attempt.',
         },
       ],

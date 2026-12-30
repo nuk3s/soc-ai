@@ -120,7 +120,7 @@ function resultLine(card: ChatActionCard): string | null {
  *  (dogfood round 2, U-1). */
 function undoLine(card: ChatActionCard): string | null {
   const undo = undoPress(card);
-  if (undo) return bulkResultLine(undo, card.itemType);
+  if (undo) return bulkResultLine(undo, card.itemType, card.verb);
   return card.result?.press?.undone_at ? 'The press is undone.' : null;
 }
 
@@ -226,8 +226,9 @@ function FinishedHead({
         </div>
       )}
       {/* The line of a bulk press names the change. The result of another card
-          does not, and a bulk card whose press never began has no such line. */}
-      {(!card.verb || !card.result?.press) && (
+          does not, and a bulk card whose press never began has no such line. The
+          line of an acknowledge names it too: "Acknowledged 1 alert." (HHC2-14). */}
+      {(!card.verb || !card.result?.press) && !after?.startsWith('Acknowledged') && (
         <div data-testid="action-label" className="mt-1 break-words text-meta text-text-2">
           {card.label}
         </div>
@@ -531,7 +532,17 @@ export function ActionProposalCard({
       .finally(() => setBusy(null));
   };
 
-  const warn = card.writesSo || card.stakes === 'grid_write';
+  // The border and the warning speak of a write to come. A card that ended has
+  // none to come: a finished card has the tone of its result (visual dogfood,
+  // HHC2-14), and a replaced, expired or discarded card writes nothing.
+  const toCome = !finished && (state === 'open' || state === 'claimed');
+  const warn = toCome && (card.writesSo || card.stakes === 'grid_write');
+  // The reason of a refused press stands under the button that was pressed. A card
+  // can be taller than the panel, so the foot of the card can be out of view.
+  const lowButtons = card.canUndo || working != null;
+  const errorLine = error && (
+    <PressError alert testId="action-error" text={error} className="mt-1.5 break-words text-meta text-danger" />
+  );
   return (
     <div
       ref={rootRef}
@@ -563,7 +574,7 @@ export function ActionProposalCard({
           {card.note}
         </div>
       )}
-      {!finished && card.warning && (
+      {toCome && card.warning && (
         <div data-testid="action-warning" className="mt-1 text-meta font-medium text-warn">
           {card.warning}
         </div>
@@ -596,6 +607,8 @@ export function ActionProposalCard({
           </Button>
         </div>
       )}
+
+      {!lowButtons && errorLine}
 
       {canPress && (asksReason || noteNeeded) && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-meta text-text-2">
@@ -706,7 +719,7 @@ export function ActionProposalCard({
           {after}
         </div>
       )}
-      {(card.canUndo || working) && (
+      {lowButtons && (
         <div className="mt-2 flex flex-wrap gap-2">
           {working && (
             <Button
@@ -735,10 +748,8 @@ export function ActionProposalCard({
           )}
         </div>
       )}
+      {lowButtons && errorLine}
       {finished && card.sample.length > 0 && <SampleFold rows={card.sample} />}
-      {error && (
-        <PressError alert testId="action-error" text={error} className="mt-1.5 break-words text-meta text-danger" />
-      )}
     </div>
   );
 }

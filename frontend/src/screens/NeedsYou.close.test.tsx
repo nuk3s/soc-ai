@@ -427,10 +427,11 @@ describe('Close with no verdict on a row of Needs you', () => {
     const row = rows.find((r) => r.textContent?.includes('ET POLICY SSH session'))!;
     fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
     const confirm = within(row).getByTestId('needs-you-item-close-confirm');
-    const title = within(row).getByTestId('needs-you-item-title');
-    expect(title.parentElement!.contains(confirm)).toBe(true);
-    const age = within(row).getByTestId('needs-you-item-age');
-    expect(age.parentElement!.contains(confirm)).toBe(false);
+    // Line 2 holds the decision (P-07), and an open form takes its whole width.
+    const line = within(row).getByTestId('row-line-2');
+    expect(line.contains(confirm)).toBe(true);
+    expect(within(row).getByRole('group', { name: /^Actions for / }).className).toContain('has-[');
+    expect(within(row).getByTestId('row-line-1').contains(confirm)).toBe(false);
     fireEvent.click(within(confirm).getByLabelText('Reason'));
     fireEvent.click(confirm);
     expect(screen.queryByText('investigation page')).toBeNull();
@@ -499,7 +500,7 @@ describe('a row that a colleague closed first', () => {
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(screen.getAllByTestId('needs-you-item')).toHaveLength(2);
     // The heading names no page: robin decided on another one (NY-05).
-    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toContain('Other investigations · 0 wait · 1 decided');
+    expect(screen.getAllByTestId('needs-you-group-heading').map((h) => h.textContent)).toContain('No severity · 1 waits · 1 decided');
     // This person did not decide: the fold of this session holds no receipt.
     flushEffects();
     expect(readReceipts()).toEqual([]);

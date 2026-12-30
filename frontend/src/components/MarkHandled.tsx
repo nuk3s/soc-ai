@@ -82,6 +82,7 @@ export function MarkHandled({
   guard = always,
   testId = 'mark-handled',
   rowName,
+  describedBy,
 }: {
   invId: string;
   onDone: (answer: HandledResult, colleague?: boolean) => void;
@@ -89,6 +90,8 @@ export function MarkHandled({
   testId?: string;
   /** The name of the row in a list, for the name of the button. */
   rowName?: string;
+  /** The id of the text that states the write. */
+  describedBy?: string;
 }) {
   const demo = useDemo();
   const [busy, setBusy] = useState(false);
@@ -122,7 +125,7 @@ export function MarkHandled({
       {/* The pending write keeps the label and the width and shows the
           spinner. "Marking" was 48 px narrower, and the sentence beside it
           moved (walk 4 2026-12-07, decide-y4). */}
-      <Button variant="primary" data-testid={testId} loading={busy} onClick={press} title={MARK_HANDLED_TITLE} aria-label={rowName && `${MARK_HANDLED_ACTION}: ${rowName}`}>
+      <Button variant="primary" data-testid={testId} loading={busy} onClick={press} title={MARK_HANDLED_TITLE} aria-describedby={describedBy} aria-label={rowName && `${MARK_HANDLED_ACTION}: ${rowName}`}>
         {MARK_HANDLED_ACTION}
       </Button>
       {error && (

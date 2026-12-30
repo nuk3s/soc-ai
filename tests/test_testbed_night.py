@@ -246,6 +246,19 @@ def test_the_model_has_an_answer_for_each_alert(night: ModuleType, tmp_path: Pat
         assert not [n for n in names if re.search(rf"\b{re.escape(n)}\b", entry["summary"])]
 
 
+def test_the_reason_of_a_threat_states_what_the_machine_did(night: ModuleType) -> None:
+    """The reason of the first action is the reason of the row (P-08)."""
+    found = 0
+    for arrival in night.make_plan(seed=SEED, hours=4, rate=12)["arrivals"]:
+        answer = arrival["answer_of_the_model"]
+        for action in answer.get("recommended_actions", []):
+            assert arrival["source"] in action["rationale"]
+            assert arrival["destination"] in action["rationale"]
+            assert "must follow" not in action["rationale"]
+            found += 1
+    assert found >= 4
+
+
 _NUMBERS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
 _COUNTED = "connection|session|request|lookup|machine"
 _CLAIM = re.compile(rf"(?<![\w.-])({'|'.join(_NUMBERS)}|\d+) (?:[\w-]+ ){{0,3}}?({_COUNTED})s?\b")

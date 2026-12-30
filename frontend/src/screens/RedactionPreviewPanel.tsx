@@ -281,15 +281,17 @@ export function RedactionPreviewPanel({
     <div id="redaction-preview" className="mb-6 scroll-mt-6">
       <SectionTitle
         right={
-          <span className="flex items-center gap-2 text-faint">
+          <span className="flex items-center text-faint">
             <Eye size={14} />
-            {onToggleCollapse && (
-              <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Redaction preview" />
-            )}
           </span>
         }
       >
-        Redaction preview
+        <span className="inline-flex items-center gap-2">
+          {onToggleCollapse && (
+            <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="Redaction preview" />
+          )}
+          Redaction preview
+        </span>
       </SectionTitle>
       {!collapsed && (
       <div className="overflow-hidden rounded-panel border border-border bg-surface-1 p-4">

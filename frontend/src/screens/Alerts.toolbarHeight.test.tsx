@@ -56,6 +56,7 @@ import { queueOf } from '../test/alertQueue';
 import { flushEffects } from '../test/flushEffects';
 import { Alerts } from './Alerts';
 import { ShellProvider } from '../shell/ShellContext';
+import { openViewMenu } from '../test/viewMenu';
 
 const GROUP: AlertGroup = {
   id: 'es-1',
@@ -112,7 +113,9 @@ describe('the toolbar controls of Alerts', () => {
     );
     await screen.findByTestId('alert-row-es-1');
     flushEffects();
+    openViewMenu();
     for (const el of [
+      screen.getByRole('button', { name: 'View' }),
       screen.getByTestId('alerts-density'),
       screen.getByTestId('alerts-sort'),
       screen.getByTestId('alerts-sort-dir'),

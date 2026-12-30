@@ -32,6 +32,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
 
 import { ToastProvider } from '../lib/toast';
 import { ShellProvider } from './ShellContext';
+import { initials } from './AccountMenu';
 import { Sidebar } from './Sidebar';
 
 const NAV_KEY = 'soc-ai:navCollapsed';
@@ -325,5 +326,21 @@ describe('Change-password modal', () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(screen.getByRole('button', { name: /account menu/i })),
     );
+  });
+});
+
+// Cloud test of 1.7.0-rc1: the avatars of analyst1 and analyst2 both read "AN".
+describe('the initials of the avatar', () => {
+  it.each([
+    ['analyst1', 'A1'],
+    ['analyst2', 'A2'],
+    ['jane.doe', 'JD'],
+    ['jane doe', 'JD'],
+    ['jane.doe2', 'J2'],
+    ['admin', 'AD'],
+    [' admin ', 'AD'],
+    ['42', '42'],
+  ])('shows %s as %s', (name, short) => {
+    expect(initials(name)).toBe(short);
   });
 });

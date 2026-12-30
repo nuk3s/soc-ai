@@ -30,7 +30,7 @@ function Page({ row = true, bar = true }: { row?: boolean; bar?: boolean }) {
 function keyB(from: HTMLElement) {
   from.focus();
   fireEvent.keyDown(from, { key: 'b' });
-  expect(screen.getByRole('button', { name: 'Archive' })).toHaveFocus();
+  expect(screen.getByTestId('bar')).toHaveFocus();
 }
 
 async function escape() {
@@ -40,6 +40,50 @@ async function escape() {
 }
 
 describe('the focus after the key b', () => {
+  // WK2-16, E-09: the focus went to the first control that was not off, so
+  // Enter after b started one of two writes.
+  it('goes to the bar itself while a verb is off, and Enter presses nothing', () => {
+    const press = vi.fn();
+    const pageKey = vi.fn();
+    window.addEventListener('keydown', pageKey);
+    const bar = (off: boolean) => (
+      <ToastProvider>
+        <main id="main-content" tabIndex={-1} data-testid="page" />
+        <SelectionBarFrame testId="bar" onEscape={onEscape}>
+          <button type="button" disabled={off} onClick={press}>
+            Acknowledge
+          </button>
+          <button type="button" onClick={press}>
+            Assign
+          </button>
+        </SelectionBarFrame>
+      </ToastProvider>
+    );
+    const { rerender } = render(bar(true));
+    const page = screen.getByTestId('page');
+    page.focus();
+    fireEvent.keyDown(page, { key: 'b' });
+    const region = screen.getByRole('region', { name: 'The selection' });
+    expect(region).toHaveFocus();
+    rerender(bar(false));
+    expect(region).toHaveFocus();
+    pageKey.mockClear();
+    // The keys of the highlighted row do nothing from the bar, as from a
+    // button of the bar: "a" acknowledges a row of Alerts.
+    for (const key of ['Enter', 'a', 'e', 'd', 'h', 'u']) {
+      fireEvent.keyDown(region, { key });
+    }
+    expect(pageKey).not.toHaveBeenCalled();
+    expect(press).not.toHaveBeenCalled();
+    // NEGATIVE CONTROLS: a key that moves in the list goes to the page, and a
+    // button of the bar keeps its Enter.
+    fireEvent.keyDown(region, { key: 'j' });
+    expect(pageKey).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(screen.getByRole('button', { name: 'Assign' }), { key: 'Enter' });
+    expect(pageKey).toHaveBeenCalledTimes(2);
+    window.removeEventListener('keydown', pageKey);
+  });
+
   it('goes back to the row on Escape', async () => {
     render(<Page />);
     keyB(screen.getByTestId('row'));

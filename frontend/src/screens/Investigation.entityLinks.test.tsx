@@ -2,7 +2,7 @@
 // to its page (dogfood 2026-10-06, hosts F1). The page named all of them as
 // plain text. The negative controls: a version number and a word that holds
 // a host name are not entities.
-import { render, screen, within } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -14,6 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation, splitEntities } from './Investigation';
 
 const inv = (over: Partial<Inv> = {}): Inv =>

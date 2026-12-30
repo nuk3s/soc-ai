@@ -17,6 +17,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Browser, Page, expect
 
+from tests.browser.quiet_page import open_page, pass_time
+
 pytestmark = pytest.mark.browser
 
 EMOTET = "01DEMOPGZVMA2X3SZFE25S10GS"  # a true positive with an escalate that waits
@@ -52,7 +54,7 @@ class Visitor:
             self.faults.append(line)
 
     def open(self, path: str) -> None:
-        self.page.goto(f"{self.base_url}/app/{path}", wait_until="networkidle")
+        open_page(self.page, f"{self.base_url}/app/{path}")
 
     def read(self, path: str) -> Any:
         return self.page.evaluate("p => fetch(p).then(r => r.json())", f"/api/v1/{path}")
@@ -245,13 +247,14 @@ def test_an_open_page_with_no_action_marks_its_reads(demo_copies_stack: str, pag
             else None
         ),
     )
-    page.goto(f"{demo_copies_stack}/app/needs-you")
+    page.clock.install()
+    open_page(page, f"{demo_copies_stack}/app/needs-you")
     page.get_by_role("button", name="About this demo").wait_for()
-    page.wait_for_timeout(25_000)  # longer than the 20 s after the load
+    pass_time(page, 25)  # longer than the 20 s after the load
     reads.clear()
-    page.wait_for_timeout(16_000)  # one bell read
+    pass_time(page, 16)  # one bell read
     assert reads and all(reads)
     page.mouse.click(700, 5)
     reads.clear()
-    page.wait_for_timeout(16_000)
+    pass_time(page, 16)
     assert reads and not reads[0]

@@ -165,6 +165,10 @@ class ExecuteActionResult(BaseModel):
     # for the attach: a case can exist, or the alert can be on it. The chat
     # card then states no failure and no end (audit 2026-12-22, sem-writes-1).
     case_unconfirmed: bool = False
+    # True when the action was executed before this press: soc-ai wrote
+    # nothing, and ``detail`` states the earlier write. The console then names
+    # no person of this press.
+    repeated: bool = False
 
 
 def _write_cause(error: str | None) -> Literal["audit", "grid"] | None:
@@ -411,7 +415,9 @@ async def _held_alert_ids(
     held: set[str] = set()
     for ev in events:
         run = direct.get(ev.es_id)
-        if run is None or run.status != "complete":
+        if run is None or not (
+            run.status == "complete" or inv_svc.failed_with_analyst_verdict(run)
+        ):
             run = pairs.get(keys[ev.es_id])
         if run is not None and (run.verdict or "") in _HELD_VERDICTS:
             held.add(ev.es_id)
@@ -2390,6 +2396,28 @@ def _refuse_a_comment_under_another_lock(act: _LoadedAction, address: str) -> No
         )
 
 
+def _repeat_detail(tool_name: str, earlier: Mapping[str, Any]) -> str:
+    """What a press states that found its action executed. ``earlier`` is the stored receipt.
+
+    A second escalate read "Already executed." and named no case, so the
+    analyst could not find the case that a colleague opened (second visual
+    dogfood, NY2-04). An escalate has no undo, so its answer names the case.
+    """
+    if tool_name != "escalate_to_case":
+        return "Already executed. soc-ai did not repeat it."
+    case_id = earlier.get("case_id")
+    stated = str(earlier.get("detail") or "").strip()
+    # A press that found the case stored the last sentence of this answer.
+    for same in (NO_SECOND_CASE, _NO_SECOND_CASE):
+        stated = stated.removesuffix(same).strip()
+    if not stated and case_id:
+        stated = f"The case is {case_id}."
+    if stated and not stated.endswith((".", "!", "?")):
+        stated = f"{stated}."
+    parts = ("This investigation is escalated already.", stated, _DID_NOT_OPEN_SECOND)
+    return " ".join(part for part in parts if part)
+
+
 async def _execute_action_locked(  # noqa: PLR0912, PLR0915 - one linear write path, a short branch per tool
     request: Request,
     *,
@@ -2443,11 +2471,13 @@ async def _execute_action_locked(  # noqa: PLR0912, PLR0915 - one linear write p
     # Already executed through this endpoint? Never write twice (the escalate
     # case would open a duplicate SO case) — confirm instead.
     executed = _executed_actions(events)
-    if not only_this_alert and (action_key in executed or f"#idx:{index}" in executed):
+    earlier = executed.get(action_key) or executed.get(f"#idx:{index}")
+    if not only_this_alert and earlier is not None:
         return ExecuteActionResult(
             status="executed",
             title=title,
-            detail="Already executed. soc-ai did not repeat it.",
+            detail=_repeat_detail(tool_name, earlier),
+            repeated=True,
         )
 
     if action_rules.opens_finding_case(act.facts, tool_name):
@@ -2924,7 +2954,8 @@ class ActionScopeOut(BaseModel):
     "case" for a comment on the case that covers this run. An ack also reads
     "alert" when the rule-wide plan holds the alert of this run alone.
     ``count`` and ``hosts`` are None when the grid did not answer. A group
-    ack whose group read failed reads scope group with no count.
+    ack whose group read failed reads scope group with no count, and an
+    escalate whose read of the other alerts failed reads scope alert with none.
     """
 
     tool: str
@@ -3009,13 +3040,19 @@ _ESCALATE_SENTENCE = (
     "Open one Security Onion case for this alert. "
     "Security Onion marks the alert escalated and acknowledged."
 )
+# The question of an escalate whose count of the other alerts failed. It named
+# one alert as a fact (NY2-05). The press then takes the one alert.
+_PAIR_UNREAD = (
+    "soc-ai cannot count the alerts now. The press opens one Security Onion case for this "
+    "alert only. Security Onion marks the alert escalated and acknowledged."
+)
 _PAIR_MARK = "Security Onion marks each attached alert escalated and acknowledged."
 
 
 async def _pair_count(
     request: Request, act: _LoadedAction, *, settings: Settings, elastic: ElasticClient
-) -> int:
-    """The other alerts that an escalate can put on its case. 0 when a read fails."""
+) -> int | None:
+    """The other alerts that an escalate can put on its case. None when a read fails."""
     from soc_ai.api.webui.routes_alert_actions import pair_alerts  # noqa: PLC0415 - circular
 
     try:
@@ -3029,7 +3066,7 @@ async def _pair_count(
         )
     except Exception:
         _LOGGER.warning("escalate scope: the other alerts were not read", exc_info=True)
-        return 0
+        return None
     return len(events)
 
 
@@ -3057,7 +3094,9 @@ async def _pair_lost_note(
         return None
 
 
-def _escalate_scope_sentence(others: int) -> str:
+def _escalate_scope_sentence(others: int | None) -> str:
+    if others is None:
+        return _PAIR_UNREAD
     if not others:
         return _ESCALATE_SENTENCE
     return (
@@ -3085,10 +3124,12 @@ def comment_scope_sentence(facts: action_rules.ActionFacts) -> str:
     head = f"Add a comment to Security Onion case {case_id}."
     if action_rules.comment_case_source(facts) == action_rules.CASE_FROM_CAMPAIGN:
         return f"{head} The case belongs to the campaign {facts.campaign_title}."
-    return f"{head} The escalate of this investigation recorded the case."
+    return f"{head} soc-ai recorded this case when a person escalated this investigation."
 
 
 _NO_SECOND_CASE = "soc-ai opens no second case."
+# The end of the answer to a repeated escalate.
+_DID_NOT_OPEN_SECOND = "soc-ai did not open a second case."
 
 
 async def _finding_scope(
@@ -3195,11 +3236,13 @@ async def action_scope(
                 ],
                 casesComplete=complete,
             )
-        note, held = await note_for_alert(
+        note, held_until = await note_for_alert(
             request.app.state.db_sessionmaker,
             (act.alert_es_id or "") if act.facts.promoted is None else "",
         )
-        others, lost = 0, None
+        held = held_until is not None
+        others: int | None = 0
+        lost: str | None = None
         if act.facts.promoted is None and not held:
             try:
                 async with asyncio.timeout(ends_at - time.monotonic()):
@@ -3209,17 +3252,18 @@ async def action_scope(
                     )
             except TimeoutError:
                 # With no count, the press writes one alert.
+                others = None
                 _LOGGER.info("escalate scope: the grid did not answer for the pair in time")
         return ActionScopeOut(
             tool=act.tool_name,
             scope="alert",
-            count=0 if held else 1,
+            count=0 if held else None if others is None else 1,
             sentence=(
                 note
                 if note and held
                 else " ".join(p for p in (note, _escalate_scope_sentence(others)) if p)
             ),
-            pairAlerts=others,
+            pairAlerts=others or 0,
             # The note of the alert itself names the same lost case.
             pairNote=None if note else lost,
             pairCases=[

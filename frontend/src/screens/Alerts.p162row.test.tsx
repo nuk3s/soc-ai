@@ -5,6 +5,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError } from '../lib/api';
 import { NO_COPY, setDemoCopy } from '../lib/demoCopy';
+import { utcStamp } from '../lib/timeRange';
 import type { AlertEvent, AlertGroup } from '../lib/types';
 import { ToastProvider } from '../lib/toast';
 import { ShellProvider } from '../shell/ShellContext';
@@ -24,6 +25,7 @@ import { ackGroup, getAlertGroupEvents, getAlerts } from '../lib/api';
 import { queueOf } from '../test/alertQueue';
 import { flushEffects } from '../test/flushEffects';
 import { Alerts, DrawerLoadingHead, GroupPeek } from './Alerts';
+import { openViewMenu } from '../test/viewMenu';
 
 const NAME = 'ET SCAN Potential SSH Scan';
 
@@ -199,20 +201,20 @@ describe('AL-01: the row names the person who set the verdict', () => {
     ['the standing investigation under another chip', twoRuns],
     ['the analyst fields of an older server', { ...twoRuns, verdictBy: undefined, analystVerdict: 'false_positive', analystBy: 'analyst2', analystInvId: 'INV-1' }],
     ['a group with a new investigation in progress', { ...byWindow, triaging: true }],
-  ])('prints "analyst" on the event of a verdict of a person: %s', async (_from, over) => {
+  ])('names the person on the event of a verdict of a person: %s', async (_from, over) => {
     vi.mocked(getAlertGroupEvents).mockResolvedValue([event()]);
     fireEvent.click(await mount([group(over)]));
-    const button = await verdictButton(/^False positive analyst, investigated 8h ago: /);
-    expect(button.textContent).toBe('False positiveanalyst · investigated 8h ago');
-    expect(within(button).getByText('analyst').title).toBe('A person set this verdict. It has no model confidence.');
+    const button = await verdictButton(/^False positive analyst2, investigated 8h ago: /);
+    expect(button.textContent).toBe('False positiveanalyst2 · investigated 8h ago');
+    expect(within(button).getByText('analyst2').title).toBe('analyst2 set this verdict. It has no model confidence.');
   });
 
-  it('prints "analyst" on the row of identical events and on an event that inherits the verdict', async () => {
+  it('names the person on the row of identical events and on an event that inherits the verdict', async () => {
     const inherited = { investigated: false, inheritedReason: 'Inherited from the same detection, investigated 8h ago.' };
     vi.mocked(getAlertGroupEvents).mockResolvedValue(['a', 'b', 'c', 'd'].map((id) => event({ id, ...inherited })));
     fireEvent.click(await mount([group(byWindow)]));
     const bucket = await screen.findByTestId('event-bucket-row');
-    expect(within(bucket).getByRole('button', { name: /^False positive analyst, investigated 8h ago: / })).toBeTruthy();
+    expect(within(bucket).getByRole('button', { name: /^False positive analyst2, investigated 8h ago: / })).toBeTruthy();
     expect(bucket.textContent).not.toContain('1.00');
   });
 
@@ -223,12 +225,24 @@ describe('AL-01: the row names the person who set the verdict', () => {
     ['a verdict with no age', { investigatedAt: null }],
     ['an API token', { verdictBy: 'token:ci' }],
   ])('reads the person from the event when the group names another investigation: %s', async (_from, over) => {
+    const who = 'verdictBy' in over ? 'API token ci' : 'analyst2';
     vi.mocked(getAlertGroupEvents).mockResolvedValue([event({ invId: 'INV-3', verdictBy: 'analyst2', ...over })]);
     fireEvent.click(await mount([group(byWindow)]));
     const age = 'investigatedAt' in over ? '' : ' 8h ago';
-    const button = await verdictButton(/^False positive analyst/);
-    expect(button.textContent).toBe(age ? `False positiveanalyst · investigated${age}` : 'False positiveanalyst');
-    expect(button.getAttribute('aria-label')).toMatch(age ? /^False positive analyst, investigated 8h ago: / : /^False positive analyst: /);
+    const button = await verdictButton(new RegExp(`^False positive ${who}`));
+    expect(button.textContent).toBe(age ? `False positive${who} · investigated${age}` : `False positive${who}`);
+    expect(button.getAttribute('aria-label')).toMatch(new RegExp(age ? `^False positive ${who}, investigated 8h ago: ` : `^False positive ${who}: `));
+  });
+
+  it('states when the person set the verdict, and not when the investigation ran', async () => {
+    const setAt = new Date(Date.now() - 2 * 3_600_000 - 60_000).toISOString();
+    vi.mocked(getAlertGroupEvents).mockResolvedValue([event({ invId: 'INV-3', verdictBy: 'analyst2', verdictSetAt: setAt })]);
+    fireEvent.click(await mount([group(byWindow)]));
+    const button = await verdictButton(/^False positive analyst2, verdict 2h ago: /);
+    expect(button.textContent).toBe('False positiveanalyst2 · verdict 2h ago');
+    expect(within(button).getByText('analyst2').title).toBe(
+      `analyst2 set this verdict at ${utcStamp(setAt)}. It has no model confidence.`,
+    );
   });
 
   it('reads the person on a row of identical events from the events', async () => {
@@ -237,7 +251,7 @@ describe('AL-01: the row names the person who set the verdict', () => {
     );
     fireEvent.click(await mount([group(byWindow)]));
     const bucket = await screen.findByTestId('event-bucket-row');
-    expect(within(bucket).getByRole('button', { name: /^False positive analyst, investigated 8h ago: / })).toBeTruthy();
+    expect(within(bucket).getByRole('button', { name: /^False positive analyst2, investigated 8h ago: / })).toBeTruthy();
     expect(bucket.textContent).not.toContain('1.00');
   });
 
@@ -331,7 +345,7 @@ describe('AL-17 and CI-18: the age of a note', () => {
         analystInvId: 'INV-OLD',
       }),
     ]);
-    expect(within(row).getByTestId('analyst-verdict-g1').textContent).toBe('analyst: true positive');
+    expect(within(row).getByTestId('analyst-verdict-g1').textContent).toBe('analyst2: true positive');
   });
 });
 
@@ -346,11 +360,14 @@ describe('AL-22: the name and the sensor of a row', () => {
     expect(name.nextSibling?.textContent).toBe(' ');
   });
 
-  it('names the sensor with no separator, which could start a wrapped line', async () => {
+  // P-14: the sensor left the closed row, and the open row names it.
+  it('names the sensor in the open row alone', async () => {
     const row = await mount([group({ src: '192.0.2.26', dst: '192.0.2.1', host: 'so-sensor' })]);
     const who = within(row).getByTestId('group-who');
-    expect(who.textContent).toContain('on so-sensor');
+    expect(who.textContent).not.toContain('so-sensor');
     expect(who.textContent).not.toContain('·');
+    fireEvent.click(within(row).getByTestId('alert-name'));
+    expect(screen.getByTestId('alert-row-sensor').textContent).toBe('on so-sensor');
   });
 });
 
@@ -359,7 +376,7 @@ describe('AL-23: a flow with one end', () => {
     const row = await mount([group({ src: '192.0.2.26', dst: null, srcCount: 4 })]);
     const who = within(row).getByTestId('group-who');
     expect(within(who).getByTestId('flow-src-only').textContent).toBe('192.0.2.26');
-    expect(who.textContent).toContain('+3');
+    expect(who.textContent).toContain('3 more sources');
     expect(who.textContent).not.toMatch(/[→—]/);
   });
 
@@ -385,7 +402,7 @@ describe('AL-23: a flow with one end', () => {
 });
 
 describe('AL-25: the counts of the verdicts', () => {
-  it('says that the line counts the investigated alerts', async () => {
+  it('says that the line counts investigations', async () => {
     const row = await mount([
       group({
         verdict: 'needs_more_info',
@@ -398,7 +415,7 @@ describe('AL-25: the counts of the verdicts', () => {
       }),
     ]);
     expect(within(row).getByTestId('verdict-mix-line').textContent).toBe(
-      'Investigated alerts: 1 true positive, 1 needs more info',
+      'Investigations: 1 true positive, 1 needs more info',
     );
   });
 });
@@ -469,8 +486,8 @@ describe('AL-24: the time of the verdict of an event', () => {
     fireEvent.click(await mount([group()]));
     const chip = await screen.findByRole('button', { name: /^True positive 0\.56, verdict 1m ago: / });
     expect(chip.textContent).toBe('True positive0.56 · verdict 1m ago');
-    // The title "Host" stays: on a host log alert it names the machine.
-    expect(within(screen.getByTestId('event-head')).getByText('Host')).toBeTruthy();
+    // The group is a network alert, so the column names the sensor.
+    expect(within(screen.getByTestId('event-head')).getByText('Sensor')).toBeTruthy();
   });
 
   it('NEGATIVE CONTROL: an event with no verdict from an older server keeps its words', async () => {
@@ -597,14 +614,15 @@ describe('AL-13: the row of a phone', () => {
     const table = screen.getByTestId('alerts-table');
     expect(within(table).getByRole('checkbox', { name: 'Select all alert groups' })).toBeTruthy();
     expect(within(table).getByText('Select all')).toBeTruthy();
-    expect(within(table).queryByText('Detection')).toBeNull();
+    expect(within(table).queryByText('Alert group')).toBeNull();
     expect(within(table).queryByText(/^Verdict/)).toBeNull();
     // The Sort control above the list keeps the sorts.
+    openViewMenu();
     expect(screen.getAllByLabelText(/^Sort/).length).toBeGreaterThan(0);
   });
 
-  it('NEGATIVE CONTROL: a window of 720 px keeps the columns', async () => {
-    const row = await mount([group(full)], 720);
+  it('NEGATIVE CONTROL: a window of 820 px keeps the columns', async () => {
+    const row = await mount([group(full)], 820);
     expect(row.style.minWidth).toBe('600px');
     expect(screen.getByTestId('alerts-head-sev-verdict')).toBeTruthy();
     expect(screen.queryByTestId('alert-actions-row')).toBeNull();

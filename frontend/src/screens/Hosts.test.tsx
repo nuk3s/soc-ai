@@ -1553,7 +1553,7 @@ describe('Hosts list: findings and the last grid event', () => {
     await screen.findByTestId(`machine-row-${PROXY.key}`);
     const chip = screen.getByRole('button', { name: /Attention order/ });
     expect(chip.getAttribute('title')).toBe(
-      'Sort the machines by the work on them: true positives that wait, then open leads, then departures in the last 7 days, then a campaign.',
+      'Sort the machines by the work on them: true positives that wait, then open leads, then a campaign that waits, then departures in the last 7 days, then each other campaign.',
     );
     fireEvent.click(chip);
     await waitFor(() =>

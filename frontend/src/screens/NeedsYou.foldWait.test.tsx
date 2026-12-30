@@ -46,7 +46,13 @@ afterEach(cleanup);
 describe('the wait of the line of equal results', () => {
   it('states the longest wait of its rows', async () => {
     const line = await fold([inv(1, ago(2)), inv(2, ago(14)), inv(3, ago(7)), inv(4, null)]);
-    expect(within(line).getByTestId('needs-you-fold-wait')).toHaveTextContent(/^Longest wait: 14 minutes$/);
+    expect(within(line).getByTestId('needs-you-fold-wait')).toHaveTextContent(/^Longest wait 14 minutes$/);
+  });
+
+  // "Longest wait: under 1 minute" took two lines and broke before "minute".
+  it('states a wait under one minute', async () => {
+    const line = await fold([inv(1, ago(0)), inv(2, ago(0)), inv(3, ago(0))]);
+    expect(within(line).getByTestId('needs-you-fold-wait')).toHaveTextContent(/^Longest wait Under 1 minute$/);
   });
 
   it('NEGATIVE CONTROL: a row that this tab decided does not count', async () => {
@@ -63,7 +69,7 @@ describe('the wait of the line of equal results', () => {
     });
     await waitFor(() =>
       expect(within(screen.getByTestId('needs-you-fold')).getByTestId('needs-you-fold-wait')).toHaveTextContent(
-        /^Longest wait: 7 minutes$/,
+        /^Longest wait 7 minutes$/,
       ),
     );
   });

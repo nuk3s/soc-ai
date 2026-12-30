@@ -28,9 +28,11 @@ import { bulkResultLine, bulkTone, noWriteLine, onTruePositiveWords } from '../.
 import { useDemoCopy } from '../../lib/demoCopy';
 import { refreshNeedsYou } from '../../lib/needsYou';
 import {
+  HIDE_RULES,
   RULE_REASON_CHIPS,
   RULE_REASON_UNIT,
   RULE_SECTION_LABEL,
+  SHOW_RULES,
   autoAckFailedWords,
   ruleAckLabel,
   ruleCountChangedWords,
@@ -171,7 +173,7 @@ export function RuleStrip({
             aria-expanded={open}
             onClick={onToggle}
           >
-            {open ? 'Hide the rules' : 'Show the rules'}
+            {open ? HIDE_RULES : SHOW_RULES}
           </Button>
         )}
       </div>

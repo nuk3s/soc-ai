@@ -334,10 +334,10 @@ describe('what the hunt found', () => {
   });
 
   it('reads the short label of an outcome from the verdicts', () => {
-    expect(outcomeChipLabel('threats_confirmed', '1 confirmed · 0 need more info · of 1 threat finding')).toBe(
+    expect(outcomeChipLabel('threats_confirmed', '1 confirmed, 0 need more info, of 1 threat finding')).toBe(
       'Threats confirmed',
     );
-    expect(outcomeChipLabel('no_threat_confirmed', '0 confirmed · 2 false positives · of 2 threat findings')).toBe(
+    expect(outcomeChipLabel('no_threat_confirmed', '0 confirmed, 2 false positives, of 2 threat findings')).toBe(
       'No threat confirmed',
     );
     expect(outcomeChipLabel('not_confirmed', 'Did not confirm a threat · 1 finding needs more info')).toBe(
@@ -381,7 +381,7 @@ describe('what the hunt found', () => {
       threatFindingCount: 1,
     });
     expect(supportLine(data)).toBe(
-      '2 findings: 1 threat finding, 1 visibility gap. Verdicts: 1 confirmed · 0 need more info · of 1 threat finding.',
+      '2 findings: 1 threat finding, 1 visibility gap. Verdicts: 1 confirmed, 0 need more info, of 1 threat finding.',
     );
   });
 
@@ -413,7 +413,7 @@ describe('what the hunt found', () => {
       findingsConfirmed: 1,
       threatFindingCount: 1,
     });
-    expect(supportLine(data)).toBe('Verdicts: 1 confirmed · 0 need more info · of 1 threat finding.');
+    expect(supportLine(data)).toBe('Verdicts: 1 confirmed, 0 need more info, of 1 threat finding.');
   });
 
   it('counts a threat found that no investigation judged', () => {
@@ -423,7 +423,7 @@ describe('what the hunt found', () => {
         outcome: 'threat_found',
         findings: [finding('a'), finding('b'), finding('gap', { category: 'visibility_gap' })],
       }),
-    ).toBe('0 confirmed · 2 with no verdict yet · of 2 threat findings');
+    ).toBe('0 confirmed, 2 with no verdict yet, of 2 threat findings');
   });
 
   // Round 3, H1: "needs more info" is the name of a verdict. A finding with
@@ -443,11 +443,11 @@ describe('what the hunt found', () => {
         finding('c'),
       ],
     });
-    expect(threatCounts(data)).toBe('1 confirmed · 1 needs more info · 1 with no verdict yet · of 3 threat findings');
+    expect(threatCounts(data)).toBe('1 confirmed, 1 needs more info, 1 with no verdict yet, of 3 threat findings');
     // NEGATIVE CONTROL: with no finding that lacks a verdict, the sentence
     // keeps its one form.
     const judged = hunt({ ...data, threatFindingCount: 2, findings: data.findings.slice(0, 2) });
-    expect(threatCounts(judged)).toBe('1 confirmed · 1 needs more info · of 2 threat findings');
+    expect(threatCounts(judged)).toBe('1 confirmed, 1 needs more info, of 2 threat findings');
   });
 
   // hunt-f1: the brief read "0 confirmed · 4 need more info" beside a card
@@ -470,7 +470,7 @@ describe('what the hunt found', () => {
         finding('d', inv('inv-d', null, 'running')),
       ],
     });
-    expect(threatCounts(data)).toBe('1 confirmed · 3 with no verdict yet · of 4 threat findings');
+    expect(threatCounts(data)).toBe('1 confirmed, 3 with no verdict yet, of 4 threat findings');
     // The flow strip reads the same counts.
     const counts = huntVerdictCounts(data as FlowHunt);
     expect(counts).toEqual({ confirmed: 1, falsePositives: 0, threatFindings: 4, noVerdict: 3 });
@@ -490,7 +490,7 @@ describe('what the hunt found', () => {
     });
     // The confirmed count is the count of the server. The card of b shows
     // no verdict, and the sentence says so (round 3, H1).
-    expect(threatCounts(data)).toBe('0 confirmed · 1 needs more info · 1 with no verdict yet · of 2 threat findings');
+    expect(threatCounts(data)).toBe('0 confirmed, 1 needs more info, 1 with no verdict yet, of 2 threat findings');
   });
 
   it('NEGATIVE CONTROL: a hunt with no threat finding states no count sentence', () => {

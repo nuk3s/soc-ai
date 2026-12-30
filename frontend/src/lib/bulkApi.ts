@@ -171,6 +171,11 @@ export interface BulkPress {
    *  not count them, and the words of the fact. Absent on an older server. */
   not_counted?: number;
   not_counted_note?: string;
+  /** True when a part of the grid did not answer the read of an alert group,
+   *  and the words of the fact. The state is then never `done`. A skipped group
+   *  states the fact in its hint. Absent on an older server. */
+  read_incomplete?: boolean;
+  read_incomplete_note?: string;
   can_undo: boolean;
   undo_of: number | null;
   undone_at: string | null;

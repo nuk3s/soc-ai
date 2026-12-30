@@ -415,6 +415,7 @@ async def close_leads(
     activity forms its own observation. A lead with one observation of
     another type is no lead of the campaign, so it stays open.
     """
+    from soc_ai.campaigns import service  # noqa: PLC0415 - cycle
     from soc_ai.store import leads as leads_store  # noqa: PLC0415 - the store reads this module
 
     ids = (
@@ -426,10 +427,14 @@ async def close_leads(
             )
         )
     ).all()
+    # The hand of the record is soc-ai, so the note names the person who decided (P-09).
+    who = service.decider_words(
+        await db.scalar(select(Campaign.decided_by).where(Campaign.id == int(campaign_id)))
+    )
     note = (
-        f"The analyst authorized the activity of campaign {int(campaign_id)}."
+        f"{who} authorized the activity of campaign {int(campaign_id)}."
         if reason == leads_store.CAMPAIGN_AUTHORIZED_REASON
-        else f"The analyst closed campaign {int(campaign_id)}."
+        else f"{who} closed campaign {int(campaign_id)}."
     )
     closed: list[int] = []
     for lead_id in ids:
@@ -593,11 +598,25 @@ def _lead_title(lead: Lead) -> str:
 
 
 async def _hunted(db: AsyncSession, leads: Sequence[Lead]) -> set[int]:
-    """The leads among ``leads`` that had a hunt, of any status."""
+    """The leads among ``leads`` whose hunt ended, with any result.
+
+    A lead whose attached hunt is in progress is left out. Its stored state
+    is ``hunting``, and the page read "Hunted" over the hunt in progress.
+    """
+    from soc_ai.store import leads as leads_store  # noqa: PLC0415 - the store reads this module
+
     out = {int(lead.id) for lead in leads if lead.hunt_id}
     for chunk in chunked(sorted({int(lead.id) for lead in leads})):
         rows = await db.scalars(select(Hunt.lead_id).where(Hunt.lead_id.in_(chunk)))
         out.update(int(i) for i in rows.all() if i is not None)
+    attached = {str(lead.hunt_id): int(lead.id) for lead in leads if lead.hunt_id}
+    for names in chunked(sorted(attached)):
+        open_hunts = await db.scalars(
+            select(Hunt.id).where(
+                Hunt.id.in_(names), Hunt.status.in_(leads_store.HUNT_RUNNING_STATUSES)
+            )
+        )
+        out -= {attached[str(i)] for i in open_hunts.all()}
     return out
 
 

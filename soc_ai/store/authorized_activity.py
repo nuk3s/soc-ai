@@ -340,6 +340,27 @@ _ACCESS_VERB = re.compile(
 )
 
 
+# "No authorized login explains this session." says that no authorization covers
+# the session, so it denies the authorization of the activity. The authorized
+# person or login is the subject of the verb: "No record explains how the
+# authorized user opened the session." is a gap. "Accounts" is a noun in "the
+# authorized accounts for the login", and that phrase names no verb.
+_AUTHORIZED_ONE = r"\bauthori[sz]ed (?:user |account )?(?:account|user|log(?:in|on)|session)s?\b"
+_EXPLAINS_SESSION = re.compile(
+    _AUTHORIZED_ONE
+    + r"(?:\s+(?!\w+ed\b|(?:is|are|was|were|has|had|who|how|why|to)\b)[\w'\u2019-]+){0,8}?"
+    r"\s+(?:explains?|(?<!authorized )(?<!authorised )(?<!user )account for"
+    r"|(?<!authorized )(?<!authorised )accounts for)\b"
+    r"|\b(?:explained|accounted for) by (?:an?|any|the) "
+    + _AUTHORIZED_ONE
+    + r"|\bwhether\b[^,;]{0,200}?\bby (?:an?|any|the) "
+    + _AUTHORIZED_ONE,
+    re.IGNORECASE,
+)
+# A sentence that names a file or a key is about the evidence.
+_FILE_OR_KEY = re.compile(r"\b(?:files?|\w*keys?)\b", re.IGNORECASE)
+
+
 def _is_about_access(sentence: str) -> bool:
     """True when a sentence names no activity, and each verb of it fits a login."""
     return not _ACTIVITY_WORD.search(sentence) and all(
@@ -354,8 +375,15 @@ def denies_activity_authorization(sentence: str) -> bool:
     authorized_keys file was not read." is a gap of the evidence, and an
     authorization of the activity does not close it. A sentence that this rule
     cannot place is a denial.
+
+    "No authorized login explains this session." is a denial, and "whether this
+    session is by an authorized user" is one too, when the sentence names no
+    file and no key. Known limit: "No record shows which authorized account made
+    these connections." stays, because it asks for the account.
     """
     rest = _ACCESS_TERM.sub(" ", sentence)
+    if _EXPLAINS_SESSION.search(rest) and not _FILE_OR_KEY.search(sentence):
+        return denies_authorization(sentence)
     if _is_about_access(rest):
         rest = _LOGIN_TERM.sub(" login ", rest)
         # "No authorized user is on file." names no login and no session.

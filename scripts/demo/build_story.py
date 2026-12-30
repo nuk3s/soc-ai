@@ -78,6 +78,7 @@ from scripts.encoded_leaks import parse_frame, question_name  # noqa: E402
 from soc_ai.demo.fixtures import FIXTURES_VERSION, SEEDED_TABLES, shift_tree  # noqa: E402
 from soc_ai.hunting.leads import MAX_DOCUMENT_IDS  # noqa: E402
 from soc_ai.so_client.fields import detection_kind_of_alert_payload  # noqa: E402
+from soc_ai.store.by_itself import SCHEDULER_ACTOR  # noqa: E402
 
 RECORDED = REPO / "scripts" / "demo" / "recorded_runs.json"
 OUT = REPO / "soc_ai" / "demo" / "fixtures.json"
@@ -225,8 +226,9 @@ REPLAY_ALERT_AGO: dict[str, float] = {
     "9F4kTp8BwxVkvmc70zZ9": 2.0,  # Cobalt Strike beacon from ws-eng-05
 }
 
-# Who started each recorded run. The test grid recorded "demo".
-_AUTO = "auto-triage"
+# Who started each recorded run. The test grid recorded "demo". This is the actor that the
+# automatic triage of a deployment stores, so Needs you lists the work as done by itself.
+_AUTO = SCHEDULER_ACTOR
 
 EMOTET_INV = "01DEMOPGZVMA2X3SZFE25S10GS"
 BZAR_INV = "01DEMOMN84EQQ566EMY50AFMFS"
@@ -543,6 +545,32 @@ SMB_RULE = "ET POLICY SMB2 NT Create AndX Request For an Executable File"
 FOLLOWUP_INV = demo_id("followup-bkp01")
 
 
+def _change_verdict(
+    run: dict[str, Any], *, by: str, at: datetime, verdict: str, reason: str
+) -> None:
+    """Change the verdict of a run as the verdict control of the page does.
+
+    The record has the form of ``store.investigations.resolve``. The steps of the run keep
+    the verdict of soc-ai.
+    """
+    from soc_ai.api.webui.routes_actions import _override_actions, _override_headline
+
+    headline = _override_headline(by, reason)
+    run["report"] = {
+        **run["report"],
+        "recommended_actions": _override_actions(
+            verdict, user=by, rule_name=run["rule_name"], headline=headline
+        ),
+        "resolution": {
+            "original_verdict": run["verdict"],
+            "resolved_via": "manual",
+            "resolved_by": by,
+            "resolved_at": at_iso(at),
+        },
+    }
+    run.update(verdict=verdict, confidence=1.0, rationale=headline)
+
+
 def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     sales04, c2 = st.ip_of("ws-sales-04"), st.EMOTET_C2
@@ -634,7 +662,8 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
                             "Isolate the host and reset the credentials of its user."
                         ),
                     },
-                    "rationale": "A periodic beacon to a known Emotet C2 is an active infection.",
+                    "rationale": f"{st.ip_of('ws-sales-04')} contacts a known Emotet command server every "
+                    "120 seconds.",
                 }
             ],
         )
@@ -701,7 +730,7 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
                         "alert_id": SMB_ALERT,
                         "comment": "PsExec service write from the IT jump host.",
                     },
-                    "rationale": "An administrator push from the jump host.",
+                    "rationale": f"jump01 ({jump}) pushed a tool to fs01 ({fs}) with PsExec, as the IT team does.",
                 }
             ],
         )
@@ -718,14 +747,14 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
         alert=nmi_alert,
         started=started,
         minutes=4.2,
-        verdict="true_positive",
-        confidence=0.81,
+        verdict="needs_more_info",
+        confidence=0.6,
         summary=(
             f"bkp01 ({bkp}) uploaded 4.2 GB to {st.R2_STORAGE} over 9 hours. The backup job "
             "of bkp01 writes to a different provider on a nightly schedule, and this upload "
             f"ran outside it. {st.ADMIN_ACCOUNT} logged on to bkp01 over SSH 10 minutes before "
-            "the upload started, and that account runs no backup job. Data left the network. "
-            "Treat it as exfiltration."
+            "the upload started, and that account runs no backup job. The grid holds no record "
+            "of the reason, so soc-ai cannot tell whether a person planned the upload."
         ),
         opening="The first investigation left two questions open. I read the backup job and the logons.",
         steps=[
@@ -760,29 +789,17 @@ def authored_investigations(recorded: dict[str, dict[str, Any]]) -> list[dict[st
             "tool t_query_events_oql returned 1 hits",
             f"tool t_query_events_oql:user.name={st.ADMIN_ACCOUNT}",
         ],
-        actions=[
-            {
-                "tool_name": "escalate_to_case",
-                "tool_args": {
-                    "alert_id": nmi_alert.get("id"),
-                    "case_title": "Upload of 4.2 GB from bkp01 to unknown cloud storage",
-                    "case_description": (
-                        "bkp01 uploaded 4.2 GB to a bucket nobody owns. "
-                        f"{st.ADMIN_ACCOUNT} logged on 10 minutes before the upload started. "
-                        "Join this case to the PsExec case."
-                    ),
-                },
-                "rationale": "Data left the network through an account the attacker holds.",
-            },
-            {
-                "tool_name": "add_case_comment",
-                "tool_args": {
-                    "comment": f"The same account, {st.ADMIN_ACCOUNT}, ran DCSync two days ago.",
-                },
-                "rationale": "Link the upload to the DCSync finding.",
-            },
-        ],
+        actions=[],
         started_by="r.patel",
+    )
+    # The grid does not say whether a person planned the upload, and an analyst asked. The
+    # change is on Needs you until a person escalates.
+    _change_verdict(
+        run,
+        by=st.ANALYSTS[1],
+        at=ago(hours=9, minutes=20),
+        verdict="true_positive",
+        reason=f"The owner of {st.ADMIN_ACCOUNT} planned no upload",
     )
     out.append(run)
     out += rule_decision_runs()
@@ -877,7 +894,10 @@ def rule_decision_runs() -> list[dict[str, Any]]:
                     {
                         "tool_name": "ack_alert",
                         "tool_args": {"alert_id": alert_id},
-                        "rationale": "A known backup client of the workstations.",
+                        "rationale": (
+                            f"{name} ({src}) synced files to {st.CLOUD_SYNC} with the backup "
+                            "client of the workstations."
+                        ),
                     }
                 ],
                 extra_events=held,
@@ -2600,8 +2620,9 @@ def observation_rows(alert_ids: dict[str, str], facts: dict[str, Any]) -> list[d
             FOLLOWUP_INV,
             "bkp01",
             "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN",
-            0.81,
-            9.6,
+            # The verdict that r.patel set, and its time.
+            1.0,
+            9.33,
         ),
     )
     for oid, inv_id, host, rule, conf, hours in alert_rows:
@@ -3465,7 +3486,7 @@ _BACKTEST_ROWS: tuple[tuple[str, str, str, float, str], ...] = (
         "false_positive",
         "false_positive",
         0.93,
-        "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup.",
+        "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup.",
     ),
     (
         BEACON_RULE,
@@ -3486,7 +3507,7 @@ _BACKTEST_ROWS: tuple[tuple[str, str, str, float, str], ...] = (
         "false_positive",
         "false_positive",
         0.88,
-        "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01.",
+        "The scanner scan01 of the IT team sent a test string to web01.",
     ),
     (
         "ET INFO Packed Executable Download",
@@ -3521,15 +3542,19 @@ _BACKTEST_ROWS: tuple[tuple[str, str, str, float, str], ...] = (
         "true_positive",
         "needs_more_info",
         0.5,
-        "jump01 asked for one service ticket with a weak cipher. One request does not show an "
-        "attack.",
+        # The address and not the name: no record of this alert holds the name jump01, and the
+        # check of the machine names then drops the sentence on the test bench.
+        f"{st.ip_of('jump01')} asked for one service ticket with a weak cipher. One request does "
+        "not show an attack.",
     ),
 )
 
-# Why a replay asks for a case, by its verdict.
-_REPLAY_ESCALATE = {
+# The end of the reason of a replay, by its verdict. The reason starts with the
+# summary, because a row states its first sentence: what the machine did.
+_REPLAY_END = {
+    "false_positive": "The evidence of the replay is benign.",
     "true_positive": "The replay found the threat again.",
-    "needs_more_info": "The replay did not settle the verdict. An analyst found a threat in this alert before.",
+    "needs_more_info": "An analyst found a threat in this alert before.",
 }
 BACKTEST_NEW = demo_id("backtest-newest")
 BACKTEST_CANCELLED = demo_id("backtest-cancelled")
@@ -3561,13 +3586,13 @@ def backtest_rows(
             {
                 "tool_name": "ack_alert",
                 "tool_args": {"alert_id": alert_id, "comment": summary},
-                "rationale": "Benign by the evidence of the replay.",
+                "rationale": f"{summary} {_REPLAY_END[verdict]}",
             }
             if verdict == "false_positive"
             else {
                 "tool_name": "escalate_to_case",
                 "tool_args": {"alert_id": alert_id, "case_title": rule},
-                "rationale": _REPLAY_ESCALATE[verdict],
+                "rationale": f"{summary} {_REPLAY_END[verdict]}",
             }
         )
         run = authored_run(
@@ -4087,7 +4112,8 @@ def build(recorded_path: Path = RECORDED) -> dict[str, Any]:  # noqa: PLR0915 - 
     _state_kinds(all_runs + bt_replays)
     _flag_ends(all_runs + bt_replays)
     give_fallback_context(next(r for r in all_runs if r["id"] == FALLBACK_INV), alerts)
-    known = {d["_id"] for d in alerts}
+    # The states bring the documents of their own rows.
+    known = {d["_id"] for d in [*alerts, *states.documents]}
     documents = cited_documents(all_runs, known) + windows_documents() + network_documents()
     documents += story_documents()
     documents += lookup_documents(alerts, replays, documents)

@@ -19,6 +19,8 @@ import pytest
 from playwright.sync_api import Page
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -38,7 +40,7 @@ def test_every_seeded_investigation_opens(page: Page, demo_mode_stack: dict) -> 
     failures: dict[str, str] = {}
     for inv_id in ids:
         errors.clear()
-        page.goto(f"{base}/app/investigation/{inv_id}", wait_until="networkidle")
+        open_page(page, f"{base}/app/investigation/{inv_id}")
         try:
             page.wait_for_selector(f"{_LOADED}, {_CRASH}", timeout=_WAIT_MS)
         except PlaywrightTimeout:

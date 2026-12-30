@@ -14,6 +14,8 @@ from soc_ai.eval.synth_loader import (
     load_all_scenarios,
 )
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 SCENARIOS_DIR = Path(__file__).parent.parent / "soc_ai" / "eval" / "synth_scenarios"
 RUN_TIME = datetime(2026, 5, 13, 22, 30, 0, tzinfo=UTC)
 

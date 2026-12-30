@@ -374,7 +374,7 @@ class TestRedosBounds:
         regex COMPILATION and so failed cold while passing warm (fixed by
         warming outside the timed section), then failed at 2.34s against a 2.0s
         bound on 2026-08-07 purely from CPU contention. The growth over a 4x
-        input is load-invariant (tests/scaling.py). A doubled input with a bound
+        input, in CPU time, is load-invariant (tests/scaling.py). A doubled input with a bound
         of 3.0 has only a 1.5x margin over a linear 2.0, and the same check
         elsewhere read 3.16 on a loaded GitHub runner.
         """

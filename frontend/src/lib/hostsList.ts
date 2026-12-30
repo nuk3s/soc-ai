@@ -30,9 +30,10 @@ export const MACHINE_SORT_KEYS: readonly MachineSortKey[] = [
 ];
 
 /** The default order: the work on a machine first. True positives that
- *  wait, then open leads, then departures in 7 days, then a campaign. The
- *  list opened in the order of the last seen time, and it did not lead to the
- *  machines that need attention (usability study 2026-11-22, C14). */
+ *  wait, then open leads, then a campaign that waits, then departures in 7
+ *  days, then each other campaign. The list opened in the order of the last
+ *  seen time, and it did not lead to the machines that need attention
+ *  (usability study 2026-11-22, C14; the campaign, E-25). */
 export const DEFAULT_MACHINE_SORT: MachineSortKey = 'attention';
 
 /** The first direction a header click applies. Names and addresses read A to

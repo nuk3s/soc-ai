@@ -211,6 +211,19 @@ describe('the tab counts', () => {
     );
   });
 
+  it('prints no line for the leads of a campaign, and does not count them as waiting on auto-hunt', async () => {
+    vi.mocked(getLeadCounts).mockImplementation(async () => {
+      const answer = leadCountsOf((status) => (status === 'all' ? 75 : (COUNTS[status] ?? 0)));
+      answer.counts.all = { ...answer.counts.all!, in_campaign: 2 };
+      return answer;
+    });
+    mountBound();
+    // 75 leads, 70 in a state tab, and 2 in a campaign.
+    const note = await screen.findByTestId('leads-queued-note');
+    expect(note.textContent).toBe('3 new leads wait on auto-hunt. The All tab lists them.');
+    expect(screen.getByTestId('leads-strip')).not.toHaveTextContent(/wait on their campaign/);
+  });
+
   it('states no number on a tab whose count the server did not answer', async () => {
     vi.mocked(getLeadCounts).mockImplementation(async () =>
       leadCountsOf((status) => (status === 'closed' ? undefined : (COUNTS[status] ?? 0))),

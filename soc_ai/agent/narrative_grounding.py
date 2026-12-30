@@ -777,6 +777,8 @@ def ground_host_coverage_claims(report: Any, subjects: list[CoverageSubject]) ->
 # host pages had no name for either address. Only a prompt forbade the invented
 # name. The rule here is ground it or strip it: the address takes the place of
 # a name that no record holds, and a name with no address loses its sentence.
+# The model wrote the address too, so it counts only when a record holds it:
+# "scan01 (10.20.0.99)" must not put an invented address in the report.
 # No text says that one went.
 #
 # The candidates are narrow, because the check changes a report and can lower a
@@ -899,8 +901,45 @@ _MARK = r"[`'\"*]{0,2}"
 _NAME_START = r"(?<![\w./\\@:=%$-])"
 _IPV6 = r"(?<![0-9A-Fa-f.:])[0-9A-Fa-f]{0,4}(?::[0-9A-Fa-f]{0,4}){2,7}(?![0-9A-Fa-f:])"
 _ANY_ADDRESS = re.compile(rf"(?:{_IPV4.pattern})|(?:{_IPV6})")
+# After an address of a record: the size or the mask of a network, with any character
+# after it ("10.20.0.0/24.", "10.20.0.0/24-a"). JSON can write the slash as "\/". In
+# "10.20.0.4/10.20.0.5" the slash stands between two addresses. A number above the host
+# size is no size: "10.20.0.40/443" holds an address and a port.
+_RECORD_SLASH = r"\\?/(?!(?!255\.|0\.)(?:\d{1,3}\.){3}\d{1,3}(?!\.?\d))"
+_RECORD_V4 = r"(?:\d{1,3}\.){3}\d{1,3}"
+_RECORD_NETWORK = (
+    rf"(?:{_RECORD_V4}{_RECORD_SLASH}(?:255\.(?:\d{{1,3}}\.){{2}}\d|0?(?:3[0-2]|[12]\d|0?\d)(?!\d))"
+    rf"|{_IPV6}{_RECORD_SLASH}(?:12[0-8]|1[01]\d|0?\d?\d)(?!\d))"
+)
+_RECORD_VALUE = rf"(?:{_RECORD_V4}|{_IPV6})"
+# Each address that a record holds as a whole value. A longer number, a domain name
+# ("4.0.20.10.in-addr.arpa") and a network ("10.20.0.0/24") hold no address. The host
+# of a URL is an address, and "/24" after it is a path. The record text can be JSON
+# inside a string, where "\n" is two characters.
+_RECORD_ADDRESS = re.compile(
+    r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))(?<![A-Za-z0-9]\.)"
+    rf"(?:(?<=//)|(?<=/\\/)|(?!{_RECORD_NETWORK}))"
+    rf"{_RECORD_VALUE}(?![A-Za-z0-9]|\.[A-Za-z0-9])"
+)
 # The number after the slash of a network, such as "10.20.0.0/24".
 _NETWORK_SIZE = re.compile(r"/\d")
+# What the sentence rule reads as an address in a text of the report: four number groups,
+# valid or not, or an IPv6 address, each with the size or the mask of a network after it.
+# More number groups ("1.3.6.1.4.1") and a reverse name ("4.0.20.10.in-addr.arpa") are no
+# address, and "::F" in "[Convert]::FromBase64String" is none.
+_TEXT_ADDRESS = re.compile(
+    r"(?<![A-Za-z0-9])(?<!\d\.)"
+    r"(?:(?P<v4>\d+(?:\.\d+){3})(?!\.\d|\.in-addr\b)"
+    r"|(?P<v6>[0-9A-F]{0,4}(?::[0-9A-F]{0,4}){2,7})(?!:))(?![A-Za-z0-9])"
+    r"(?:/(?P<size>\d{1,3}(?:\.\d{1,3}){3}|\d{1,3})(?!\d))?",
+    re.IGNORECASE,
+)
+# A stop that ends no sentence: in brackets, or after a short form such as "i.e.".
+_BRACKETS = re.compile(r"\([^()\n]*\)|\[[^\[\]\n]*\]")
+_SHORT_FORM = re.compile(r"\b(?:i\.e|e\.g|a\.k\.a|vs|cf|viz|incl|resp)\.(?=\s)", re.IGNORECASE)
+_INNER_STOP = re.compile(r"[.!?]+(?=\s)")
+_HIDE_STOPS = str.maketrans(".!?", "\ue000\ue001\ue002")
+_SHOW_STOPS = str.maketrans("\ue000\ue001\ue002", ".!?")
 # The networks of a site. ``is_private`` holds more, such as the documentation nets.
 _INTERNAL_NETS = tuple(
     ip_network(net)
@@ -1062,6 +1101,14 @@ def _name_pattern(name: str) -> str:
     return rf"(?:(?<![A-Za-z0-9])|(?<=\\[nrt])){re.escape(name)}(?![A-Za-z0-9])"
 
 
+def _whole_value(text: str) -> str:
+    """The pattern of ``text`` in a record, with no longer number or name around it."""
+    return (
+        r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))(?<![A-Za-z0-9]\.)"
+        rf"{re.escape(text)}(?![A-Za-z0-9]|\.[A-Za-z0-9])"
+    )
+
+
 def _label(name: str) -> str:
     """The name of the machine in a full domain name: "vpn01" of "VPN01.corp.example"."""
     return name.lower().split(".", 1)[0]
@@ -1202,7 +1249,7 @@ def _bracket_text(inner: str) -> tuple[str, str | None] | None:
     found = _bracket_addresses(inner)
     if not found:
         return None
-    if len(set(found)) > 1:
+    if len({_normal_form(a) for a in found}) > 1:
         return inner.strip(), None
     address, rest = found[0], []
     shown = address
@@ -1244,10 +1291,35 @@ def _is_address(text: str) -> bool:
     return True
 
 
+def _hide_inner_stops(text: str) -> str:
+    """``text`` with a mark for each stop that ends no sentence."""
+
+    def _hide(m: re.Match[str]) -> str:
+        return m.group(0).translate(_HIDE_STOPS)
+
+    out = _BRACKETS.sub(lambda m: _INNER_STOP.sub(_hide, m.group(0)), text)
+    return _SHORT_FORM.sub(_hide, out)
+
+
+def _is_network(address: str, size: str) -> bool:
+    """True for a size or a mask below the host size. "/32" is one IPv4 address."""
+    try:
+        net = ip_network(f"{address}/{size}", strict=False)
+    except ValueError:
+        return False
+    return net.prefixlen < net.max_prefixlen
+
+
+def _normal_form(address: str) -> str:
+    """One form for each way to write an address: "FD00:0:0::5" is "fd00::5"."""
+    return str(ip_address(address))
+
+
 class _NameClaim(NamedTuple):
     """A word in the place of a machine name.
 
-    ``address`` is "" for a word alone, and None beside more than one address.
+    ``address`` is "" for a word alone, and None beside more than one address or
+    beside an address that no record holds. ``invented`` is True for the last one.
     ``accepted`` says that the word names a machine. ``sure`` says that the word
     itself or a machine word before it says so, with no help of the address.
     """
@@ -1256,6 +1328,7 @@ class _NameClaim(NamedTuple):
     address: str | None
     accepted: bool
     sure: bool
+    invented: bool = False
 
 
 class MachineNameCheck:
@@ -1263,7 +1336,8 @@ class MachineNameCheck:
 
     Build it with every text of the report, because a name can stand beside its
     address in the summary and alone in the text of the case. ``internal_cidrs``
-    adds the internal networks of the settings to the private ranges.
+    adds the internal networks of the settings to the private ranges. The check reads
+    an address only in a sentence that holds one of its ``names``.
     """
 
     def __init__(
@@ -1272,18 +1346,26 @@ class MachineNameCheck:
         self._records = records
         self._nets = (*_INTERNAL_NETS, *internal_cidrs)
         self._held: dict[str, bool] = {}
+        self._addresses = {
+            _normal_form(m.group(0))
+            for m in _RECORD_ADDRESS.finditer(records)
+            if _is_address(m.group(0))
+        }
         claims = [
             claim for text in texts for claim in self._claims(text) if self._unheld(claim.name)
         ]
         accepted = {_label(claim.name) for claim in claims if claim.accepted}
-        self._sure = {_label(claim.name) for claim in claims if claim.sure}
+        # A name beside an invented address gets no benefit of the doubt: its sentence
+        # must go, or the name and the address stay in the report.
+        self._sure = {_label(claim.name) for claim in claims if claim.sure or claim.invented}
         addresses: dict[str, set[str | None]] = {label: set() for label in accepted}
         for claim in claims:
             # Another place of an accepted name can give one more address.
             if _label(claim.name) in accepted and claim.address != "":
                 addresses[_label(claim.name)].add(claim.address)
         # The address of each name that no record holds. None for a name with no
-        # address, and for a name beside two: nothing says which one it means.
+        # address that a record holds, and for a name beside two: nothing says
+        # which one it means.
         self.names: dict[str, str | None] = {
             name: next(iter(seen)) if len(seen) == 1 else None
             for name, seen in sorted(addresses.items())
@@ -1304,21 +1386,68 @@ class MachineNameCheck:
             inner = m.group("round") or m.group("square")
             shown = _bracket_text(inner)
             if shown is not None and _names_machine(m):
-                sure = _says_machine(m)
-                internal = all(_is_internal(a, self._nets) for a in _bracket_addresses(inner))
-                yield _NameClaim(m.group("name"), shown[1], sure or internal, sure)
+                sure, beside = _says_machine(m), _bracket_addresses(inner)
+                internal = all(_is_internal(a, self._nets) for a in beside)
+                yield self._claim(m.group("name"), shown[1], beside, sure or internal, sure)
         for pattern in _PAIRS:
             for m in pattern.finditer(text):
                 address = m.group("address")
                 if _names_machine(m) and _is_address(address):
                     sure = _says_machine(m)
                     internal = pattern not in _COMMA_PAIRS and _is_internal(address, self._nets)
-                    yield _NameClaim(m.group("name"), address, sure or internal, sure)
+                    yield self._claim(m.group("name"), address, [address], sure or internal, sure)
         for pattern in (_PADDED_NAME, _NAME_AFTER_NOUN):
             for m in pattern.finditer(text):
                 noun = m.groupdict().get("noun")
                 if _names_machine(m) and _stands_alone(m.group("name"), noun):
                     yield _NameClaim(m.group("name"), "", True, True)
+
+    def _claim(
+        self, name: str, address: str | None, beside: list[str], accepted: bool, sure: bool
+    ) -> _NameClaim:
+        """The claim for a name with the addresses ``beside`` it. An invented one gives none."""
+        if not self._holds(beside):
+            return _NameClaim(name, None, accepted, sure, invented=True)
+        return _NameClaim(name, address and _normal_form(address), accepted, sure)
+
+    def _holds(self, addresses: Iterable[str]) -> bool:
+        """True when a record holds each address. No other address takes the place of a name."""
+        return all(_is_address(a) and _normal_form(a) in self._addresses for a in addresses)
+
+    def _addresses_hold(self, sentence: str) -> bool:
+        """True when a record holds each address of ``sentence``. A network is no address."""
+        pos = 0
+        while m := _TEXT_ADDRESS.search(sentence, pos):
+            address, size = m.group("v4") or m.group("v6"), m.group("size")
+            pos = m.end()
+            if m.group("v6") and not _is_address(address):
+                # "fd00::5: the host" has a colon of the sentence at the end.
+                address = address.removesuffix(":")
+                if not _is_address(address):
+                    continue  # a time or a MAC address
+            if not _is_address(address):
+                if not re.search(_whole_value(address), self._records):
+                    return False
+            else:
+                # The host of a URL is an address, and "/24" after it is a path.
+                in_url = sentence.endswith("//", 0, m.start())
+                if size and not in_url and _is_network(address, size):
+                    continue
+                if not self._holds([address]):
+                    return False
+            if size:
+                pos = m.start("size")  # "10.20.0.4/10.20.0.5" holds two
+        return True
+
+    def _without_unheld_addresses(self, text: str) -> str:
+        """``text`` with no sentence that holds a name of the check and an unheld address."""
+        mentions = [_mention(name) for name in self.names]
+
+        def _drop(sentence: str) -> bool:
+            named = any(not _names_a_file(m) for p in mentions for m in p.finditer(sentence))
+            return named and not self._addresses_hold(sentence)
+
+        return strip_sentences(_hide_inner_stops(text), _drop).translate(_SHOW_STOPS)
 
     def _unheld(self, name: str) -> bool:
         """True when no record holds the name. A record of "web01" holds "web01.example.com"."""
@@ -1338,23 +1467,32 @@ class MachineNameCheck:
     def text(self, text: str, *, keep_unsure: bool = False) -> str:
         """``text`` with the address in the place of each name, or with no such sentence.
 
-        With ``keep_unsure``, a sentence goes only for a name that is sure.
+        The sentence rule comes first, on the text as the model wrote it. A sentence
+        that holds a name of the check and an address that no record holds goes, in
+        each form and also with ``keep_unsure``. A network ("10.20.0.0/24") is no
+        address of a machine, and the rule does not read it. A sentence with no name of
+        the check stays as it is.
+        Then the address takes the place of each name. A sentence with a name that has
+        no address goes. With ``keep_unsure``, it goes only for a name that is sure.
         """
         if not self.names or not text:
             return text
 
         def _bracket(m: re.Match[str]) -> str:
-            shown = _bracket_text(m.group("round") or m.group("square"))
-            return m.group(0) if shown is None or not self._gone(m.group("name")) else shown[0]
+            inner = m.group("round") or m.group("square")
+            shown = _bracket_text(inner)
+            if shown is None or not self._gone(m.group("name")):
+                return m.group(0)
+            return shown[0] if self._holds(_bracket_addresses(inner)) else m.group(0)
 
         def _pair(m: re.Match[str]) -> str:
-            if not self._gone(m.group("name")):
+            if not self._gone(m.group("name")) or not self._holds([m.group("address")]):
                 return m.group(0)
             more = m.groupdict()
             rest = (more.get("rest") or "").strip(",; \t")
             return f"{m.group('address')}{more.get('port') or ''}" + (f" ({rest})" if rest else "")
 
-        out = _NAME_THEN_BRACKET.sub(_bracket, text)
+        out = _NAME_THEN_BRACKET.sub(_bracket, self._without_unheld_addresses(text))
         for pattern in _PAIRS:
             out = pattern.sub(_pair, out)
         # A name with no address, and a domain name below the name of the machine.
@@ -1384,6 +1522,11 @@ def ground_machine_names(
 ) -> tuple[Any, MachineNameCheck | None]:
     """The report with no machine name that ``records`` does not hold (F3).
 
+    An address takes the place of a name only when ``records`` holds the address.
+    A sentence that holds such a name and an address that no record holds goes, in
+    each text (see :meth:`MachineNameCheck.text`). An address alone is outside the
+    check. A word that is not sure in a comma pair is no such name, so
+    "10.20.0.99, acme7, is the scanner" stays.
     Reads the summary, the field reconciliation, and the reason and the text
     arguments of each action. The text of a case is in those arguments. An
     argument that loses every sentence goes, and the execute route then binds
@@ -1397,8 +1540,10 @@ def ground_machine_names(
 
     A settled verdict whose summary loses every sentence has no reason left. It
     becomes ``needs_more_info``, and it recommends no write. An address alone does
-    not prove that a word names a machine, so such a word never causes this: the
-    summary then keeps the sentences that hold only such words.
+    not prove that a word names a machine, so such a word alone never causes this: the
+    summary then keeps the sentences that hold only such words. A word beside an
+    address that no record holds is no such word, and a sentence with such an address
+    goes in each case.
     """
     if records is None or getattr(report, "resolution", None) is not None:
         return report, None

@@ -2,7 +2,7 @@
 // was on the full page only. The drawer now shows four lines: rule, source,
 // destination and user, with the other fields behind a toggle. The source
 // links its address, with the port as text.
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -14,6 +14,7 @@ vi.mock('../lib/api', async (importOriginal) => ({
   getAbout: vi.fn().mockResolvedValue({}),
 }));
 
+import { renderOpen as render } from '../test/openFolds';
 import { Investigation, splitEndpoint } from './Investigation';
 
 const inv = {

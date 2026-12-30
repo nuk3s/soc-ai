@@ -18,6 +18,8 @@ import re
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 # Playwright's per-action / assertion timeout. Each wait is bounded so a broken
 # selector fails the smoke fast instead of hanging the job.
 _WAIT_MS = 15000
@@ -49,14 +51,14 @@ def test_walkthrough_smoke(page: Page, demo_stack: dict) -> None:
     page.on("pageerror", lambda exc: console_errors.append(f"pageerror: {exc}"))
 
     # ---- login -------------------------------------------------------------
-    page.goto(f"{base}/app/login", wait_until="networkidle")
+    open_page(page, f"{base}/app/login")
     page.fill("#username", manifest["admin_user"])
     page.fill("#password", manifest["admin_password"])
     page.click('button:has-text("Sign in")')
     page.wait_for_url(re.compile(r"/app/(needs-you|alerts)"), timeout=20000)
 
     # ---- alerts: a detection row appears; expand the first group -----------
-    page.goto(f"{base}/app/alerts", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts")
     emotet_row = page.get_by_text("ET MALWARE Win32/Emotet CnC Activity (POST)", exact=False).first
     expect(emotet_row).to_be_visible(timeout=_WAIT_MS)
     emotet_row.click()
@@ -64,32 +66,34 @@ def test_walkthrough_smoke(page: Page, demo_stack: dict) -> None:
     page.wait_for_timeout(1200)
 
     # ---- investigation permalink: the "alert time" row I recently added ----
-    page.goto(f"{base}/app/investigation/{manifest['inv_emotet']}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{manifest['inv_emotet']}")
+    # The panel is closed at the load (P-14).
+    page.get_by_role("button", name="Alert details", exact=True).click()
     expect(page.get_by_text("alert time", exact=False).first).to_be_visible(timeout=_WAIT_MS)
 
     # ---- hunt: disposition text + a "Visual summary" section ----------------
-    page.goto(f"{base}/app/hunts/{manifest['hunt']}", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts/{manifest['hunt']}")
     expect(page.get_by_text(_DISPOSITION_RE).first).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_text("Visual summary", exact=False).first).to_be_visible(timeout=_WAIT_MS)
 
     # ---- failed hunt: the prominent "Hunt again" affordance (accent on a failed
     # run) — the seed's status="error" hunt exercises the HuntDetail failed→
     # hunt-again path. Assert the control exists; don't couple to its styling.
-    page.goto(f"{base}/app/hunts/{manifest['hunt_error']}", wait_until="networkidle")
+    open_page(page, f"{base}/app/hunts/{manifest['hunt_error']}")
     expect(page.get_by_role("button", name="Hunt again").first).to_be_visible(timeout=_WAIT_MS)
 
     # ---- config (master-detail): the default pane, nav switching, search ----
-    page.goto(f"{base}/app/config", wait_until="networkidle")
+    open_page(page, f"{base}/app/config")
     # Default pane is the first section (Agent) — its analyst-model row is the
     # only one carrying a "Check fitness" button.
     expect(page.get_by_role("button", name="Check fitness").first).to_be_visible(timeout=_WAIT_MS)
     # The master nav switches the pane: click a standalone section and assert
-    # its collapsible chevron ("Expand/Collapse section" aria-label) — the same
-    # chevron regression the old single-scroll assertion pinned, now behind a
-    # real nav switch.
+    # the fold button of its head (one button with the chevron and the title,
+    # SS-28 of the 1.6.2 dogfood) — the same chevron regression the old
+    # single-scroll assertion pinned, now behind a real nav switch.
     page.locator("aside").get_by_text("Diagnostics", exact=True).first.click()
-    chevrons = page.locator('button[aria-label$="section"]')
-    expect(chevrons.first).to_be_visible(timeout=_WAIT_MS)
+    fold = page.locator("#diagnostics button[aria-expanded]").first
+    expect(fold).to_have_text("Diagnostics", timeout=_WAIT_MS)
     # Settings search spans sections: a concept query surfaces a hit, and
     # clicking it lands on the owning section with the exact row flashed.
     page.get_by_placeholder("Search settings").first.fill("inherit")

@@ -21,7 +21,7 @@ from soc_ai.main import create_app
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.store.config_overrides import is_editable
 
-from tests.conftest import _base_settings_kwargs
+from tests.conftest import _base_settings_kwargs, _scrub_soc_ai_env
 
 
 def _demo_settings(**overrides):
@@ -32,16 +32,75 @@ def _demo_settings(**overrides):
 
 
 @contextmanager
-def _app_client(settings: Settings) -> Iterator[TestClient]:
-    """App-factory TestClient (same patch set as tests/test_api_auth.py)."""
+def _no_grid(settings: Settings) -> Iterator[None]:
+    """The patch set of tests/test_api_auth.py."""
     with (
         patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=AsyncMock()),
         patch("soc_ai.main.make_auth", return_value=AsyncMock()),
         patch("soc_ai.main.get_settings", return_value=settings),
     ):
+        yield
+
+
+@contextmanager
+def _app_client(settings: Settings) -> Iterator[TestClient]:
+    """App-factory TestClient for one test."""
+    with _no_grid(settings):
         app = create_app()
         with TestClient(app) as client:
             yield client
+
+
+@contextmanager
+def _long_app_client(folder: Path) -> Iterator[TestClient]:
+    """The replay demo for the tests of one module that change nothing in it.
+
+    A fixture of module scope starts before the fixtures of tests/conftest.py that isolate
+    each test, so this start does their work: no variable of the shell, no ``.env``, no data
+    of the host, and no background loop. The patches hold during the start and the stop only.
+    """
+    empty = str(folder / "no-host-data")
+    with pytest.MonkeyPatch.context() as start:
+        _scrub_soc_ai_env(start)
+        start.chdir(folder)
+        for loop in ("CAMPAIGN_REFRESH_LOOP", "CAMPAIGN_HUNT_LOOP", "AUDIT_OUTLOOK_AT_START"):
+            start.setattr(f"soc_ai.main.{loop}", False)
+        settings = _demo_settings(
+            es_hosts=["http://127.0.0.1:9200"],
+            soc_ai_data_dir=folder / "data",
+            blocklist_data_dir=empty,
+            maxmind_data_dir=empty,
+            cloud_prefix_data_dir=empty,
+        )
+        with _no_grid(settings):
+            client = TestClient(create_app())
+            client.__enter__()
+    try:
+        yield client
+    finally:
+        with _no_grid(settings):
+            client.__exit__(None, None, None)
+
+
+@contextmanager
+def _one_test(client: TestClient) -> Iterator[TestClient]:
+    """The long client for one test, with an empty cookie jar."""
+    client.cookies.clear()
+    with _no_grid(client.app.state.settings):
+        yield client
+
+
+@pytest.fixture(scope="module")
+def _long_demo(tmp_path_factory) -> Iterator[TestClient]:
+    with _long_app_client(tmp_path_factory.mktemp("replay-demo")) as client:
+        yield client
+
+
+@pytest.fixture
+def replay_demo(_long_demo: TestClient) -> Iterator[TestClient]:
+    """The replay demo of this module. A test that uses it stores no record."""
+    with _one_test(_long_demo) as client:
+        yield client
 
 
 def _demo_app_settings() -> Settings:
@@ -101,37 +160,33 @@ def test_elastic_loopback_only_in_demo():
 
 
 @pytest.mark.parametrize("method", ["POST", "PUT", "PATCH", "DELETE"])
-def test_demo_blocks_writes(method):
-    with _app_client(_demo_app_settings()) as client:
-        r = client.request(method, "/api/v1/alerts/ack-group", json={})
-        assert r.status_code == 403
-        assert r.json()["detail"]["reason"] == "demo_mode"
-        assert "hint" in r.json()["detail"]
-        # The refusal is the most-served mutating response on a public demo —
-        # it must flow back out through the _security_headers middleware.
-        assert r.headers["x-content-type-options"] == "nosniff"
-        assert r.headers["x-frame-options"] == "DENY"
+def test_demo_blocks_writes(method, replay_demo):
+    r = replay_demo.request(method, "/api/v1/alerts/ack-group", json={})
+    assert r.status_code == 403
+    assert r.json()["detail"]["reason"] == "demo_mode"
+    assert "hint" in r.json()["detail"]
+    # The refusal is the most-served mutating response on a public demo —
+    # it must flow back out through the _security_headers middleware.
+    assert r.headers["x-content-type-options"] == "nosniff"
+    assert r.headers["x-frame-options"] == "DENY"
 
 
 @pytest.mark.parametrize("suffix", ["dismiss-error", "dismiss-error/undo"])
-def test_demo_refuses_the_dismissal_of_a_failed_investigation(suffix):
+def test_demo_refuses_the_dismissal_of_a_failed_investigation(suffix, replay_demo):
     """The Dismiss and its Undo write the store. Neither is on the demo allow list."""
-    with _app_client(_demo_app_settings()) as client:
-        r = client.post(f"/api/v1/investigations/INV-1/{suffix}", json={})
-        assert _is_demo_refusal(r)
+    r = replay_demo.post(f"/api/v1/investigations/INV-1/{suffix}", json={})
+    assert _is_demo_refusal(r)
 
 
 @pytest.mark.parametrize("suffix", ["handled", "handled/undo"])
-def test_demo_refuses_the_mark_and_its_undo(suffix):
+def test_demo_refuses_the_mark_and_its_undo(suffix, replay_demo):
     """Mark as handled and its put back stay out of the demo write allow list."""
-    with _app_client(_demo_app_settings()) as client:
-        r = client.post(f"/api/v1/investigations/01JNOSUCHRUN000000000000AA/{suffix}")
-        assert _is_demo_refusal(r), r.text
+    r = replay_demo.post(f"/api/v1/investigations/01JNOSUCHRUN000000000000AA/{suffix}")
+    assert _is_demo_refusal(r), r.text
 
 
-def test_demo_allows_reads():
-    with _app_client(_demo_app_settings()) as client:
-        assert client.get("/healthz").status_code == 200
+def test_demo_allows_reads(replay_demo):
+    assert replay_demo.get("/healthz").status_code == 200
 
 
 def test_writes_open_outside_demo():
@@ -160,14 +215,13 @@ _ADMIN_READS = [
 
 
 @pytest.mark.parametrize("path", _ADMIN_READS)
-def test_demo_refuses_admin_reads(path):
+def test_demo_refuses_admin_reads(path, replay_demo):
     """On a public demo an anonymous GET of an admin-gated read is refused with
     the demo 403 — not served, the way it is today (require_admin_api no-ops
     whenever API auth is off, which a demo always is)."""
-    with _app_client(_demo_app_settings()) as client:
-        r = client.get(path)
-        assert r.status_code == 403, r.text
-        assert _is_demo_refusal(r)
+    r = replay_demo.get(path)
+    assert r.status_code == 403, r.text
+    assert _is_demo_refusal(r)
 
 
 @pytest.mark.parametrize("path", ["/api/v1/config/users", "/api/v1/config/danger"])
@@ -203,13 +257,12 @@ def test_auth_on_admin_read_still_needs_admin_session():
 # Verified mounted paths: /investigate (soc_ai/api/routes.py router, included
 # with NO prefix at main.py) and /api/v1/hunt (webui hunts router).
 @pytest.mark.parametrize("path", ["/investigate", "/api/v1/hunt"])
-def test_demo_allowlists_replay_triggers(path):
-    with _app_client(_demo_app_settings()) as client:
-        r = client.post(path, json={})
-        assert not _is_demo_refusal(r)
-        # Pin that the allowlisted route actually exists — a shared path typo
-        # here and in _DEMO_WRITE_ALLOW would otherwise pass silently.
-        assert r.status_code != 404
+def test_demo_allowlists_replay_triggers(path, replay_demo):
+    r = replay_demo.post(path, json={})
+    assert not _is_demo_refusal(r)
+    # Pin that the allowlisted route actually exists — a shared path typo
+    # here and in _DEMO_WRITE_ALLOW would otherwise pass silently.
+    assert r.status_code != 404
 
 
 # Chat POSTs (investigation + hunt about) carry a variable id and are turned into
@@ -224,10 +277,9 @@ def test_demo_allowlists_replay_triggers(path):
         "/api/v1/hunts/chat",
     ],
 )
-def test_demo_allows_chat_posts(path):
-    with _app_client(_demo_app_settings()) as client:
-        r = client.post(path, json={"message": "hi", "objective": "hi"})
-        assert not _is_demo_refusal(r)
+def test_demo_allows_chat_posts(path, replay_demo):
+    r = replay_demo.post(path, json={"message": "hi", "objective": "hi"})
+    assert not _is_demo_refusal(r)
 
 
 # The Dashboard general chat is the FIRST thing a demo visitor touches (it sits
@@ -236,24 +288,22 @@ def test_demo_allows_chat_posts(path):
 # conversation" control the panel renders as soon as there is a reply — refused,
 # it would put a red error under the landing screen's chat box.
 @pytest.mark.parametrize("method", ["POST", "DELETE"])
-def test_demo_allows_general_chat_verbs(method):
-    with _app_client(_demo_app_settings()) as client:
-        r = client.request(method, "/api/v1/chat", json={"message": "hi"})
-        assert not _is_demo_refusal(r)
-        assert r.status_code == 200, r.text
+def test_demo_allows_general_chat_verbs(method, replay_demo):
+    r = replay_demo.request(method, "/api/v1/chat", json={"message": "hi"})
+    assert not _is_demo_refusal(r)
+    assert r.status_code == 200, r.text
 
 
-def test_demo_general_chat_answers_in_the_post_itself():
+def test_demo_general_chat_answers_in_the_post_itself(replay_demo):
     """The demo reply comes back on the POST itself, already done — no pending
     turn to poll, and no model built (the egress guard would raise if one were)."""
-    with _app_client(_demo_app_settings()) as client:
-        r = client.post("/api/v1/chat", json={"message": "what datasets do I have?"})
-        assert r.status_code == 200, r.text
-        body = r.json()
-        assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
-        assert body["messages"][0]["text"] == "what datasets do I have?"
-        assert body["pending"] is False
-        assert "demo" in body["messages"][1]["text"].lower()
+    r = replay_demo.post("/api/v1/chat", json={"message": "what datasets do I have?"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [m["role"] for m in body["messages"]] == ["user", "assistant"]
+    assert body["messages"][0]["text"] == "what datasets do I have?"
+    assert body["pending"] is False
+    assert "demo" in body["messages"][1]["text"].lower()
 
 
 def test_demo_general_chat_is_private_to_each_visitor():
@@ -313,11 +363,10 @@ def test_canned_chat_lookup():
 # ---------------------------------------------------------------------------
 
 
-def test_demo_status_true_in_demo():
-    with _app_client(_demo_app_settings()) as client:
-        r = client.get("/api/v1/demo-status")
-        assert r.status_code == 200
-        assert r.json() == {"demo": True}
+def test_demo_status_true_in_demo(replay_demo):
+    r = replay_demo.get("/api/v1/demo-status")
+    assert r.status_code == 200
+    assert r.json() == {"demo": True}
 
 
 def test_demo_status_false_outside_demo():
@@ -1258,17 +1307,16 @@ def test_hunt_replay_pick_canned_hunt():
     assert pick_canned_hunt({"hunts": None}) is None  # null section: no TypeError
 
 
-def test_the_demo_visitor_has_the_demo_role_and_admin_reads_stay_refused():
+def test_the_demo_visitor_has_the_demo_role_and_admin_reads_stay_refused(replay_demo):
     """The demo /me said "admin", so the console sent each admin read (cloud review 1, D2).
 
     The demo refused each read with 403 ``demo_mode``: about 14 refused requests
     on a visit. The visitor now has the role ``demo``. The server still refuses
     an admin read in the demo.
     """
-    with _app_client(_demo_app_settings()) as client:
-        me = client.get("/api/v1/me").json()
-        assert (me["role"], me["signed_in"]) == ("demo", False)
-        assert _is_demo_refusal(client.get("/api/v1/config"))
+    me = replay_demo.get("/api/v1/me").json()
+    assert (me["role"], me["signed_in"]) == ("demo", False)
+    assert _is_demo_refusal(replay_demo.get("/api/v1/config"))
 
 
 def test_an_open_deployment_outside_the_demo_keeps_the_admin_fallback():
@@ -1319,7 +1367,7 @@ def test_the_console_knows_the_demo_block_of_an_action_by_its_note():
     assert found and found.group(1) == DEMO_NOTE
 
 
-def test_no_demo_investigation_shows_an_unknown_severity_while_its_alert_holds_one():
+def test_no_demo_investigation_shows_an_unknown_severity_while_its_alert_holds_one(replay_demo):
     """The read behind each Investigation page states the severity of the alert document.
 
     The page of the recorded service creation alert read "Alert severity Unknown" while
@@ -1331,20 +1379,19 @@ def test_no_demo_investigation_shows_an_unknown_severity_while_its_alert_holds_o
     wrong: dict[str, tuple[str | None, str]] = {}
     no_context: list[str] = []
     checked = 0
-    with _app_client(_demo_app_settings()) as client:
-        for record in doc["investigations"]:
-            label = labels.get(record["alert_es_id"])
-            if not label:
-                continue
-            resp = client.get(f"/api/v1/investigations/{record['id']}")
-            assert resp.status_code == 200, record["id"]
-            shown = resp.json()["sev"]
-            if shown is None:
-                no_context.append(record["id"])
-                continue
-            checked += 1
-            if shown != label:
-                wrong[record["id"]] = (shown, label)
+    for record in doc["investigations"]:
+        label = labels.get(record["alert_es_id"])
+        if not label:
+            continue
+        resp = replay_demo.get(f"/api/v1/investigations/{record['id']}")
+        assert resp.status_code == 200, record["id"]
+        shown = resp.json()["sev"]
+        if shown is None:
+            no_context.append(record["id"])
+            continue
+        checked += 1
+        if shown != label:
+            wrong[record["id"]] = (shown, label)
     assert wrong == {}
     assert checked >= 20
     # Each record holds the context of its alert, the one that failed in the synthesizer too.

@@ -225,6 +225,23 @@ async def test_the_comparison_finds_a_leak_into_a_copy(demo: Demo) -> None:
             forget_kept(demo, watcher)
 
 
+async def test_two_visitors_who_emptied_a_kept_answer_share_none(demo: Demo) -> None:
+    """A bulk press puts ``None`` in the slot of an answer. Two copies then hold the same
+    ``None``, and the comparison took it for one answer of two visitors. The comparison
+    asks only when the clock moved a page, so that failure came and went."""
+    press = ("POST", f"{API}bulk/execute")
+    async with (
+        demo.with_copy() as (watcher, _),
+        _writer(demo, MARK) as one,
+        _writer(demo, OTHER_MARK) as two,
+    ):
+        await asyncio.gather(use(one, *press), use(two, *press))
+        for writer in (one, two):
+            slots = vars(writer.held.state)
+            assert None in [slots.get(name, "never set") for name in KEPT_ON_STATE]
+        forget_kept(demo, watcher)
+
+
 async def test_the_end_of_one_copy_does_not_touch_an_equal_investigation(
     demo: Demo, monkeypatch: pytest.MonkeyPatch
 ) -> None:

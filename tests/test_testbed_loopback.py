@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 import socket
-import threading
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -22,6 +21,7 @@ import pytest
 from tests.test_testbed_seed_colleague import _load
 from tests.test_testbed_start import REPO, _run, _tree
 from tests.test_testbed_watch import outside, seen, watch
+from tests.testbed_server import serve_in_thread
 
 REMOTE = (
     "http://192.0.2.9:1",
@@ -171,7 +171,7 @@ def _redirects() -> Iterator[str]:
             pass
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Away) as server:
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        serve_in_thread(server)
         try:
             yield f"http://127.0.0.1:{server.server_port}"
         finally:

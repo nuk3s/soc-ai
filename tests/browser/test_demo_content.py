@@ -24,6 +24,8 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Browser, Locator, Page, expect
 
+from tests.browser.quiet_page import open_page
+
 _WAIT_MS = 15000
 
 pytestmark = pytest.mark.browser
@@ -35,7 +37,7 @@ def _get(base: str, path: str) -> Any:
 
 
 def _open(page: Page, base: str, path: str) -> None:
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}")
 
 
 def _see(page: Page, text: str | re.Pattern[str]) -> None:
@@ -156,7 +158,7 @@ def test_alerts_show_groups_a_verdict_mix_and_a_shared_flow(
     _open(page, base, "/alerts")
     _see(page, "ETPRO TROJAN Win32/Emotet CnC Activity (POST)")
     _in_dom(page, re.compile(r"1 true positive, 1 false positive"))
-    _in_dom(page, "A true positive is between the same two machines.")
+    _in_dom(page, "A true positive is between the same two machines at about the same time.")
 
 
 def test_alerts_link_an_escalated_alert_to_its_case(demo_mode_stack: dict) -> None:
@@ -234,7 +236,7 @@ def test_investigation_page_shows_the_same_flow_block(page: Page, demo_mode_stac
         if i["rule_name"].startswith("ET POLICY SMB2")
     )
     _open(page, base, f"/investigation/{smb['id']}")
-    _in_dom(page, "A true positive is between the same two machines.")
+    _in_dom(page, "A true positive is between the same two machines at about the same time.")
 
 
 # --- Hunts, analytics, leads -----------------------------------------------------
@@ -713,9 +715,10 @@ def test_state_needs_you_holds_both_parts_and_both_age_groups(
             expect(
                 section.first.get_by_test_id("needs-you-age-heading").filter(has_text=age).first
             ).to_be_attached(timeout=_WAIT_MS)
-    _in_dom(page, "The verdict needs more info.")
+    # The row states its one short reason (P-08 of 1.7.0-rc2).
+    _in_dom(page, old_nmi[0]["reasonShort"])
     fold = _testid(page, "needs-you-left-open")
-    fold.get_by_role("button", name="Expand Rules left open").click()
+    fold.get_by_role("button", name="Rules left open", exact=True, expanded=False).click()
     _testid(page, "needs-you-left-open-facts", re.compile(r"r\.patel left it open at"))
 
 
@@ -804,7 +807,10 @@ def test_state_campaign_closed_as_a_false_positive(page: Page, demo_mode_stack: 
     _testid(
         page,
         "campaign-bottom-line",
-        re.compile(r"^The analyst closed this campaign as a false positive on \d{4}-\d{2}-\d{2}\."),
+        re.compile(
+            rf"^{campaign['decision']['by']} closed this campaign as a false positive on "
+            r"\d{4}-\d{2}-\d{2}\."
+        ),
     )
     _testid(page, "campaign-decision-state", "Reason: False positive.")
 
@@ -847,7 +853,7 @@ def test_state_hunt_lines_on_a_campaign(page: Page, demo_mode_stack: dict) -> No
     # The fold "Leads and hunts" lists both hunts. The danger color marks a
     # true positive that waits on its own, so neither hunt takes it.
     fold = _testid(page, "fold-leads-hunts")
-    fold.get_by_role("button", name="Expand Leads and hunts").click()
+    fold.get_by_role("button", name="Leads and hunts", exact=True, expanded=False).click()
     tp_mark = _testid(page, f"campaign-hunt-answer-{ss.H_CAMPAIGN_TP}")
     fp_mark = _testid(page, f"campaign-hunt-answer-{ss.H_CAMPAIGN_FP}")
     assert "--danger" not in (tp_mark.get_attribute("style") or "")

@@ -199,7 +199,7 @@ describe('CommandPalette: the order of the results', () => {
           type: 'hunt',
           value: 'H-49',
           label: 'Lead 49 hunt: 192.0.2.15',
-          detail: 'Hunt H-49 · 1 confirmed · 0 need more info · of 1 threat finding',
+          detail: 'Hunt H-49 · 1 confirmed, 0 need more info, of 1 threat finding',
           href: '/hunts/H-49',
         },
       ],

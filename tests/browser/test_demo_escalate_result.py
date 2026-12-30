@@ -14,6 +14,8 @@ from __future__ import annotations
 import pytest
 from playwright.sync_api import Page, Request
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -29,7 +31,7 @@ def test_the_escalate_of_a_demo_row_shows_a_recorded_result(
         if request.method != "GET" and "/api/v1/" in request.url:
             writes.append(f"{request.method} {request.url.replace(base, '')}")
 
-    page.goto(f"{base}/app/needs-you?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you?range=30d")
     page.on("request", note)
     button = page.get_by_role("button", name="Escalate to case").first
     button.wait_for(timeout=_WAIT_MS)

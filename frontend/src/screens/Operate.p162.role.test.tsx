@@ -110,8 +110,9 @@ describe('Status by role', () => {
     const line = screen.getByText(LINE);
     const panels = screen.getByRole('heading', { name: 'Escalations awaiting an answer' });
     expect(panels.compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    // Each job keeps its row.
-    expect(screen.getAllByTestId('status-job')).toHaveLength(8);
+    // One line names the three jobs that only an admin can read (dogfood 2, E-24).
+    expect(screen.getAllByTestId('status-job')).toHaveLength(5);
+    expect(screen.getByTestId('jobs-admin-only')).toBeTruthy();
   });
 
   // Each panel keeps the rule on a default installation too.
@@ -124,12 +125,13 @@ describe('Status by role', () => {
 
   // NEGATIVE CONTROLS. The demo shows each admin control, and the server
   // refuses what an unknown role must not read.
-  it.each([['admin'], ['demo'], [null]])('keeps the whole page for the role %s', async (role) => {
+  it.each([['admin', 11], ['demo', 11], [null, 8]])('keeps the whole page for the role %s', async (role, links) => {
     await mount(role);
     for (const title of ['Checks in Settings', 'Verdict quality', 'Enrichment posture']) {
       expect(screen.getByRole('heading', { name: title })).toBeTruthy();
     }
-    expect(settingsLinks().length).toBeGreaterThanOrEqual(11);
+    // The server refuses three job reads of the unknown role, so three rows go.
+    expect(settingsLinks().length).toBeGreaterThanOrEqual(links);
     expect(screen.queryByText(LINE)).toBeNull();
   });
 

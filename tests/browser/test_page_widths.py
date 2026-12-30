@@ -29,6 +29,8 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page, wait_until_quiet
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -44,7 +46,7 @@ def _get(base: str, path: str) -> Any:
 
 def _fits(page: Page, name: str, width: int) -> None:
     """The document holds no horizontal scroll at this width."""
-    page.wait_for_timeout(300)
+    wait_until_quiet(page)
     over = page.evaluate("document.documentElement.scrollWidth - window.innerWidth")
     shots = os.environ.get("WIDTH_SHOTS_DIR")
     if shots:
@@ -78,7 +80,7 @@ def test_the_changed_pages_fit_1440_and_1100(page: Page, demo_mode_stack: dict, 
     page.set_viewport_size({"width": width, "height": 1000})
     row_times = 0
     for name, path in _pages(base).items():
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         if name.startswith("host"):
             # The host page states its window in one form, "Last 24h" or
             # "Last 7d" (c4798bda, shell-w10). The title of the panel holds no
@@ -193,7 +195,7 @@ def test_the_breadcrumb_is_whole_beside_the_search_field(
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": width, "height": 900})
     for name, (path, shown) in _topbar_pages(base).items():
-        page.goto(f"{base}/app{path}", wait_until="networkidle")
+        open_page(page, f"{base}/app{path}")
         if shown:
             expect(page.get_by_test_id("topbar-crumb2")).to_have_text(shown, timeout=_WAIT_MS)
         else:
@@ -201,7 +203,7 @@ def test_the_breadcrumb_is_whole_beside_the_search_field(
                 "Investigations", timeout=_WAIT_MS
             )
             expect(page.get_by_test_id("topbar-crumb2")).to_have_count(0)
-        page.wait_for_timeout(200)
+        wait_until_quiet(page)
         boxes = page.evaluate(_TOPBAR_BOXES)
         trail, search = boxes["trail"], boxes["search"]
         crumb2 = boxes["crumb2"] or trail
@@ -238,7 +240,7 @@ def test_the_search_field_keeps_its_words_where_it_has_room(
     # Negative control: the field hides its words only when it lacks room.
     base = demo_mode_stack["base_url"]
     page.set_viewport_size({"width": 1440, "height": 900})
-    page.goto(f"{base}/app/investigations", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigations")
     expect(page.get_by_test_id("topbar-search-words")).to_be_visible(timeout=_WAIT_MS)
     boxes = page.evaluate(_TOPBAR_BOXES)
     assert boxes["words"] and boxes["key"], boxes
@@ -272,10 +274,10 @@ def test_the_ask_panel_docks_only_beside_a_wide_column(
     page.add_init_script(f"localStorage.setItem('soc-ai:navCollapsed', '{1 if collapsed else 0}')")
     page.set_viewport_size({"width": width, "height": 900})
     inv_id = _get(base, "/api/v1/investigations?limit=1")["rows"][0]["id"]
-    page.goto(f"{base}/app/investigation/{inv_id}", wait_until="networkidle")
+    open_page(page, f"{base}/app/investigation/{inv_id}")
     page.locator("[data-ask-soc-ai]").first.click(timeout=_WAIT_MS)
     expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(400)
+    wait_until_quiet(page)
     boxes = page.evaluate(_DOCK)
     where = f"{width} px, sidebar {'collapsed' if collapsed else 'open'}"
     column, panel = boxes["column"], boxes["panel"]
@@ -301,7 +303,7 @@ _BESIDE = """() => {
   const main = document.querySelector('main');
   const note = document.querySelector('[data-testid="dismiss-note-input"]');
   const row = note.closest('[data-testid="needs-you-item"]');
-  const body = row.querySelector('[data-testid="needs-you-item-title"]').closest('div');
+  const body = row.querySelector('[data-testid="row-line-1"]');
   const confirm = [...row.querySelectorAll('button')]
     .find((b) => b.textContent.trim() === 'Confirm dismiss');
   return {panel: document.querySelector('[data-ask-panel]').getBoundingClientRect().left,
@@ -327,12 +329,12 @@ def test_needs_you_ends_beside_the_ask_panel(
     base = demo_mode_stack["base_url"]
     page.add_init_script(f"localStorage.setItem('soc-ai:navCollapsed', '{1 if collapsed else 0}')")
     page.set_viewport_size({"width": width, "height": 900})
-    page.goto(f"{base}/app/needs-you", wait_until="networkidle")
+    open_page(page, f"{base}/app/needs-you")
     lead = page.locator('[data-testid="needs-you-item"][data-type="lead"]').first
     lead.get_by_role("button", name="Dismiss: lead ").click(timeout=_WAIT_MS)
     page.locator("[data-ask-soc-ai]").first.click(timeout=_WAIT_MS)
     expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(400)
+    wait_until_quiet(page)
     _fits(page, f"needs-you-ask-{'collapsed' if collapsed else 'open'}", width)
     box = page.evaluate(_BESIDE)
     where = f"{width} px, sidebar {'collapsed' if collapsed else 'open'}: {box}"

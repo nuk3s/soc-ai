@@ -18,6 +18,7 @@ import pytest
 from playwright.sync_api import Locator, Page, Route, expect
 
 from tests.browser.bar_seed import ACK_RUN
+from tests.browser.quiet_page import open_page
 from tests.browser.test_bulk_needs_you import _login
 
 pytestmark = pytest.mark.browser
@@ -42,7 +43,7 @@ def card(page: Page, bar_stack: dict[str, Any]) -> Locator:
         route.fulfill(status=200, content_type="application/json", body=json.dumps(body))
 
     page.route(f"**/api/v1/investigations/{ACK_RUN}/actions/*/dismiss", dismissed)
-    page.goto(f"{url}/app/alerts?range=30d&drawer={ACK_RUN}", wait_until="networkidle")
+    open_page(page, f"{url}/app/alerts?range=30d&drawer={ACK_RUN}")
     found = page.get_by_role("dialog").get_by_test_id("action-card-0")
     expect(found).to_be_visible(timeout=_WAIT_MS)
     found.get_by_role("button", name=re.compile("^Dismiss")).click()

@@ -148,6 +148,14 @@ export const NEEDS_YOU_TOUR: Tour = {
         'The header states the count.',
     },
     {
+      anchor: 'counts-line',
+      title: 'Counts of the range',
+      body:
+        'This line states the alert groups of the time range, their events and their verdicts. ' +
+        'Each number opens Alerts with the filter that gives the number. ' +
+        'The button on the line opens the list of the work that soc-ai did by itself.',
+    },
+    {
       anchor: 'grid-gap',
       title: 'Grid gaps',
       body:
@@ -160,7 +168,7 @@ export const NEEDS_YOU_TOUR: Tour = {
       title: 'List of decisions',
       body:
         'Threat decisions come first, then housekeeping. ' +
-        'A row states the verdict, the bottom line, the machines and the age. ' +
+        'A row states the verdict, one short reason, the machines and the wait. ' +
         'Use the buttons of a row to decide, or open the item.',
     },
   ],
@@ -270,7 +278,7 @@ export const ALERTS_TOUR: Tour = {
       anchor: 'alerts-row',
       title: 'Alert group',
       body:
-        'Each row is one alert group: one detection with its alerts in the page window. ' +
+        'Each row is one alert group: one rule with its alerts in the page window. ' +
         'The Verdict column shows the worst verdict among the investigations in the window. ' +
         'Click the row to show its events, or press Investigate to investigate its representative event.',
     },
@@ -286,9 +294,9 @@ export const ALERTS_TOUR: Tour = {
       anchor: 'alerts-same-flow',
       title: 'Same two machines chip',
       body:
-        'The Same two machines chip counts the other alert groups between the two machines of this row. ' +
+        'The Same two machines chip counts the other alert groups between the two machines of this row at about the same time. ' +
         'Click the chip to list them with their verdicts. ' +
-        'The chip shows a warning when a true positive and a false positive are between the same two machines.',
+        'The chip shows a warning when a true positive and a false positive are between the same two machines at about the same time.',
     },
   ],
 };
@@ -320,7 +328,7 @@ export const INVESTIGATIONS_TOUR: Tour = {
       title: 'Backtest replays',
       body:
         'The list and its counts leave out the investigations that a backtest ran. ' +
-        'Press Show backtest replays to add them. ' +
+        'Press Show replays to add them. ' +
         'A replay measures the model on an alert that an analyst closed before.',
     },
     {
@@ -370,7 +378,7 @@ export const INVESTIGATION_TOUR: Tour = {
       title: 'Override and Investigate again',
       body:
         'Press Override verdict to set your own verdict and an optional reason. ' +
-        'Press Investigate again to start a new investigation of the alert. ' +
+        'Investigate again starts a new investigation of the alert, and it stands under Result on a failed investigation. ' +
         'Investigate again asks first when an analyst verdict stands on the alert.',
     },
     {
@@ -385,8 +393,8 @@ export const INVESTIGATION_TOUR: Tour = {
       anchor: 'investigation-evidence',
       title: 'Cited evidence',
       body:
-        'These chips name the documents, the alert fields and the tool results that the verdict cites. ' +
-        'Click a document id to read the document. ' +
+        'This part lists the records, the alert fields and the tool results that the verdict cites. ' +
+        'Click a record to read it. ' +
         'Under "Not found in the evidence" are the citations that the citation check did not find in this investigation.',
     },
     {
@@ -401,17 +409,17 @@ export const INVESTIGATION_TOUR: Tour = {
       anchor: 'investigation-timeline',
       title: 'Investigation timeline',
       body:
-        'The timeline lists each step of the investigation, such as the context gathered, the follow-up queries and the checks. ' +
-        'Click a step to show its detail. ' +
-        'When the investigation holds event times, the Event timeline above the steps lists the events in time order.',
+        'This fold is closed after the end of the investigation. ' +
+        'Open it to see each step, such as the context gathered, the follow-up queries and the checks. ' +
+        'Click a step to show its detail.',
     },
     {
       anchor: 'investigation-context',
       title: 'Alert context',
       body:
-        'This column holds the alert details. ' +
+        'This column holds the alert details in a closed fold. ' +
         'A Host context panel lists the other alerts on one end of the alert. ' +
-        'A Same two machines panel names the other alert groups between the two machines of this alert.',
+        'A Same two machines panel names the other alert groups between the two machines of this alert at about the same time.',
       placement: 'left',
     },
   ],
@@ -1094,7 +1102,6 @@ export const NOTIFICATIONS_TOUR: Tour = {
       title: 'Dismiss all',
       body:
         'Dismiss all hides the notifications of the window, 200 at most, and offers Undo. ' +
-        'A separate button marks the unread shadow hits read. ' +
         'Leads and the other decisions stay.',
     },
     {

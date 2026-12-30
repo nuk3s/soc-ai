@@ -274,7 +274,7 @@ def _standing() -> list[Any]:
     the campaign and its id.
     """
     return [
-        Investigation.status == "complete",
+        inv_svc.ended_with_verdict_sql(),
         Investigation.is_fallback.isnot(True),
         Investigation.is_synth_eval.isnot(True),
         inv_svc.not_backtest(),
@@ -289,7 +289,7 @@ async def _settled(db: AsyncSession, run_ids: Iterable[str]) -> set[str]:
         found = await db.scalars(
             select(Investigation.id).where(
                 Investigation.id.in_(ids),
-                Investigation.status == "complete",
+                inv_svc.ended_with_verdict_sql(),
                 Investigation.is_fallback.isnot(True),
             )
         )
@@ -743,8 +743,9 @@ def _changes(
     """The changes of this rebuild, and the reopen of each decision that it goes past.
 
     A new campaign is ``formed``. A rewritten campaign that reached a higher
-    stage gets ``stage``, and one with a machine that it did not hold gets
-    ``party``. A withdrawn campaign that a draft takes again compares its
+    stage gets ``stage``. One whose stage went down gets ``stage_lowered``: the
+    page showed a lower stage with no record of it (E-16). One with a machine
+    that it did not hold gets ``party``. A withdrawn campaign that a draft takes again compares its
     stage only: the withdraw removed its party rows. A campaign whose content
     did not change gets nothing, so the first rebuild after the upgrade
     writes no change for a campaign that exists already.
@@ -763,11 +764,11 @@ def _changes(
             out.append(decisions.change(cid, decisions.CHANGE_FORMED, {}, now))
         elif i in rewritten:
             old_stage, revived = before[cid]
-            if decisions.stage_rank(draft.stage) > decisions.stage_rank(old_stage):
+            step = decisions.stage_rank(draft.stage) - decisions.stage_rank(old_stage)
+            if step:
+                type_ = decisions.CHANGE_STAGE if step > 0 else decisions.CHANGE_STAGE_LOWERED
                 out.append(
-                    decisions.change(
-                        cid, decisions.CHANGE_STAGE, {"from": old_stage, "to": draft.stage}, now
-                    )
+                    decisions.change(cid, type_, {"from": old_stage, "to": draft.stage}, now)
                 )
             known = old_parties.get(cid, set())
             joined = [p for p in draft.parties if p.machine_key not in known]
@@ -1233,7 +1234,7 @@ async def _sessions_basis(db: AsyncSession, session_ids: Iterable[str]) -> str:
         n, last = (
             await db.execute(
                 select(func.count(Investigation.id), func.max(Investigation.finished_at)).where(
-                    Investigation.status == "complete",
+                    inv_svc.ended_with_verdict_sql(),
                     Investigation.verdict.is_not(None),
                     Investigation.verdict != TRUE_POSITIVE,
                     Investigation.community_id.in_(ids),
@@ -1662,11 +1663,26 @@ class CampaignLink:
     beyond: bool = False
     # When the analyst made the decision (naive UTC), or None.
     decided_at: datetime | None = None
+    # The person who made the decision, or None (P-09).
+    decided_by: str | None = None
+    # The stage that the investigation proves, as the campaign page states it.
+    # None when it proves none, and for a link that names no investigation
+    # (:func:`links_by_id`). ``stage`` is the stage of the campaign.
+    investigation_stage: str | None = None
 
     @property
     def state(self) -> str:
         """The one state of the campaign (:func:`api_state`)."""
         return api_state(self.status, self.decision)
+
+
+def decider_words(by: str | None) -> str:
+    """The subject of a sentence on a decision: the name, else "The analyst".
+
+    A console with no sign-in stores "anonymous", which names nobody.
+    """
+    name = (by or "").strip()
+    return name if name and name != "anonymous" else "The analyst"
 
 
 def _waits(row: Campaign, reopened: Mapping[int, datetime]) -> datetime | None:
@@ -1781,7 +1797,9 @@ async def links_of(
                 Campaign.last_event,
                 Campaign.decision,
                 Campaign.decided_at,
+                Campaign.decided_by,
                 Campaign.last_alert_at,
+                CampaignMember.stage,
             )
             .join(Campaign, Campaign.id == CampaignMember.campaign_id)
             .where(CampaignMember.run_id.in_(ids), Campaign.status == STATUS_ACTIVE)
@@ -1801,7 +1819,9 @@ async def links_of(
             last_event,
             decision,
             decided_at,
+            decided_by,
             last_alert_at,
+            investigation_stage,
         ) in found:
             out[str(run_id)] = CampaignLink(
                 id=int(cid),
@@ -1812,6 +1832,8 @@ async def links_of(
                 decision=decision,
                 beyond=decision == decisions.DECISION_AUTHORIZED and str(run_id) not in quiet,
                 decided_at=decided_at if decisions.in_force(decision) else None,
+                decided_by=(decided_by or None) if decisions.in_force(decision) else None,
+                investigation_stage=investigation_stage,
             )
     return out
 
@@ -2497,7 +2519,9 @@ async def beyond_reason(
     """
     if link is None or not link.beyond or link.differs:
         return None
-    if inv.verdict != TRUE_POSITIVE or inv.status != "complete":
+    if inv.verdict != TRUE_POSITIVE or not (
+        inv.status == "complete" or inv_svc.failed_with_analyst_verdict(inv)
+    ):
         return None
     try:
         row = await db.get(Campaign, link.id)
@@ -2540,7 +2564,12 @@ async def _authorization_of(
         return None, ()
     scope = authorized_svc.scope_of(record)
     state = authorized_svc.state_of(record, now)
-    positives = [i for i in invs if i.verdict == TRUE_POSITIVE and i.status == "complete"]
+    positives = [
+        i
+        for i in invs
+        if i.verdict == TRUE_POSITIVE
+        and (i.status == "complete" or inv_svc.failed_with_analyst_verdict(i))
+    ]
     beyond: list[BeyondView] = []
     if state != authorized_svc.STATE_REVOKED and row.status == STATUS_ACTIVE:
         runs = await authorization.beyond_of(db, scope, positives)
@@ -2668,6 +2697,7 @@ async def get_campaign(
         if other is not None:
             earlier = CampaignRef(other.id, other.title)
     decision = decisions.decision_of(row)
+    decider = decider_words(decision.by if decision is not None else None)
     # A row of an older release holds an older last sentence.
     stored_line = words.with_present_words(row.bottom_line)
     view = CampaignView(
@@ -2676,7 +2706,7 @@ async def get_campaign(
         status=api_status(row, at),
         merged_into=row.merged_into_id,
         earlier=earlier,
-        bottom_line=words.with_close(stored_line, decisions.false_positive_at(decision)),
+        bottom_line=words.with_close(stored_line, decisions.false_positive_at(decision), decider),
         stage=row.stage,
         first_event=row.first_event,
         last_event=row.last_event,
@@ -2753,6 +2783,7 @@ async def get_campaign(
                 stored_line, row.first_event, row.last_event, row.last_alert_at
             ),
             decisions.false_positive_at(decision),
+            decider,
         ),
         # The line "covers N of the M investigations" counts the investigations
         # that the campaign holds, as the fold "Investigations" does (G5).

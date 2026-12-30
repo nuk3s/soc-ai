@@ -17,9 +17,9 @@ import { ErrorState, Freshness, LoadingState, PendingCount, SkeletonRows, StaleN
 import { getNotifications } from '../lib/api';
 import { rowName } from '../lib/rowName';
 import { utcStamp } from '../lib/timeRange';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { useListSelection } from '../lib/useListSelection';
 import { usePageWindow } from '../lib/usePageWindow';
-import { useNeedsYouCount } from '../lib/needsYou';
 import { useWholeWindow } from '../lib/useWholeWindow';
 import {
   NOTIFICATIONS_CAP,
@@ -27,6 +27,7 @@ import {
   NOTIFICATION_KINDS,
   NO_NOTIFICATIONS,
   canLoadMore,
+  describeFiltered,
   describeNotifications,
   dismissNotification,
   notificationTitleWords,
@@ -58,6 +59,9 @@ import { needsAdmin, useSettingsLinks } from '../shell/settingsLinks';
 import { useChatActionRefresh } from '../lib/chatActions';
 import { TimeText } from '../components/TimeText';
 import { UtcTime } from '../components/UtcTime';
+
+/** From this width the actions of the header stand beside the title. */
+const DESK_QUERY = '(min-width: 640px)';
 
 /** The dot of each tone. Red is a threat and amber a wait. An informational
  *  row is neutral: the accent is for a thing to press (design system,
@@ -154,7 +158,6 @@ export function Notifications() {
   );
   // A chat card changed records: read the list again (lib/chatActions.ts).
   useChatActionRefresh(refetch);
-  const needsYou = useNeedsYouCount();
   // Bump to re-read localStorage after a dismissal. The hidden rows are read
   // again on every render (not snapshotted at mount) so this screen and the
   // Topbar bell, which reads the same store, can never disagree about what is
@@ -218,6 +221,7 @@ export function Notifications() {
     (n) => (kind === 'all' || notificationKind(n) === kind) && matchesUrgency(n),
   );
   const filtered = visible.length !== items.length;
+  const countLine = describeNotifications(items, more, `the ${page.window.label}`, total);
 
   // Two counts per kind, and they answer different questions. `underUrgency` is
   // what a chip promises — press it and you get exactly that many rows — so it
@@ -398,6 +402,24 @@ export function Notifications() {
     );
   };
 
+  // On a phone the press stood before the sentence that says what the page
+  // holds, and it takes rows that the list does not show (dogfood 2026-12-27,
+  // SS2-05). There it stands under the sentence. One place at a time holds the
+  // control, because each one reads its own preview.
+  const desk = useMediaQuery(DESK_QUERY);
+  // Dismiss all covers every event, whatever the filter shows. It steps over a
+  // row the server marks undismissible: one click that sweeps away a tamper
+  // finding is not a tamper alarm.
+  const dismissControls = (
+    <NotificationDismissControls
+      rows={items}
+      window={page.window}
+      onDone={refetch}
+      onCount={setWindowCount}
+      cut={windowCut(behind, whole, total, windowCount)}
+    />
+  );
+
   // The place of the page on Back (lib/pageScroll.ts).
   const pageScrollRef = usePageScroll(!!data);
   return (
@@ -425,36 +447,26 @@ export function Notifications() {
               // decide-x9). The error below states the failure.
               null
             ) : (
-              <>
-                {filtered && `${visible.length} of ${items.length} shown. `}
-                {/* Names only the row types on the list, the loaded count, and
-                    whether more exist (D3). */}
-                {describeNotifications(items, more, `the ${page.window.label}`, total)}
-              </>
+              // Names only the types on the list, their counts, and whether
+              // more exist (D3).
+              filtered ? describeFiltered(visible.length, items.length, countLine) : countLine
             )}
           </>
         }
         actions={
-          // Dismiss all covers every event, whatever the filter shows, and
-          // the unread shadow hits. It steps over a row the server marks
-          // undismissible: one click that sweeps away a tamper finding is not
-          // a tamper alarm.
           <div
-            data-tour={canDismissAll ? 'notifications-dismiss-all' : undefined}
+            data-tour={desk && canDismissAll ? 'notifications-dismiss-all' : undefined}
             className="flex min-w-0 max-w-[460px] flex-col items-end gap-1 max-sm:items-start"
           >
             <TimeRangeFilter {...page.filterProps} />
-            <NotificationDismissControls
-              rows={items}
-              window={page.window}
-              needsYou={needsYou}
-              onDone={refetch}
-              onCount={setWindowCount}
-              cut={windowCut(behind, whole, total, windowCount)}
-            />
+            {desk && dismissControls}
           </div>
         }
-      />
+      >
+        {desk ? null : (
+          <div data-tour={canDismissAll ? 'notifications-dismiss-all' : undefined}>{dismissControls}</div>
+        )}
+      </PageHeader>
       {failCount >= 2 && <StaleNotice since={lastUpdated} onRefresh={refetch} className="mb-3" />}
 
       {/* The shared list toolbar, in its sibling placement: directly above the

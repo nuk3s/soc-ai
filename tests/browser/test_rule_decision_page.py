@@ -21,6 +21,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 _WAIT_MS = 15000
 
 pytestmark = pytest.mark.browser
@@ -35,7 +37,7 @@ def _get(base: str, path: str) -> Any:
 
 
 def _open(page: Page, base: str, path: str) -> None:
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}")
 
 
 def _rule(items: dict[str, Any], title: str) -> dict[str, Any]:

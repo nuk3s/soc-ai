@@ -45,15 +45,15 @@ const who = async (name: string) =>
   within((await screen.findByText(name)).closest('[data-group-key]') as HTMLElement).getByTestId('group-who');
 
 describe('the group row names who is involved', () => {
-  it('names the flow, the other sources and the sensor', async () => {
+  it('names the flow and the other sources, and leaves the sensor to the open row', async () => {
     vi.mocked(getAlerts).mockResolvedValue(
       queueOf([group({ src: '192.0.2.26', dst: '192.0.2.1', host: 'so-sensor', srcCount: 3 })]),
     );
     mount();
     const line = await who('ET SCAN Potential SSH Scan');
     expect(line.textContent).toContain('192.0.2.26');
-    expect(line.textContent).toContain('+2');
-    expect(line.textContent).toContain('on so-sensor');
+    expect(line.textContent).toContain('2 more sources');
+    expect(line.textContent).not.toContain('so-sensor');
   });
 
   it('names the machine of a host log, and says it has no flow', async () => {
@@ -68,7 +68,7 @@ describe('the group row names who is involved', () => {
     expect(line.textContent?.slice(0, line.textContent.length - folded.length)).toBe('on ws-01 · host log');
   });
 
-  // NEGATIVE CONTROL. One source has no "+0".
+  // NEGATIVE CONTROL. One source has no "0 more sources".
   it('adds no count for a group with one source', async () => {
     vi.mocked(getAlerts).mockResolvedValue(
       queueOf([group({ src: '192.0.2.26', dst: '192.0.2.1', srcCount: 1 })]),

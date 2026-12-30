@@ -406,6 +406,32 @@ describe('AnalyticDrawer run state and counts', () => {
     expect(screen.queryByText('live, not running')).toBeNull();
   });
 
+  // HHC-39: the ledger cell reads Hits, and the list of the same records read
+  // "Recent observations" with "1 observation".
+  it('counts the recent hits of each entity', async () => {
+    vi.mocked(getAnalytic).mockResolvedValue(DETAIL);
+    mount();
+    const list = (await screen.findByText('Recent hits by entity')).parentElement as HTMLElement;
+    const rows = within(list).getAllByRole('listitem').map((r) => r.textContent);
+    expect(rows[0]).toContain('4 hits');
+    expect(rows[1]).toMatch(/1 hit(?!s)/);
+    expect(within(list).getByText('4 hits').getAttribute('title')).toBe(
+      'Hits of this analytic on this entity in the last 30 days.',
+    );
+    expect(list.textContent).not.toMatch(/observation/i);
+  });
+
+  // HHC2-20: the hits of the analytic count events, and the cost read documents.
+  it('counts the events that the sweeps read', async () => {
+    vi.mocked(getAnalytic).mockResolvedValue(DETAIL);
+    mount();
+    const cell = await screen.findByTestId('ledger-cost');
+    expect(within(cell).getByText('events · 3.1 s · 30 sweeps')).toBeTruthy();
+    expect(cell.getAttribute('title')).toBe(
+      'Events read and time spent over the window. The sweep record is the source.',
+    );
+  });
+
   it('reads the cost of a profile analytic as profile sweeps', async () => {
     vi.mocked(getAnalytic).mockResolvedValue({
       ...DETAIL,
@@ -416,7 +442,7 @@ describe('AnalyticDrawer run state and counts', () => {
     const cell = await screen.findByTestId('ledger-cost');
     expect(within(cell).getByText('24')).toBeTruthy();
     expect(within(cell).getByText('profile sweeps')).toBeTruthy();
-    expect(cell.textContent).not.toContain('documents');
+    expect(cell.textContent).not.toMatch(/documents|events/);
     // The one count is the count of the profile sweeps.
     expect(cell.textContent).toBe('Cost24profile sweeps');
     expect(cell.textContent).not.toContain('detector');
@@ -436,7 +462,7 @@ describe('AnalyticDrawer run state and counts', () => {
     expect(within(cell).getByText('6')).toBeTruthy();
     expect(within(cell).getByText('detector sweeps')).toBeTruthy();
     expect(cell.textContent).not.toContain('profile sweep');
-    expect(cell.textContent).not.toContain('documents');
+    expect(cell.textContent).not.toMatch(/documents|events/);
     expect(cell.getAttribute('title')).toContain('builds its own baseline');
     expect(cell.getAttribute('title')).not.toContain('stored baselines');
   });
@@ -463,11 +489,11 @@ describe('AnalyticDrawer run state and counts', () => {
     expect(cell.textContent).not.toContain('1 sweeps');
   });
 
-  it('counts each entity in observations, the unit of the ledger', async () => {
+  it('counts each entity in hits, the unit of the ledger', async () => {
     mount();
     await screen.findByText('Outcome ledger · last 30 days');
-    expect(screen.getByText('4 observations')).toBeTruthy();
-    expect(screen.getByText('1 observation')).toBeTruthy();
+    expect(screen.getByText('4 hits')).toBeTruthy();
+    expect(screen.getByText('1 hit')).toBeTruthy();
     expect(screen.queryByText(/seen \d+ time/)).toBeNull();
   });
 });

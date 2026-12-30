@@ -8,6 +8,7 @@ that some of them are true positives. The console holds the same lines
 from __future__ import annotations
 
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -20,7 +21,7 @@ from soc_ai.webui.bulk_handlers.investigation import InvestigationHandler
 from soc_ai.webui.chat_actions import catalog_bulk
 from sqlalchemy import delete, update
 
-from tests.chat_action_helpers import app_client, bulk_call, card, confirm, seed
+from tests.chat_action_helpers import ORIGIN, app_client, bulk_call, card, confirm, seed
 from tests.test_chat_action_mixed_dismiss import _card, _Grid, _seed
 from tests.test_investigation_bulk_handler import _do, _plan, _preview, _seed_nmi, client
 
@@ -56,32 +57,44 @@ def test_control_an_archive_with_no_true_positive_has_no_count(client: TestClien
         (
             {"investigation": 46},
             6,
-            "Takes 46 investigations out of Needs you and out of the lists, "
-            "6 of them true positives.",
+            "Takes 46 investigations out of the lists, 6 of them true positives. "
+            "Those that wait leave Needs you too.",
         ),
         (
             {"investigation": 46},
             1,
-            "Takes 46 investigations out of Needs you and out of the lists, "
-            "1 of them a true positive.",
+            "Takes 46 investigations out of the lists, 1 of them a true positive. "
+            "Those that wait leave Needs you too.",
         ),
         (
             {"investigation": 3},
             3,
-            "Takes 3 investigations, all true positives, out of Needs you and out of the lists.",
+            "Takes 3 investigations, all true positives, out of the lists. "
+            "Those that wait leave Needs you too.",
         ),
         (
             {"investigation": 1},
             1,
-            "Takes 1 investigation, a true positive, out of Needs you and out of the lists.",
+            "Takes 1 investigation, a true positive, out of the lists. "
+            "If it waits, it leaves Needs you too.",
         ),
         (
             {"investigation": 5, "lead": 3},
             2,
-            "Takes 8 items out of Needs you and out of the lists, 2 of them true positives.",
+            "Takes 8 items out of the lists, 2 of them true positives. "
+            "Those that wait leave Needs you too.",
         ),
         # NEGATIVE CONTROL: with no true positive the line stays.
-        ({"investigation": 21}, 0, "Takes 21 items out of Needs you and out of the lists."),
+        (
+            {"investigation": 21},
+            0,
+            "Takes 21 items out of the lists. Those that wait leave Needs you too.",
+        ),
+        (
+            {"campaign": 1},
+            0,
+            "Takes 1 item out of the lists. If it waits, it leaves Needs you too.",
+        ),
     ],
 )
 def test_the_archive_line_names_the_true_positives(
@@ -180,7 +193,40 @@ def real(chat: TestClient) -> Iterator[None]:
             bulk_verbs.register(before)
 
 
-_CHANGED = "1 investigation changed after this card. The press leaves it. Ask again."
+def _changed_line(rest: int) -> str:
+    return (
+        f"1 investigation changed after this card. The press leaves it and takes the other {rest}."
+    )
+
+
+@pytest.mark.parametrize(
+    ("changed", "total", "words"),
+    [
+        (1, 57, _changed_line(56)),
+        (
+            3,
+            57,
+            "3 investigations changed after this card. "
+            "The press leaves them and takes the other 54.",
+        ),
+        (
+            1_200,
+            2_500,
+            "1,200 investigations changed after this card. "
+            "The press leaves them and takes the other 1,300.",
+        ),
+        (57, 57, "Each investigation changed after this card. Ask again."),
+        (1, 1, "The investigation changed after this card. Ask again."),
+        # The card holds records that the press does not take, so the count is not known.
+        (1, None, "1 investigation changed after this card. The press leaves it."),
+        (3, None, "3 investigations changed after this card. The press leaves them."),
+    ],
+)
+def test_the_line_of_a_changed_card_gives_one_instruction(
+    changed: int, total: int | None, words: str
+) -> None:
+    """The line said that the press leaves the changed one, and then "Ask again." (HHC2-23)."""
+    assert catalog_bulk.changed_words(changed, total) == words
 
 
 def _shown(chat: TestClient, ref: dict[str, Any]) -> dict[str, Any]:
@@ -215,7 +261,9 @@ def test_an_open_archive_card_states_the_verdict_of_now(
         same: "ET RULE 1: verdict false positive",
     }
     view = _shown(chat, ref)
-    assert (_titles(view), view["warning"]) == (now, _CHANGED)
+    assert (_titles(view), view["warning"]) == (now, _changed_line(1))
+    # The button keeps the frozen count, because the press compares it (E-10).
+    assert (view["count"], view["label"]) == (2, first["label"])
     # The effect holds the counts of the card, and the samples hold the verdicts of now.
     assert view["note"] == f"At the time of this card: {first['note']}"
     # The press leaves the new true positive.
@@ -258,7 +306,7 @@ def test_an_open_dismiss_card_states_the_verdict_of_now(chat: TestClient) -> Non
         "ET RULE 2: verdict needs more info",
     ]
     assert view["warning"] == (
-        "2 investigations changed after this card. The press leaves them. Ask again."
+        "2 investigations changed after this card. The press leaves them and takes the other 1."
     )
 
 
@@ -270,7 +318,7 @@ def test_a_change_beyond_the_sample_is_counted(chat: TestClient) -> None:
     beyond = next(i for i in ids if i not in shown)
     _set(chat, beyond, verdict="true_positive")
     view = _shown(chat, ref)
-    assert (_titles(view), view["warning"]) == (shown, _CHANGED)
+    assert (_titles(view), view["warning"]) == (shown, _changed_line(6))
 
 
 @pytest.mark.usefixtures("real")
@@ -297,4 +345,151 @@ def test_an_investigation_that_is_gone_keeps_its_title(chat: TestClient) -> None
 
     _do(chat, work)
     view = _shown(chat, ref)
-    assert (_titles(view), view["warning"]) == (before, _CHANGED)
+    assert (_titles(view), view["warning"]) == (before, _changed_line(1))
+
+
+@pytest.mark.usefixtures("real")
+def test_a_card_whose_investigations_all_changed_asks_for_a_new_card(chat: TestClient) -> None:
+    ids = seed(chat, [40, 41])
+    ref = _bulk(chat, "archive")
+    for each in ids:
+        _set(chat, each, verdict="true_positive")
+    assert _shown(chat, ref)["warning"] == "Each investigation changed after this card. Ask again."
+
+
+# ── a second change beside the changed verdict ────────────────────────────────
+# The card compared the status and the verdict only. A colleague archived one
+# investigation too, and the card said that the press takes "the other 2" where
+# it took 1 (review of the lane bulk-bar, finding 1).
+
+_EACH_CHANGED = "Each investigation changed after this card. Ask again."
+
+
+def _changed_two(rest: int) -> str:
+    return (
+        "2 investigations changed after this card. "
+        f"The press leaves them and takes the other {rest}."
+    )
+
+
+def _archive_now(chat: TestClient, inv_id: str) -> None:
+    _set(chat, inv_id, archived_at=datetime.now(UTC).replace(tzinfo=None))
+
+
+@pytest.mark.usefixtures("real")
+@pytest.mark.parametrize(
+    ("n", "judged", "archived", "words"),
+    [
+        (3, 1, 1, _changed_two(1)),
+        (2, 1, 1, _EACH_CHANGED),
+        (3, 0, 1, _changed_line(2)),
+        (1, 0, 1, "The investigation changed after this card. Ask again."),
+        # NEGATIVE CONTROL: with no change the card has no such line.
+        (2, 0, 0, None),
+    ],
+)
+def test_the_count_of_a_changed_archive_card_is_the_count_of_the_press(
+    chat: TestClient, n: int, judged: int, archived: int, words: str | None
+) -> None:
+    ids = seed(chat, [40 + i for i in range(n)])
+    ref = _bulk(chat, "archive")
+    for each in ids[:judged]:
+        _set(chat, each, verdict="true_positive")
+    for each in ids[judged : judged + archived]:
+        _archive_now(chat, each)
+    view = _shown(chat, ref)
+    assert (view["warning"], view["count"]) == (words, n)
+    out = confirm(chat, ref, n, reason="reviewed").json()
+    assert out["done"] == n - judged - archived
+
+
+@pytest.mark.usefixtures("real")
+def test_an_archive_and_a_changed_verdict_of_one_investigation_count_once(
+    chat: TestClient,
+) -> None:
+    both, _same = seed(chat, [40, 41])
+    ref = _bulk(chat, "archive")
+    _set(chat, both, verdict="true_positive")
+    _archive_now(chat, both)
+    assert _shown(chat, ref)["warning"] == _changed_line(1)
+    assert confirm(chat, ref, 2, reason="reviewed").json()["done"] == 1
+
+
+@pytest.mark.usefixtures("real")
+def test_the_count_of_a_changed_restore_card_is_the_count_of_the_press(chat: TestClient) -> None:
+    ids = seed(chat, [40, 41, 42])
+    for each in ids:
+        _archive_now(chat, each)
+    ref = _bulk(chat, "restore")
+    assert _shown(chat, ref)["warning"] is None
+    _set(chat, ids[0], verdict="true_positive")
+    # A colleague restored the second one.
+    _set(chat, ids[1], archived_at=None)
+    assert _shown(chat, ref)["warning"] == _changed_two(1)
+    assert confirm(chat, ref, 3).json()["done"] == 1
+
+
+@pytest.mark.usefixtures("real")
+@pytest.mark.parametrize("second", ["cleared", "archived"])
+def test_the_count_of_a_changed_dismiss_card_is_the_count_of_the_press(
+    chat: TestClient, second: str
+) -> None:
+    ids = seed(chat, [1, 2, 3])
+    for each in ids:
+        _set(chat, each, verdict="needs_more_info")
+    ref = _bulk(chat, "dismiss")
+    _set(chat, ids[0], verdict="false_positive")
+    if second == "archived":
+        _archive_now(chat, ids[1])
+    else:
+        # A colleague dismissed the second one. Its status and its verdict stay.
+        body = {"scope": "investigations", "ids": [{"type": "investigation", "id": ids[1]}]}
+        answer = chat.post("/api/v1/bulk/preview", json=body, headers=ORIGIN).json()
+        sent = {"token": answer["token"], "verb": "dismiss", "expected": 1, "reason": "benign"}
+        press = chat.post("/api/v1/bulk/execute", json=sent, headers=ORIGIN).json()
+        assert press["done"] == 1, press
+    assert _shown(chat, ref)["warning"] == _changed_two(1)
+    assert confirm(chat, ref, 3, reason="benign").json()["done"] == 1
+
+
+@pytest.mark.parametrize(
+    ("changed", "words"),
+    [
+        (1, "1 investigation changed after this card. The press leaves it."),
+        (2, "2 investigations changed after this card. The press leaves them."),
+        (3, _EACH_CHANGED),
+    ],
+)
+def test_a_changed_acknowledge_card_states_no_count_of_the_rest(changed: int, words: str) -> None:
+    """The press reads the grid for each alert, so the card does not know the rest."""
+    targets = [{"type": "investigation", "id": i, "seen": "complete|"} for i in "abc"]
+    assert catalog_bulk.changed_line("acknowledge", changed, targets, 3) == words
+    # NEGATIVE CONTROL: an Archive knows the rest.
+    archive = catalog_bulk.changed_line("archive", 1, targets, 3)
+    assert archive == _changed_line(2)
+
+
+@pytest.mark.usefixtures("real")
+def test_a_card_does_not_count_an_investigation_that_still_worked(chat: TestClient) -> None:
+    """The running investigation is in the card and not in its count, also after its end."""
+    changed, _same, running = seed(chat, [40, 41, 42])
+    _set(chat, running, status="running")
+    ref = _bulk(chat, "archive")
+    assert _shown(chat, ref)["count"] == 2
+    _set(chat, running, status="complete", verdict="false_positive")
+    assert _shown(chat, ref)["warning"] is None
+    _set(chat, changed, verdict="true_positive")
+    assert _shown(chat, ref)["warning"] == _changed_line(1)
+    out = confirm(chat, ref, 2, reason="reviewed").json()
+    assert out["done"] == 1
+
+
+def test_control_the_count_of_the_press_is_known_only_for_investigations() -> None:
+    one = {"type": "investigation", "id": "a", "seen": "complete|"}
+    two = {"type": "investigation", "id": "b", "seen": "running|"}
+    lead = {"type": "lead", "id": "1", "seen": None}
+    assert catalog_bulk.press_total([one, two], 1) == 1
+    # The press skips one of the two, and the card does not say which.
+    assert catalog_bulk.press_total([one, {**one, "id": "c"}], 1) is None
+    # The card does not read whether a lead changed.
+    assert catalog_bulk.press_total([one, lead], 2) is None

@@ -3,8 +3,8 @@
 // One name for a row of Alerts (visual dogfood of 1.6.2, AL-15, AL-28, WK-20).
 // The page said "54 detections" beside "Acknowledge 54 groups", and the key
 // help said "focused detection", "focused group" and "highlighted detection".
-// The glossary has the term "Alert group". "Detection" stays for the column and
-// for the sort by that column.
+// The glossary has the term "Alert group". The column and its sort have that
+// name too (decision E-01 of the second wave). The key of the sort stays.
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import alertsSource from './Alerts.tsx?raw';
@@ -76,7 +76,7 @@ describe('the key help of Alerts', () => {
   it('gives one instruction for a button that has the focus (AL-28)', () => {
     const notes = texts(keyHelpSource);
     expect(notes).toContain(
-      'Row shortcuts act on the highlighted alert group. They do not act in a field. On a button outside the row, a, e and Enter do not act on the row.',
+      'Row shortcuts act on the highlighted alert group. On a button outside the row, a, e and Enter do not act on the row. The keys do not fire while you type in a field.',
     );
     expect(notes.join(' ')).not.toContain('In another row, only j and k fire.');
   });

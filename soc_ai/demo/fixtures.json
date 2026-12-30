@@ -43,7 +43,7 @@
    "src_ip": "10.20.10.21",
    "dest_ip": "10.20.0.10",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-22T06:30:00",
    "finished_at": "2026-10-22T06:33:39",
    "events": [
@@ -1850,7 +1850,7 @@
    "src_ip": "10.20.10.22",
    "dest_ip": "198.51.100.67",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-22T04:30:00",
    "finished_at": "2026-10-22T04:33:39",
    "events": [
@@ -3563,7 +3563,7 @@
    "src_ip": "10.20.0.40",
    "dest_ip": "10.20.0.30",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-22T07:30:00",
    "finished_at": "2026-10-22T07:34:07",
    "events": [
@@ -5241,7 +5241,7 @@
    "src_ip": "10.20.10.40",
    "dest_ip": "10.20.0.10",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-22T09:30:00",
    "finished_at": "2026-10-22T09:33:23",
    "events": [
@@ -6360,7 +6360,7 @@
    "src_ip": "10.20.10.24",
    "dest_ip": "203.0.113.246",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-21T17:00:00",
    "finished_at": "2026-10-21T17:09:43",
    "events": [
@@ -8547,7 +8547,7 @@
    "src_ip": "10.20.10.26",
    "dest_ip": "203.0.113.117",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-21T07:00:00",
    "finished_at": "2026-10-21T07:06:34",
    "events": [
@@ -10680,7 +10680,7 @@
    "src_ip": "10.20.0.50",
    "dest_ip": "10.20.0.20",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-21T22:30:00",
    "finished_at": "2026-10-21T22:46:55",
    "events": [
@@ -12655,7 +12655,7 @@
    "src_ip": "10.20.0.25",
    "dest_ip": "198.51.100.42",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-22T01:30:00",
    "finished_at": "2026-10-22T01:37:41",
    "events": [
@@ -14646,7 +14646,7 @@
    "src_ip": "10.20.10.35",
    "dest_ip": "203.0.113.144",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "created_at": "2026-10-22T10:15:00",
    "finished_at": "2026-10-22T10:16:05",
    "events": [
@@ -14748,7 +14748,7 @@
        "case_title": "Emotet beacon from ws-sales-04",
        "case_description": "ws-sales-04 beacons to the Emotet C2 203.0.113.246 every 120 seconds. Isolate the host and reset the credentials of its user."
       },
-      "rationale": "A periodic beacon to a known Emotet C2 is an active infection."
+      "rationale": "10.20.10.24 contacts a known Emotet command server every 120 seconds."
      }
     ],
     "field_reconciliation": null,
@@ -14759,7 +14759,7 @@
    "dest_ip": "203.0.113.246",
    "community_id": "1:d/NbJKZbAcn3dB7YB9KXr40NcMA=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-21T17:50:00",
    "finished_at": "2026-10-21T17:53:24",
@@ -15023,7 +15023,7 @@
          "case_title": "Emotet beacon from ws-sales-04",
          "case_description": "ws-sales-04 beacons to the Emotet C2 203.0.113.246 every 120 seconds. Isolate the host and reset the credentials of its user."
         },
-        "rationale": "A periodic beacon to a known Emotet C2 is an active infection."
+        "rationale": "10.20.10.24 contacts a known Emotet command server every 120 seconds."
        }
       ],
       "field_reconciliation": null,
@@ -15064,7 +15064,7 @@
        "alert_id": "GhvZ9SLmlg8eboJf5JiD",
        "comment": "PsExec service write from the IT jump host."
       },
-      "rationale": "An administrator push from the jump host."
+      "rationale": "jump01 (10.20.0.50) pushed a tool to fs01 (10.20.0.20) with PsExec, as the IT team does."
      }
     ],
     "field_reconciliation": null,
@@ -15075,7 +15075,7 @@
    "dest_ip": "10.20.0.20",
    "community_id": "1:FuxYAF6m4YsBud1CvFmshrFYR7I=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-21T22:34:00",
    "finished_at": "2026-10-21T22:36:06",
@@ -15296,7 +15296,7 @@
          "alert_id": "GhvZ9SLmlg8eboJf5JiD",
          "comment": "PsExec service write from the IT jump host."
         },
-        "rationale": "An administrator push from the jump host."
+        "rationale": "jump01 (10.20.0.50) pushed a tool to fs01 (10.20.0.20) with PsExec, as the IT team does."
        }
       ],
       "field_reconciliation": null,
@@ -15319,13 +15319,13 @@
    "alert_es_id": "O9oxTp8BwxVkvmc71EWd",
    "rule_name": "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN",
    "verdict": "true_positive",
-   "confidence": 0.81,
-   "rationale": null,
-   "summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. Data left the network. Treat it as exfiltration.",
+   "confidence": 1.0,
+   "rationale": "Verdict set by r.patel: The owner of it-admin-07 planned no upload.",
+   "summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The grid holds no record of the reason, so soc-ai cannot tell whether a person planned the upload.",
    "report": {
-    "verdict": "true_positive",
-    "confidence": 0.81,
-    "summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. Data left the network. Treat it as exfiltration.",
+    "verdict": "needs_more_info",
+    "confidence": 0.6,
+    "summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The grid holds no record of the reason, so soc-ai cannot tell whether a person planned the upload.",
     "citations": [
      "tool t_query_events_oql returned 1 hits",
      "tool t_query_events_oql:user.name=it-admin-07"
@@ -15334,23 +15334,21 @@
      {
       "tool_name": "escalate_to_case",
       "tool_args": {
-       "alert_id": "O9oxTp8BwxVkvmc71EWd",
-       "case_title": "Upload of 4.2 GB from bkp01 to unknown cloud storage",
-       "case_description": "bkp01 uploaded 4.2 GB to a bucket nobody owns. it-admin-07 logged on 10 minutes before the upload started. Join this case to the PsExec case."
+       "case_title": "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN",
+       "case_description": "Verdict set by r.patel: The owner of it-admin-07 planned no upload."
       },
-      "rationale": "Data left the network through an account the attacker holds."
-     },
-     {
-      "tool_name": "add_case_comment",
-      "tool_args": {
-       "comment": "The same account, it-admin-07, ran DCSync two days ago."
-      },
-      "rationale": "Link the upload to the DCSync finding."
+      "rationale": "r.patel set the verdict to true positive. Open a Security Onion case for this alert."
      }
     ],
     "field_reconciliation": null,
     "validator_note": null,
-    "local_verdict": null
+    "local_verdict": null,
+    "resolution": {
+     "original_verdict": "needs_more_info",
+     "resolved_via": "manual",
+     "resolved_by": "r.patel",
+     "resolved_at": "2026-10-22T02:40:00+00:00"
+    }
    },
    "src_ip": "10.20.0.25",
    "dest_ip": "198.51.100.42",
@@ -15557,8 +15555,8 @@
        "The backup job of bkp01 writes to another provider at night (tool t_query_events_oql)",
        "it-admin-07 logged on to bkp01 10 minutes before the upload started (tool t_query_events_oql)"
       ],
-      "tentative_verdict": "true_positive",
-      "tentative_summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. Data left the network. Treat it as exfiltration."
+      "tentative_verdict": "needs_more_info",
+      "tentative_summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The grid holds no record of the reason, so soc-ai cannot tell whether a person planned the upload."
      }
     },
     {
@@ -15599,31 +15597,14 @@
      "kind": "triage_report",
      "sequence": 13,
      "payload": {
-      "verdict": "true_positive",
-      "confidence": 0.81,
-      "summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. Data left the network. Treat it as exfiltration.",
+      "verdict": "needs_more_info",
+      "confidence": 0.6,
+      "summary": "bkp01 (10.20.0.25) uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The grid holds no record of the reason, so soc-ai cannot tell whether a person planned the upload.",
       "citations": [
        "tool t_query_events_oql returned 1 hits",
        "tool t_query_events_oql:user.name=it-admin-07"
       ],
-      "recommended_actions": [
-       {
-        "tool_name": "escalate_to_case",
-        "tool_args": {
-         "alert_id": "O9oxTp8BwxVkvmc71EWd",
-         "case_title": "Upload of 4.2 GB from bkp01 to unknown cloud storage",
-         "case_description": "bkp01 uploaded 4.2 GB to a bucket nobody owns. it-admin-07 logged on 10 minutes before the upload started. Join this case to the PsExec case."
-        },
-        "rationale": "Data left the network through an account the attacker holds."
-       },
-       {
-        "tool_name": "add_case_comment",
-        "tool_args": {
-         "comment": "The same account, it-admin-07, ran DCSync two days ago."
-        },
-        "rationale": "Link the upload to the DCSync finding."
-       }
-      ],
+      "recommended_actions": [],
       "field_reconciliation": null,
       "validator_note": null,
       "local_verdict": null
@@ -15633,7 +15614,7 @@
      "kind": "done",
      "sequence": 14,
      "payload": {
-      "recommended_count": 2
+      "recommended_count": 0
      }
     }
    ],
@@ -15660,7 +15641,7 @@
       "tool_args": {
        "alert_id": "866MCMNvZfetE0tqSkdg"
       },
-      "rationale": "A known backup client of the workstations."
+      "rationale": "ws-mkt-01 (10.20.10.21) synced files to 198.51.100.44 with the backup client of the workstations."
      }
     ],
     "field_reconciliation": null,
@@ -15671,7 +15652,7 @@
    "dest_ip": "198.51.100.44",
    "community_id": "1:kbKAE14RzXfZsSohyZCZYp9LetU=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-22T05:00:00",
    "finished_at": "2026-10-22T05:01:48",
@@ -15851,7 +15832,7 @@
         "tool_args": {
          "alert_id": "866MCMNvZfetE0tqSkdg"
         },
-        "rationale": "A known backup client of the workstations."
+        "rationale": "ws-mkt-01 (10.20.10.21) synced files to 198.51.100.44 with the backup client of the workstations."
        }
       ],
       "field_reconciliation": null,
@@ -15900,7 +15881,7 @@
       "tool_args": {
        "alert_id": "uruE3LpSq7Fk0YcTRAek"
       },
-      "rationale": "A known backup client of the workstations."
+      "rationale": "ws-hr-01 (10.20.10.31) synced files to 198.51.100.44 with the backup client of the workstations."
      }
     ],
     "field_reconciliation": null,
@@ -15911,7 +15892,7 @@
    "dest_ip": "198.51.100.44",
    "community_id": "1:p0IS6lvDI//QCaisQ8RfoItp2oY=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-21T05:00:00",
    "finished_at": "2026-10-21T05:01:48",
@@ -16091,7 +16072,7 @@
         "tool_args": {
          "alert_id": "uruE3LpSq7Fk0YcTRAek"
         },
-        "rationale": "A known backup client of the workstations."
+        "rationale": "ws-hr-01 (10.20.10.31) synced files to 198.51.100.44 with the backup client of the workstations."
        }
       ],
       "field_reconciliation": null,
@@ -16130,7 +16111,7 @@
       "tool_args": {
        "alert_id": "rCLL9t1Ha64jsRD85ML3"
       },
-      "rationale": "A known backup client of the workstations."
+      "rationale": "ws-eng-03 (10.20.10.33) synced files to 198.51.100.44 with the backup client of the workstations."
      }
     ],
     "field_reconciliation": null,
@@ -16141,7 +16122,7 @@
    "dest_ip": "198.51.100.44",
    "community_id": "1:j8cLvFpuCCz0K1NRRKcSlctnJ5E=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-20T08:00:00",
    "finished_at": "2026-10-20T08:01:48",
@@ -16321,7 +16302,7 @@
         "tool_args": {
          "alert_id": "rCLL9t1Ha64jsRD85ML3"
         },
-        "rationale": "A known backup client of the workstations."
+        "rationale": "ws-eng-03 (10.20.10.33) synced files to 198.51.100.44 with the backup client of the workstations."
        }
       ],
       "field_reconciliation": null,
@@ -16370,7 +16351,7 @@
       "tool_args": {
        "alert_id": "BK8SVmwbAbHaEgSq57ps"
       },
-      "rationale": "No record shows a file of this connection."
+      "rationale": "ws-sales-02 (10.20.10.26) opened a connection to 203.0.113.117, and no record shows a file."
      }
     ],
     "field_reconciliation": null,
@@ -16381,7 +16362,7 @@
    "dest_ip": "203.0.113.117",
    "community_id": "1:+SADxm2xNvbXFQqHxsl5aqtXXbA=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-21T06:16:12",
    "finished_at": "2026-10-21T06:18:36",
@@ -16559,7 +16540,7 @@
         "tool_args": {
          "alert_id": "BK8SVmwbAbHaEgSq57ps"
         },
-        "rationale": "No record shows a file of this connection."
+        "rationale": "ws-sales-02 (10.20.10.26) opened a connection to 203.0.113.117, and no record shows a file."
        }
       ],
       "field_reconciliation": null,
@@ -16814,7 +16795,7 @@
    "dest_ip": "10.20.0.10",
    "community_id": "1:0xEykJk1viERVvp5nMEDBvcsC8s=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-09-18T12:00:00",
    "finished_at": "2026-09-18T12:03:06",
@@ -17027,7 +17008,7 @@
       "tool_args": {
        "alert_id": "iX0aY8OMjgpi6HSyZljK"
       },
-      "rationale": "The backup server reads a page of its provider."
+      "rationale": "bkp01 (10.20.0.25) read a page of its backup provider with curl."
      }
     ],
     "field_reconciliation": null,
@@ -17038,7 +17019,7 @@
    "dest_ip": "198.51.100.150",
    "community_id": "1:FjtQOXVannTCJ7h2EAEpY6yrfWc=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-12T12:00:00",
    "finished_at": "2026-10-12T12:01:54",
@@ -17169,7 +17150,7 @@
       "round": 1,
       "phase": "investigation_loop",
       "evidence": [
-       "The backup server reads a page of its provider (tool t_prevalence)"
+       "bkp01 (10.20.0.25) read a page of its backup provider with curl (tool t_prevalence)"
       ],
       "tentative_verdict": "false_positive",
       "tentative_summary": "The backup server bkp01 read a page of its backup provider with curl. The nightly backup of bkp01 goes to the same address."
@@ -17218,7 +17199,7 @@
         "tool_args": {
          "alert_id": "iX0aY8OMjgpi6HSyZljK"
         },
-        "rationale": "The backup server reads a page of its provider."
+        "rationale": "bkp01 (10.20.0.25) read a page of its backup provider with curl."
        }
       ],
       "field_reconciliation": null,
@@ -17257,7 +17238,7 @@
       "tool_args": {
        "alert_id": "8KP8AbHw4eHEjLcpxDD5"
       },
-      "rationale": "The build server downloads its release tools."
+      "rationale": "build01 (10.20.0.35) downloaded its release tools from its package mirror."
      }
     ],
     "field_reconciliation": null,
@@ -17268,7 +17249,7 @@
    "dest_ip": "198.51.100.120",
    "community_id": "1:YaG1Z6FXiRYrBczQ1xz6C0GZ5bo=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-21T16:00:00",
    "finished_at": "2026-10-21T16:01:54",
@@ -17397,7 +17378,7 @@
       "round": 1,
       "phase": "investigation_loop",
       "evidence": [
-       "The build server downloads its release tools (tool t_query_events_oql)"
+       "build01 (10.20.0.35) downloaded its release tools from its package mirror (tool t_query_events_oql)"
       ],
       "tentative_verdict": "false_positive",
       "tentative_summary": "build01 downloads packed release tools from its package mirror."
@@ -17446,7 +17427,7 @@
         "tool_args": {
          "alert_id": "8KP8AbHw4eHEjLcpxDD5"
         },
-        "rationale": "The build server downloads its release tools."
+        "rationale": "build01 (10.20.0.35) downloaded its release tools from its package mirror."
        }
       ],
       "field_reconciliation": null,
@@ -17485,7 +17466,7 @@
       "tool_args": {
        "alert_id": "0yUv6WAMg6o2BrM6Gdtu"
       },
-      "rationale": "The alert comes from a scan of the IT team."
+      "rationale": "scan01 (10.20.0.40), the scanner of the IT team, scanned web01 (10.20.0.30)."
      }
     ],
     "field_reconciliation": null,
@@ -17496,7 +17477,7 @@
    "dest_ip": "10.20.0.30",
    "community_id": "1:nDOVp8ECM9s+bSjTM0AS6IG76Qk=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-22T08:00:00",
    "finished_at": "2026-10-22T08:01:54",
@@ -17627,7 +17608,7 @@
       "round": 1,
       "phase": "investigation_loop",
       "evidence": [
-       "The alert comes from a scan of the IT team (tool t_prevalence)"
+       "scan01 (10.20.0.40), the scanner of the IT team, scanned web01 (10.20.0.30) (tool t_prevalence)"
       ],
       "tentative_verdict": "false_positive",
       "tentative_summary": "scan01 is the vulnerability scanner of the IT team. Its scan of web01 sends the Nmap user agent."
@@ -17676,7 +17657,7 @@
         "tool_args": {
          "alert_id": "0yUv6WAMg6o2BrM6Gdtu"
         },
-        "rationale": "The alert comes from a scan of the IT team."
+        "rationale": "scan01 (10.20.0.40), the scanner of the IT team, scanned web01 (10.20.0.30)."
        }
       ],
       "field_reconciliation": null,
@@ -18421,7 +18402,7 @@
    "dest_ip": "10.20.0.21",
    "community_id": "1:MulqyxrOnP+TCdBsudUtop/cv3s=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-20T16:05:00",
    "finished_at": "2026-10-20T16:08:00",
@@ -18462,8 +18443,67 @@
        "event_dataset": "suricata.alert",
        "event_category": "network"
       },
-      "community_id_events": [],
-      "host_events": [],
+      "community_id_events": [
+       {
+        "id": "mFhj2VsfnvUx8H0kHbWj",
+        "timestamp": "2026-10-20T16:00:00Z",
+        "network_community_id": "1:MulqyxrOnP+TCdBsudUtop/cv3s=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51770,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "GET",
+        "zeek_http_uri": "/manager/html",
+        "zeek_http_status": 401,
+        "zeek_http_user_agent": "curl/8.5.0",
+        "prefetch_parse_errors": []
+       }
+      ],
+      "host_events": [
+       {
+        "id": "SCS9EUVrUgJ0xBprBhaK",
+        "timestamp": "2026-10-20T16:00:20Z",
+        "network_community_id": "1:IZWZw3wJwEVb1NP/7o8D9VC+MRE=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51771,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "GET",
+        "zeek_http_uri": "/manager/html",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "curl/8.5.0",
+        "prefetch_parse_errors": []
+       },
+       {
+        "id": "HWzC66RJXry7238HJQCC",
+        "timestamp": "2026-10-20T16:00:40Z",
+        "network_community_id": "1:oYPvVr1sttMqKVzZszsUJWiIRFo=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51772,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "GET",
+        "zeek_http_uri": "/manager/text/list",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "curl/8.5.0",
+        "prefetch_parse_errors": []
+       }
+      ],
       "user_events": [],
       "process_events": [],
       "file_events": [],
@@ -18752,7 +18792,7 @@
    "dest_ip": "10.20.0.21",
    "community_id": "1:5fb5fADH9xMdYSE50BGde9mAAwo=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-20T22:05:00",
    "finished_at": "2026-10-20T22:08:00",
@@ -19003,7 +19043,7 @@
    "dest_ip": "10.20.0.21",
    "community_id": "1:14aPXVsDh85sRxzprN0c8NF/bTk=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-21T16:05:00",
    "finished_at": "2026-10-21T16:08:00",
@@ -19044,8 +19084,67 @@
        "event_dataset": "suricata.alert",
        "event_category": "network"
       },
-      "community_id_events": [],
-      "host_events": [],
+      "community_id_events": [
+       {
+        "id": "yyTuYGpQ6WjBT9iUkJdU",
+        "timestamp": "2026-10-21T16:00:00Z",
+        "network_community_id": "1:14aPXVsDh85sRxzprN0c8NF/bTk=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51560,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "PUT",
+        "zeek_http_uri": "/manager/text/deploy?path=/console",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "curl/8.5.0",
+        "prefetch_parse_errors": []
+       }
+      ],
+      "host_events": [
+       {
+        "id": "RYNCRSU3e6J1EGYWQFTk",
+        "timestamp": "2026-10-21T16:00:20Z",
+        "network_community_id": "1:Ma/ZTWCfL+35X5v/m2dqc7dolZY=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51561,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "GET",
+        "zeek_http_uri": "/manager/text/list",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "curl/8.5.0",
+        "prefetch_parse_errors": []
+       },
+       {
+        "id": "TuXObbr84NoHfzk8iHCh",
+        "timestamp": "2026-10-21T16:00:40Z",
+        "network_community_id": "1:IkkfvbFLk6qtQjdeqh3Gbng6fKs=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51562,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "GET",
+        "zeek_http_uri": "/console/",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "curl/8.5.0",
+        "prefetch_parse_errors": []
+       }
+      ],
       "user_events": [],
       "process_events": [],
       "file_events": [],
@@ -19338,7 +19437,7 @@
    "dest_ip": "10.20.0.21",
    "community_id": "1:+Zli7Wyj1k2Qq0k3mYGRvUr53R8=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-22T07:05:00",
    "finished_at": "2026-10-22T07:08:00",
@@ -19379,8 +19478,84 @@
        "event_dataset": "suricata.alert",
        "event_category": "network"
       },
-      "community_id_events": [],
-      "host_events": [],
+      "community_id_events": [
+       {
+        "id": "XJ2Rh0hFm6uAEuukJMzz",
+        "timestamp": "2026-10-22T07:00:00Z",
+        "network_community_id": "1:+Zli7Wyj1k2Qq0k3mYGRvUr53R8=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51394,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "POST",
+        "zeek_http_uri": "/console/cmd.jsp",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "python-requests/2.31",
+        "prefetch_parse_errors": []
+       }
+      ],
+      "host_events": [
+       {
+        "id": "RsHBFHhe2q6pbwB1EiDS",
+        "timestamp": "2026-10-22T07:00:20Z",
+        "network_community_id": "1:Ri7WpcHkAQFe4PgWjYjvKRKerEg=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51395,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "POST",
+        "zeek_http_uri": "/console/cmd.jsp",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "python-requests/2.31",
+        "prefetch_parse_errors": []
+       },
+       {
+        "id": "YB9PRuJ7f0QOVxGBSsjw",
+        "timestamp": "2026-10-22T07:00:40Z",
+        "network_community_id": "1:HrKEcBfdzMC5IdOxRJiQ+cgkpDQ=",
+        "source_ip": "10.20.10.17",
+        "source_port": 51396,
+        "destination_ip": "10.20.0.21",
+        "destination_port": 8080,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.http",
+        "zeek_http_method": "POST",
+        "zeek_http_uri": "/console/cmd.jsp",
+        "zeek_http_status": 200,
+        "zeek_http_user_agent": "python-requests/2.31",
+        "prefetch_parse_errors": []
+       },
+       {
+        "id": "V2Txf9ekcBWZsaqmFlU6",
+        "timestamp": "2026-10-22T07:00:41Z",
+        "network_community_id": "1:zoXMDXf+8FUGDypb5i9WRgQ1rfk=",
+        "source_ip": "10.20.0.21",
+        "source_port": 50122,
+        "destination_ip": "10.20.0.11",
+        "destination_port": 445,
+        "host_name": "so-sensor-1",
+        "host_ip": [],
+        "tags": [],
+        "event_module": "zeek",
+        "event_dataset": "zeek.dce_rpc",
+        "zeek_dce_rpc_endpoint": "samr",
+        "zeek_dce_rpc_operation": "SamrGetMembersInGroup",
+        "prefetch_parse_errors": []
+       }
+      ],
       "user_events": [],
       "process_events": [],
       "file_events": [],
@@ -19726,7 +19901,7 @@
    "dest_ip": "10.20.0.30",
    "community_id": "1:RhfX5XybwDurNlmjRoMoodGJGTc=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-22T05:05:00",
    "finished_at": "2026-10-22T05:08:00",
@@ -20443,7 +20618,7 @@
    "dest_ip": "203.0.113.144",
    "community_id": "1:vThK3gv72ANp6Du9H7WmZCwSaA4=",
    "status": "complete",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-22T11:00:00",
    "finished_at": "2026-10-22T11:04:00",
@@ -20668,7 +20843,7 @@
    "dest_ip": "10.20.0.11",
    "community_id": "1:9fHtZBgnJY/eYzUy20e3EXxnOpk=",
    "status": "error",
-   "started_by": "auto-triage",
+   "started_by": "auto-triage:scheduler",
    "is_fallback": false,
    "created_at": "2026-10-22T07:00:00",
    "finished_at": "2026-10-22T07:02:00",
@@ -20766,7 +20941,7 @@
        "alert_id": "Fs90pdAJqCcZeZRnOcqe",
        "comment": "ws-hr-01 asked for its public address. The lookup service is legitimate."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "ws-hr-01 asked for its public address. The lookup service is legitimate. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -20957,7 +21132,7 @@
          "alert_id": "Fs90pdAJqCcZeZRnOcqe",
          "comment": "ws-hr-01 asked for its public address. The lookup service is legitimate."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "ws-hr-01 asked for its public address. The lookup service is legitimate. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -20982,11 +21157,11 @@
    "verdict": "false_positive",
    "confidence": 0.93,
    "rationale": null,
-   "summary": "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup.",
+   "summary": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup.",
    "report": {
     "verdict": "false_positive",
     "confidence": 0.93,
-    "summary": "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup.",
+    "summary": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup.",
     "citations": [
      "tool t_rule_prevalence:result.total_fires"
     ],
@@ -20995,9 +21170,9 @@
       "tool_name": "ack_alert",
       "tool_args": {
        "alert_id": "Mmnzd0MelqwJ0bKxkagi",
-       "comment": "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup."
+       "comment": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -21138,10 +21313,10 @@
       "round": 1,
       "phase": "investigation_loop",
       "evidence": [
-       "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup."
+       "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup."
       ],
       "tentative_verdict": "false_positive",
-      "tentative_summary": "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup."
+      "tentative_summary": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup."
      }
     },
     {
@@ -21177,7 +21352,7 @@
      "payload": {
       "verdict": "false_positive",
       "confidence": 0.93,
-      "summary": "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup.",
+      "summary": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup.",
       "citations": [
        "tool t_rule_prevalence:result.total_fires"
       ],
@@ -21186,9 +21361,9 @@
         "tool_name": "ack_alert",
         "tool_args": {
          "alert_id": "Mmnzd0MelqwJ0bKxkagi",
-         "comment": "A Mac sent a Bonjour discovery query. The TXT record is a local service lookup."
+         "comment": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -21228,7 +21403,7 @@
        "alert_id": "h97ZW99goCwNlfLOncPF",
        "comment": "ws-it-02 downloaded the certificate trust list of Windows. This is a normal update."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "ws-it-02 downloaded the certificate trust list of Windows. This is a normal update. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -21419,7 +21594,7 @@
          "alert_id": "h97ZW99goCwNlfLOncPF",
          "comment": "ws-it-02 downloaded the certificate trust list of Windows. This is a normal update."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "ws-it-02 downloaded the certificate trust list of Windows. This is a normal update. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -21459,7 +21634,7 @@
        "alert_id": "rCLL9t1Ha64jsRD85ML3",
        "comment": "ws-eng-03 synced files to a cloud storage service. The rule reports no attack."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "ws-eng-03 synced files to a cloud storage service. The rule reports no attack. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -21650,7 +21825,7 @@
          "alert_id": "rCLL9t1Ha64jsRD85ML3",
          "comment": "ws-eng-03 synced files to a cloud storage service. The rule reports no attack."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "ws-eng-03 synced files to a cloud storage service. The rule reports no attack. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -21675,11 +21850,11 @@
    "verdict": "false_positive",
    "confidence": 0.88,
    "rationale": null,
-   "summary": "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01.",
+   "summary": "The scanner scan01 of the IT team sent a test string to web01.",
    "report": {
     "verdict": "false_positive",
     "confidence": 0.88,
-    "summary": "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01.",
+    "summary": "The scanner scan01 of the IT team sent a test string to web01.",
     "citations": [
      "tool t_rule_prevalence:result.total_fires"
     ],
@@ -21688,9 +21863,9 @@
       "tool_name": "ack_alert",
       "tool_args": {
        "alert_id": "6ddy5HXJwx936RC7RJ6o",
-       "comment": "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01."
+       "comment": "The scanner scan01 of the IT team sent a test string to web01."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "The scanner scan01 of the IT team sent a test string to web01. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -21831,10 +22006,10 @@
       "round": 1,
       "phase": "investigation_loop",
       "evidence": [
-       "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01."
+       "The scanner scan01 of the IT team sent a test string to web01."
       ],
       "tentative_verdict": "false_positive",
-      "tentative_summary": "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01."
+      "tentative_summary": "The scanner scan01 of the IT team sent a test string to web01."
      }
     },
     {
@@ -21870,7 +22045,7 @@
      "payload": {
       "verdict": "false_positive",
       "confidence": 0.88,
-      "summary": "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01.",
+      "summary": "The scanner scan01 of the IT team sent a test string to web01.",
       "citations": [
        "tool t_rule_prevalence:result.total_fires"
       ],
@@ -21879,9 +22054,9 @@
         "tool_name": "ack_alert",
         "tool_args": {
          "alert_id": "6ddy5HXJwx936RC7RJ6o",
-         "comment": "scan01 is the vulnerability scanner of the IT team. It sent a test string to web01."
+         "comment": "The scanner scan01 of the IT team sent a test string to web01."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "The scanner scan01 of the IT team sent a test string to web01. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -21921,7 +22096,7 @@
        "alert_id": "8KP8AbHw4eHEjLcpxDD5",
        "comment": "The build server build01 downloaded a packed tool from its package mirror."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "The build server build01 downloaded a packed tool from its package mirror. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -22112,7 +22287,7 @@
          "alert_id": "8KP8AbHw4eHEjLcpxDD5",
          "comment": "The build server build01 downloaded a packed tool from its package mirror."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "The build server build01 downloaded a packed tool from its package mirror. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -22152,7 +22327,7 @@
        "alert_id": "wvEf16OGJESdVeVibCzd",
        "comment": "A Tor exit node sent traffic to port 22 of vpn01. The grid holds no logon from it."
       },
-      "rationale": "Benign by the evidence of the replay."
+      "rationale": "A Tor exit node sent traffic to port 22 of vpn01. The grid holds no logon from it. The evidence of the replay is benign."
      }
     ],
     "field_reconciliation": null,
@@ -22343,7 +22518,7 @@
          "alert_id": "wvEf16OGJESdVeVibCzd",
          "comment": "A Tor exit node sent traffic to port 22 of vpn01. The grid holds no logon from it."
         },
-        "rationale": "Benign by the evidence of the replay."
+        "rationale": "A Tor exit node sent traffic to port 22 of vpn01. The grid holds no logon from it. The evidence of the replay is benign."
        }
       ],
       "field_reconciliation": null,
@@ -22383,7 +22558,7 @@
        "alert_id": "2VoGT5YC551nh84C3k80",
        "case_title": "ETPRO TROJAN Win32/Emotet CnC Activity (POST)"
       },
-      "rationale": "The replay found the threat again."
+      "rationale": "ws-sales-04 sent Emotet check-ins to 203.0.113.246. The replay found the threat again."
      }
     ],
     "field_reconciliation": null,
@@ -22574,7 +22749,7 @@
          "alert_id": "2VoGT5YC551nh84C3k80",
          "case_title": "ETPRO TROJAN Win32/Emotet CnC Activity (POST)"
         },
-        "rationale": "The replay found the threat again."
+        "rationale": "ws-sales-04 sent Emotet check-ins to 203.0.113.246. The replay found the threat again."
        }
       ],
       "field_reconciliation": null,
@@ -22614,7 +22789,7 @@
        "alert_id": "1N6cTp8BwxVkvmc70vqC",
        "case_title": "ET DROP urlhaus.abuse.ch malware distribution URL"
       },
-      "rationale": "The replay found the threat again."
+      "rationale": "ws-sales-02 downloaded an executable with the name of an image from a listed host. The replay found the threat again."
      }
     ],
     "field_reconciliation": null,
@@ -22805,7 +22980,7 @@
          "alert_id": "1N6cTp8BwxVkvmc70vqC",
          "case_title": "ET DROP urlhaus.abuse.ch malware distribution URL"
         },
-        "rationale": "The replay found the threat again."
+        "rationale": "ws-sales-02 downloaded an executable with the name of an image from a listed host. The replay found the threat again."
        }
       ],
       "field_reconciliation": null,
@@ -22830,11 +23005,11 @@
    "verdict": "needs_more_info",
    "confidence": 0.5,
    "rationale": null,
-   "summary": "jump01 asked for one service ticket with a weak cipher. One request does not show an attack.",
+   "summary": "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack.",
    "report": {
     "verdict": "needs_more_info",
     "confidence": 0.5,
-    "summary": "jump01 asked for one service ticket with a weak cipher. One request does not show an attack.",
+    "summary": "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack.",
     "citations": [
      "tool t_rule_prevalence:result.total_fires"
     ],
@@ -22845,7 +23020,7 @@
        "alert_id": "3N6cTp8BwxVkvmc70vqd",
        "case_title": "SIGMA Kerberos Network Traffic RC4 Ticket Encryption"
       },
-      "rationale": "The replay did not settle the verdict. An analyst found a threat in this alert before."
+      "rationale": "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack. An analyst found a threat in this alert before."
      }
     ],
     "field_reconciliation": null,
@@ -22986,10 +23161,10 @@
       "round": 1,
       "phase": "investigation_loop",
       "evidence": [
-       "jump01 asked for one service ticket with a weak cipher. One request does not show an attack."
+       "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack."
       ],
       "tentative_verdict": "needs_more_info",
-      "tentative_summary": "jump01 asked for one service ticket with a weak cipher. One request does not show an attack."
+      "tentative_summary": "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack."
      }
     },
     {
@@ -23025,7 +23200,7 @@
      "payload": {
       "verdict": "needs_more_info",
       "confidence": 0.5,
-      "summary": "jump01 asked for one service ticket with a weak cipher. One request does not show an attack.",
+      "summary": "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack.",
       "citations": [
        "tool t_rule_prevalence:result.total_fires"
       ],
@@ -23036,7 +23211,7 @@
          "alert_id": "3N6cTp8BwxVkvmc70vqd",
          "case_title": "SIGMA Kerberos Network Traffic RC4 Ticket Encryption"
         },
-        "rationale": "The replay did not settle the verdict. An analyst found a threat in this alert before."
+        "rationale": "10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack. An analyst found a threat in this alert before."
        }
       ],
       "field_reconciliation": null,
@@ -57773,17 +57948,17 @@
     "entity_key": "10.20.0.25",
     "kind": "alert",
     "spec_id": "alert",
-    "fingerprint": "df27b63dffb6d01fbde4c7a620dea32a",
+    "fingerprint": "cc6e7a172856188a9be3201ef46ad8af",
     "birth_weight": 1.0,
-    "born_at": "2026-10-22T02:24:00",
-    "first_seen_at": "2026-10-22T02:24:00",
-    "observed_at": "2026-10-22T02:24:00",
+    "born_at": "2026-10-22T02:40:12",
+    "first_seen_at": "2026-10-22T02:40:12",
+    "observed_at": "2026-10-22T02:40:12",
     "occurrences": 1,
-    "summary": "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN: true positive at 0.81",
+    "summary": "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN: true positive at 1.00",
     "evidence_json": {
      "alert_id": "O9oxTp8BwxVkvmc71EWd",
      "verdict": "true_positive",
-     "confidence": 0.81,
+     "confidence": 1.0,
      "rule_name": "SOC-AI ANALYTIC Long Connection Asymmetric Bytes First-Seen FQDN"
     },
     "source": "alert",
@@ -121025,7 +121200,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". A periodic beacon to a known Emotet C2 is an active infection. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". 10.20.10.24 contacts a known Emotet command server every 120 seconds. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121055,7 +121230,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". An administrator push from the jump host. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". jump01 pushed a tool to fs01 with PsExec, as the IT team does. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121069,7 +121244,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is true positive with a confidence of 0.81. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. Data left the network. A false positive needs a benign cause for this activity. The evidence on this page shows none."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is true positive with a confidence of 1.00. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The grid holds no record of the reason, so soc-ai cannot tell whether a person planned the upload. A false positive needs a benign cause for this activity. The evidence on this page shows none."
     },
     {
      "role": "user",
@@ -121077,7 +121252,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is true positive with a confidence of 0.81. The report cites 2 records. bkp01 uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The page lists each cited record under \"Cited evidence\"."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is true positive with a confidence of 1.00. The report cites 2 records. bkp01 uploaded 4.2 GB to 198.51.100.42 over 9 hours. The backup job of bkp01 writes to a different provider on a nightly schedule, and this upload ran outside it. it-admin-07 logged on to bkp01 over SSH 10 minutes before the upload started, and that account runs no backup job. The page lists each cited record under \"Cited evidence\"."
     },
     {
      "role": "user",
@@ -121085,7 +121260,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". Data left the network through an account the attacker holds. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". r.patel set the verdict to true positive. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121115,7 +121290,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". A known backup client of the workstations. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-mkt-01 synced files to 198.51.100.44 with the backup client of the workstations. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121145,7 +121320,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". A known backup client of the workstations. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-hr-01 synced files to 198.51.100.44 with the backup client of the workstations. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121175,7 +121350,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". A known backup client of the workstations. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-eng-03 synced files to 198.51.100.44 with the backup client of the workstations. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121205,7 +121380,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". No record shows a file of this connection. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-sales-02 opened a connection to 203.0.113.117, and no record shows a file. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121311,7 +121486,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". The backup server reads a page of its provider. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". bkp01 read a page of its backup provider with curl. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121341,7 +121516,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". The build server downloads its release tools. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". build01 downloaded its release tools from its package mirror. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121371,7 +121546,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". The alert comes from a scan of the IT team. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". scan01, the scanner of the IT team, scanned web01. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121769,7 +121944,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-hr-01 asked for its public address. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121791,7 +121966,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is false positive with a confidence of 0.93. The report cites 1 record. A Mac sent a Bonjour discovery query. The TXT record is a local service lookup. The page lists each cited record under \"Cited evidence\"."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is false positive with a confidence of 0.93. The report cites 1 record. mac-design-01 sent a Bonjour discovery query. The TXT record is a local service lookup. The page lists each cited record under \"Cited evidence\"."
     },
     {
      "role": "user",
@@ -121799,7 +121974,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". mac-design-01 sent a Bonjour discovery query. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121829,7 +122004,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-it-02 downloaded the certificate trust list of Windows. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121859,7 +122034,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". ws-eng-03 synced files to a cloud storage service. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121873,7 +122048,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is false positive with a confidence of 0.88. It sent a test string to web01. A true positive needs hostile activity. The evidence on this page shows none."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is false positive with a confidence of 0.88. The scanner scan01 of the IT team sent a test string to web01. A true positive needs hostile activity. The evidence on this page shows none."
     },
     {
      "role": "user",
@@ -121881,7 +122056,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is false positive with a confidence of 0.88. The report cites 1 record. scan01 is the vulnerability scanner of the IT team. It sent a test string to web01. The page lists each cited record under \"Cited evidence\"."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is false positive with a confidence of 0.88. The report cites 1 record. The scanner scan01 of the IT team sent a test string to web01. The page lists each cited record under \"Cited evidence\"."
     },
     {
      "role": "user",
@@ -121889,7 +122064,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". The scanner scan01 of the IT team sent a test string to web01. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121919,7 +122094,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". The build server build01 downloaded a packed tool from its package mirror. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121949,7 +122124,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". Benign by the evidence of the replay. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Acknowledge\". A Tor exit node sent traffic to port 22 of vpn01. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -121979,7 +122154,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". The replay found the threat again. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". ws-sales-04 sent Emotet check-ins to 203.0.113.246. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -122009,7 +122184,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". The replay found the threat again. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". ws-sales-02 downloaded an executable with the name of an image from a listed host. The demo changes no record. A live deployment runs the action."
     }
    ]
   },
@@ -122023,7 +122198,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is needs more info with a confidence of 0.50. One request does not show an attack. The first recommended action is \"Escalate to case\". The replay did not settle the verdict."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is needs more info with a confidence of 0.50. One request does not show an attack. The first recommended action is \"Escalate to case\". 10.20.0.50 asked for one service ticket with a weak cipher."
     },
     {
      "role": "user",
@@ -122031,7 +122206,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The verdict is needs more info with a confidence of 0.50. The report cites 1 record. jump01 asked for one service ticket with a weak cipher. One request does not show an attack. The page lists each cited record under \"Cited evidence\"."
+     "content": "Recorded sample answer. The demo asks no model. The verdict is needs more info with a confidence of 0.50. The report cites 1 record. 10.20.0.50 asked for one service ticket with a weak cipher. One request does not show an attack. The page lists each cited record under \"Cited evidence\"."
     },
     {
      "role": "user",
@@ -122039,7 +122214,7 @@
     },
     {
      "role": "assistant",
-     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". The replay did not settle the verdict. The demo changes no record. A live deployment runs the action."
+     "content": "Recorded sample answer. The demo asks no model. The first recommended action is \"Escalate to case\". 10.20.0.50 asked for one service ticket with a weak cipher. The demo changes no record. A live deployment runs the action."
     },
     {
      "role": "user",

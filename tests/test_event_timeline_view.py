@@ -13,6 +13,7 @@ import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from soc_ai.api.webui import _event_timeline
@@ -20,6 +21,8 @@ from soc_ai.api.webui._event_timeline import (
     hunt_event_timeline,
     investigation_event_timeline,
 )
+from soc_ai.config import Settings
+from soc_ai.so_client.elastic import ElasticClient
 
 RUN = "01JAB3C4D5E6F7G8H9J0K1M2N4"
 
@@ -618,3 +621,157 @@ def test_a_label_reads_scrubbed() -> None:
     label = out.entries[1].label
     assert "hunter2xyz" not in label
     assert label.startswith("GET /login?user=admin&password=")
+
+
+# ── P-10: each cited record is one line on the page ─────────────────────────
+
+
+def _http_hit(at: datetime) -> SimpleNamespace:
+    source = {
+        "@timestamp": _z(at),
+        "event": {"dataset": "zeek.http"},
+        "source": {"ip": "192.0.2.10", "port": 50001},
+        "destination": {"ip": "198.51.100.20", "port": 80},
+        "http": {"method": "GET", "uri": "/x", "status_code": 200},
+        "log": {"id": {"uid": "CExampleUid00001"}},
+    }
+    result = {"hits": [{"_id": "esDocHttp0000001", "_source": source}]}
+    return _ev("tool_result", {"tool_name": "t_query_events_oql", "result": result})
+
+
+def test_one_cited_record_gives_its_entry() -> None:
+    at = _base()
+    out = investigation_event_timeline([_http_hit(at)], [_cite("esDocHttp0000001")], "complete")
+    assert out is not None
+    (entry,) = out.entries
+    assert (entry.id, entry.at, entry.dataset) == ("esDocHttp0000001", _z(at), "zeek.http")
+    assert (entry.source, entry.destination) == ("192.0.2.10:50001", "198.51.100.20:80")
+    assert entry.label.startswith("GET /x")
+    assert (entry.cited, entry.citedAs) == (True, ["esDocHttp0000001"])
+
+
+def test_an_entry_names_each_citation_that_it_answers() -> None:
+    """A citation by Zeek uid does not equal the id of the entry."""
+    cited = [_cite("CExampleUid00001"), _cite("esDocHttp0000001")]
+    out = investigation_event_timeline([_http_hit(_base())], cited, "complete")
+    assert out is not None
+    (entry,) = out.entries
+    assert entry.id == "esDocHttp0000001"
+    assert entry.citedAs == ["CExampleUid00001", "esDocHttp0000001"]
+
+
+def test_control_one_record_that_no_verdict_cites_gives_no_timeline() -> None:
+    alert = _soalert("alertDocument001", _base(), event_dataset="suricata.alert")
+    events = [_ev("enriched_alert_context", {"alert": alert})]
+    assert investigation_event_timeline(events, [], "complete") is None
+
+
+# ── A cited record of each tool that returns documents ──────────────────────
+
+
+async def _tool_answer(
+    settings: Settings, hits: list[dict[str, Any]], name: str, **args: Any
+) -> list[SimpleNamespace]:
+    """The stored events of one tool call. The tool of the agent makes the answer.
+
+    Only the Elasticsearch client below the tool is scripted, so the shape of
+    the answer is the shape that a live investigation stores.
+    """
+    from pydantic_ai.models.test import TestModel
+    from soc_ai.agent.context import InvestigationContext
+    from soc_ai.agent.orchestrator import build_investigator
+
+    fake_es = AsyncMock()
+    fake_es.search.return_value = {"took": 1, "hits": {"total": len(hits), "hits": hits}}
+    with patch("soc_ai.so_client.elastic.AsyncElasticsearch", return_value=fake_es):
+        elastic = ElasticClient(settings)
+    ctx = InvestigationContext(auth=AsyncMock(), elastic=elastic, settings=settings)
+    agent = build_investigator(TestModel(call_tools=[]), ctx)
+    tool: Any = agent._function_toolset.tools[name].function
+    result = await tool(**args)
+    call = {"tool_name": name, "args": args, "tool_call_id": "c1"}
+    answer = {"tool_name": name, "result": result, "tool_call_id": "c1"}
+    # The store keeps JSON.
+    return [
+        _ev("tool_call", json.loads(json.dumps(call))),
+        _ev("tool_result", json.loads(json.dumps(answer)), 1),
+    ]
+
+
+def _conn_hit(at: datetime, doc_id: str, **source: Any) -> dict[str, Any]:
+    return {
+        "_id": doc_id,
+        "_index": ".ds-logs-zeek-so-000001",
+        "_source": {
+            "@timestamp": _z(at),
+            "event": {"dataset": "zeek.conn", "module": "zeek"},
+            "source": {"ip": "192.0.2.10", "port": 50001},
+            "destination": {"ip": "198.51.100.20", "port": 443},
+            "connection": {"state": "SF"},
+            "event.duration": 90.0,
+            **source,
+        },
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rows", [1, 25])
+async def test_a_cited_row_of_the_zeek_pivot_gives_its_entry(
+    settings_kratos: Settings, rows: int
+) -> None:
+    """The pivot returns flat rows, and an answer above the budget has an envelope."""
+    at = _base()
+    pad = {"zeek": {"ssl": {"subject": "x" * 4000}}} if rows > 1 else {}
+    hits = [_conn_hit(at, f"zeekConnDoc{n:05d}", **pad) for n in range(rows)]
+    events = await _tool_answer(
+        settings_kratos, hits, "t_query_zeek_logs", community_id="1:synthetic="
+    )
+    assert isinstance(events[1].payload["result"], list if rows == 1 else dict)
+    out = investigation_event_timeline(events, [_cite("zeekConnDoc00000")], "complete")
+    assert out is not None
+    (entry,) = out.entries
+    assert (entry.id, entry.at, entry.dataset) == ("zeekConnDoc00000", _z(at), "zeek.conn")
+    assert (entry.source, entry.destination) == ("192.0.2.10:50001", "198.51.100.20:443")
+    assert entry.label.startswith("Connection")
+    assert (entry.cited, out.untimed) == (True, 0)
+
+
+@pytest.mark.asyncio
+async def test_a_cited_hit_of_the_event_query_gives_its_entry(settings_kratos: Settings) -> None:
+    at = _base()
+    events = await _tool_answer(
+        settings_kratos,
+        [_conn_hit(at, "oqlConnDoc000001")],
+        "t_query_events_oql",
+        query="event.dataset:zeek.conn",
+    )
+    out = investigation_event_timeline(events, [_cite("oqlConnDoc000001")], "complete")
+    assert out is not None
+    assert [(e.id, e.at) for e in out.entries] == [("oqlConnDoc000001", _z(at))]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cited", ["rawConnDoc000001", "CExampleUid00009"])
+async def test_a_cited_raw_event_gives_its_entry_by_its_id_and_by_its_uid(
+    settings_kratos: Settings, cited: str
+) -> None:
+    """A shipper can add a ``fields`` object to a document. It is no source of the document."""
+    at = _base()
+    extra = {"log": {"id": {"uid": "CExampleUid00009"}}, "fields": {"site": "test"}}
+    events = await _tool_answer(
+        settings_kratos,
+        [_conn_hit(at, "rawConnDoc000001", **extra)],
+        "t_get_event_raw",
+        event_id="rawConnDoc000001",
+    )
+    out = investigation_event_timeline(events, [_cite(cited)], "complete")
+    assert out is not None
+    (entry,) = out.entries
+    assert (entry.id, entry.at, entry.citedAs) == ("rawConnDoc000001", _z(at), [cited])
+    assert entry.source == "192.0.2.10:50001"
+
+
+def test_control_an_object_with_an_id_and_no_time_is_no_document() -> None:
+    answer = {"items": [{"_id": "esDocHttp0000001", "count": 4}]}
+    events = [_ev("tool_result", {"tool_name": "t_query_zeek_logs", "result": answer})]
+    assert investigation_event_timeline(events, [_cite("esDocHttp0000001")], "complete") is None

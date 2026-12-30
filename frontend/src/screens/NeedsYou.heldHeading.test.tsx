@@ -46,6 +46,7 @@ const NMI: NeedsYouItem = {
   href: '/investigation/run-nmi',
   stage: null,
   verdict: 'needs_more_info',
+  severity: 'low',
   canCloseNoVerdict: true,
   part: 'threat',
   ageGroup: 'older',
@@ -58,6 +59,7 @@ const TP: NeedsYouItem = {
   title: 'ET EXPLOIT Example Upload Request',
   href: '/investigation/run-tp',
   verdict: 'true_positive',
+  severity: 'high',
   canCloseNoVerdict: false,
   actions: [
     {
@@ -118,7 +120,7 @@ describe('the group heading above a row that the page holds', () => {
       .mockResolvedValue({ items: [TP], total: 1 });
     mount();
     const row = (await screen.findAllByTestId('needs-you-item'))[1];
-    expect(headings()).toEqual(['True positive investigations', 'Other investigations']);
+    expect(headings()).toEqual(['High · 1', 'Low · 1']);
     fireEvent.click(within(row).getByRole('button', { name: /^Close with no verdict: / }));
     const confirm = within(row).getByTestId('needs-you-item-close-confirm');
     fireEvent.change(within(confirm).getByLabelText('Reason'), { target: { value: 'An old test of the owner.' } });
@@ -128,11 +130,10 @@ describe('the group heading above a row that the page holds', () => {
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(within(screen.getAllByTestId('needs-you-item')[1]).getByTestId('needs-you-item-closed')).toHaveTextContent(LINE);
-    // NEGATIVE CONTROL: the heading of a group with no held row names the
-    // group only (decide-w4).
+    // NEGATIVE CONTROL: the heading of a group with no held row names no decision.
     expect(headings()).toEqual([
-      'True positive investigations',
-      'Other investigations · 0 wait · 1 decided',
+      'High · 1',
+      'Low · 0 wait · 1 decided',
     ]);
   });
 
@@ -149,8 +150,8 @@ describe('the group heading above a row that the page holds', () => {
     await waitFor(() => expect(getNeedsYouItems).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(headings()).toEqual([
-      'True positive investigations · 0 wait · 1 decided',
-      'Other investigations',
+      'High · 0 wait · 1 decided',
+      'Low · 1',
     ]);
   });
 
@@ -167,8 +168,8 @@ describe('the group heading above a row that the page holds', () => {
     await waitFor(() => expect(dismissAction).toHaveBeenCalledWith('run-tp', 0));
     await waitFor(() => expect(screen.getByTestId('needs-you-total')).toHaveTextContent('1 decision waits on you.'));
     expect(headings()).toEqual([
-      'True positive investigations · 0 wait · 1 decided',
-      'Other investigations',
+      'High · 0 wait · 1 decided',
+      'Low · 1',
     ]);
   });
 });

@@ -87,15 +87,15 @@ describe('the plus of the Housekeeping number', () => {
 });
 
 describe('notificationSummary of a cut list', () => {
-  it('states the loaded rows and the count of the window', () => {
-    expect(notificationSummary(10, 12, false, true, { n: 33, floor: false })).toBe('12 loaded of 33 notifications');
+  it('states the rows of the list and the count of the window', () => {
+    expect(notificationSummary(10, 12, false, true, { n: 33, floor: false })).toBe('12 of 33 notifications');
     expect(notificationSummary(10, 12, false, true, { n: 1200, floor: true })).toBe(
-      '12 loaded of 1,200+ notifications',
+      '12 of 1,200+ notifications',
     );
   });
 
-  it('says "loaded" for a cut list with no count of the window', () => {
-    expect(notificationSummary(10, 12, false, true, null, true)).toBe('12 notifications loaded');
+  it('states a minimum for a cut list with no count of the window', () => {
+    expect(notificationSummary(10, 12, false, true, null, true)).toBe('12 or more notifications');
   });
 
   it('NEGATIVE CONTROL: a whole list keeps its count', () => {

@@ -26,6 +26,7 @@ import {
   startQualityEval,
 } from '../../lib/api';
 import { PIPELINE_ERRORS_URL, livePipelineErrors } from '../../lib/investigationFilters';
+import { checkName } from '../../lib/doctorFix';
 import { formatSkipReasons } from '../../lib/skipReasons';
 import { BATCH_PLANS, apartCounts, batchPlans, priorCoveredSentences, processedOf, sweepLeftOutSentences } from '../../lib/sweepLeftOut';
 import { emitPreflightChanged } from '../../lib/systemState';
@@ -128,6 +129,17 @@ function AckPauseNote({ s }: { s: AutoTriageStatus }) {
   );
 }
 
+/** "1 of 8 alerts investigated · 2 from earlier verdicts": the count of the band
+ *  on Alerts. The skip reasons have their own line, so the count of the skipped
+ *  alerts stands here only when the server gives no reason (dogfood 2, WK2-04). */
+function sweepCountWords(s: AutoTriageStatus, reasons: string | null): string {
+  const alerts = (n: number) => `${n.toLocaleString('en-US')} ${n === 1 ? 'alert' : 'alerts'}`;
+  if (s.total === 0) return `It checked ${alerts(s.skipped)}. It investigates none.`;
+  const parts = [`${s.hunted} of ${alerts(s.total)} investigated`, ...apartCounts(reasons ? { ...s, skipped: 0 } : s)];
+  if (s.failed) parts.push(`${s.failed} failed`);
+  return parts.join(' · ');
+}
+
 function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: boolean }) {
   if (!s) return loading ? <LoadingState label="Checking" /> : <EmptyState>No investigation activity.</EmptyState>;
   const done = processedOf(s);
@@ -135,6 +147,8 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
   const pct = s.total ? Math.round((done / s.total) * 100) : 0;
   if (s.active) {
     const plans = batchPlans(s);
+    // While a sweep plans, the reasons are not final.
+    const reasons = !plans && s.skipped > 0 ? formatSkipReasons(s.skipped_reasons) : null;
     return (
       <div className="px-4 py-3.5">
         <AckPauseNote s={s} />
@@ -143,28 +157,26 @@ function AutoTriagePanel({ s, loading }: { s: AutoTriageStatus | null; loading: 
           <StateChip tone="info" pulse>
             Running
           </StateChip>
-          {/* Each number has its label. "1/0, 0 tool calls" did not say what
-              the numbers count (walk 3, 2026-12-06, shell-x6). */}
-          <span data-testid="autotriage-progress" className="text-meta text-dim">
-            {plans ? (
-              BATCH_PLANS
-            ) : (
-              <>
-                <span className="font-mono tabular-nums">{done}</span> of{' '}
-                <span className="font-mono tabular-nums">{s.total}</span> {s.total === 1 ? 'alert' : 'alerts'} ·{' '}
-                {apartCounts(s).map((part) => `${part} · `)}
-                <span className="font-mono tabular-nums">{s.tool_calls}</span> tool{' '}
-                {s.tool_calls === 1 ? 'call' : 'calls'}
-              </>
-            )}
+          {/* Each number has its label (walk 3, 2026-12-06, shell-x6). */}
+          <span data-testid="autotriage-progress" className="text-meta tabular-nums text-dim">
+            {plans ? BATCH_PLANS : sweepCountWords(s, reasons)}
           </span>
         </div>
-        {!plans && (
+        {!plans && s.total > 0 && (
           <div className="mt-2.5 h-2 w-full overflow-hidden rounded-chip bg-surface-3">
             <div className="h-full rounded-chip bg-accent transition-[width] duration-500" style={{ width: `${pct}%` }} />
           </div>
         )}
-        {!plans && s.current && <div className="mt-2 break-all font-mono text-micro text-faint">{s.current}</div>}
+        {reasons && (
+          <div data-testid="autotriage-skipped" className="mt-2 text-meta text-faint">
+            {reasons}
+          </div>
+        )}
+        {!plans && s.current && (
+          <div data-testid="autotriage-now" className="mt-1 break-words text-meta text-dim">
+            Now: {s.current}
+          </div>
+        )}
       </div>
     );
   }
@@ -228,13 +240,31 @@ const FEED_NAMES: Record<string, string> = {
   cloud_prefixes: 'cloud prefixes',
 };
 
-/** "1 of 3 present. Missing: GeoIP, cloud prefixes." The count alone did not
- *  say which feed to copy (dogfood of 1.6.2, SS-24). */
-function localFeedWords(local: DataSource[]): string {
-  const missing = local.filter((s) => !s.present).map((s) => FEED_NAMES[s.id] ?? s.name);
-  const count = `${local.length - missing.length} of ${local.length} present`;
-  return missing.length > 0 ? `${count}. Missing: ${missing.join(', ')}.` : count;
+/** A data source with the state that the server judged. An older server sends
+ *  no state, and the row then reads `present` alone. */
+type FeedRow = DataSource & { state?: string };
+
+/** "1 of 3 present. Missing: GeoIP, cloud prefixes. Partial: blocklists." The
+ *  count alone did not say which feed to copy (dogfood of 1.6.2, SS-24). A
+ *  partial or an old feed is present, and Data sources names its state
+ *  (dogfood 2, SS2-12). */
+function localFeedWords(local: FeedRow[]): string {
+  const names = (rows: FeedRow[]) => rows.map((s) => FEED_NAMES[s.id] ?? s.name).join(', ');
+  // The files can be on the disk while soc-ai loaded none of them. The server
+  // then says "missing".
+  const present = local.filter((s) => s.present && s.state !== 'missing');
+  const parts = [
+    ['Missing', local.filter((s) => !present.includes(s))],
+    ['Partial', present.filter((s) => s.state === 'partial')],
+    ['Stale', present.filter((s) => s.state === 'stale')],
+  ] as const;
+  const count = `${present.length} of ${local.length} present`;
+  const faults = parts.filter(([, rows]) => rows.length > 0).map(([word, rows]) => `${word}: ${names(rows)}.`);
+  return faults.length > 0 ? `${count}. ${faults.join(' ')}` : count;
 }
+
+/** True when a feed is present and has no fault. */
+const feedSound = (s: FeedRow) => s.present && (s.state ?? 'active') === 'active';
 
 function EnrichmentPanel({
   sources,
@@ -263,7 +293,6 @@ function EnrichmentPanel({
   }
   const local = sources.filter((s) => s.category === 'Local feed');
   const online = sources.filter((s) => s.category === 'Online lookup');
-  const localPresent = local.filter((s) => s.present).length;
   const onlineOn = online.filter((s) => s.enabled).length;
 
   // Green is healthy only, amber waits on the operator, and every other
@@ -280,7 +309,7 @@ function EnrichmentPanel({
       <Row
         label="Local feeds"
         value={localFeedWords(local)}
-        tone={localPresent === local.length ? 'text-success' : 'text-warn'}
+        tone={local.every(feedSound) ? 'text-success' : 'text-warn'}
       />
       <Row
         label="Online enrichment"
@@ -414,7 +443,7 @@ function SetupHealthCard({
                   <StateChip tone={r.status === 'FAIL' ? 'threat' : 'waits'} className="mr-1.5 align-middle">
                     {r.status === 'FAIL' ? 'Failing' : 'Warning'}
                   </StateChip>
-                  <span data-part="name" className="font-semibold text-text-2">{r.name}</span>
+                  <span data-part="name" className="font-semibold text-text-2">{checkName(r.name)}</span>
                   <span className="text-dim">: {withCode(r.detail)}</span>
                   {/* The repair holds long command lines, so it is closed
                       under its check: the card reads as a list of checks

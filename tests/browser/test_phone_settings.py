@@ -257,7 +257,7 @@ def test_the_controls_of_a_user_do_not_cover_the_text(
     _shot(page, "users", width)
     _readable(panel)
     # The confirmation and the banner of a new password are readable too.
-    role.locator("xpath=..").get_by_role("button", name="Reset password").click()
+    role.locator("xpath=../..").get_by_role("button", name="Reset password").click()
     _readable(panel)
     panel.get_by_role("button", name="Reset the password").click()
     expect(panel.get_by_role("button", name="Copy")).to_be_visible(timeout=_WAIT_MS)

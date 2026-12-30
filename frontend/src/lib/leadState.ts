@@ -52,6 +52,11 @@ export { HUNT_CLEAN_REASON };
  *  the one outcome map of a lead (lib/leadWords LEAD_OUTCOME_WORDS). */
 export const HUNT_CLOSED_LABEL = `Closed. The lead hunt ${LEAD_OUTCOME_WORDS.no_threat}.`;
 
+/** The sentence of a close on false positive verdicts. The hunt stated a
+ *  threat, so "found no threat" was false (dogfood 2026-12-27, HHC2-02). The
+ *  server prints the same sentence (closed_on_verdicts_label). */
+const VERDICTS_CLOSED_LABEL = `Closed. The lead hunt ${LEAD_OUTCOME_WORDS.no_threat_confirmed}.`;
+
 /** An earlier version closed a lead on a hunt that now reads "No answer". The
  *  lead stays closed, and the pill names the result of its hunt (owner
  *  decision 2026-11-23). */
@@ -94,11 +99,8 @@ export function closedOnVerdictsLabel(
   const words = (label ?? "").trim().replace(/\.$/, "");
   // A clean answer of the lead hunt names the lead hunt. A label with counts
   // keeps its counts.
-  // Both clean closures wear one sentence (review 2026-12-05, hunt-5): the
-  // close by the clean-hunt rule and the close on false-positive verdicts read
-  // two wordings in two colours for one state.
   if (words === outcomeLabel("no_threat_confirmed")) {
-    return HUNT_CLOSED_LABEL;
+    return VERDICTS_CLOSED_LABEL;
   }
   // A hunt that did not confirm a threat names the lead hunt too, and keeps
   // the count of the findings that need more info. The pill read "Closed. 0
@@ -114,8 +116,12 @@ export function closedOnVerdictsLabel(
  *  and the lead is no longer waiting on it. This is the server's rule for
  *  `needs_decision` too, so the pill and the tab agree: a set of finished
  *  statuses drifted from it, and a cancelled or interrupted hunt sat on the
- *  Needs decision tab while the pill read "In progress" and hid every act. */
-export const HUNT_RUNNING = new Set(["running", "queued"]);
+ *  Needs decision tab while the pill read "In progress" and hid every act.
+ *  A hunt that investigates its findings is in progress too: the tab In
+ *  progress listed such a lead with the pill "Hunted" (P-09, review 1). The
+ *  set equals HUNT_RUNNING_STATUSES of soc_ai/store/leads.py, and
+ *  tests/test_hunts_and_leads.py pins the two. */
+export const HUNT_RUNNING = new Set(["running", "queued", "investigating"]);
 
 /** The six states of a lead. The state is what the pill says and what the
  *  actions follow. */
@@ -213,6 +219,8 @@ export function earlierThreat(lead: {
 export const EARLIER_THREAT_SHORT = "Earlier threat";
 
 /** The short words of a hunt outcome on the compact pill of a lead row. The
+ *  server prints the same words in Related objects (LEAD_PILL_WORDS of
+ *  soc_ai/api/webui/routes_hunts.py, pinned by tests/test_hunts_and_leads.py). The
  *  row has a state column of 128 px, and the whole words read in the hover. */
 export const SHORT_OUTCOME: Readonly<Record<string, string>> = {
   threat_found: "Threat found",
@@ -227,7 +235,46 @@ export const SHORT_OUTCOME: Readonly<Record<string, string>> = {
   could_not_run: "Hunt stopped",
 };
 
-/** The outcome of a lead that soc-ai closed, in one or two words: "No
+/** The words of a hunt that found no threat on a lead with a true positive
+ *  alert. "No threat" in green contradicted the verdict on the same page
+ *  (dogfood 2026-12-27, HHC2-02, decision E-18). */
+export const HUNT_FOUND_NO_THREAT = "Hunt found no threat";
+
+/** The short words of a clean result over a true positive alert. A hunt whose
+ *  threat findings are all false positives did state a threat, so it reads
+ *  the label of the hunt page. The server prints the same words
+ *  (LEAD_PILL_OVER_THREAT of soc_ai/api/webui/routes_hunts.py). */
+const OVER_THREAT_WORDS: Readonly<Record<string, string>> = {
+  no_threat: HUNT_FOUND_NO_THREAT,
+  no_threat_confirmed: outcomeLabel("no_threat_confirmed"),
+};
+
+/** The short words of a lead whose hunt has a clean result while an alert of
+ *  the lead has a true positive verdict. Undefined for each other lead. The
+ *  pill with these words wears the neutral tone. */
+export function overThreatWords(
+  lead: Parameters<typeof closeKeyOf>[0] & { true_positive_alerts?: number },
+): string | undefined {
+  if ((lead.true_positive_alerts ?? 0) <= 0) return undefined;
+  return OVER_THREAT_WORDS[closeKeyOf(lead) ?? ""];
+}
+
+/** The outcome of the newest hunt of a lead. A close by the clean-hunt rule is
+ *  a close with no threat, whatever an older server sends as the outcome. */
+function closeKeyOf(lead: {
+  status: string;
+  dismissed_reason?: string | null;
+  hunt_status?: string | null;
+  hunt_outcome?: string | null;
+}): string | null {
+  const key = huntOutcome({
+    status: lead.hunt_status,
+    outcome: lead.hunt_outcome,
+  });
+  return closedByHunt(lead) && key !== "no_answer" ? "no_threat" : key;
+}
+
+/** The outcome of a lead that soc-ai closed, in a few words: "No
  *  threat", "Threat confirmed", "No answer". Undefined for a lead that soc-ai
  *  did not close, and for a close whose verdicts oppose the hunt answer (the
  *  row sentence states both facts). */
@@ -237,20 +284,17 @@ export function closedOutcomeShort(lead: {
   hunt_status?: string | null;
   hunt_outcome?: string | null;
   hunt_answer?: string | null;
+  true_positive_alerts?: number;
   closed_by_hunt_verdicts?: boolean;
   decisions?: { action: string; by?: string | null; reason?: string | null }[];
 }): string | undefined {
-  const key = huntOutcome({
-    status: lead.hunt_status,
-    outcome: lead.hunt_outcome,
-  });
-  if (closedByHunt(lead))
-    return key === "no_answer"
-      ? SHORT_OUTCOME.no_answer
-      : SHORT_OUTCOME.no_threat;
-  if (closedOnVerdicts(lead) && !leadAnswerSetsTone(lead) && key)
-    return SHORT_OUTCOME[key];
-  return undefined;
+  const closed =
+    closedByHunt(lead) || (closedOnVerdicts(lead) && !leadAnswerSetsTone(lead));
+  if (!closed) return undefined;
+  const over = overThreatWords(lead);
+  if (over) return over;
+  const key = closeKeyOf(lead);
+  return key ? SHORT_OUTCOME[key] : undefined;
 }
 
 /** The name of each action on a lead. The strip and the lead page read the

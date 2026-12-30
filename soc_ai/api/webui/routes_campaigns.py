@@ -181,7 +181,9 @@ class SinceDecisionOut(BaseModel):
     investigations. ``stage`` is the highest stage among them, and
     ``stageBefore`` and ``stageNow`` are the stage of the campaign at the
     decision and now. ``newMachines`` names each machine that the earlier
-    decision did not hold.
+    decision did not hold. ``reopenedNote`` is the note of "Open again", or
+    the reason of a revoke. It is null for each other cause and for a change
+    of an earlier release.
 
     ``outsideTruePositives`` counts the new true positives that no
     authorization holds, and ``outsideNames`` holds their rule names.
@@ -194,6 +196,7 @@ class SinceDecisionOut(BaseModel):
     cause: str
     reopenedAt: str
     reopenedBy: str | None = None
+    reopenedNote: str | None = None
     boundary: str
     boundarySource: str
     runIds: list[str] = Field(default_factory=list)
@@ -245,6 +248,7 @@ def since_out(since: since_svc.SinceDecision | None) -> SinceDecisionOut | None:
         cause=since.cause,
         reopenedAt=_iso_utc(since.reopened_at),
         reopenedBy=since.reopened_by,
+        reopenedNote=since.reopened_note,
         boundary=_iso_utc(since.boundary),
         boundarySource=since.boundary_source,
         runIds=list(since.run_ids),
@@ -645,12 +649,14 @@ class CampaignDecisionOut(BaseModel):
 
 class CampaignChangeOut(BaseModel):
     """One change of the campaign. ``type`` is ``formed``, ``stage``,
-    ``party``, ``decided``, ``reopened``, ``acknowledged``, ``beyond``,
+    ``stage_lowered``, ``party``, ``decided``, ``reopened``, ``acknowledged``, ``beyond``,
     ``excluded``, ``included``, ``case_intent``, ``case``, ``case_failed`` or
-    ``case_comment``. ``detail`` holds its facts: ``stage`` ``{from, to}``,
+    ``case_comment``. ``detail`` holds its facts: ``stage`` and
+    ``stage_lowered`` ``{from, to}``,
     ``party`` ``{names}``, ``decided`` ``{decision, reason, by}`` or
-    ``{decision, authorizationId, label, by}``, ``reopened`` ``{cause, by?,
-    note?, was?}`` with the cause ``revoked`` for a revoke and ``was`` the
+    ``{decision, authorizationId, label, by, expiresAt?}``, ``reopened`` ``{cause, by?,
+    note?, reason?, was?}`` with the cause ``revoked`` and the ``reason`` for
+    a revoke, and ``was`` the
     decision that the reopen ended ``{decision, reason, note, by, decidedAt,
     basis, label?}`` (absent on a change of an earlier release), ``acknowledged`` ``{alerts,
     failed, by, already?, heldBack?, unconfirmed?, refused?, cause?}`` (no
@@ -2470,7 +2476,14 @@ async def authorize_campaign(
             raise api_error(422, exc.reason, exc.hint) from exc
         scope = authorized_svc.scope_of(record)
         decisions.write_authorize(
-            db, row, authorization_id=record.id, label=scope.label, by=by, basis=basis, now=now
+            db,
+            row,
+            authorization_id=record.id,
+            label=scope.label,
+            by=by,
+            basis=basis,
+            now=now,
+            expires_at=scope.expires_at,
         )
         invs = await campaign_auth.true_positive_members(db, row.id)
         beyond = await campaign_auth.beyond_of(db, scope, invs)

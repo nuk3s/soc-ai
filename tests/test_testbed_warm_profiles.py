@@ -6,6 +6,8 @@ with a short history.
 
 from __future__ import annotations
 
+import gc
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from ipaddress import ip_network
 from pathlib import Path
@@ -25,6 +27,17 @@ from soc_ai.so_client.elastic import ElasticClient, EsSearchResult
 from soc_ai.store.db import make_engine, make_sessionmaker, run_migrations
 from soc_ai.store.models import EntityObservation
 from sqlalchemy import select
+
+
+@pytest.fixture(autouse=True)
+def no_collector() -> Iterator[None]:
+    """A history is one large tree with no cycle, so the collector only reads it again.
+
+    Its reads take a tenth of the time of a sweep.
+    """
+    gc.disable()
+    yield
+    gc.enable()
 
 
 def _settings(tmp_path: Path, **changes: Any) -> Settings:
@@ -112,8 +125,12 @@ def _grid_client(docs: list[dict[str, Any]]) -> AsyncMock:
     fields._clear_agg_field_cache()
     inventory._clear_cache()
 
+    # The fake grid of a copy reads its documents through this index too. Without it, each
+    # of the searches for one host reads every document.
+    terms = mock_es.TermIndex(docs)
+
     async def search(*, body: dict[str, Any], **_: Any) -> dict[str, Any]:
-        return mock_es.search_docs(body, docs)
+        return mock_es.search_docs(body, terms.candidates(body.get("query")))
 
     client = AsyncMock()
     client.search = search

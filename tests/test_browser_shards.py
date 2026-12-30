@@ -3,16 +3,24 @@
 The browser job of a pipeline runs as N jobs at the same time. A split that loses a
 file leaves a green pipeline with tests that no job ran, so these tests read the real
 collection of ``tests/browser``. They start no browser and no server: ``--collect-only``.
+
+Each collection is a pytest process of its own. The import of the product took two
+thirds of the time of each, so one parent process imports it, and each collection is a
+fork of that parent. The parent never runs pytest itself, so no collection sees another.
 """
 
 from __future__ import annotations
 
+import functools
+import json
 import os
 import re
 import subprocess
 import sys
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pytest
 import yaml
@@ -26,6 +34,60 @@ SMOKE = "tests/browser/test_smoke.py"  # one test
 RINGS = "tests/browser/test_focus_ring_rows.py"  # three tests, one of them on the palette
 
 
+# The parent. It reads one job for each line, forks, and answers with the exit code. The
+# child takes the environment, the output files and the arguments of the job, and then it
+# does what ``python -m pytest`` does.
+_PARENT = """
+import json, os, sys, traceback
+import pytest
+import soc_ai.main
+
+for line in sys.stdin:
+    job = json.loads(line)
+    pid = os.fork()
+    if pid == 0:
+        os.environ.clear()
+        os.environ.update(job["env"])
+        for fd, path in ((1, job["stdout"]), (2, job["stderr"])):
+            os.dup2(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), fd)
+        os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
+        code = 70  # an exception that leaves pytest is no exit code of pytest
+        try:
+            sys.argv = ["pytest", *job["args"]]
+            code = int(pytest.main(job["args"]))
+        except BaseException:
+            traceback.print_exc()
+        finally:
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(code)
+    print(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), flush=True)
+"""
+
+
+@functools.cache
+def _parent() -> subprocess.Popen[str]:
+    """The parent process. The first collection starts it."""
+    return subprocess.Popen(
+        [sys.executable, "-c", _PARENT],
+        cwd=ROOT,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _stop_the_parent() -> Iterator[None]:
+    yield
+    if _parent.cache_info().currsize:
+        with _parent() as process:  # closes the pipes, which ends the loop, and waits
+            pass
+        assert process.returncode == 0
+    _parent.cache_clear()
+    _whole_suite.cache_clear()
+
+
 def _collect(path: str, *select: str, **setting: str) -> subprocess.CompletedProcess[str]:
     """Collect browser tests as the job does, with only this shard setting.
 
@@ -35,14 +97,24 @@ def _collect(path: str, *select: str, **setting: str) -> subprocess.CompletedPro
     env = {name: value for name, value in os.environ.items() if name not in drop}
     options = ["--override-ini", "addopts=", "--no-header", "-q", "-p", "no:cacheprovider"]
     options += ["-m", "browser"]
-    return subprocess.run(
-        [sys.executable, "-m", "pytest", *options, *select, "--collect-only", path],
-        cwd=ROOT,
-        env=env | setting,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    args = [*options, *select, "--collect-only", path]
+    with TemporaryDirectory() as out:
+        stdout, stderr = Path(out, "stdout"), Path(out, "stderr")
+        job = {"args": args, "env": env | setting, "stdout": str(stdout), "stderr": str(stderr)}
+        parent = _parent()
+        assert parent.stdin
+        assert parent.stdout
+        parent.stdin.write(json.dumps(job) + "\n")
+        parent.stdin.flush()
+        code = parent.stdout.readline()
+        assert code, "the parent of the collections ended"
+        return subprocess.CompletedProcess(args, int(code), stdout.read_text(), stderr.read_text())
+
+
+@functools.cache
+def _whole_suite() -> tuple[str, ...]:
+    """Each test of the suite with no shard. Two tests compare with it."""
+    return tuple(_tests(_collect(SUITE)))
 
 
 def _tests(run: subprocess.CompletedProcess[str]) -> list[str]:
@@ -55,7 +127,7 @@ def _files(tests: list[str]) -> Counter[str]:
 
 
 def test_each_browser_file_is_in_exactly_one_shard() -> None:
-    files = _files(_tests(_collect(SUITE)))
+    files = _files(list(_whole_suite()))
     on_disk = {str(p.relative_to(ROOT)) for p in (ROOT / SUITE).glob("test_*.py")}
     assert set(files) == on_disk
 
@@ -77,7 +149,7 @@ def public_shards() -> list[int]:
 
 def test_the_jobs_together_run_the_whole_suite() -> None:
     total = len(public_shards())
-    whole = _tests(_collect(SUITE))
+    whole = list(_whole_suite())
     kept: list[str] = []
     for index in range(1, total + 1):
         run = _collect(SUITE, CI_NODE_INDEX=str(index), CI_NODE_TOTAL=str(total))
@@ -186,7 +258,8 @@ def test_the_public_workflow_starts_each_shard_one_time() -> None:
         "npm ci\nnpm run build\n",
         "uv sync --all-extras --dev",
         "uv run playwright install --with-deps chromium",
-        'uv run pytest --override-ini "addopts=" --no-header -v -m browser tests/browser/',
+        'uv run pytest --override-ini "addopts=" -p tests.hang_limit --timeout=600 '
+        "--timeout-method=signal --no-header -v -m browser tests/browser/",
     ]
     # Only these keys: a condition can leave out a shard, and another shell can hide its failure.
     assert set(run) == {"name", "env", "run"}

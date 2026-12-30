@@ -128,8 +128,8 @@ describe('the brief of an investigation', () => {
   // Panel of 1.6.2, L15: the labels of the brief were no headings, so a
   // screen reader could not jump to the answer.
   it.each([
-    ['complete', ['Why soc-ai investigated', 'soc-ai verdict', 'What waits on you', 'Confidence', 'Cited evidence']],
-    ['error', ['Why soc-ai investigated', 'soc-ai verdict']],
+    ['complete', ['The alert', 'soc-ai verdict', 'What waits on you', 'Confidence', 'Cited evidence']],
+    ['error', ['The alert', 'Result']],
   ])('draws each label of the brief as a level 2 heading, status %s', (status, labels) => {
     mount({
       ...base,

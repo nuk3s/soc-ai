@@ -4,10 +4,12 @@ import { Button, ButtonLink } from '../components/ui/Button';
 import { Brief, BriefSection } from '../components/ui/Brief';
 import { flagWords } from '../lib/huntBrief';
 import { StateChip, stateTone } from '../components/ui/Chip';
+import { MetaLead, MetaLine, MetaPart } from '../components/ui/MetaPart';
 import { NavArrow } from '../components/ui/NavArrow';
 import { Receipt } from '../components/ui/Receipt';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { overThreatWords } from '../lib/leadState';
 import { useOptionalShell } from '../shell/ShellContext';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -198,16 +200,6 @@ const COUNTED_OUTCOMES: ReadonlySet<string> = new Set([
 /** The words that name one hunt in a sentence or a link. */
 function huntName(h: LeadHuntRow): string {
   return h.fromLead ? 'Lead hunt' : leadHuntLabel(h);
-}
-
-/** One part of the fact line of the lead, with its separator. */
-function MetaPart({ children }: { children: React.ReactNode }) {
-  return (
-    <span className="inline-flex min-w-0 max-w-full items-baseline">
-      <span className="w-4 flex-none text-center text-ghost">·</span>
-      <span className="min-w-0">{children}</span>
-    </span>
-  );
 }
 
 export function LeadDetail() {
@@ -788,95 +780,89 @@ export function LeadDetail() {
           }
           metaTestId="lead-meta-line"
           meta={
-            // Each part holds the separator before it, in the gap at its left.
-            // The part that starts a line has that gap outside the box, and
-            // the box clips it, so no line starts or ends with a separator
-            // (dogfood 2026-12-25, HHC-52).
-            <span className="block overflow-x-clip">
-              <span className="-ml-4 flex flex-wrap items-baseline gap-y-0.5" data-tour="lead-weight">
-                {/* A time that dates the record reads in UTC, with the age in
-                    the hover (round 3, H2). */}
-                <span data-testid="lead-formed" className="pl-4">
-                  formed{' '}
-                  <UtcTime iso={d.formed_at} className="whitespace-nowrap font-mono text-text-2" />
-                </span>
-                {facts.map((f) => (
-                  <MetaPart key={f.key}>
-                    <span title={f.title}>{f.text}</span>
-                  </MetaPart>
-                ))}
-                {/* A closed lead states why it was closed beside its status.
-                    The word is the strip's word. */}
-                {closedByHunt(d) || closedOnVerdicts(d) ? (
-                  <MetaPart>
-                    <span
-                      data-testid="lead-closed-reason"
-                      title={closedByHunt(d) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
-                    >
-                      closed by {HUNT_CLOSED_ACTOR}
-                    </span>
-                  </MetaPart>
-                ) : (
-                  closed &&
-                  !analystDismissed &&
-                  d.dismissed_reason && (
-                    <MetaPart>
-                      <span data-testid="lead-closed-reason" title={CHIP_DISMISS_REASON}>
-                        reason: {campaignCloseReasonWords(dismissReasonLabel(d.dismissed_reason), d.campaign_context)}
-                      </span>
-                    </MetaPart>
-                  )
-                )}
-                {/* The loop starts a hunt on every new lead but three: a shadow
-                    lead, a reopened lead and a lead with no documents. This is
-                    one of the three. */}
-                {leftToYou(d, autoHunt) && (
-                  <MetaPart>
-                    <span data-testid="lead-left-to-you" title={CHIP_LEFT_TO_YOU}>
-                      {LEFT_TO_YOU_LABEL}
-                    </span>
-                  </MetaPart>
-                )}
-                {/* F5: a lead that has gone quiet says so in plain view, in
-                    words. Neutral: a decayed weight is a fact about age, and it
-                    is no alarm (review 2026-12-05, hunt-8). */}
-                {weightDecayed && (
-                  <MetaPart>
-                    <span data-testid="lead-weight-decayed" title={WEIGHT_DECAYED}>
-                      {`The weight fell to ${d.weight_now.toFixed(2)}. A lead forms at ${LEAD_FORMS_AT.toFixed(2)}.`}
-                    </span>
-                  </MetaPart>
-                )}
-                <MetaPart>
-                  {/* A chevron marks the word as a control that opens a
-                      section. The bold word read as a state beside the chips
-                      (review 2026-12-06, shell-w11). */}
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    aria-expanded={scoring}
-                    aria-controls="lead-scoring"
-                    data-testid="lead-scoring-toggle"
-                    onClick={() => setScoring((v) => !v)}
-                    icon={
-                      <ChevronRight
-                        size={12}
-                        aria-hidden
-                        className={scoring ? '-ml-1 rotate-90 transition-transform' : '-ml-1 transition-transform'}
-                      />
-                    }
-                    // The arrow of the chevron starts where the text of each
-                    // other part starts: no padding, and the icon gives back
-                    // the 4 px of its empty edge. The baseline of the button is the
-                    // foot of the icon, so 2 px bring the word to the line.
-                    className="-my-1 top-0.5 pl-0"
-                    title="Show the weights and the statistics that formed this lead."
-                  >
-                    {scoring ? 'Hide scoring' : 'Scoring'}
-                  </Button>
+            <MetaLine tour="lead-weight">
+              {/* A time that dates the record reads in UTC, with the age in
+                  the hover (round 3, H2). */}
+              <MetaLead testId="lead-formed">
+                formed{' '}
+                <UtcTime iso={d.formed_at} className="whitespace-nowrap font-mono text-text-2" />
+              </MetaLead>
+              {facts.map((f) => (
+                <MetaPart key={f.key}>
+                  <span title={f.title}>{f.text}</span>
                 </MetaPart>
-              </span>
-            </span>
+              ))}
+              {/* A closed lead states why it was closed beside its status.
+                  The word is the strip's word. */}
+              {closedByHunt(d) || closedOnVerdicts(d) ? (
+                <MetaPart>
+                  <span
+                    data-testid="lead-closed-reason"
+                    title={closedByHunt(d) ? CHIP_CLOSED_BY_HUNT : CHIP_CLOSED_ON_VERDICTS}
+                  >
+                    closed by {HUNT_CLOSED_ACTOR}
+                  </span>
+                </MetaPart>
+              ) : (
+                closed &&
+                !analystDismissed &&
+                d.dismissed_reason && (
+                  <MetaPart>
+                    <span data-testid="lead-closed-reason" title={CHIP_DISMISS_REASON}>
+                      reason: {campaignCloseReasonWords(dismissReasonLabel(d.dismissed_reason), d.campaign_context)}
+                    </span>
+                  </MetaPart>
+                )
+              )}
+              {/* The loop starts a hunt on every new lead but three: a shadow
+                  lead, a reopened lead and a lead with no documents. This is
+                  one of the three. */}
+              {leftToYou(d, autoHunt) && (
+                <MetaPart>
+                  <span data-testid="lead-left-to-you" title={CHIP_LEFT_TO_YOU}>
+                    {LEFT_TO_YOU_LABEL}
+                  </span>
+                </MetaPart>
+              )}
+              {/* F5: a lead that has gone quiet says so in plain view, in
+                  words. Neutral: a decayed weight is a fact about age, and it
+                  is no alarm (review 2026-12-05, hunt-8). */}
+              {weightDecayed && (
+                <MetaPart>
+                  <span data-testid="lead-weight-decayed" title={WEIGHT_DECAYED}>
+                    {`The weight fell to ${d.weight_now.toFixed(2)}. A lead forms at ${LEAD_FORMS_AT.toFixed(2)}.`}
+                  </span>
+                </MetaPart>
+              )}
+              <MetaPart>
+                {/* A chevron marks the word as a control that opens a
+                    section. The bold word read as a state beside the chips
+                    (review 2026-12-06, shell-w11). */}
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  aria-expanded={scoring}
+                  aria-controls="lead-scoring"
+                  data-testid="lead-scoring-toggle"
+                  onClick={() => setScoring((v) => !v)}
+                  icon={
+                    <ChevronRight
+                      size={12}
+                      aria-hidden
+                      className={scoring ? '-ml-1 rotate-90 transition-transform' : '-ml-1 transition-transform'}
+                    />
+                  }
+                  // The arrow of the chevron starts where the text of each
+                  // other part starts: no padding, and the icon gives back
+                  // the 4 px of its empty edge. The baseline of the button is the
+                  // foot of the icon, so 2 px bring the word to the line.
+                  className="-my-1 top-0.5 pl-0"
+                  title="Show the weights and the statistics that formed this lead."
+                >
+                  {scoring ? 'Hide scoring' : 'Scoring'}
+                </Button>
+              </MetaPart>
+            </MetaLine>
           }
           chips={
             <>
@@ -1039,6 +1025,15 @@ export function LeadDetail() {
                 {/* A tool id that the model named reads in plain words, and
                     the hover keeps the id (review 2026-12-05, hunt-20). */}
                 <ToolText text={answerOpposes ? `Hunt answer: ${newestAnswer}` : newestAnswer} />
+              </p>
+            )}
+            {/* The verdict that the result of the hunt does not hold, so the
+                page states both (decision E-18). */}
+            {!worstOnRecord && overThreatWords(d) && (
+              <p data-testid="lead-true-positive-alerts" className="mt-1.5 text-body text-text">
+                {d.true_positive_alerts === 1
+                  ? '1 alert of this lead has a true positive verdict.'
+                  : `${d.true_positive_alerts} alerts of this lead have a true positive verdict.`}
               </p>
             )}
             {/* S3: the record of every hunt, beside the newest answer. */}

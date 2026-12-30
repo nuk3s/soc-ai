@@ -431,9 +431,10 @@ describe('CampaignTimeline decisions', () => {
     const svg = screen.getByTestId('campaign-timeline').querySelector('svg') as SVGSVGElement;
     const width = Number(svg.getAttribute('width'));
     const xs = screen.getAllByTestId('timeline-decision').map((m) => Number(m.getAttribute('data-x')));
-    // Each close is after the activity: one edge for each, inside the plot.
-    expect(new Set(xs).size).toBe(1);
-    expect(xs[0]).toBeLessThanOrEqual(width - 20);
+    // Each decision is after the activity. The marks of one color share one
+    // place at the edge, the closes and the reopen (CI2-06), inside the plot.
+    expect(new Set(xs).size).toBe(2);
+    expect(Math.max(...xs)).toBeLessThanOrEqual(width - 20);
     for (const m of screen.getAllByTestId('timeline-decision')) {
       expect(m).toHaveAttribute('data-clamped', 'true');
       // A mark at the edge draws no line down the lanes: its time is not on the axis.
@@ -442,7 +443,7 @@ describe('CampaignTimeline decisions', () => {
     // The marks of the alert events use the width of the plot: the last mark
     // sits in the right half.
     const markXs = screen.getAllByTestId('timeline-mark').map((m) => Number(m.querySelector('rect')?.getAttribute('x')));
-    expect(Math.max(...markXs)).toBeLessThan(xs[0]);
+    expect(Math.max(...markXs)).toBeLessThan(Math.min(...xs));
     expect(Math.max(...markXs)).toBeGreaterThan(width / 2);
   });
 
@@ -497,7 +498,7 @@ describe('CampaignTimeline case', () => {
     // objects-w5).
     // A comment is no decision, so the count agrees with Order of events
     // (review 2026-12-06, objects-f14).
-    expect(labels).toEqual(['1 decision and 2 other marks after the activity.']);
+    expect(labels).toEqual(['1 decision and 2 comments after the activity.']);
   });
 
   it('draws one mark for a case that the server states twice', () => {

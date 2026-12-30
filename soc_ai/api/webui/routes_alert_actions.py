@@ -6,7 +6,7 @@ import asyncio
 import dataclasses
 import logging
 import time
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import select
 from sqlalchemy.exc import OperationalError
 
-from soc_ai.api.bounds import TIME_HINT, StoreTime, check_window, time_in_range
+from soc_ai.api.bounds import TIME_HINT, StoreInt, StoreTime, check_window, time_in_range
 from soc_ai.api.deps import get_elastic, get_settings_dep
 from soc_ai.api.security import identify_caller
 from soc_ai.api.webui import _timeline, action_rules
@@ -34,6 +34,7 @@ from soc_ai.campaigns import service as campaign_svc
 from soc_ai.campaigns.facts import chunked
 from soc_ai.config import Settings
 from soc_ai.errors import OqlValidationError
+from soc_ai.run_meter import start_search_meter
 from soc_ai.so_client import id_lookup
 from soc_ai.so_client.elastic import ElasticClient
 from soc_ai.so_client.fields import get_dotted
@@ -533,6 +534,22 @@ async def _scan_handled(
     return handled
 
 
+async def _with_gaps[T](read: Coroutine[Any, Any, T]) -> tuple[T, bool]:
+    """The answer of ``read``, and whether a part of the grid did not answer it.
+
+    A skipped remote cluster gives a short answer with no error. The client
+    notes what an accepted read left out on the search meter. The read has its
+    own task, so its meter does not replace a meter of the caller.
+    """
+
+    async def metered() -> tuple[T, bool]:
+        meter = start_search_meter()
+        answer = await read
+        return answer, bool(meter.partial)
+
+    return await asyncio.create_task(metered())
+
+
 class AckGroupOut(BaseModel):
     acked: int
     failed: int
@@ -564,6 +581,10 @@ class AckGroupOut(BaseModel):
     # investigation of the body. The press of the card can write nothing to
     # Security Onion and still record the decision.
     recorded: bool = False
+    # True when a part of the grid did not answer the read of the group. The
+    # press wrote the alerts that it read, and others can still be open. The
+    # answer read as a complete acknowledge, and the rule left the list (X-05).
+    read_incomplete: bool = False
 
 
 async def _record_settled(
@@ -660,6 +681,8 @@ class _GroupAckPlan:
     # The alerts of the scan that Security Onion holds acknowledged. An alert
     # on a case is in ``already`` too, and it can hold no acknowledge.
     acknowledged: frozenset[str] = frozenset()
+    # True when a part of the grid did not answer a read of the group.
+    read_incomplete: bool = False
 
     @property
     def at_cap(self) -> bool:
@@ -772,9 +795,14 @@ async def _plan_group_ack(
     """
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            events, handled, more = await _scan_group(elastic, settings, body, cap=_ACK_CAP)
+            (events, handled, more), gaps = await _with_gaps(
+                _scan_group(elastic, settings, body, cap=_ACK_CAP)
+            )
             if not events and not handled:
-                handled = await _scan_handled(elastic, settings, body, cap=_ACK_CAP)
+                handled, late = await _with_gaps(
+                    _scan_handled(elastic, settings, body, cap=_ACK_CAP)
+                )
+                gaps = gaps or late
             own = await _own_alert(
                 request, elastic, settings, body, {ev.es_id for ev in (*events, *handled)}
             )
@@ -814,6 +842,7 @@ async def _plan_group_ack(
         remaining=_remaining(matched, len(handled) + counted, more=more),
         own_outside=outside,
         acknowledged=frozenset(ev.es_id for ev in handled if ev.acknowledged),
+        read_incomplete=gaps,
     )
 
 
@@ -833,15 +862,31 @@ def _alerts_text(n: int, *, other: bool = False) -> str:
     return f"{n:,} {'other ' if other else ''}alert{'' if n == 1 else 's'}"
 
 
+# The sentence of a read that a part of the grid did not answer. The console
+# states the same words after a press (READ_INCOMPLETE of groupWriteMessages.ts).
+_READ_INCOMPLETE = (
+    "soc-ai did not read every alert of this alert group. Some alerts can still be open."
+)
+
+
 def _plan_sentence(plan: _GroupAckPlan, window: str, *, recorded: bool) -> str:
-    """What the press writes, said before the press."""
+    """What the press writes, said before the press.
+
+    After an incomplete read, the sentence states what soc-ai found and claims
+    nothing about the rest of the group. The card said "soc-ai has no alert of
+    this rule to acknowledge" while a cluster with open alerts was skipped.
+    """
     n = len(plan.times)
-    none = f"soc-ai has no alert of this rule to acknowledge from {window}."
+    has = "found" if plan.read_incomplete else "has"
+    none = f"soc-ai {has} no alert of this rule to acknowledge from {window}."
     if n == 0 and plan.already and not recorded:
-        head = (
-            "Security Onion already holds the alerts of this rule as acknowledged or on a case. "
-            "The press records your decision. It writes nothing to Security Onion."
+        held = (
+            "Each alert of this rule that soc-ai read is already acknowledged or on a case."
+            if plan.read_incomplete
+            else "Security Onion already holds the alerts of this rule as acknowledged or on a "
+            "case."
         )
+        head = f"{held} The press records your decision. It writes nothing to Security Onion."
     elif n == 0:
         head = none
         if recorded:
@@ -849,7 +894,7 @@ def _plan_sentence(plan: _GroupAckPlan, window: str, *, recorded: bool) -> str:
     elif plan.own_outside and n == 1:
         head = (
             "Acknowledge the alert of this investigation. "
-            f"soc-ai has no other alert of this rule to acknowledge from {window}."
+            f"soc-ai {has} no other alert of this rule to acknowledge from {window}."
         )
     elif plan.own_outside:
         head = (
@@ -870,6 +915,8 @@ def _plan_sentence(plan: _GroupAckPlan, window: str, *, recorded: bool) -> str:
         head += (
             f" soc-ai read the newest {_ACK_MAX_SCAN:,} alerts of this rule. More alerts can wait."
         )
+    if plan.read_incomplete:
+        head += f" {_READ_INCOMPLETE}"
     return head
 
 
@@ -892,6 +939,9 @@ class AckGroupScopeOut(BaseModel):
     sentence: str
     already: int = 0
     recorded: bool = False
+    # True when a part of the grid did not answer the read, so ``count`` can
+    # be too low. ``AckGroupOut.read_incomplete`` states it after the press.
+    read_incomplete: bool = False
 
 
 async def _decision_recorded(request: Request, inv_id: str | None) -> bool:
@@ -953,6 +1003,7 @@ async def ack_group_scope(
         sentence=_plan_sentence(plan, window, recorded=recorded),
         already=plan.already,
         recorded=recorded,
+        read_incomplete=plan.read_incomplete,
     )
 
 
@@ -1036,6 +1087,7 @@ async def ack_group(
         unconfirmed=tally.unconfirmed,
         failed_no_answer=tally.no_answer,
         recorded=recorded,
+        read_incomplete=plan.read_incomplete,
     )
 
 
@@ -2064,6 +2116,9 @@ class EscalateGroupOut(BaseModel):
     # ``already_escalated``, and one with an open escalate in ``unresolved``.
     campaign_held: int = 0
     campaigns: list[HoldingCampaign] = []
+    # True when a part of the grid did not answer the read of the group, so
+    # other alerts can wait for a case. AckGroupOut.read_incomplete states the same.
+    read_incomplete: bool = False
 
 
 _EXISTING_CASES_SHOWN = 10
@@ -2548,14 +2603,22 @@ def _escalate_cap(body: AckGroupIn) -> int:
 
 async def _read_escalate_group(
     elastic: ElasticClient, settings: Settings, body: AckGroupIn, hold: _CampaignHold
-) -> tuple[list[Any], list[Any], bool, int]:
-    """The scan of an escalate press and the count of its group, or the answer of a failed grid."""
+) -> tuple[list[Any], list[Any], bool, int, bool]:
+    """The scan of an escalate press and the count of its group, or the answer of a failed grid.
+
+    The last part is true when a part of the grid did not answer a read.
+    """
     cap = _escalate_cap(body)
     try:
         async with asyncio.timeout(settings.webui_grid_timeout_s):
-            events, handled, more = await _scan_group(elastic, settings, body, cap=cap, hold=hold)
+            (events, handled, more), gaps = await _with_gaps(
+                _scan_group(elastic, settings, body, cap=cap, hold=hold)
+            )
             if not events and not handled and not hold.left:
-                handled = await _scan_handled(elastic, settings, body, cap=_ESCALATE_CAP)
+                handled, late = await _with_gaps(
+                    _scan_handled(elastic, settings, body, cap=_ESCALATE_CAP)
+                )
+                gaps = gaps or late
             matched = await _count_group(elastic, settings, body) if more else 0
     except OqlValidationError as exc:
         raise oql_refusal(exc) from exc
@@ -2563,7 +2626,7 @@ async def _read_escalate_group(
         raise _grid_read_error(exc, analyst_query=body.q) from exc
     except ApiError as exc:
         raise _es_api_error_http(exc) from exc
-    return events, handled, more, matched
+    return events, handled, more, matched, gaps
 
 
 @router.post("/alerts/escalate-group", response_model=EscalateGroupOut)
@@ -2609,7 +2672,7 @@ async def _escalate_group(
     """The reads, the writes and the answer of :func:`escalate_group`."""
     caller = await identify_caller(request)
     hold = _CampaignHold(request.app.state.db_sessionmaker)
-    events, handled, more, matched = await _read_escalate_group(elastic, settings, body, hold)
+    events, handled, more, matched, gaps = await _read_escalate_group(elastic, settings, body, hold)
     # Read before the first write, so a store error here opens no case. The
     # press takes no claim on these alerts and writes nothing for them.
     left = await _read_known(request, elastic, settings, list(hold.left))
@@ -2759,6 +2822,7 @@ async def _escalate_group(
         retry_now=sum(1 for a in waited.freed if a not in hold.left),
         campaign_held=len(campaign_only),
         campaigns=_holding_campaigns([hold.left[a] for a in campaign_only]),
+        read_incomplete=gaps,
     )
 
 
@@ -2778,7 +2842,10 @@ def _holding_campaigns(links: Iterable[campaign_svc.CampaignLink]) -> list[Holdi
             id=link.id,
             title=link.title,
             note=action_rules.campaign_sentence(
-                link.title, action_rules.campaign_decided_sentence(link.decision, link.decided_at)
+                link.title,
+                action_rules.campaign_decided_sentence(
+                    link.decision, link.decided_at, link.decided_by
+                ),
             ),
         )
         for link in {link.id: link for link in links}.values()
@@ -2953,6 +3020,15 @@ class AssignIn(BaseModel):
     # rule through the triage flow without changing the owner. Ignored on unassign
     # (clearing the row drops the state with it).
     state: str | None = None
+    # The owner that the caller saw when the person pressed, or null for a rule
+    # that nobody owned. When the present owner is another one, the server
+    # changes nothing and answers 409 ``owner_differs`` (P-09). A take or a
+    # release without this field changes no mark of another person.
+    expected_owner: str | None = Field(default=None, max_length=128)
+    # The chat card whose take this release undoes, with ``unassign``. The
+    # server reads the earlier mark from the card, never from the request, so
+    # no caller can name another person as the owner.
+    undo_of_card: StoreInt | None = None
 
 
 class AssignOut(BaseModel):
@@ -2961,6 +3037,106 @@ class AssignOut(BaseModel):
     state: str | None = None
     # The person who set the state, as the row of the Alerts page names it.
     stateBy: str | None = None
+    # When the owner took the rule, ISO UTC. None after a release.
+    ownedAt: str | None = None
+    # The owner before a take or a release. None when nobody owned the rule,
+    # and for a change of the state.
+    previousOwner: str | None = None
+    # The rest of the mark before a take, for its Undo. None when nobody owned the rule.
+    previousState: str | None = None
+    previousStateBy: str | None = None
+    previousOwnedAt: str | None = None
+
+
+def _accepted_owners(body: AssignIn, caller: str) -> set[str | None] | None:
+    """The present owners that a press on an owner mark accepts. None accepts each one.
+
+    A press that names the owner accepts that owner only, also when the caller
+    owns the rule already: the page then shows an old owner. A press that names
+    no owner accepts a rule that nobody owns and a rule of the caller. A change
+    of the state keeps the owner, so it accepts each owner when it names none.
+    """
+    if "expected_owner" in body.model_fields_set:
+        return {body.expected_owner}
+    return {None, caller} if body.unassign or body.state is None else None
+
+
+def _owner_differs(
+    rule_name: str, record: assign_svc.AssignmentRecord | None, *, caller: str | None = None
+) -> HTTPException:
+    """The 409 of a press on the mark of an owner that the caller did not name.
+
+    ``owner`` and ``ownedAt`` state the present owner, so the page can ask
+    about that person and send the press again. ``caller`` is the person of an
+    Undo: when that person still owns the rule, the mark changed after the take.
+    """
+    if record is None:
+        hint = "Nobody owns this alert group now. soc-ai changed nothing."
+    elif record["owner"] == caller:
+        hint = "The mark of this alert group changed after the take. soc-ai changed nothing."
+    else:
+        since = record["assigned_at"].strftime("%Y-%m-%d %H:%M UTC")
+        hint = f"{record['owner']} owns this alert group since {since}. soc-ai changed nothing."
+    return HTTPException(
+        status_code=409,
+        detail={
+            "reason": "owner_differs",
+            "hint": hint,
+            "rule_name": rule_name,
+            "owner": record["owner"] if record else None,
+            "ownedAt": _iso_z(record["assigned_at"]) if record else None,
+        },
+    )
+
+
+async def _undo_take(request: Request, body: AssignIn, caller: str) -> AssignOut:
+    """Give the rule back to the owner before the take of the chat card ``undo_of_card``.
+
+    Only the person of the take can undo it. A mark that a person changed
+    after the take stays, and the 409 states the present mark.
+    """
+    from soc_ai.store import action_proposals  # noqa: PLC0415 - lazy
+    from soc_ai.webui.chat_actions.owner_mark import mark_of  # noqa: PLC0415 - lazy
+
+    rule = body.rule_name
+    async with request.app.state.db_sessionmaker() as db:
+        card = await action_proposals.get(db, body.undo_of_card or 0)
+        mine = card is not None and card.created_by == action_proposals.owner_key(caller)
+        mark = mark_of(card.result, rule) if card is not None and mine else None
+        if mark is None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "reason": "nothing_to_undo",
+                    "hint": (
+                        "soc-ai does not know the owner before this take. soc-ai changed nothing."
+                    ),
+                },
+            )
+        before = mark.before
+        if not await assign_svc.give_back_assignment(
+            db, rule, taken_by=caller, taken_at=mark.taken_at, before=before
+        ):
+            present = (await assign_svc.assignments_for_rules(db, [rule])).get(rule)
+            raise _owner_differs(rule, present, caller=caller)
+    owner = before["owner"] if before else None
+    state = before["state"] if before else None
+    await _audit_assignment(
+        request,
+        rule_name=rule,
+        action="undo_assign",
+        owner=owner,
+        state=state,
+        previous_owner=caller,
+    )
+    return AssignOut(
+        rule_name=rule,
+        owner=owner,
+        state=state,
+        stateBy=before["state_by"] if before else None,
+        ownedAt=_iso_z(before["assigned_at"]) if before else None,
+        previousOwner=caller,
+    )
 
 
 async def _audit_assignment(
@@ -2970,12 +3146,17 @@ async def _audit_assignment(
     action: str,
     owner: str | None,
     state: str | None,
+    previous_owner: str | None = None,
 ) -> None:
     """Best-effort audit of an assignment change (assign / state / unassign).
 
+    ``previous_owner`` is the owner before a take or a release. The record of a
+    release held no name, so the trail did not say whose mark it was (P-09).
+
     Mirrors E1.1's model_fitness audit: a failed audit index must never turn a
     successful assignment into a 500, so the whole thing is wrapped and logged,
-    never raised. ``action`` is one of ``assign`` | ``state`` | ``unassign``.
+    never raised. ``action`` is one of ``assign`` | ``state`` | ``unassign`` |
+    ``undo_assign``.
     """
     try:
         caller = await identify_caller(request)
@@ -2989,6 +3170,7 @@ async def _audit_assignment(
                     "action": action,
                     "owner": owner,
                     "state": state,
+                    "previous_owner": previous_owner,
                 },
                 user=caller,
             )
@@ -3016,21 +3198,53 @@ async def assign_alert(
       owner value is a plain username when authenticated via session,
       ``token:<name>`` for a bearer token, or ``"anonymous"`` when auth is off.
 
+    ``expected_owner`` is the owner that the caller saw. When the present
+    owner is another one, also the caller, the answer is 409
+    ``owner_differs`` with the present ``owner`` and ``ownedAt``, and nothing
+    changes. A take or a release
+    without the field changes no mark of another person: it gets the same 409.
+
+    ``undo_of_card`` with ``unassign`` undoes the take of one chat card: the
+    earlier owner, state and time come back. When a person changed the mark
+    after the take, the answer is 409 ``owner_differs`` and nothing changes.
+
     Every change is audited best-effort (``assignment`` kind).
     """
+    caller = await identify_caller(request)
+    if body.unassign and body.undo_of_card is not None:
+        return await _undo_take(request, body, caller)
+    owners = _accepted_owners(body, caller)
+    try:
+        return await _assign(request, body, caller, owners)
+    except assign_svc.OwnerDiffersError as exc:
+        raise _owner_differs(body.rule_name, exc.record) from exc
+
+
+async def _assign(
+    request: Request, body: AssignIn, caller: str, owners: set[str | None] | None
+) -> AssignOut:
+    """Write one change of :func:`assign_alert` and its audit record."""
     async with request.app.state.db_sessionmaker() as db:
         if body.unassign:
-            await assign_svc.clear_assignment(db, body.rule_name)
+            before = await assign_svc.clear_assignment(db, body.rule_name, owners=owners)
+            previous = before["owner"] if before else None
             await _audit_assignment(
-                request, rule_name=body.rule_name, action="unassign", owner=None, state=None
+                request,
+                rule_name=body.rule_name,
+                action="unassign",
+                owner=None,
+                state=None,
+                previous_owner=previous,
             )
-            return AssignOut(rule_name=body.rule_name, owner=None, state=None)
+            return AssignOut(
+                rule_name=body.rule_name, owner=None, state=None, previousOwner=previous
+            )
 
         # State-only transition on an existing assignment (owner unchanged).
         if body.state is not None:
             try:
                 applied = await assign_svc.set_state(
-                    db, body.rule_name, body.state, await identify_caller(request)
+                    db, body.rule_name, body.state, caller, owners=owners
                 )
             except ValueError as exc:
                 raise HTTPException(
@@ -3059,15 +3273,31 @@ async def assign_alert(
                 owner=owner_now,
                 state=body.state,
                 stateBy=rec["state_by"] if rec else None,
+                ownedAt=_iso_z(rec["assigned_at"]) if rec else None,
             )
 
         # Plain assign: caller becomes owner, state resets to "owned".
-        owner = await identify_caller(request)
-        await assign_svc.set_assignment(db, body.rule_name, owner)
+        before = await assign_svc.set_assignment(db, body.rule_name, caller, owners=owners)
+        rec = (await assign_svc.assignments_for_rules(db, [body.rule_name])).get(body.rule_name)
+    previous = before["owner"] if before else None
     await _audit_assignment(
-        request, rule_name=body.rule_name, action="assign", owner=owner, state="owned"
+        request,
+        rule_name=body.rule_name,
+        action="assign",
+        owner=caller,
+        state="owned",
+        previous_owner=previous,
     )
-    return AssignOut(rule_name=body.rule_name, owner=owner, state="owned")
+    return AssignOut(
+        rule_name=body.rule_name,
+        owner=caller,
+        state="owned",
+        ownedAt=_iso_z(rec["assigned_at"]) if rec else None,
+        previousOwner=previous,
+        previousState=before["state"] if before else None,
+        previousStateBy=before["state_by"] if before else None,
+        previousOwnedAt=_iso_z(before["assigned_at"]) if before else None,
+    )
 
 
 class StrandedClaimOut(BaseModel):

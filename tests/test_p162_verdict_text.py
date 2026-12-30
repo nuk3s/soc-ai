@@ -97,7 +97,8 @@ def test_a_lowered_verdict_leads_with_a_sentence_of_soc_ai(
     assert report["model_summary"] == text
     assert _first_rationale(report) == NOT_SUPPORTED
     listed, headline, body, model = _rows(report, _first_rationale(report))
-    assert listed == headline == NOT_SUPPORTED
+    # The row ends the sentence, and the page ends it in its own text (AL2-06).
+    assert (listed, headline) == (f"{NOT_SUPPORTED}.", NOT_SUPPORTED)
     assert body == report["summary"]
     assert model == text
 
@@ -119,20 +120,23 @@ def test_a_gate_with_an_exact_reason_leads_with_that_reason(gate: str, start: st
 
 
 def test_the_action_of_the_model_is_no_headline_of_a_lowered_verdict() -> None:
-    """The headline of picture 19 was the reason of the optional escalate."""
+    """The headline of picture 19 was the reason of the optional escalate.
+
+    The name check removed the summary, so that reason is the text of the model (CI2-08).
+    """
     action = {"tool_name": "escalate_to_case", "rationale": JSP}
     gate = "malware_rule_name_ungrounded_downgrade"
     report = _stored(gate, NO_REASON_LEFT, recommended_actions=[action])
-    # The name check removed the text of the model, so the row has no second text.
+    # The name check removed the summary of the model, so the store has no second text.
     assert "model_summary" not in report
     assert _first_rationale(report) == NOT_SUPPORTED
     assert _rows(report, _first_rationale(report)) == (
-        NOT_SUPPORTED,
-        NOT_SUPPORTED,
         f"{NOT_SUPPORTED}.",
-        None,
+        NOT_SUPPORTED,
+        f"{NOT_SUPPORTED}. {report['verdict_change']['reason']}",
+        JSP,
     )
-    # The line "Verdict change" states the reason, so the summary does not repeat it.
+    # The page prints the reason of the gate from the summary of the page.
     assert report["verdict_change"]["reason"] not in report["summary"]
 
 
@@ -239,7 +243,7 @@ def test_an_action_with_no_reason_left_gives_way_to_the_summary() -> None:
     first = "The request matched ordinary traffic"
     assert _first_rationale(report) == first
     # A stored row of 1.6.3 holds the placeholder as its headline.
-    assert _rows(report, NO_REASON_LEFT)[:2] == (first, first)
+    assert _rows(report, NO_REASON_LEFT)[:2] == (f"{first}.", first)
 
 
 def test_an_override_with_no_reason_and_no_text_names_the_analyst_only() -> None:
@@ -456,7 +460,7 @@ def _grounded(internal_cidrs: tuple[Any, ...]) -> str:
         resolution=None,
     )
     report.model_copy = lambda update: SimpleNamespace(**{**vars(report), **update})
-    out, _check = ground_machine_names(report, "", internal_cidrs=internal_cidrs)
+    out, _check = ground_machine_names(report, "198.51.100.20", internal_cidrs=internal_cidrs)
     return str(out.summary)
 
 
@@ -474,11 +478,18 @@ async def test_the_pipeline_gives_the_settings_to_the_name_check(
 ) -> None:
     from tests import test_machine_name_check as checks
 
+    def _enriched(alert_id: str) -> Any:
+        enriched = checks._stub_enriched_alert_context(alert_id)
+        enriched.alert = checks.SoAlert(
+            id=alert_id, severity_label="low", raw={"related": {"ip": ["198.51.100.20"]}}
+        )
+        return enriched
+
     text = "crm-7x2 (198.51.100.20) sent the request."
     for nets, summary in (
         ([ip_network("198.51.100.0/24")], "198.51.100.20 sent the request."),
         ([ip_network("10.0.0.0/8")], text),
     ):
         settings_kratos.internal_cidrs = nets
-        events = await checks._final(settings_kratos, checks._report(text))
+        events = await checks._final(settings_kratos, checks._report(text), _enriched)
         assert checks._payload(events, "triage_report")["summary"] == summary

@@ -166,7 +166,7 @@ describe('dismissAllPrompt', () => {
         fixed: 1,
       }),
     ).toBe(
-      'Hide 1 notification and mark 1 shadow hit read? Leads, alert groups with no verdict, verdicts that need more info and recommended actions stay. 1 notice you cannot dismiss stays.',
+      'Hide 1 notification and mark 1 shadow hit read? Leads, alert groups with no verdict, verdicts that need more info, and recommended actions stay. 1 notice you cannot dismiss stays.',
     );
   });
 

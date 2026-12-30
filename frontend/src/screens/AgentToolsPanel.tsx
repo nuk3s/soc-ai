@@ -46,7 +46,7 @@ export function AgentToolsPanel({
       <div className="mb-1 flex items-center gap-2">
         <div className="text-lead font-semibold">Agent tools</div>
         {onToggleCollapse && (
-          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} label="Toggle Agent tools" />
+          <CollapseChevron collapsed={collapsed} onToggle={onToggleCollapse} section="Agent tools" />
         )}
       </div>
       {!collapsed && (

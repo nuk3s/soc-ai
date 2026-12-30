@@ -31,13 +31,13 @@ function seconds(fromIso: string, toIso: string): number | null {
   return Number.isNaN(a) || Number.isNaN(b) ? null : (b - a) / 1000;
 }
 
-/** The meta of the section header: "5 events · 2 waves · UTC". */
+/** The meta of the section header: "5 events · 2 waves · UTC". One wave groups
+ *  nothing, so the header then states no wave: "5 events · UTC" (CI-17). */
 export function eventTimelineMeta(timeline: EventTimeline): string {
-  return `${count(timeline.entries.length, 'event', 'events')} · ${count(
-    timeline.waves.length,
-    'wave',
-    'waves',
-  )} · UTC`;
+  const waves = timeline.waves.length;
+  return [count(timeline.entries.length, 'event', 'events'), waves === 1 ? '' : count(waves, 'wave', 'waves'), 'UTC']
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function intro(timeline: EventTimeline): string {

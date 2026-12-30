@@ -231,20 +231,35 @@ function verbEffect(verb: Verb, plan: BulkPlan, byType?: Partial<Record<ItemType
       const tps = typeof rawTps === 'number' ? Math.min(rawTps, n) : 0;
       if (tps > 0) {
         const what = bulkNoun(n, plan.by_type ?? byType);
-        const out = 'out of Needs you and out of the lists';
+        const out = 'out of the lists';
         const words = tps === 1 ? 'a true positive' : 'true positives';
         const line = tps < n ? `${what} ${out}, ${bulkCount(tps)} of them ${words}` : `${what}, ${n === 1 ? words : `all ${words}`}, ${out}`;
-        return `Takes ${line}. Writes nothing to Security Onion.`;
+        return `Takes ${line}. ${leavesNeedsYou(n)} Writes nothing to Security Onion.`;
       }
       return outsideNeedsYou(byType)
         ? `Takes ${countNoun(n, 'item', 'items')} out of the lists. Writes nothing to Security Onion.`
-        : `Takes ${countNoun(n, 'item', 'items')} out of Needs you and out of the lists. Writes nothing to Security Onion.`;
+        : `Takes ${countNoun(n, 'item', 'items')} out of the lists. ${leavesNeedsYou(n)} Writes nothing to Security Onion.`;
     }
     case 'restore':
       return outsideNeedsYou(byType)
         ? `Puts ${countNoun(n, 'item', 'items')} back in the lists. Writes nothing to Security Onion.`
-        : `Puts ${countNoun(n, 'item', 'items')} back in Needs you and in the lists. Writes nothing to Security Onion.`;
+        : `Puts ${countNoun(n, 'item', 'items')} back in the lists. ${comesToNeedsYou(n)} Writes nothing to Security Onion.`;
   }
+}
+
+/** The part of an Archive that leaves Needs you. The line said that each
+ *  archived record leaves Needs you, and most of them did not wait there
+ *  (visual dogfood, HHC-24). `_leaves_needs_you` of catalog_bulk.py states
+ *  the same words. */
+function leavesNeedsYou(n: number): string {
+  return n === 1 ? 'If it waits, it leaves Needs you too.' : 'Those that wait leave Needs you too.';
+}
+
+/** The part of a Restore that comes back to Needs you. A record that did not
+ *  wait before its archive does not go there. `_comes_to_needs_you` of
+ *  catalog_bulk.py states the same words. */
+function comesToNeedsYou(n: number): string {
+  return n === 1 ? 'If it waits, it comes back to Needs you too.' : 'Those that wait come back to Needs you too.';
 }
 
 /** The order of the sentences of a Dismiss line: the order of the types. */
@@ -482,13 +497,18 @@ function ackAlertSentences(press: BulkPress, parts: { failed: number; unconfirme
  * "Archived 21 items.", "Acknowledged 640 of 1,121 alerts.",
  * "Acknowledged 2 of 6 alerts. 1 alert failed. 3 alerts got no write. Security
  * Onion did not answer."
+ *
+ * `undone` is the verb of the press that an undo takes back. The glossary gives
+ * Restore to the Archive, so the undo of a Dismiss reads "Undid the dismissal
+ * of 2 items." (visual dogfood, NY2-14).
  */
-export function bulkResultLine(press: BulkPress, itemType?: string | null): string {
+export function bulkResultLine(press: BulkPress, itemType?: string | null, undone?: string | null): string {
   // The noun of the one type of a chat card: "Dismissed 2 leads." The card of
   // leads read "Dismissed 2 items." (range test of 2026-12-21, CHAT2-10).
   const [one, many] = itemType && itemType in NOUNS ? NOUNS[itemType as ItemType] : ['item', 'items'];
   const ack = press.verb === 'acknowledge';
-  const verb = press.undo_of != null ? 'Restored' : (PAST_WORD[press.verb] ?? 'Changed');
+  const undoWord = undone === 'dismiss' ? 'Undid the dismissal of' : 'Restored';
+  const verb = press.undo_of != null ? undoWord : (PAST_WORD[press.verb] ?? 'Changed');
   const parts: string[] = [];
   if (press.state === 'running') {
     if (ack && press.alerts_planned != null) {
@@ -571,6 +591,9 @@ export function bulkResultLine(press: BulkPress, itemType?: string | null): stri
   // The alerts that opened after the count of the button, and the alerts past
   // the cap. The press wrote each counted alert and left these open.
   if (press.not_counted && press.not_counted_note) parts.push(press.not_counted_note);
+  // A part of the grid did not answer the read of an alert group, so the press
+  // ends as partial. The note gives the reason of that end.
+  if (press.read_incomplete_note) parts.push(press.read_incomplete_note);
   if (alertsOf) return parts.join(' ') + causeSentence(press);
   if (press.failed.length > 0) {
     parts.push(`${countNoun(press.failed.length, one, many)} failed.`);

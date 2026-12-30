@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from soc_ai.audit.redact import redact_value
 from soc_ai.audit.write_health import RECENT_FAILURE_S, AuditWriteHealth
+
+from tests.scaling import LINEAR_BOUND, SCALE_STEP, cpu_seconds, scaling
 
 _START = datetime(2026, 12, 24, 21, 55, 40, tzinfo=UTC)
 
@@ -260,7 +261,7 @@ def test_the_mark_of_an_exploit_stays() -> None:
 
 @pytest.mark.parametrize("part", ["rb'", '"\\"', "\\u000a", "\\", "bur'\\x0a ", ': u"\\"'])
 def test_a_long_text_of_the_new_forms_takes_little_time(part: str) -> None:
-    text = part * (80_000 // len(part))
-    start = time.process_time()
-    _redacted('{"p": "' + text)
-    assert time.process_time() - start < 5
+    count = 80_000 // len(part)
+    small, large = ('{"p": "' + part * n for n in (count // SCALE_STEP, count))
+    assert scaling(_redacted, small, large, rounds=3) < LINEAR_BOUND
+    assert cpu_seconds(_redacted, large) < 5

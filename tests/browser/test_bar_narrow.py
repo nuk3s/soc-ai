@@ -23,6 +23,7 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import wait_until_quiet
 from tests.browser.test_ack_buttons import _PLACES, _SCOPE
 from tests.browser.test_bulk_needs_you import _login
 from tests.browser.test_selection_bar import (
@@ -169,7 +170,7 @@ def test_the_bar_of_all_that_match_is_whole_at_390_px(
     if more.count() > 0:
         more.click()
     expect(page.get_by_test_id("bulk-acknowledge")).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(400)
+    wait_until_quiet(page)
     shots = _shots()
     if shots is not None:
         page.screenshot(path=str(shots / f"narrow-all-390x{height}.png"))
@@ -184,7 +185,7 @@ def test_the_first_tick_opens_a_whole_bar_at_390_px(
     path, bar_id, stack = PAGES[name]
     _open(page, _base(request, page, stack), path, 390)
     _tick_first_row(page, bar_id)
-    page.wait_for_timeout(600)
+    wait_until_quiet(page)
     shots = _shots()
     if shots is not None:
         page.screenshot(path=str(shots / f"narrow-{name}-390.png"))
@@ -200,9 +201,9 @@ def test_each_control_takes_a_click_beside_the_ask_panel_at_900_px(
     _open(page, _base(request, page, stack), path, 900)
     page.get_by_role("button", name="Ask soc-ai").first.click()
     expect(page.locator("[data-ask-panel]")).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(800)
+    wait_until_quiet(page)
     _tick_first_row(page, bar_id)
-    page.wait_for_timeout(600)
+    wait_until_quiet(page)
     shots = _shots()
     if shots is not None:
         page.screenshot(path=str(shots / f"ask-{name}-900.png"))
@@ -219,7 +220,7 @@ def test_the_bar_of_a_group_of_rules_is_whole_at_390_px(page: Page, logged_in: s
     group.click()
     expect(page.get_by_test_id(bar_id)).to_be_visible(timeout=_WAIT_MS)
     expect(page.get_by_test_id("bulk-acknowledge")).to_be_visible(timeout=_WAIT_MS)
-    page.wait_for_timeout(600)
+    wait_until_quiet(page)
     shots = _shots()
     if shots is not None:
         page.screenshot(path=str(shots / "narrow-rules-390.png"))

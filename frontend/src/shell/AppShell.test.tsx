@@ -4,8 +4,8 @@
 // and must be absent — with zero other UI difference and zero console noise —
 // on real deployments or when the backend can't be reached.
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { MemoryRouter } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Link, MemoryRouter } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { AppShell } from './AppShell';
 import { ShellProvider } from './ShellContext';
 
@@ -124,6 +124,32 @@ describe('AppShell band of a toast that stays', () => {
   });
 });
 
+// Lab pipeline 4428: `main` holds every page, and it kept the place of the
+// page before. The page itself does not render here, so the rule is the shell's.
+describe('AppShell start of a page', () => {
+  it('puts the page at the top at a new path, and leaves it at a new filter', async () => {
+    mockFetch('false');
+    render(
+      <MemoryRouter initialEntries={['/hosts']}>
+        <ShellProvider>
+          <Link to="/hosts?q=a">filter</Link>
+          <Link to="/investigations">menu</Link>
+          <AppShell />
+        </ShellProvider>
+      </MemoryRouter>,
+    );
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith('/api/v1/demo-status', expect.anything()),
+    );
+    const page = document.getElementById('main-content') as HTMLElement;
+    page.scrollTop = 369;
+    fireEvent.click(screen.getByRole('link', { name: 'filter' }));
+    expect(page.scrollTop).toBe(369);
+    fireEvent.click(screen.getByRole('link', { name: 'menu' }));
+    expect(page.scrollTop).toBe(0);
+  });
+});
+
 describe('AppShell column beside the Ask panel', () => {
   it('takes the right margin of the panel only while the panel is open', async () => {
     const { fireEvent } = await import('@testing-library/react');
@@ -212,6 +238,74 @@ describe('AppShell column beside the Ask panel', () => {
     fireEvent.click(screen.getByRole('button', { name: 'toggle the sidebar' }));
     expect(column.hasAttribute('data-nav-collapsed')).toBe(true);
     localStorage.removeItem('soc-ai:navCollapsed');
+  });
+});
+
+// The window does not scroll, only main does. PageDown, Space and End did
+// nothing after a load or a press on the menu (cloud test of 1.7.0-rc1).
+// The browser test test_cr1_scroll_keys.py reads the scroll itself.
+describe('AppShell focus for the scroll keys', () => {
+  const shell = async () => {
+    mockFetch('false');
+    renderShell();
+    await screen.findByTestId('skip-to-page');
+    return screen.getByRole('main');
+  };
+  const aside = (tag: string) => {
+    const el = document.body.appendChild(document.createElement(tag));
+    if (tag === 'div') el.tabIndex = 0;
+    onTestFinished(() => el.remove());
+    el.focus();
+    expect(document.activeElement).toBe(el);
+    return el;
+  };
+  const goTo = (path: string) => fireEvent.click(document.querySelector(`nav a[href="${path}"]`)!);
+
+  it('gives main the focus of the menu link after a change of page', async () => {
+    const main = await shell();
+    const link = document.querySelector<HTMLElement>('nav a[href="/hosts"]')!;
+    link.focus();
+    goTo('/hosts');
+    expect(document.activeElement).toBe(main);
+  });
+
+  it('leaves the focus in a field and in a dialog', async () => {
+    await shell();
+    const field = aside('input');
+    goTo('/hosts');
+    expect(document.activeElement).toBe(field);
+    const dialog = aside('div');
+    dialog.setAttribute('role', 'dialog');
+    goTo('/campaigns');
+    expect(document.activeElement).toBe(dialog);
+  });
+
+  it.each(['PageDown', 'PageUp', 'Home', 'End', ' '])('lends main the focus while "%s" is down, from no control', async (key) => {
+    const main = await shell();
+    expect(document.activeElement).toBe(document.body);
+    fireEvent.keyDown(document.body, { key });
+    expect(document.activeElement).toBe(main);
+    // The row keys read a focus on the body as "no control".
+    fireEvent.keyUp(main, { key });
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it('leaves the focus on main after a scroll key when the skip link gave it', async () => {
+    const main = await shell();
+    fireEvent.click(screen.getByTestId('skip-to-page'));
+    fireEvent.keyDown(main, { key: 'PageDown' });
+    fireEvent.keyUp(main, { key: 'PageDown' });
+    expect(document.activeElement).toBe(main);
+  });
+
+  it('NEGATIVE CONTROL: moves no focus for a row key, a browser key or a key on a control', async () => {
+    await shell();
+    fireEvent.keyDown(document.body, { key: 'j' });
+    fireEvent.keyDown(document.body, { key: 'End', ctrlKey: true });
+    expect(document.activeElement).toBe(document.body);
+    const button = aside('button');
+    fireEvent.keyDown(button, { key: ' ' });
+    expect(document.activeElement).toBe(button);
   });
 });
 

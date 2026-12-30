@@ -77,7 +77,7 @@ describe('a lead row whose result the verdicts decide', () => {
       [
         lead({
           hunt_outcome: 'threats_confirmed',
-          hunt_outcome_label: '1 confirmed · 0 need more info · of 1 threat finding',
+          hunt_outcome_label: '1 confirmed, 0 need more info, of 1 threat finding',
           hunt_answer: ANSWER,
         }),
       ],

@@ -471,9 +471,9 @@ function Evidence({ hit }: { hit: AnalyticHit }) {
       data-testid="analytic-hit-evidence"
       className="col-span-2 mt-2 rounded-panel border border-border bg-surface-1 p-3 text-meta"
     >
-      <Group label="Matched documents">
+      <Group label="Matched events">
         {ids.length === 0 ? (
-          <span className="text-dim">No document id.</span>
+          <span className="text-dim">No event id.</span>
         ) : (
           // The hit is an observation. The server searches its span, and a
           // read with no time searched every shard of the grid.
@@ -774,7 +774,7 @@ function HitCard({
                 {open ? 'Hide evidence' : 'Show evidence'}
               </button>
               <span className="text-micro text-dim">
-                {plural(hitDocumentIds(hit).length || hit.document_count, 'document id')}
+                {plural(hitDocumentIds(hit).length || hit.document_count, 'event id')}
               </span>
             </>
           ) : (
@@ -783,7 +783,7 @@ function HitCard({
             <span data-testid="analytic-hit-no-ids" className="text-meta text-dim">
               {hit.lead_id !== null
                 ? `Open lead ${hit.lead_id} to read the events.`
-                : 'soc-ai stored no document id for this hit.'}
+                : 'soc-ai stored no event id for this hit.'}
             </span>
           )}
         </div>
@@ -839,7 +839,7 @@ function HitCard({
             type="button"
             onClick={markRead}
             aria-label={`Mark read: ${name}`}
-            className="px-3 text-micro text-dim hover:underline"
+            className="rounded-control border border-border-strong px-3 py-1 text-meta font-semibold"
           >
             Mark read
           </button>
@@ -1191,7 +1191,9 @@ function HitGroupBlock({
           >
             {groupCountsText(group, windowLabel)}
           </div>
-          {effects.length > 0 && (
+          {/* An open form states the effect of its own press. The effects of the
+              other buttons stand on their hovers (HHC-38). */}
+          {effects.length > 0 && !approving && !rejecting && (
             <div data-testid="analytic-group-effects" className="mt-1 text-meta leading-[1.5] text-faint">
               {effects.join(' ')}
             </div>

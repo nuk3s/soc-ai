@@ -24,6 +24,8 @@ from typing import Any
 import pytest
 from playwright.sync_api import Page, expect
 
+from tests.browser.quiet_page import open_page
+
 pytestmark = pytest.mark.browser
 
 _WAIT_MS = 15000
@@ -51,7 +53,7 @@ def test_the_page_states_the_wait_that_needs_you_lists(page: Page, demo_mode_sta
     titles = " ".join(i["title"] for i in items)
     assert "Emotet" in titles and "Webshell" in titles, titles
     for item in items:
-        page.goto(f"{base}/app{item['href']}", wait_until="networkidle")
+        open_page(page, f"{base}/app{item['href']}")
         head = page.get_by_test_id("actions-head")
         expect(head).to_be_visible(timeout=_WAIT_MS)
         assert head.inner_text() != "Nothing waits on you.", item["id"]
@@ -72,7 +74,7 @@ def test_the_page_states_the_wait_that_needs_you_lists(page: Page, demo_mode_sta
 def test_the_alerts_list_reads_no_done_over_a_wait(page: Page, demo_mode_stack: dict) -> None:
     base = demo_mode_stack["base_url"]
     rules = {i["title"] for i in _waiting_on_an_action(base)}
-    page.goto(f"{base}/app/alerts?range=30d", wait_until="networkidle")
+    open_page(page, f"{base}/app/alerts?range=30d")
     rows = page.locator("[data-testid^=alert-row-]")
     expect(rows.first).to_be_visible(timeout=_WAIT_MS)
     seen: dict[str, list[str]] = {}

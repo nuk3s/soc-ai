@@ -9,12 +9,15 @@ so these tests hold them to one another.
 from __future__ import annotations
 
 import asyncio
+import bisect
+import functools
 import json
 import re
 import sqlite3
 import subprocess
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 from pathlib import Path
@@ -25,7 +28,6 @@ from scripts.demo import build_history as hist
 from scripts.demo import (
     build_story,
     corrections,
-    data_gate,
     demo_answers,
     history_file,
     mock_es,
@@ -60,32 +62,50 @@ def docs() -> Docs:
 
 
 @pytest.fixture(scope="module")
-def path(docs: Docs, tmp_path_factory: pytest.TempPathFactory) -> Path:
+def path(docs: Docs, tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     out = tmp_path_factory.mktemp("history") / "history.db"
     hist.write_history(out, docs)
-    return out
+    yield out
+    _stored.cache_clear()
+    _moved.cache_clear()
 
 
-def _visible(path: Path, now: datetime, *, start: datetime | None = None) -> Docs:
-    """The records that the fake grid shows at ``now`` in a process of ``start``."""
+@functools.lru_cache(maxsize=1)
+def _stored(path: Path) -> tuple[int, list[tuple[int, str, str, dict[str, Any]]]]:
+    """The anchor and the records of the file, in the order of the time. One read serves
+    each start time, because no test writes to the file."""
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     try:
         (anchor,) = db.execute("SELECT value FROM meta WHERE key = 'anchor_ms'").fetchone()
-        shift = history_file.week_shift_ms(int(anchor), _ms(start or now))
-        rows = db.execute(
-            "SELECT ts, idx, id, body FROM doc WHERE ts <= ? ORDER BY ts, rowid",
-            (_ms(now) - shift,),
-        ).fetchall()
+        rows = db.execute("SELECT ts, idx, id, body FROM doc ORDER BY ts, rowid").fetchall()
     finally:
         db.close()
-    return [
+    return int(anchor), [(ts, index, doc_id, json.loads(body)) for ts, index, doc_id, body in rows]
+
+
+@functools.lru_cache(maxsize=2)
+def _moved(path: Path, shift: int) -> tuple[list[int], Docs]:
+    """The stored times, and each record at its time after the move by whole weeks."""
+    _, rows = _stored(path)
+    return [ts for ts, *_ in rows], [
         {
             "_index": index,
             "_id": doc_id,
-            "_source": {**json.loads(body), "@timestamp": history_file.to_text(ts + shift)},
+            "_source": {**source, "@timestamp": history_file.to_text(ts + shift)},
         }
-        for ts, index, doc_id, body in rows
+        for ts, index, doc_id, source in rows
     ]
+
+
+def _visible(path: Path, now: datetime, *, start: datetime | None = None) -> Docs:
+    """The records that the fake grid shows at ``now`` in a process of ``start``.
+
+    The tests share the records, so a test only reads them.
+    """
+    anchor, _ = _stored(path)
+    shift = history_file.week_shift_ms(anchor, _ms(start or now))
+    times, records = _moved(path, shift)
+    return records[: bisect.bisect_right(times, _ms(now) - shift)]
 
 
 # --- the records ---------------------------------------------------------------
@@ -114,7 +134,21 @@ def test_the_same_seed_gives_the_same_bytes(docs: Docs, path: Path, tmp_path: Pa
     reason="mirror build script not in this tree (public clone): no leak-pattern source",
 )
 def test_the_history_file_passes_the_leak_gate_and_stays_small(path: Path) -> None:
-    assert data_gate.problems(path) == []
+    """The gate reads each value of the file. It runs in a process of its own, because the
+    coverage tracer of the suite takes as long as the gate and measures no line of it."""
+    code = (
+        "import json, sys; from pathlib import Path; from scripts.demo import data_gate; "
+        "print(json.dumps(data_gate.problems(Path(sys.argv[1]))))"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", code, str(path)],
+        cwd=REPO,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == []
     assert path.stat().st_size < 50 * 1024 * 1024
 
 

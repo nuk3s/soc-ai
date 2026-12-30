@@ -35,6 +35,7 @@ import { scrollIntoViewSettled } from '../lib/scrollSettled';
 import { utcStamp } from '../lib/timeRange';
 import { useTabTitle } from '../lib/useTabTitle';
 import { useListSelection } from '../lib/useListSelection';
+import { useMediaQuery } from '../lib/useMediaQuery';
 import { useSavedViews } from '../lib/useSavedViews';
 import { CollapseChevron, Panel } from '../components/Panel';
 import { RowTags, TagsHeader } from '../components/RowTags';
@@ -266,6 +267,13 @@ export const STATUS_COLUMN = 'minmax(120px,1fr)';
 // floors stays at 830 px.
 const GRID = `28px minmax(182px,3fr) minmax(72px,88px) 64px minmax(48px,64px) ${STATUS_COLUMN} 52px minmax(96px,10.5vw) 56px`;
 const GRID_MIN_WIDTH = 830;
+/** The width where the table shows the Status column. In a narrower window the
+ *  column that holds the answer of each hunt was off the screen, so its cell
+ *  moves under the objective, as Work does on Hosts (HHC2-15). */
+const STATUS_COLUMN_QUERY = '(min-width: 768px)';
+// The same tracks with no status, and the floor with no status and no gap.
+const GRID_NARROW = GRID.replace(` ${STATUS_COLUMN}`, '');
+const GRID_NARROW_MIN_WIDTH = 700;
 
 // The window this screen lands on, and the one a saved view that names no
 // window restores. Named so the two cannot drift apart.
@@ -450,7 +458,7 @@ const UNTESTED_OUTCOMES = new Set(['could_not_run', 'no_answer', 'no_threat_gap'
 /** F4: the cell and the header counted threat findings under the word
  *  Findings, so a hunt with one finding read 0 and one with six read 1. The
  *  cell states every finding. The threat count has one format, and the status
- *  cell states it: "3 confirmed · 1 not judged · of 4 threat findings". The
+ *  cell states it: "3 confirmed, 1 needs more info, of 4 threat findings". The
  *  cell read "7 · 4 threat" beside "3 of 7 findings are threats" before
  *  (review 2026-11-12). The outcome comes from lib/labels.ts. */
 /** Whether the findings cell of a row states a count. The header counts the
@@ -534,51 +542,44 @@ function StatusDot({
   // verdicts claim one assessment and the hunt states the opposite. The
   // verdicts set the chip, and the hover names the answer of the hunt.
   const stated = row?.stated_assessment ?? row?.assessment ?? null;
-  // A confirmed threat under an answer of no threat reads as the hunt page
-  // chip reads it: "1 threat finding confirmed", in the threat tone. The
-  // hover names the answer of the hunt. The row read a grey "No malicious
-  // indication" over a confirmed threat (round 3, H8).
-  if (status === 'complete' && stated && key === 'threats_confirmed' && opposesVerdicts(key, stated)) {
-    const confirmed = row?.findingsConfirmed ?? Number((serverLabel ?? '').match(/^(\d+) confirmed/)?.[1] ?? 0);
-    const chip = outcomeChipLabel(key, serverLabel, null, confirmed);
-    return (
-      <StateChip
-        tone={stateTone(m.tone)}
-        title={`${chip}. ${label}${label.endsWith('.') ? '' : '.'} Hunt answer: ${ASSESSMENT_LABEL[stated]}.`}
-        testId="hunt-status"
-        data-split="verdicts"
-      >
-        {chip}
-      </StateChip>
-    );
-  }
-  // Verdicts that found no threat keep the chip, and the hover states the
-  // opposite answer of the hunt. The rule before decision D-39 left the chip
-  // to the answer, and the row read "Malicious" (HHC-01).
-  const hover = [
-    title,
-    status === 'complete' && stated && opposesVerdicts(key, stated) ? `Hunt answer: ${ASSESSMENT_LABEL[stated]}.` : null,
-  ]
-    .filter(Boolean)
-    .join(' ');
-  // The label of the server holds the outcome and its counts: "Did not confirm
-  // a threat · 1 finding needs more info". The whole label in the chip took
-  // three lines beside an empty tags column. The chip holds the outcome, and
-  // the counts are a dim second line, as the split answer above (HHC-28).
+  const split = status === 'complete' && stated !== null && opposesVerdicts(key, stated);
+  // Verdicts that oppose the answer of the hunt keep the chip, and the hover
+  // states the answer. The rule before decision D-39 left the chip to the
+  // answer, and the row read "Malicious" (HHC-01).
+  const hover = [title, split ? `Hunt answer: ${ASSESSMENT_LABEL[stated]}.` : null].filter(Boolean).join(' ');
+  // A confirmed threat reads as the hunt page chip reads it, in the threat
+  // tone: "1 threat finding confirmed". The whole count sentence took three
+  // lines in the chip. It is the dim second line, and only when the hunt has
+  // another threat finding to count (HHC-28). The sentence states its total,
+  // so no separator is read here.
+  const confirmed =
+    status === 'complete' && key === 'threats_confirmed'
+      ? (row?.findingsConfirmed ?? Number(/^(\d+) confirmed/.exec(label)?.[1] ?? 0))
+      : 0;
+  // The label of a hunt that did not confirm a threat holds the outcome and
+  // its counts: "Did not confirm a threat · 1 finding needs more info". The
+  // chip holds the outcome, and the counts are the second line.
   const cut = key === 'not_confirmed' || key === 'no_threat_confirmed' ? label.indexOf(' · ') : -1;
-  if (cut > 0) {
+  const chip = confirmed > 0 ? outcomeChipLabel('threats_confirmed', label, null, confirmed) : cut > 0 ? label.slice(0, cut) : label;
+  const threats = Number(/\bof (\d+) threat findings?$/.exec(label)?.[1] ?? 0);
+  const counts = confirmed > 0 ? (threats > 1 ? label : null) : cut > 0 ? label.slice(cut + 3) : null;
+  const dataSplit = confirmed > 0 && split ? 'verdicts' : undefined;
+  // The chip leaves words out, so the hover opens with the whole label.
+  const whole = chip === label ? hover : [`${label}.`, hover].filter(Boolean).join(' ');
+  if (counts) {
     return (
       <span
         className="flex flex-col items-start gap-0.5 text-meta"
-        title={hover ? `${label}. ${hover}` : label}
+        title={whole}
         data-testid="hunt-status"
         data-tone={stateTone(m.tone)}
+        data-split={dataSplit}
       >
         <StateChip tone={stateTone(m.tone)} testId="hunt-status-outcome">
-          {label.slice(0, cut)}
+          {chip}
         </StateChip>
         <span data-testid="hunt-status-counts" className="text-dim">
-          {label.slice(cut + 3)}
+          {counts}
         </span>
       </span>
     );
@@ -587,9 +588,29 @@ function StatusDot({
   // coloured text with no wash, a second style for one fact (review
   // 2026-12-06, hunt-x7).
   return (
-    <StateChip tone={stateTone(m.tone)} title={hover || undefined} testId="hunt-status" pulse={status === 'running'}>
-      {label}
+    <StateChip
+      tone={stateTone(m.tone)}
+      title={whole || undefined}
+      testId="hunt-status"
+      pulse={status === 'running'}
+      data-split={dataSplit}
+    >
+      {chip}
     </StateChip>
+  );
+}
+
+/** The status of one row. It stands in its column, or under the objective in a
+ *  narrow window. */
+function StatusCell({ row, className }: { row: HuntRow; className?: string }) {
+  return (
+    <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-1', className)}>
+      <StatusDot status={row.status} outcome={row.outcome} outcomeLabel={row.outcome_label} row={row} />
+      {/* A hunt that completed in a degraded state: its model returned no
+          reasoning trace. The row read "Complete" and nothing more (prod,
+          2026-11-03). */}
+      {row.degraded && <HuntDegradedChip note={row.degradedNote} testId={`hunt-degraded-${row.id}`} />}
+    </div>
   );
 }
 
@@ -599,6 +620,11 @@ function intervalLabel(minutes: number): string {
   const m = minutes % 60;
   if (h === 0) return `${m}m`;
   return m === 0 ? `${h}h` : `${h}h ${m}m`;
+}
+
+/** The interval that Save writes for the number in the field. */
+function savedInterval(minutes: number): number {
+  return Math.max(MIN_INTERVAL_MINUTES, Math.round(minutes) || MIN_INTERVAL_MINUTES);
 }
 
 // ---------------------------------------------------------------------------
@@ -661,7 +687,7 @@ function ScheduledHunts() {
     if (!obj || busy) return;
     const blocked = demoBlocked(demo);
     if (blocked) { setFormErr(blocked); return; } // demo: no doomed write
-    const mins = Math.max(MIN_INTERVAL_MINUTES, Math.round(interval) || MIN_INTERVAL_MINUTES);
+    const mins = savedInterval(interval);
     setBusy(true);
     setFormErr(null);
     try {
@@ -944,18 +970,26 @@ function ScheduledHunts() {
                 }
                 className="min-w-[240px] flex-1 rounded-control border border-border-input bg-bg px-3 py-2 text-body text-text outline-none focus:border-accent"
               />
-              <label className="flex items-center gap-1.5 text-meta text-dim">
-                every
-                <input
-                  type="number"
-                  min={MIN_INTERVAL_MINUTES}
-                  step={30}
-                  value={interval}
-                  onChange={(e) => setIntervalMin(Number(e.target.value))}
-                  className="w-[80px] rounded-control border border-border-input bg-bg px-2 py-2 text-body tabular-nums text-text outline-none focus:border-accent"
-                />
-                min
-              </label>
+              <span className="flex flex-wrap items-center text-meta text-dim">
+                <label className="flex items-center gap-1.5">
+                  every
+                  <input
+                    type="number"
+                    min={MIN_INTERVAL_MINUTES}
+                    step={30}
+                    value={interval}
+                    onChange={(e) => setIntervalMin(Number(e.target.value))}
+                    className="w-[80px] rounded-control border border-border-input bg-bg px-2 py-2 text-body tabular-nums text-text outline-none focus:border-accent"
+                  />
+                  min
+                </label>
+                {/* The row reads "every 1h" and the field counts minutes. The
+                    words follow the field, and they state the interval that Save
+                    writes for an empty or a low number (HHC-35). */}
+                <span data-testid="schedule-interval-words">
+                  , the same as every {intervalLabel(savedInterval(interval))}
+                </span>
+              </span>
               <Button
                 variant="primary"
                 size="md"
@@ -984,6 +1018,10 @@ function ScheduledHunts() {
 }
 
 export function Hunts() {
+  const statusColumn = useMediaQuery(STATUS_COLUMN_QUERY);
+  const gridStyle = statusColumn
+    ? { gridTemplateColumns: GRID, minWidth: GRID_MIN_WIDTH }
+    : { gridTemplateColumns: GRID_NARROW, minWidth: GRID_NARROW_MIN_WIDTH };
   const navigate = useNavigate();
   const location = useLocation();
   const [reloadKey, setReloadKey] = useState(0);
@@ -1989,7 +2027,7 @@ export function Hunts() {
         <div
           className="grid items-center gap-2.5 border-b border-border px-4 py-2.5 text-micro font-semibold uppercase tracking-caps text-dim"
           data-testid="hunts-table-head"
-          style={{ gridTemplateColumns: GRID, minWidth: GRID_MIN_WIDTH }}
+          style={gridStyle}
         >
           <div className="flex items-center" onClick={(e) => e.stopPropagation()}>
             <Checkbox
@@ -2005,7 +2043,7 @@ export function Hunts() {
           {/* The list and the hunt page state one number (decision D-20). An
               older server sends the affected hosts only. */}
           <div title="The hosts that the hunt page lists under Hosts named.">Hosts</div>
-          <div>Status</div>
+          {statusColumn && <div>Status</div>}
           <div>Started</div>
           <TagsHeader />
           <div />
@@ -2060,7 +2098,7 @@ export function Hunts() {
               // hunt-w12). The box and the actions center on the first line.
               data-testid="hunt-row"
               className="group grid w-full items-start gap-2.5 border-b border-border px-4 py-3 text-left last:border-0 hover:bg-surface-2"
-              style={{ gridTemplateColumns: GRID, minWidth: GRID_MIN_WIDTH }}
+              style={gridStyle}
             >
               <div className="flex h-5 items-center" onClick={() => sel.toggle(h.id)}>
                 {/* The objective of the row is the name of the box. Each box
@@ -2102,6 +2140,7 @@ export function Hunts() {
                       {leadReason(h)}
                     </p>
                   )}
+                  {!statusColumn && <StatusCell row={h} className="mt-1.5" />}
                 </div>
               </div>
               <div
@@ -2121,15 +2160,7 @@ export function Hunts() {
                 {/* No count under "not counted": the 0 read as a clean answer. */}
                 {findingsCellCounts(h) && (h.hostsNamed ?? h.affectedHosts)}
               </div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <StatusDot status={h.status} outcome={h.outcome} outcomeLabel={h.outcome_label} row={h} />
-                {/* A hunt that completed in a degraded state: its model
-                    returned no reasoning trace. The row read "Complete" and
-                    nothing more (prod, 2026-11-03). */}
-                {h.degraded && (
-                  <HuntDegradedChip note={h.degradedNote} testId={`hunt-degraded-${h.id}`} />
-                )}
-              </div>
+              {statusColumn && <StatusCell row={h} />}
               <div className="text-meta text-dim">
                 <RelTime testId={`hunt-when-${h.id}`} iso={h.ts} text={h.when} />
               </div>

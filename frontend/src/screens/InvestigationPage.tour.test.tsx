@@ -2,7 +2,7 @@
 // it composes. This smoke test renders a complete alert run with citations,
 // a recommended action, a timeline and host context, so every anchor of the
 // tour is on the page.
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import type { Investigation as Inv } from '../lib/types';
@@ -85,6 +85,15 @@ describe('the Investigation tour', () => {
     );
     await screen.findByTestId('cited-evidence');
     expect(missingAnchors(INVESTIGATION_TOUR)).toEqual([]);
+    // The step says that the fold is closed, and it points at its button.
+    const step = INVESTIGATION_TOUR.steps.find((s) => s.anchor === 'investigation-timeline')!;
+    expect(step.body).toContain('This fold is closed after the end of the investigation.');
+    const fold = document.querySelector<HTMLElement>('[data-tour="investigation-timeline"]')!;
+    expect(within(fold).getByRole('button', { name: /^Investigation timeline/ })).toHaveAttribute('aria-expanded', 'false');
+    expect(fold).not.toHaveTextContent('Context gathered for 192.0.2.10');
+    // The alert details are a closed fold too.
+    const rail = document.querySelector<HTMLElement>('[data-tour="investigation-context"]')!;
+    expect(within(rail).getByRole('button', { name: /^Alert details/ })).toHaveAttribute('aria-expanded', 'false');
   });
 
   it('puts the actions anchor on the settled bar of a run with no recommended action', async () => {

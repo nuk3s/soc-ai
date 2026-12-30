@@ -14,6 +14,7 @@ import os
 import socket
 import struct
 import time
+from collections import Counter
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
@@ -40,6 +41,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import FileResponse
 
 from tests.demo_app import STATUS, Demo, running_demo, touch
+from tests.demo_app import until as reached
 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
@@ -74,7 +76,46 @@ class Line:
             with contextlib.suppress(ConnectionError):
                 while part := await self.reader.read(65_536):
                     got += part
-        return got
+        # After an error of the connection, the reader raises it before it gives what came.
+        return got + bytes(self.reader._buffer)  # type: ignore[attr-defined]
+
+
+class LoopClock:
+    """The clock of the event loop, which a test can stop and move.
+
+    The limits of the server read this clock. On a busy machine, a client and the server of
+    a test both stop for some time, and a real clock counts that time against the client.
+    """
+
+    def __init__(self, real: Callable[[], float]) -> None:
+        self._real = real
+        self._ahead = 0.0
+        self._stopped: float | None = None
+
+    def time(self) -> float:
+        return self._real() + self._ahead if self._stopped is None else self._stopped
+
+    def stop(self) -> None:
+        """From here on, no timer ends before :meth:`move`. See :func:`turns`."""
+        self._stopped = self.time()
+
+    def move(self, seconds: float) -> None:
+        if self._stopped is None:
+            self._ahead += seconds
+        else:
+            self._stopped += seconds
+
+    def go(self) -> None:
+        self._ahead = self.time() - self._real()
+        self._stopped = None
+
+
+async def turns(true: Callable[[], bool], what: str, seconds: float = 30) -> None:
+    """Wait for a state while the clock of the loop is stopped, so with no timer."""
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, f"not reached in {seconds:g} s: {what}"
+        await asyncio.sleep(0)
 
 
 class Server:
@@ -179,6 +220,33 @@ async def server(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[S
         yield made
 
 
+@pytest_asyncio.fixture(loop_scope="module")
+async def clock(server: Server, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[LoopClock]:
+    loop = asyncio.get_running_loop()
+    made = LoopClock(loop.time)
+    monkeypatch.setattr(loop, "time", made.time)
+    yield made
+    made.go()  # the end of the server needs its timers
+
+
+@pytest.fixture
+def parts(monkeypatch: pytest.MonkeyPatch) -> Counter[BodyClock]:
+    """The number of parts that the server took of each body that it waited for."""
+    took: Counter[BodyClock] = Counter()
+    real = BodyClock.receive
+
+    async def receive(clock: BodyClock) -> Any:
+        if not clock.unread:
+            return await real(clock)
+        took[clock] += 0  # the server waits for this body
+        message = await real(clock)
+        took[clock] += message["type"] == "http.request"
+        return message
+
+    monkeypatch.setattr(BodyClock, "receive", receive)
+    return took
+
+
 @pytest.fixture
 def with_file(server: Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Server:
     """A large file of the console. A checkout with no built console has none."""
@@ -197,11 +265,44 @@ def with_file(server: Server, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -
 
 
 async def drip(line: Line, chunked: bool, pause: float = 0.02) -> None:
-    """One byte of a body again and again, until the connection ends."""
-    with contextlib.suppress(ConnectionError):
+    """One byte of a body again and again, until the connection ends.
+
+    The bytes go to the socket itself. A write of asyncio that fails ends the connection of
+    the client, and an answer that the client did not read yet is then lost.
+    """
+    raw = line.writer.get_extra_info("socket")
+    with (
+        contextlib.suppress(OSError),
+        socket.fromfd(raw.fileno(), raw.family, raw.type) as own,
+    ):
         while not line.writer.is_closing() and not line.reader.at_eof():
-            line.writer.write(b"1\r\nx\r\n" if chunked else b"x")
+            own.send(b"1\r\nx\r\n" if chunked else b"x")
             await asyncio.sleep(pause)
+
+
+async def body_seconds_pass(server: Server, clock: LoopClock, parts: Counter[BodyClock]) -> None:
+    """Move the stopped clock by the time limit of a body, while each client drips.
+
+    The server takes a new part of each body in each step. So a limit that starts again with
+    each part never ends a wait here. The clock then stands still at the limit, so no later
+    limit of the connection can end the wait in its place.
+    """
+    waits = server.door.bodies._waits
+    await turns(lambda: not any(wait.ended for wait in waits), "the end of the crowd")
+    held = [wait.clock for wait in waits]
+    assert held
+    for _ in range(3):
+        clock.move(limits.BODY_SECONDS / 4)
+        before = parts.copy()
+        await turns(
+            lambda before=before: (  # type: ignore[misc]
+                len(waits) < len(held) or all(parts[each] > before[each] for each in held)
+            ),
+            "a new part of each body",
+        )
+        assert [wait.clock for wait in waits] == held, "a wait ended before the limit"
+    clock.move(limits.BODY_SECONDS / 4)
+    await turns(lambda: not waits, "the end of each wait at the limit")
 
 
 # -- the time limit of a body --------------------------------------------------
@@ -272,10 +373,13 @@ async def test_a_slow_body_gets_the_refusal_and_loses_its_connection(
 
 @pytest.mark.parametrize("chunked", [False, True])
 async def test_a_slow_body_costs_no_work_of_the_layers_of_the_app(
-    server: Server, monkeypatch: pytest.MonkeyPatch, chunked: bool
+    server: Server,
+    clock: LoopClock,
+    parts: Counter[BodyClock],
+    monkeypatch: pytest.MonkeyPatch,
+    chunked: bool,
 ) -> None:
     """Each of these layers starts two tasks for each byte. A complete body still passes."""
-    monkeypatch.setattr(edge, "_BODY_SECONDS", 0.3)
     seen: list[str] = []
     real = server.door.app
 
@@ -285,9 +389,12 @@ async def test_a_slow_body_costs_no_work_of_the_layers_of_the_app(
 
     monkeypatch.setattr(server.door, "app", app)
     length = "Transfer-Encoding: chunked" if chunked else "Content-Length: 30000"
+    clock.stop()
     line = await server.open(server.head("POST", WRITE, length))
-    slow = asyncio.create_task(drip(line, chunked))
-    await server.until(lambda: server.door.awaited == 1)
+    slow = asyncio.create_task(drip(line, chunked, pause=0))
+    await turns(lambda: len(parts) == 1, "the wait for the body")
+    await body_seconds_pass(server, clock, parts)
+    clock.go()
     assert (await line.end()).startswith(b"HTTP/1.1 408 ")
     await slow
     assert seen == []
@@ -314,17 +421,35 @@ async def test_a_body_above_the_largest_size_is_refused(server: Server, chunked:
     await server.until(server.is_empty)
 
 
-async def test_the_largest_body_on_a_slow_line_passes(server: Server) -> None:
-    """32 KB in 4 s, which is a line with 64 kbit in one second."""
+async def test_the_largest_body_on_a_slow_line_passes(
+    server: Server, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """32 KB in 4 s, which is a line with 64 kbit in one second. The test moves the clock."""
+    came = 0
+    real = DemoProtocol.data_received
+
+    def data_received(line: DemoProtocol, data: bytes) -> None:
+        nonlocal came
+        came += len(data)
+        real(line, data)
+
     async with server.visitor() as client:
         await client.get(STATUS)
         cookie = "; ".join(f"{name}={value}" for name, value in client.cookies.items())
     body = b'{"rule_name": "no such rule", "unassign": true}'.ljust(limits.WRITE_BODY_BYTES)
     head = server.head("POST", WRITE, f"Content-Length: {len(body)}", f"Cookie: {cookie}")
+    clock.stop()
     line = await server.open(head.replace("\r\n\r\n", "\r\nContent-Type: application/json\r\n\r\n"))
+    await turns(lambda: server.door.awaited == 1, "the wait for the body")
+    monkeypatch.setattr(DemoProtocol, "data_received", data_received)
     for at in range(0, len(body), 1_024):
+        clock.move(0.125)
         line.writer.write(body[at : at + 1_024])
-        await asyncio.sleep(0.125)
+        sent = at + 1_024
+        await turns(lambda sent=sent: came >= sent or not server.door.awaited, "a part")  # type: ignore[misc]
+        if not server.door.awaited:
+            break  # the whole body came, or the server refused it
+    clock.go()
     async with asyncio.timeout(20):
         assert (await line.reader.readline()).startswith(b"HTTP/1.1 200 ")
 
@@ -350,6 +475,7 @@ async def test_the_crowd_loses_a_wait_and_a_single_visitor_does_not(
     for number in range(20):
         crowd.append(wait(f"cookie {number % 3}", "attacker"))
         await asyncio.sleep(0.005)
+    await reached(lambda: sum(task.done() for task in crowd) >= 17, "the end of 17 waits")
     assert not single.done()
     assert sum(task.done() for task in crowd) == 17
     assert len(bodies) == 4
@@ -363,20 +489,25 @@ async def test_the_crowd_loses_a_wait_and_a_single_visitor_does_not(
 
 
 async def test_the_counts_return_to_zero_after_an_attack(
-    server: Server, monkeypatch: pytest.MonkeyPatch
+    server: Server, clock: LoopClock, parts: Counter[BodyClock]
 ) -> None:
     """The pile of the defect. Each request ends, and a normal visitor acts meanwhile."""
-    monkeypatch.setattr(edge, "_BODY_SECONDS", 0.5)
     assert server.watch is not None
     async with server.visitor() as other:
         await other.get(STATUS)
+        clock.stop()
         lines = []
         for number in range(300):
             length = "Transfer-Encoding: chunked" if number % 2 else "Content-Length: 30000"
             lines.append(await server.open(server.head("POST", WRITE, length)))
-        drips = [asyncio.create_task(drip(line, n % 2 == 1)) for n, line in enumerate(lines)]
+        drips = [
+            asyncio.create_task(drip(line, n % 2 == 1, pause=0)) for n, line in enumerate(lines)
+        ]
+        await turns(lambda: len(parts) == 300, "the wait for each body")
         assert (await touch(other)).status_code == 200
         assert server.watch.counts()["bodies"] <= limits.BODIES_AWAITED + 300
+        await body_seconds_pass(server, clock, parts)
+        clock.go()
         await asyncio.gather(*(line.end() for line in lines))
         await asyncio.gather(*drips)
         assert (await other.get("/api/v1/me")).status_code == 200
@@ -448,10 +579,14 @@ async def test_a_client_with_no_whole_request_loses_its_connection(
 async def test_a_second_request_has_the_same_limit(
     server: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(limits, "HEAD_SECONDS", 0.3)
     line = await server.open(server.head("GET", "/healthz") + "GET /")
-    end = await line.end(3)  # uvicorn ends an idle connection after 5 s
-    assert end.count(b"HTTP/1.1 200 ") == 1
+    async with asyncio.timeout(10):
+        assert (await line.reader.readline()).startswith(b"HTTP/1.1 200 ")
+    # Only now. The first request must not lose its connection to this limit.
+    monkeypatch.setattr(limits, "HEAD_SECONDS", 0.3)
+    assert b"HTTP/1.1 " not in await line.end()
+    # uvicorn ends an idle connection after 5 s, and that end is not in this count.
+    assert server.watch is not None and server.watch.ended == 1
 
 
 @pytest.mark.parametrize("pause", [None, 0.02])
@@ -460,8 +595,6 @@ async def test_a_client_that_takes_no_answer_loses_its_connection(
 ) -> None:
     """25 requests at one time, and no read, or one byte in each pause."""
     server = with_file
-    monkeypatch.setattr(limits, "TAKE_SECONDS", 0.5)
-    monkeypatch.setattr(limits, "TAKE_BYTES_PER_SECOND", 100_000)
     line = await server.open(server.head("GET", FILE) * 25, buffer=4_096)
     line.writer.transport.pause_reading()  # type: ignore[attr-defined]
     assert server.watch is not None
@@ -473,6 +606,9 @@ async def test_a_client_that_takes_no_answer_loses_its_connection(
         )
     )
     (held,) = server.watch.lines
+    # Only now, so the test sees the connection before the limit can end it.
+    monkeypatch.setattr(limits, "TAKE_SECONDS", 0.5)
+    monkeypatch.setattr(limits, "TAKE_BYTES_PER_SECOND", 100_000)
     raw = line.writer.get_extra_info("socket")
     most = 0
     started = time.monotonic()
@@ -491,23 +627,32 @@ async def test_a_client_that_takes_no_answer_loses_its_connection(
 
 
 async def test_a_client_that_takes_nothing_gets_no_time_for_the_bytes_that_wait(
-    with_file: Server, monkeypatch: pytest.MonkeyPatch
+    with_file: Server, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The part of the answer that still waits for room in the app is not taken."""
     server = with_file
     monkeypatch.setattr(limits, "TAKE_SECONDS", 0.3)
     # At this speed, the 64 KB that wait would give the client 6 s more.
     monkeypatch.setattr(limits, "TAKE_BYTES_PER_SECOND", 10_000)
-    started = time.monotonic()
+    clock.stop()
     line = await server.open(server.head("GET", FILE), buffer=4_096)
     line.writer.transport.pause_reading()  # type: ignore[attr-defined]
-    await server.until(lambda: server.watch is not None and server.watch.ended == 1, 20)
-    assert time.monotonic() - started < 4
+    watch = server.watch
+    assert watch is not None
+    await turns(lambda: any(each.unsent() for each in watch.lines), "an answer that waits")
+    for _ in range(80):  # 4 s, with one look at the connection in each step
+        clock.move(0.05)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        if watch.ended:
+            break
+    assert watch.ended == 1
+    clock.go()
     await server.until(server.is_empty)
 
 
 async def test_the_end_of_an_answer_comes_soon_after_the_client_took_it(
-    with_file: Server, monkeypatch: pytest.MonkeyPatch
+    with_file: Server, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Each pause between two looks is at most an eighth of the wait so far."""
     server = with_file
@@ -523,16 +668,18 @@ async def test_the_end_of_an_answer_comes_soon_after_the_client_took_it(
     async def pause(seconds: float) -> None:
         if taken and loop.time() < taken:
             pauses.append((loop.time() - (taken - 0.4), seconds))
-        await asyncio.sleep(seconds)
+        clock.move(seconds)
+        await asyncio.sleep(0)
 
     monkeypatch.setattr(DemoProtocol, "unsent", unsent)
     monkeypatch.setattr(edge, "_LOOK_SECONDS", 60.0)
     # Only for this module. The server has pauses of its own.
     monkeypatch.setattr(edge, "asyncio", SimpleNamespace(**{**vars(asyncio), "sleep": pause}))
+    clock.stop()  # only the pauses take time
     line = await server.open(server.head("GET", FILE, "Connection: close"))
     assert (await line.end()).endswith(b"x" * FILE_BYTES)
     assert pauses
-    # 1 ms for the time between the two readings of the clock.
+    # The first pause has 1 ms. The second one is for the rounding of the numbers.
     late = [(waited, seconds) for waited, seconds in pauses if seconds > 0.002 + waited / 8]
     assert not late
 
@@ -577,12 +724,16 @@ async def test_a_client_that_ends_its_side_first_has_the_same_limit(
     line.writer.write_eof()
     whole = first + await line.end()
     assert whole.endswith(b"x" * FILE_BYTES)  # a client that reads gets its answer
-    monkeypatch.setattr(limits, "TAKE_SECONDS", 0.3)
-    monkeypatch.setattr(limits, "TAKE_BYTES_PER_SECOND", 100_000)
+    await server.until(server.is_empty)
     line = await server.open(server.head("GET", FILE), buffer=4_096)
     line.writer.transport.pause_reading()  # type: ignore[attr-defined]
-    await asyncio.sleep(0.1)
+    await server.until(
+        lambda: server.watch is not None and any(each.unsent() for each in server.watch.lines)
+    )
     line.writer.write_eof()
+    # Only now. With these limits, the connection could end before the client ends its side.
+    monkeypatch.setattr(limits, "TAKE_SECONDS", 0.3)
+    monkeypatch.setattr(limits, "TAKE_BYTES_PER_SECOND", 100_000)
     await server.until(server.is_empty)
     assert server.watch is not None and server.watch.ended == 1
 
@@ -617,7 +768,6 @@ async def test_a_request_with_no_client_has_the_limit_of_a_request_with_no_answe
     server: Server, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Not the longer one of a whole request, whose client can still take the answer."""
-    monkeypatch.setattr(limits, "WORK_SECONDS", 0.3)
 
     async def never(_scope: Any, _receive: Any, _send: Any) -> None:
         await asyncio.Event().wait()
@@ -626,25 +776,31 @@ async def test_a_request_with_no_client_has_the_limit_of_a_request_with_no_answe
     line = await server.open(server.head("GET", "/api/v1/me"))
     await server.until(lambda: server.door.held == 1)
     reset(line)
+    monkeypatch.setattr(limits, "WORK_SECONDS", 0.3)
     await server.until(server.is_empty, 5)
 
 
 async def test_a_slow_line_gets_the_whole_file(
-    with_file: Server, monkeypatch: pytest.MonkeyPatch
+    with_file: Server, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A little above the lowest speed. The time is 60 times shorter here, so it takes 6 s."""
+    """A little above the lowest speed. Each part that the client took moves the clock.
+
+    The time is 60 times shorter here, so the file takes 6 s of that clock.
+    """
     server = with_file
     monkeypatch.setattr(limits, "TAKE_SECONDS", limits.TAKE_SECONDS / 60)
     monkeypatch.setattr(limits, "TAKE_BYTES_PER_SECOND", limits.TAKE_BYTES_PER_SECOND * 60)
-    line = await server.open(server.head("GET", FILE, "Connection: close"), buffer=8_192)
-    got = b""
-    started = time.monotonic()
     speed = 1.1 * limits.TAKE_BYTES_PER_SECOND
-    async with asyncio.timeout(30):
-        while part := await line.reader.read(4_096):
-            got += part
-            await asyncio.sleep(max(0.0, started + len(got) / speed - time.monotonic()))
-    assert got.endswith(b"x" * FILE_BYTES)
+    clock.stop()
+    line = await server.open(server.head("GET", FILE, "Connection: close"), buffer=8_192)
+    await line.reader.readuntil(b"\r\n\r\n")
+    got = b""
+    while len(got) < FILE_BYTES and (part := await line.reader.read(4_096)):
+        got += part
+        clock.move(len(part) / speed)
+    clock.go()
+    assert got == b"x" * FILE_BYTES
+    assert await line.end() == b""
     assert server.watch is not None and server.watch.ended == 0
 
 
@@ -704,7 +860,7 @@ async def test_a_request_with_two_lengths_gives_no_second_request(
 
 
 async def test_a_new_visitor_keeps_the_connection_until_the_first_request_comes(
-    server: Server, monkeypatch: pytest.MonkeyPatch
+    server: Server, clock: LoopClock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """All connections come from one address, and each other one has a request at work."""
     monkeypatch.setattr(limits, "CONNECTIONS", 20)
@@ -717,13 +873,18 @@ async def test_a_new_visitor_keeps_the_connection_until_the_first_request_comes(
         await real(scope, receive, send)
 
     monkeypatch.setattr(server.door, "app", slow)
+    clock.stop()  # a real one could make the visitor old, see YOUNG_SECONDS
     for _ in range(20):
         await server.open(server.head("GET", "/api/v1/me"))
-    await server.until(lambda: server.door.held == 20)
+    await turns(lambda: server.door.held == 20, "20 requests at work")
+    watch = server.watch
+    assert watch is not None
     visitor = await server.open()
-    for _ in range(5):  # the line of the visitor needs a moment, and others come
+    for others in range(1, 6):  # the line of the visitor needs a moment, and others come
         await server.open()
-        await asyncio.sleep(0.02)
+        await turns(lambda others=others: watch.ended == 1 + others, "one end for each new one")  # type: ignore[misc]
+        clock.move(0.02)
+    clock.go()
     visitor.writer.write(server.head("GET", "/healthz").encode())
     async with asyncio.timeout(10):
         assert (await visitor.reader.readline()).startswith(b"HTTP/1.1 200 ")
@@ -803,7 +964,7 @@ async def test_a_request_gets_the_place_of_a_client_that_takes_no_answer(
 ) -> None:
     """The places of the API. No request waits for one, so the door must free it at once."""
     monkeypatch.setattr(limits, "REQUESTS_HELD", 4)
-    monkeypatch.setattr(limits, "FILE_FREE_SECONDS", 0.5)
+    monkeypatch.setattr(limits, "FILE_FREE_SECONDS", 60.0)
     real = server.door.app
 
     async def app(scope: Any, receive: Any, send: Any) -> None:
@@ -821,6 +982,7 @@ async def test_a_request_gets_the_place_of_a_client_that_takes_no_answer(
     async with server.visitor() as visitor:
         # A client that is new keeps its place, so the request is refused.
         assert (await visitor.get("/api/v1/me")).status_code == 503
+        monkeypatch.setattr(limits, "FILE_FREE_SECONDS", 0.5)
         await asyncio.sleep(0.8)
         assert (await visitor.get("/api/v1/me")).status_code == 200
     assert server.watch is not None and server.watch.ended == 1
@@ -832,15 +994,16 @@ async def test_requests_with_no_cookie_leave_places_for_the_visitors(
 ) -> None:
     """One client at an address that all visitors share. Its slow files have one share."""
     server = with_file
+    # No slow file ends in this test. So a visitor that needs the place of one gets no file.
+    monkeypatch.setattr(limits, "FILE_FREE_SECONDS", 60.0)
     for _ in range(limits.FILES_HELD):
         line = await server.open(server.head("GET", FILE), buffer=4_096)
         line.writer.transport.pause_reading()  # type: ignore[attr-defined]
     share = limits.FILES_HELD_PER_ADDRESS
     await server.until(lambda: server.door.files.waiting == limits.FILES_HELD - share)
     assert limits.FILES_HELD - server.door.files.free == share
-    started = time.monotonic()
     assert (await _whole(server)).startswith(b"HTTP/1.1 200 ")
-    assert time.monotonic() - started < limits.FILE_PATIENCE_SECONDS + limits.FILE_FREE_SECONDS
+    assert server.watch is not None and server.watch.ended == 0
 
 
 async def test_the_page_has_a_place_when_slow_files_hold_all_of_theirs(

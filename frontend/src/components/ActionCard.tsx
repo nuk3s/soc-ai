@@ -1,5 +1,5 @@
 import { AlertTriangle, Briefcase, Check, CircleCheck, ExternalLink, Loader2, MessageSquare, Network, X, type LucideIcon } from 'lucide-react';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useReducer, useState, type ReactNode } from 'react';
 import { NavArrow } from './ui/NavArrow';
 import { getActionScope, type ActionScope, type InvestigationCampaign } from '../lib/api';
 import { campaignHolds } from '../lib/campaignDecision';
@@ -7,13 +7,16 @@ import { dismissScopeNote, useDismissScope } from '../lib/dismissScope';
 import { useHeldHeight } from '../lib/useHeldHeight';
 import { useInlineConfirmFocus } from '../lib/useInlineConfirmFocus';
 import { ACTION_CAMPAIGN_NOTE, CASE_LINK, OPEN_CAMPAIGN, campaignDecidedNoWait } from '../lib/campaignWords';
+import { withoutDocIds } from '../lib/headline';
 import { FOUND_ACKNOWLEDGED, FOUND_ON_CASE } from '../lib/repeatedWrite';
-import { ESCALATE_NEXT, ESCALATE_ONE_ALERT, ESCALATE_SCOPE } from '../lib/escalateScope';
+import { ESCALATE_NEXT, ESCALATE_ONE_ALERT, ESCALATE_SCOPE, ONE_ALERT_MARK } from '../lib/escalateScope';
+import { utcClock } from '../lib/clock';
+import { cn } from '../lib/cn';
 import { utcStamp } from '../lib/timeRange';
 import type { ActionTag, CaseLink, RecommendedAction, Verdict } from '../lib/types';
 import type { InvestigationRuleDecision } from '../lib/api';
 import { DECIDE_ON_RULE, OPEN_RULE_DECISION, ruleOpenWords, ruleReceiptWords } from '../lib/ruleDecision';
-import { NO_UNDO } from '../lib/writeWords';
+import { NO_UNDO, STATUS_HREF } from '../lib/writeWords';
 import { DEMO_ACTION_NOTE, DEMO_DISMISS_NOTE, DEMO_ESCALATE_RESULT, actionsClosed, useDemo } from '../lib/demo';
 import { withCaseNote } from '../lib/demoWords';
 import { RULE_ICON } from './rule/RuleRowFacts';
@@ -155,6 +158,12 @@ export const FINDING_CASE_COUNTING =
 export const FINDING_CASE_COUNT_FAILED =
   'Open one Security Onion case for this finding. soc-ai could not count the alerts that the case attaches.';
 
+/** The question of an escalate of one alert whose count of the other alerts
+ *  failed. The question named one alert as a fact. The server answers the same
+ *  words when the grid did not answer (_PAIR_UNREAD in routes_actions.py). */
+export const ESCALATE_COUNT_FAILED =
+  `soc-ai cannot count the alerts now. The press opens one Security Onion case for this alert only. ${ONE_ALERT_MARK}`;
+
 /** The dismiss confirm. The row of the pending-action list asks the same.
  *  The confirm adds the queue effect of the press, which it reads from the
  *  server when it opens (lib/dismissScope). */
@@ -289,7 +298,7 @@ export function commentScopeWords(
           ? `. The case belongs to the campaign ${title}.`
           : '. The case belongs to the campaign of this investigation.'
         : from === 'escalate'
-          ? '. The escalate of this investigation recorded the case.'
+          ? '. soc-ai recorded this case when a person escalated this investigation.'
           : '.',
   };
 }
@@ -339,10 +348,11 @@ export function CasesLine({
 
 /** The case of another alert with the same rule on the same machines. It is
  *  information beside an escalate that still writes: nothing named the case,
- *  so a second one was easy to open (panel 1.6.2, M8). */
+ *  so a second one was easy to open (panel 1.6.2, M8). A question can hold
+ *  the line in a paragraph, so it is a span and no div (X-04). */
 export function PairCasesLine({ cases, className }: { cases: readonly CaseLink[]; className?: string }) {
   return (
-    <div data-testid="pair-cases" className={className}>
+    <span data-testid="pair-cases" className={cn('block', className)}>
       {cases.length === 1
         ? 'Another alert of this rule on the same machines is on case '
         : 'Other alerts of this rule on the same machines are on cases '}
@@ -353,7 +363,7 @@ export function PairCasesLine({ cases, className }: { cases: readonly CaseLink[]
         </span>
       ))}
       .
-    </div>
+    </span>
   );
 }
 
@@ -361,9 +371,9 @@ export function PairCasesLine({ cases, className }: { cases: readonly CaseLink[]
  *  confirmed case. Information beside an escalate that still writes. */
 export function PairNoteLine({ note, className }: { note: string; className?: string }) {
   return (
-    <div data-testid="pair-note" className={className}>
+    <span data-testid="pair-note" className={cn('block', className)}>
       {note}
-    </div>
+    </span>
   );
 }
 
@@ -530,6 +540,28 @@ export function confirmLabel(tag: ActionTag, scope: ActionScope | null, onCase =
   return 'Add the comment';
 }
 
+/** "You can escalate this alert again at 08:57 UTC.": the end of the hold after
+ *  an escalate that Security Onion did not answer (decision E-35). */
+export const escalateAgainWords = (end: Date): string => `You can escalate this alert again at ${utcClock(end)}.`;
+
+/** The words of an error that names the Status page as its next step. */
+const NAMES_STATUS = /\b(?:Open Status|Status page)\b/;
+
+/** The end of the hold of an escalate while it is in the future, else null. The
+ *  caller renders again when the hold ends, so the write returns with no reload. */
+export function useHold(until: string | null | undefined): Date | null {
+  const end = until ? Date.parse(until) : Number.NaN;
+  const [, renderAgain] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const wait = end - Date.now();
+    if (!(wait > 0)) return;
+    // A timer can fire a moment early, and the hold then still stands.
+    const timer = setTimeout(renderAgain, wait + 50);
+    return () => clearTimeout(timer);
+  }, [end]);
+  return end > Date.now() ? new Date(end) : null;
+}
+
 export type ActionDecision = 'approved' | 'executing' | 'failed' | 'dismissing';
 
 export interface ActionDismissalState {
@@ -643,8 +675,11 @@ export function ActionCard({
   verdict?: Verdict;
 }) {
   const WriteIcon = writeIconOf(action.tag);
+  // The headline of the page states no citation, so the reason is compared
+  // without its citations too.
+  const reason = withoutDocIds(action.rationale ?? '');
   const rationaleRepeats = (Array.isArray(headline) ? headline : [headline]).some(
-    (h) => typeof h === 'string' && sameSentence(action.rationale ?? '', h),
+    (h) => typeof h === 'string' && (sameSentence(action.rationale ?? '', h) || sameSentence(reason, h)),
   );
   const [confirm, setConfirm] = useState<'write' | 'dismiss' | null>(null);
   // Each press here takes its own button away. The focus fell to the body,
@@ -737,7 +772,13 @@ export function ActionCard({
     demo && action.tag === 'escalate' && blockedReason === DEMO_ACTION_NOTE && !campaignCase && !lockedReason;
   const [demoResult, setDemoResult] = useState<string | null>(null);
   const writeOffReason = lockedReason ?? disabledReason ?? (demoPress ? undefined : blockedReason);
-  const canWrite = pending && !writeOffReason;
+  // Security Onion did not answer an earlier escalate, and soc-ai opens no case
+  // for the alert until the hold ends. The card offered the write under that
+  // sentence (second visual dogfood, CI2-02, decision E-35).
+  const holdEnd = useHold(action.tag === 'escalate' && pending && !writeOffReason ? action.heldUntil : null);
+  const canWrite = pending && !writeOffReason && !holdEnd;
+  // A question that is open when the hold starts goes with its write.
+  if (holdEnd && confirm === 'write') setConfirm(null);
   // A card that a rule blocks states its reason and offers no write button.
   // A dimmed primary beside the reason read as a step that waits (review
   // 2026-12-05, shell-f1, triage-f2). Dismiss stays: it writes nothing to
@@ -814,13 +855,19 @@ export function ActionCard({
       .catch(() => {
         if (!live) return;
         setScope(null);
-        setScopeState('idle');
+        setScopeState('error');
       });
     return () => {
       live = false;
     };
   }, [pairRead, invId, index]);
   const pairScope = action.tag === 'escalate' && !findingCase && scopeState === 'idle' && !!scope?.pairAlerts;
+  // The read of that count failed: in the console, or in the server, which then
+  // sends no count. The row of a waiting action states the same (NY2-05).
+  const pairUnread =
+    pairRead &&
+    (scopeState === 'error' ||
+      (scopeState === 'idle' && !pairScope && scope?.scope === 'alert' && scope.count === null));
 
   // The one case that the press of a comment writes to, from the server.
   const commentCase = action.tag === 'comment' && action.case ? action.case : null;
@@ -851,6 +898,8 @@ export function ActionCard({
   // press, with no count and no read (AL-05, CI-07, decision D-06). The confirm
   // reads the count, and it states the write of the press at that moment.
   const pairEscalate = action.tag === 'escalate' && !findingCase && !onCases && !demoPress;
+  // The question states the scope of these two writes itself.
+  const questionScope = pairEscalate || action.tag === 'comment';
   const withNext = `${ESCALATE_SCOPE} ${ESCALATE_NEXT}`;
   // The next step of an open Dismiss question is the dismissal, and it states
   // no count (WK-19).
@@ -863,13 +912,27 @@ export function ActionCard({
   const scopeReserve = ackTwo ? ACK_COUNT_FAILED : pairEscalate && canWrite ? withNext : undefined;
   // The scope line shows on a pending card. The rationale then does not state
   // the same effect a second time.
-  const scopeShown = pending && !campaignCase && !noAlert;
+  const scopeShown = pending && !campaignCase && !noAlert && !holdEnd;
   const rationaleScoped =
     scopeShown && !commentSentence
-      ? rationaleWithoutScope(action.rationale ?? '', cardSentence)
-      : action.rationale;
+      ? rationaleWithoutScope(reason, cardSentence)
+      : reason;
   const rationaleShown =
     overriddenBy && rationaleScoped ? rationaleWithoutOverride(rationaleScoped, overriddenBy) : rationaleScoped;
+  // The time of the next press, and the link to the page that the error names.
+  const failedText = decision === 'failed' && message ? message : null;
+  const statusLine =
+    pending && (holdEnd || (failedText && NAMES_STATUS.test(failedText))) ? (
+      <div
+        data-testid="action-hold"
+        className="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-7 text-meta leading-[1.5] text-text-2"
+      >
+        {holdEnd && <span>{escalateAgainWords(holdEnd)}</span>}
+        <NavArrow to={STATUS_HREF} className="flex-none">
+          Open Status
+        </NavArrow>
+      </div>
+    ) : null;
   // An ack asks no question first (bulk-chat round 2, owner decision B).
   // Two buttons each write at once: the one alert, and the alerts of the rule
   // with the count of the scope read. The confirm asked "the rule or this
@@ -929,6 +992,7 @@ export function ActionCard({
       {decision === 'failed' && message && (
         <PressError alert testId="action-error" text={message} className="mt-2.5 pl-7 text-meta leading-[1.5] text-danger" />
       )}
+      {failedText && statusLine}
 
       {dismissError && (
         <PressError alert text={dismissError} className="mt-2.5 pl-7 text-meta leading-[1.5] text-danger" />
@@ -976,9 +1040,10 @@ export function ActionCard({
               from the first paint: the sentence of a failed count. The line
               grew when the scope read answered, and each button under it
               moved down, by 72 px at 390 px (round 2 integration, point 2). */}
-          {/* The confirm of an escalate states the write with its count, so the
-              line of the card goes while the confirm is open. */}
-          {!campaignCase && !noAlert && !lockedReason && !spent && !(pairEscalate && confirm === 'write') && (
+          {/* The question of an escalate states the write with its count, and the
+              question of a comment states its case. The line of the card goes
+              while the question is open (CI2-16). */}
+          {!campaignCase && !noAlert && !lockedReason && !spent && !holdEnd && !(questionScope && confirm === 'write') && (
             <div
               data-testid="action-scope"
               data-reserve={scopeReserve}
@@ -1010,6 +1075,7 @@ export function ActionCard({
               {action.pendingNote}
             </div>
           )}
+          {!failedText && statusLine}
           {/* An open false positive: one decision for the whole rule. The head
               of the actions can state it, and then the card does not. */}
           {action.tag === 'ack' && !ruleInHead && ruleDecision && ruleDecision.count > 0 && (
@@ -1106,22 +1172,24 @@ export function ActionCard({
             </div>
           )}
           {confirm === 'write' ? (
-            // An amber line and the buttons, with no box: one border depth
-            // (design system, 2026-12-05, finding queue-11).
+            // One line and the buttons, with no box: one border depth (design
+            // system, 2026-12-05, finding queue-11). A caution is neutral text,
+            // and only its icon is amber, as on the rows and in the dialogs
+            // (review 2026-12-06, decide-x13, and AL-30).
             <div data-testid="action-confirm" className="ml-[31px] mt-3">
-              <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-warn">
-                <AlertTriangle size={13} className="mt-px flex-none" />
+              <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-text-2">
+                <AlertTriangle size={13} className="mt-1 flex-none text-warn" />
                 <span>
                   {retryCase
                     ? scope?.retrySentence ?? scopeSentence
                     : onCases
                       ? `${casesSentence(onCases, casesComplete)} ${scopeSentence}`
-                      : `This writes to Security Onion. ${pairScope ? scope?.sentence : scopeSentence}`}
+                      : `This writes to Security Onion. ${pairScope ? scope?.sentence : pairUnread ? ESCALATE_COUNT_FAILED : scopeSentence}`}
                   {/* An escalate of an alert on a case writes nothing. */}
                   {!onCases && <span data-testid="action-no-undo"> {NO_UNDO}</span>}
-                  {pairs && <PairCasesLine cases={pairs} className="mt-1 text-text-2" />}
+                  {pairs && <PairCasesLine cases={pairs} className="mt-1" />}
                   {pairRead && scopeState === 'idle' && scope?.pairNote && (
-                    <PairNoteLine note={scope.pairNote} className="mt-1 text-text-2" />
+                    <PairNoteLine note={scope.pairNote} className="mt-1" />
                   )}
                 </span>
               </div>
@@ -1149,8 +1217,8 @@ export function ActionCard({
             </div>
           ) : confirm === 'dismiss' ? (
             <div data-testid="dismiss-confirm" className="ml-[31px] mt-3">
-              <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-warn">
-                <AlertTriangle size={13} className="mt-px flex-none" />
+              <div className="mb-2.5 flex items-start gap-2 text-body leading-[1.5] text-text-2">
+                <AlertTriangle size={13} className="mt-1 flex-none text-warn" />
                 <span>
                   {dismissConfirmText(verdict)}
                   {dismissNote && <span data-testid="dismiss-scope"> {dismissNote}</span>}
@@ -1178,7 +1246,7 @@ export function ActionCard({
                 </Button>
               </div>
             </div>
-          ) : lockedReason || !(writeShown || dismissShown) ? null : (
+          ) : lockedReason || !((writeShown && !holdEnd) || dismissShown) ? null : (
             <div className="mt-3 flex flex-wrap gap-2 pl-7">
               {writeShown && ackTwo && (
                 <>
@@ -1220,12 +1288,13 @@ export function ActionCard({
                   )}
                 </>
               )}
-              {writeShown && !ackTwo && (
+              {writeShown && !holdEnd && !ackTwo && (
                 // The write that leads is the one primary. Green is for done, so
                 // no button is green (design system, 2026-12-05, finding system-2).
                 <Button
                   // A case of an earlier press can exist, so the look in
-                  // Security Onion comes first and the write does not lead.
+                  // Security Onion comes first and the write does not lead. While
+                  // the hold lasts, the card has no write at all (E-35).
                   variant={primary && !noAnswerNote ? 'primary' : 'secondary'}
                   size="md"
                   icon={<WriteIcon size={14} />}

@@ -43,7 +43,7 @@ function mount(c: CampaignDetail = CAMPAIGN) {
 }
 
 const openFold = (testId: string, title: string) => {
-  fireEvent.click(within(screen.getByTestId(testId)).getByRole('button', { name: `Expand ${title}` }));
+  fireEvent.click(within(screen.getByTestId(testId)).getByRole('button', { name: title, expanded: false }));
   return screen.getByTestId(testId);
 };
 

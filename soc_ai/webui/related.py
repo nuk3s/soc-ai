@@ -128,8 +128,11 @@ HUNT_SPEC_ID = "hunt"
 # The joins of the Hosts data that name a machine
 # (soc_ai.campaigns.facts.PARTY_JOINS). The test pins them equal.
 PARTY_JOINS = frozenset({"agent", "dhcp", "network"})
-# The words of a lead that is not closed, as the lead list prints them
-# (frontend/src/components/LeadsStrip.tsx, LEAD_STATUS_LABEL).
+# The words of a lead that is not closed and that holds no finished hunt, as
+# the lead list prints them (frontend/src/components/LeadsStrip.tsx,
+# LEAD_STATUS_LABEL). A lead whose hunt ended reads the words of its pill
+# (routes_hunts.lead_pill_labels): it read "Hunting" over a hunt that gave no
+# answer (dogfood 2026-12-27, P-09).
 _LEAD_OPEN_WORDS: dict[str, str] = {
     "open": "New",
     "hunting": "Hunting",
@@ -1095,10 +1098,19 @@ def _iso(value: datetime | None) -> str | None:
     return iso(value)
 
 
+# What a clean hunt of a lead says beside a true positive of the same activity. The
+# row read "No threat found" there, as if it judged the alert (review of 1.7.0-rc1).
+LEAD_HUNT_NOTE = "It answers the question of the lead. The alert keeps its own verdict."
+
+
 async def _hunt_labels(
     db: AsyncSession, hunt_ids: Sequence[str], settings: Any = None
-) -> dict[str, tuple[str, str | None]]:
-    """The title and the outcome label of each hunt, in the words of the hunt list."""
+) -> dict[str, tuple[str, str | None, str | None]]:
+    """The title and the outcome label of each hunt, in the words of the hunt list.
+
+    The third value is the label over a true positive alert, for a clean outcome
+    only: the words of the pill of the lead (``LEAD_PILL_OVER_THREAT``, E-18).
+    """
     from soc_ai.api.webui import routes_hunts  # noqa: PLC0415 - cycle
     from soc_ai.hunting import outcome as hunt_outcome  # noqa: PLC0415 - lazy
     from soc_ai.store import hunts as hunt_svc  # noqa: PLC0415 - lazy
@@ -1112,17 +1124,21 @@ async def _hunt_labels(
         [hunt.objective or "" for hunt in rows],
         min_confidence=routes_hunts.title_confidence(settings),
     )
-    out: dict[str, tuple[str, str | None]] = {}
+    out: dict[str, tuple[str, str | None, str | None]] = {}
     for hunt in rows:
         counts = verdicts.get(hunt.id)
+        over = None
         try:
             _threats, outcome, _headline = routes_hunts._outcome_of(hunt, counts)
             words = hunt_outcome.outcome_label(outcome, routes_hunts._phase_counts(hunt, counts))
+            # A finding that needs more info makes the label name it, and that label stays.
+            if words == hunt_outcome.OUTCOME_LABEL.get(outcome):
+                over = routes_hunts.LEAD_PILL_OVER_THREAT.get(outcome)
         except Exception:  # a malformed stored report costs the words, not the row
             _LOGGER.warning("related: the outcome of hunt %s did not read", hunt.id, exc_info=True)
             words = ""
         title = routes_hunts.objective_headline(hunt.objective or "", names) or str(hunt.id)
-        out[str(hunt.id)] = (title, words or None)
+        out[str(hunt.id)] = (title, words or None, over)
     return out
 
 
@@ -1140,6 +1156,7 @@ async def _lead_labels(
     await reader.load_leads(lead_ids)
     held = [reader.leads[i] for i in sorted(set(lead_ids)) if i in reader.leads]
     ends = await routes_hunts.lead_end_labels(db, held) if held else {}
+    pills = await routes_hunts.lead_pill_labels(db, held) if held else {}
     titles = await leads_store.lead_titles(db, held, settings) if held else {}
     newest: dict[int, datetime] = {}
     for part in _chunks([int(lead.id) for lead in held]):
@@ -1152,7 +1169,9 @@ async def _lead_labels(
     return {
         int(lead.id): (
             titles[int(lead.id)],
-            ends.get(int(lead.id)) or _LEAD_OPEN_WORDS.get(str(lead.status or "")),
+            ends.get(int(lead.id))
+            or pills.get(int(lead.id))
+            or _LEAD_OPEN_WORDS.get(str(lead.status or "")),
             newest.get(int(lead.id)),
         )
         for lead in held
@@ -1173,9 +1192,16 @@ def _sort_key(item: RelatedObjectOut) -> tuple[int, int, float, str]:
 def _item(
     link: _Link,
     reader: _Reader,
-    hunts: Mapping[str, tuple[str, str | None]],
+    hunts: Mapping[str, tuple[str, str | None, str | None]],
     leads: Mapping[int, tuple[str, str | None, datetime | None]],
+    *,
+    beside_threat: bool = False,
 ) -> RelatedObjectOut | None:
+    """The row of one link. ``beside_threat`` is true when an alert of the set is a true positive.
+
+    A clean hunt of a lead then takes the words of the pill of the lead, and its
+    sentence says what the hunt answers.
+    """
     if link.type == TYPE_INVESTIGATION:
         run = reader.runs.get(link.id)
         if run is None:
@@ -1204,20 +1230,25 @@ def _item(
             outcome=words,
             eventAt=_iso(at),
         )
-    title, words = hunts.get(link.id, (link.id, None))
+    title, words, over = hunts.get(link.id, (link.id, None, None))
+    sentence = link.sentence
+    hunt = reader.hunts.get(link.id)
+    of_lead = link.relation == HUNT_OF_LEAD or (hunt is not None and hunt.lead_id is not None)
+    if beside_threat and of_lead and over is not None:
+        words, sentence = over, f"{sentence} {LEAD_HUNT_NOTE}"
     return RelatedObjectOut(
         type=link.type,
         id=link.id,
         relation=link.relation,
-        sentence=link.sentence,
+        sentence=sentence,
         href=f"/hunts/{link.id}",
         title=title,
         outcome=words,
     )
 
 
-def _verdicts(reader: _Reader, found: _Found, subject: _Run | None) -> list[str]:
-    """The current verdicts of the investigations of one set, the subject included."""
+def _current_runs(reader: _Reader, found: _Found, subject: _Run | None) -> list[_Run]:
+    """The investigations of one set with a current verdict, the subject included."""
     runs = [
         run
         for link in found.links.values()
@@ -1225,7 +1256,12 @@ def _verdicts(reader: _Reader, found: _Found, subject: _Run | None) -> list[str]
     ]
     if subject is not None:
         runs.append(subject)
-    return [str(run.verdict) for run in runs if _counts(run)]
+    return [run for run in runs if _counts(run)]
+
+
+def _verdicts(reader: _Reader, found: _Found, subject: _Run | None) -> list[str]:
+    """The current verdicts of the investigations of one set, the subject included."""
+    return [str(run.verdict) for run in _current_runs(reader, found, subject)]
 
 
 async def _outputs(
@@ -1242,13 +1278,15 @@ async def _outputs(
     )
     out: dict[str, RelatedOut] = {}
     for key, f in found.items():
+        runs = _current_runs(reader, f, own.get(key))
+        threat = any(_is_alert_run(run) and run.verdict == "true_positive" for run in runs)
         items = [
             item
             for link in f.links.values()
-            if (item := _item(link, reader, hunts, leads)) is not None
+            if (item := _item(link, reader, hunts, leads, beside_threat=threat)) is not None
         ]
         items.sort(key=_sort_key)
-        names, worst, differ = _summary(_verdicts(reader, f, own.get(key)))
+        names, worst, differ = _summary(str(run.verdict) for run in runs)
         out[key] = RelatedOut(
             items=items[:MAX_RELATED],
             more=max(0, len(items) - MAX_RELATED),

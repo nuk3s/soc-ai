@@ -226,15 +226,66 @@ def entity_match_sql(keys: Sequence[str]) -> Any:
 _LIVE_STATUSES = ("running", "complete")
 
 
+def analyst_verdict_sql(model: Any = Investigation) -> Any:
+    """The SQL for a run whose verdict a person set, whatever its status.
+
+    The coalesce keeps the answer false for a run with no report: a caller
+    can negate it, and NOT NULL is NULL in SQL.
+    """
+    resolved_via = model.report["resolution"]["resolved_via"].as_string()
+    return func.coalesce(resolved_via, "").in_(ANALYST_RESOLUTIONS)
+
+
+def failed_with_analyst_verdict_sql(model: Any = Investigation) -> Any:
+    """The SQL for a run that failed and whose verdict a person set (E-26).
+
+    Failed is each status that is not live: error, cancelled and interrupted.
+    A person sets a verdict with an override or with a chat apply
+    (:data:`ANALYST_RESOLUTIONS`). The verdict that a model left on a failed
+    run, and the placeholder of a pipeline error, name no person.
+
+    The status test comes first, so a live run does not pay for its report.
+    """
+    return and_(model.status.not_in(_LIVE_STATUSES), analyst_verdict_sql(model))
+
+
+def failed_with_analyst_verdict(inv: Any) -> bool:
+    """:func:`failed_with_analyst_verdict_sql` for a row in hand."""
+    return inv.status not in _LIVE_STATUSES and analyst_resolution(inv) is not None
+
+
+def stands_sql(model: Any = Investigation) -> Any:
+    """The SQL for a run that the primacy rule prefers.
+
+    A run that is still going, one that finished, or a failed one whose
+    verdict a person set. The newest of them stands for its alert.
+    """
+    return or_(model.status.in_(_LIVE_STATUSES), failed_with_analyst_verdict_sql(model))
+
+
+def ended_with_verdict_sql(model: Any = Investigation) -> Any:
+    """The SQL for a run whose verdict can stand: complete, or failed with a person's verdict.
+
+    A reader of the verdicts that stand adds the verdict, the fallback flag
+    and :func:`superseded_sql`. With the status ``complete`` alone, a true
+    positive of an analyst on a failed run replaced the older true positive
+    and then counted nowhere.
+    """
+    return or_(model.status == "complete", failed_with_analyst_verdict_sql(model))
+
+
 def superseded_sql(*, by_complete: bool = False) -> Any:
     """True for a run that is NOT its alert's primary run, as a SQL expression.
 
     The SQL twin of the route's ``_primary_run_ids`` rule: per alert, the
-    primary run is the newest running-or-complete run, else the newest run of
-    any status. So a run is superseded when another run of the same alert is
-    live and (this run is not live, or that run is newer), or when this run is
-    not live and another run is newer. A run with no alert group (a blank
-    ``alert_es_id``, a hunt-subject run) is never superseded by an alert run.
+    primary run is the newest run that stands (:func:`stands_sql`), else the
+    newest run of any status. So a run is superseded when another run of the
+    same alert stands and (this run does not, or that run is newer), or when
+    this run does not stand and another run is newer. A failed run stands only
+    when a person set its verdict (decision E-26): the older verdict that
+    needs more info then asked for an answer that the analyst had given. A run
+    with no alert group (a blank ``alert_es_id``, a hunt-subject run) is never
+    superseded by an alert run.
 
     The runs of one hunt finding form a group too (:func:`finding_group_sql`),
     and the same rule applies in it. A Re-run of the finding then replaces
@@ -245,9 +296,10 @@ def superseded_sql(*, by_complete: bool = False) -> Any:
 
     ``by_complete`` is the rule of the campaign service only. A run is then
     superseded only by a newer run of its group that is complete and is no
-    pipeline error. A Re-run in progress, or one that ends in an error,
-    keeps the older run, so an investigation stays in its campaign while its
-    Re-run runs. Every other caller keeps the default rule.
+    pipeline error, or that failed and holds the verdict of a person. A
+    Re-run in progress, or one that ends in an error, keeps the older run, so
+    an investigation stays in its campaign while its Re-run runs. Every other
+    caller keeps the default rule.
     """
     other = aliased(Investigation)
     alert_clause = and_(
@@ -289,12 +341,11 @@ def _replaces(other: Any, *, by_complete: bool = False) -> Any:
         and_(other.created_at == Investigation.created_at, other.id > Investigation.id),
     )
     if by_complete:
-        return and_(other.status == "complete", other.is_fallback.isnot(True), other_newer)
-    this_live = Investigation.status.in_(_LIVE_STATUSES)
-    other_live = other.status.in_(_LIVE_STATUSES)
+        return and_(ended_with_verdict_sql(other), other.is_fallback.isnot(True), other_newer)
+    # A plain column decides first in each branch, so most pairs read no report.
     return or_(
-        and_(other_live, or_(~this_live, other_newer)),
-        and_(~this_live, other_newer),
+        and_(other_newer, or_(stands_sql(other), ~stands_sql())),
+        and_(~stands_sql(), stands_sql(other)),
     )
 
 
@@ -338,7 +389,7 @@ async def could_wait_before(
     """The run of each alert that could wait in Needs you before ``cut``, with its verdict.
 
     By alert id. The run that stood for the alert then decides, by the rule of
-    :func:`superseded_sql`: the newest complete one, else the newest one. A
+    :func:`superseded_sql`: the newest one that stands, else the newest one. A
     verdict that needs more info waits by :func:`waits_unsettled_sql`, less
     its rule of the later run: the later run is the one that the caller asks
     about. A true positive only could wait: the caller reads its campaign and
@@ -349,7 +400,7 @@ async def could_wait_before(
         Investigation.is_fallback.isnot(True),
         or_(
             and_(Investigation.verdict == "needs_more_info", ~needs_you_cleared_sql()),
-            and_(Investigation.verdict == "true_positive", Investigation.status == "complete"),
+            and_(Investigation.verdict == "true_positive", ended_with_verdict_sql()),
         ),
         *([archive_cond] if archive_cond is not None else []),
     )
@@ -363,7 +414,7 @@ async def could_wait_before(
         )
         # The run that stands comes last, so it takes the place of the others.
         .order_by(
-            (Investigation.status == "complete").asc(),
+            ended_with_verdict_sql().asc(),
             Investigation.created_at.asc(),
             Investigation.id.asc(),
         )
@@ -1260,10 +1311,13 @@ async def latest_for_rules(db: AsyncSession, rule_names: list[str]) -> dict[str,
 async def latest_complete_for_rules(
     db: AsyncSession, rule_names: list[str], *, window_days: int | None = None
 ) -> dict[str, Investigation]:
-    """Most recent COMPLETE, verdict-bearing investigation per rule name.
+    """Most recent verdict-bearing investigation per rule name that ended.
+
+    Complete, or failed with a verdict that a person set
+    (:func:`ended_with_verdict_sql`).
 
     This is the rule's STANDING VERDICT. Unlike :func:`latest_for_rules`, it skips
-    running/error/cancelled and verdictless rows, so a later interrupted run (a
+    running, failed and verdictless rows with no verdict of a person, so a later interrupted run (a
     re-hunt cancelled by a deploy, an errored run) never erases the verdict the
     rule already earned — the source of the "group says untriaged but its events
     are investigated/inherited" mismatch.
@@ -1277,7 +1331,7 @@ async def latest_complete_for_rules(
         return {}
     conds = [
         Investigation.rule_name.in_(rule_names),
-        Investigation.status == "complete",
+        ended_with_verdict_sql(),
         Investigation.verdict.is_not(None),
         # A backtest replay is a measurement. As a standing verdict it put
         # replayed true positives on the Alerts grid and in the Dashboard's
@@ -1314,15 +1368,18 @@ async def latest_complete_for_rules(
 async def verdict_counts_by_rule(
     db: AsyncSession, rule_names: list[str]
 ) -> dict[str, dict[str, int]]:
-    """Per-rule verdict tallies over COMPLETE investigations (detection tuning).
+    """Per-rule verdict tallies over investigations that ended (detection tuning).
 
-    For each name in ``rule_names``, count how many of its ``complete``,
+    A failed investigation counts when a person set its verdict: a true
+    positive of an analyst must hold back the nomination of its rule.
+
+    For each name in ``rule_names``, count how many of its
     verdict-bearing investigations landed each verdict. The shape is::
 
         {rule_name: {"true_positive": int, "false_positive": int,
                      "needs_more_info": int, "total": int}}
 
-    Only rules with ≥1 complete investigation appear in the result. ``total`` is
+    Only rules with ≥1 such investigation appear in the result. ``total`` is
     the sum of the three buckets (any other verdict string is ignored, so the
     buckets always sum to ``total``). This is the FP-trend signal the noisy-rule
     nominator joins against the alert volume — a rule fired a lot and investigated
@@ -1335,7 +1392,7 @@ async def verdict_counts_by_rule(
         select(Investigation.rule_name, Investigation.verdict, func.count())
         .where(
             Investigation.rule_name.in_(rule_names),
-            Investigation.status == "complete",
+            ended_with_verdict_sql(),
             Investigation.verdict.is_not(None),
         )
         .group_by(Investigation.rule_name, Investigation.verdict)
@@ -1369,8 +1426,10 @@ async def verdict_counts_since(db: AsyncSession, cutoff: datetime) -> dict[str, 
     block states this number to the model as fact — a wrong-but-confident number
     in the anchor is the failure this project keeps paying for.
 
-    Only ``complete``, verdict-bearing rows count: a running or errored run has
-    decided nothing. Verdict strings are returned as stored (no bucketing —
+    A verdict-bearing row counts when its run ended with a verdict that can
+    stand (:func:`ended_with_verdict_sql`): complete, or failed with the verdict
+    of a person. The verdict that a model left on a failed run decides nothing,
+    and neither does a running one. Verdict strings are returned as stored (no bucketing —
     unlike :func:`verdict_counts_by_rule`, whose three buckets have to sum to a
     total), so a new verdict value shows up here rather than vanishing.
     ``cutoff`` is naive UTC, matching ``created_at`` and :func:`utcnow`.
@@ -1378,7 +1437,7 @@ async def verdict_counts_since(db: AsyncSession, cutoff: datetime) -> dict[str, 
     rows = await db.execute(
         select(Investigation.verdict, func.count())
         .where(
-            Investigation.status == "complete",
+            ended_with_verdict_sql(),
             Investigation.verdict.is_not(None),
             Investigation.created_at >= cutoff,
         )
@@ -1390,7 +1449,7 @@ async def verdict_counts_since(db: AsyncSession, cutoff: datetime) -> dict[str, 
 async def override_counts_by_rule(
     db: AsyncSession, rule_names: list[str]
 ) -> dict[str, dict[str, int]]:
-    """Per-rule ANALYST-override tallies over COMPLETE investigations (detection tuning).
+    """Per-rule ANALYST-override tallies over investigations that ended (detection tuning).
 
     Where :func:`verdict_counts_by_rule` reads the AI verdict trend, this reads the
     HUMAN feedback: how often an analyst overrode a rule's verdict (via chat or a
@@ -1401,7 +1460,7 @@ async def override_counts_by_rule(
         {rule_name: {"overridden_to_fp": int, "overridden_to_tp": int,
                      "chat_resolved": int, "manual_resolved": int}}
 
-    An analyst override is a completed investigation whose
+    An analyst override is an investigation that ended, a failed one too, whose
     ``report["resolution"]`` carries ``resolved_via`` in ``{"chat", "manual"}``
     (stamped by :func:`resolve`). This is DELIBERATELY distinct from an E1.2
     pipeline_fallback, whose ``report["resolution"]`` carries ``provenance ==
@@ -1435,7 +1494,7 @@ async def override_counts_by_rule(
         )
         .where(
             Investigation.rule_name.in_(rule_names),
-            Investigation.status == "complete",
+            ended_with_verdict_sql(),
             Investigation.verdict.is_not(None),
         )
         .subquery()
@@ -1490,10 +1549,34 @@ async def latest_for_alerts(db: AsyncSession, alert_ids: list[str]) -> dict[str,
     )
 
 
+class OwnVerdict(NamedTuple):
+    """One verdict of an alert's own investigation."""
+
+    id: str
+    verdict: str
+    # False for a failed investigation whose verdict a person set. It can hold
+    # no record of an indicator or of an acknowledge.
+    complete: bool
+
+
+def newest_complete(runs: Iterable[OwnVerdict]) -> str | None:
+    """The id of the newest complete investigation of ``runs``, the newest first.
+
+    A hold that an investigation stored stays with it: a later one that
+    failed read no indicator, so its verdict takes back no such hold.
+    """
+    return next((run.id for run in runs if run.complete), None)
+
+
 async def complete_verdicts_for_alerts(
     db: AsyncSession, alert_ids: Sequence[str]
-) -> dict[str, list[tuple[str, str]]]:
-    """The ``(id, verdict)`` of each complete investigation of each alert, the newest first.
+) -> dict[str, list[OwnVerdict]]:
+    """Each investigation of each alert that ended with a verdict, the newest first.
+
+    A complete investigation, or a failed one whose verdict a person set
+    (:func:`ended_with_verdict_sql`). The group acknowledge read the older
+    verdict without the second one, and closed an alert that an analyst called
+    a true positive.
 
     :func:`latest_for_alerts` gives the newest row of any status, so a later
     investigation that failed, runs or was cancelled hides the verdict that
@@ -1501,7 +1584,7 @@ async def complete_verdicts_for_alerts(
     with a ``complete`` status. An older row holds no ``is_fallback`` mark, so
     its report decides.
     """
-    found: list[tuple[str, str, str]] = []
+    found: list[tuple[str, OwnVerdict]] = []
     unmarked: list[str] = []
     wanted = sorted({a for a in alert_ids if a})
     for start in range(0, len(wanted), 500):
@@ -1511,18 +1594,20 @@ async def complete_verdicts_for_alerts(
                 Investigation.alert_es_id,
                 Investigation.verdict,
                 Investigation.is_fallback,
+                Investigation.status,
             )
             .where(
                 Investigation.alert_es_id.in_(wanted[start : start + 500]),
-                Investigation.status == "complete",
+                ended_with_verdict_sql(),
                 Investigation.is_fallback.isnot(True),
                 not_hunt_subject(),
                 not_backtest(),
             )
             .order_by(Investigation.created_at.desc(), Investigation.id.desc())
         )
-        for inv_id, alert_id, verdict, marked in rows.all():
-            found.append((str(inv_id), str(alert_id), str(verdict or "")))
+        for inv_id, alert_id, verdict, marked, status in rows.all():
+            own = OwnVerdict(str(inv_id), str(verdict or ""), status == "complete")
+            found.append((str(alert_id), own))
             if marked is None:
                 unmarked.append(str(inv_id))
     fallbacks: set[str] = set()
@@ -1533,10 +1618,10 @@ async def complete_verdicts_for_alerts(
             )
         )
         fallbacks.update(str(i) for i, report in reports.all() if is_pipeline_fallback(report))
-    out: dict[str, list[tuple[str, str]]] = {}
-    for inv_id, alert_id, verdict in found:
-        if inv_id not in fallbacks:
-            out.setdefault(alert_id, []).append((inv_id, verdict))
+    out: dict[str, list[OwnVerdict]] = {}
+    for alert_id, own in found:
+        if own.id not in fallbacks:
+            out.setdefault(alert_id, []).append(own)
     return out
 
 
@@ -1561,8 +1646,9 @@ async def failed_runs_for_alerts(
 
     The retry budget of Auto-Investigate reads this count. A failure is an
     ``error`` run or a pipeline fallback. A cancelled, interrupted or running
-    run costs no retry. A real verdict is a complete run that is not a fallback
-    and has a verdict that is not blank. It resets the count. A time in
+    run costs no retry. A real verdict is a run that ended
+    (:func:`ended_with_verdict_sql`), is not a fallback and has a verdict that
+    is not blank. It resets the count. A time in
     ``failed_since`` (naive UTC) also resets the count of its alert: the error
     class of that alert healed in this process. Every starter counts: the
     scheduler, Bulk Investigate and Re-run. Hunt-subject runs and backtest
@@ -1580,7 +1666,7 @@ async def failed_runs_for_alerts(
         select(Investigation.alert_es_id, func.max(when))
         .where(
             own_runs,
-            Investigation.status == "complete",
+            ended_with_verdict_sql(),
             Investigation.is_fallback.isnot(True),
             ~_blank_verdict_sql(),
         )
@@ -1618,7 +1704,10 @@ async def failed_runs_for_alerts(
 async def standing_for_alerts(
     db: AsyncSession, alert_ids: list[str], *, skip_fallback: bool = False
 ) -> dict[str, Investigation]:
-    """The newest COMPLETE, verdict-bearing run per alert: its standing verdict.
+    """The newest run per alert whose verdict stands: its standing verdict.
+
+    A complete run with a verdict, or a failed one whose verdict a person set
+    (:func:`ended_with_verdict_sql`).
 
     The per-alert twin of :func:`latest_complete_for_rules`. A rule-keyed
     reader finds the newest run OF THE RULE NAME, and a newer run of the same
@@ -1632,7 +1721,7 @@ async def standing_for_alerts(
     fallback must not replace the run that the mix ranks.
     """
     where = and_(
-        Investigation.status == "complete",
+        ended_with_verdict_sql(),
         Investigation.verdict.is_not(None),
         not_hunt_subject(),
         not_backtest(),
@@ -2089,6 +2178,10 @@ def blocks_rehunt(inv: Investigation) -> bool:
     must stay re-huntable — otherwise an errored investigation silently locks the
     alert out of triage forever (the cause of the "selected 2, only 1 ran" bug).
 
+    A failed run whose verdict a person set blocks too (decision E-26): the alert
+    has its answer, and a sweep that investigated it again would replace the
+    verdict of the analyst with no press of a person.
+
     A pipeline fallback is that same shape wearing a ``complete`` status. It is
     written when the synth path raises — model truncation, a gateway 5xx, schema
     validation exhausted — and it stores a placeholder ``needs_more_info`` the
@@ -2106,7 +2199,7 @@ def blocks_rehunt(inv: Investigation) -> bool:
     if inv.status == "running":
         return True
     if inv.status != "complete":
-        return False
+        return failed_with_analyst_verdict(inv)
     # Either source of truth: the column is stamped at finalize, the report is
     # the canonical predicate every other consumer derives from. A row written
     # before the column existed carries the marker only in the report.
@@ -2144,8 +2237,8 @@ async def reusable_for_subject(
     answers for another finding of the same hunt (change E). A run of another
     hunt still matches. The default keeps the match for every other caller.
 
-    A run that cannot answer is never reused: a failed run, a pipeline
-    fallback (:func:`blocks_rehunt`) and a backtest replay
+    A run that cannot answer is never reused: a failed run with no verdict of
+    a person, a pipeline fallback (:func:`blocks_rehunt`) and a backtest replay
     (:func:`not_backtest`). A synthetic-evaluation run matches only a
     synthetic-evaluation caller, and a real run only a real caller.
     """
@@ -2170,7 +2263,7 @@ async def reusable_for_subject(
         .where(
             or_(*clauses),
             Investigation.created_at >= cutoff,
-            Investigation.status.in_(_LIVE_STATUSES),
+            stands_sql(),
             not_backtest(),
             Investigation.is_synth_eval == bool(is_synth_eval),
         )
@@ -2196,13 +2289,38 @@ class FindingRunRef(NamedTuple):
     status: str
 
 
-def is_settled_true_positive(status: Any, verdict: Any, is_fallback: Any) -> bool:
-    """Whether a run finished with the verdict true positive.
+def is_settled_true_positive(ended: Any, verdict: Any, is_fallback: Any) -> bool:
+    """Whether a run ended with the verdict true positive.
 
-    The one test of the restatement rule. A run that still runs, a failed run,
-    a pipeline fallback and every other verdict fail it.
+    The one test of the restatement rule. ``ended`` is the answer of
+    :func:`ended_with_verdict_sql` for the run. A run that still runs, a failed
+    run with no verdict of a person, a pipeline fallback and every other
+    verdict fail it.
     """
-    return status == "complete" and is_fallback is not True and verdict == "true_positive"
+    return bool(ended) and is_fallback is not True and verdict == "true_positive"
+
+
+def _latest_of_each_finding(rows: Sequence[Any]) -> dict[tuple[str, int], Any]:
+    """The run that answers for each finding, of ``rows`` with the newest first.
+
+    The latest run of the group. One that failed takes no place from a verdict
+    that a person set, unless a person set its own verdict too. The hunt page
+    keeps that verdict (``hunts.takes_the_finding``), and a link to the finding
+    must read the same one. A row holds ``person``
+    (:func:`analyst_verdict_sql`). The groups keep the order of their newest run.
+    """
+    out: dict[tuple[str, int], Any] = {}
+    closed: set[tuple[str, int]] = set()
+    for row in rows:
+        group = (str(row.hunt_id), int(row.finding_ordinal))
+        if group in closed:
+            continue
+        failed = row.status not in _LIVE_STATUSES and not row.person
+        if group not in out or row.person:
+            out[group] = row
+        if not failed:
+            closed.add(group)
+    return out
 
 
 async def confirmed_finding_runs(
@@ -2219,10 +2337,11 @@ async def confirmed_finding_runs(
     The promotion of a finding reads them to find the finding it restates
     (:func:`soc_ai.hunting.finding_match.restates`). The runs of one finding
     of one hunt form a group, and a Re-run adds a run to it. Only the latest
-    run of a group answers, and only when it finished with the verdict true
-    positive, read live from the row, so an analyst override counts. A group
-    whose latest run is a false positive, needs more info, inconclusive,
-    running or failed gives no entry. A link to such a run would bury the
+    run of a group answers, and only when it ended with the verdict true
+    positive, read live from the row, so an analyst override counts, on a
+    failed run too (:func:`_latest_of_each_finding`). A group whose latest run
+    is a false positive, needs more info, inconclusive, running or failed with
+    no verdict of a person gives no entry. A link to such a run would bury the
     claim of the later finding for the whole look-back.
 
     The look-back is ``window_days`` on the start of the latest run. A
@@ -2247,36 +2366,37 @@ async def confirmed_finding_runs(
             Investigation.status,
             Investigation.verdict,
             Investigation.is_fallback,
+            analyst_verdict_sql().label("person"),
+            ended_with_verdict_sql().label("ended"),
         )
         .where(*clauses)
         .order_by(Investigation.created_at.desc(), Investigation.id.desc())
         .limit(max(1, limit))
     )
-    seen: set[tuple[str, int]] = set()
-    out: list[FindingRunRef] = []
-    for r in rows.all():
-        group = (str(r.hunt_id), int(r.finding_ordinal))
-        if group in seen:
-            continue
-        # The first row of a group is its latest run. An older run never answers.
-        seen.add(group)
-        if is_settled_true_positive(r.status, r.verdict, r.is_fallback):
-            out.append(FindingRunRef(str(r.id), group[0], group[1], str(r.status)))
-    return out
+    return [
+        FindingRunRef(str(r.id), hunt_id, ordinal, str(r.status))
+        for (hunt_id, ordinal), r in _latest_of_each_finding(rows.all()).items()
+        if is_settled_true_positive(r.ended, r.verdict, r.is_fallback)
+    ]
 
 
 class LiveRun(NamedTuple):
-    """The latest run of one hunt finding, as a link to that finding reads it."""
+    """The latest run of one hunt finding, as a link to that finding reads it.
+
+    ``ended`` is the answer of :func:`ended_with_verdict_sql`: the run is
+    complete, or it failed and a person set its verdict.
+    """
 
     id: str
     status: str
     verdict: str | None
     confidence: float | None
     is_fallback: bool
+    ended: bool
 
     @property
     def answers(self) -> bool:
-        return is_settled_true_positive(self.status, self.verdict, self.is_fallback)
+        return is_settled_true_positive(self.ended, self.verdict, self.is_fallback)
 
 
 async def latest_finding_runs(
@@ -2287,8 +2407,8 @@ async def latest_finding_runs(
     A finding that restates an earlier finding stores the run that answered
     when the hunt ran. A Re-run of the earlier finding, or an analyst
     override, changes the answer after that. Every reader of such a link asks
-    here, so the link follows the earlier finding and never a replaced run.
-    A backtest replay is no run of a finding.
+    here, so the link follows the earlier finding and never a replaced run
+    (:func:`_latest_of_each_finding`). A backtest replay is no run of a finding.
     """
     wanted = {(str(h), int(o)) for h, o in groups if h}
     if not wanted:
@@ -2302,6 +2422,8 @@ async def latest_finding_runs(
             Investigation.verdict,
             Investigation.confidence,
             Investigation.is_fallback,
+            analyst_verdict_sql().label("person"),
+            ended_with_verdict_sql().label("ended"),
         )
         .where(
             Investigation.hunt_id.in_({h for h, _o in wanted}),
@@ -2310,14 +2432,18 @@ async def latest_finding_runs(
         )
         .order_by(Investigation.created_at.desc(), Investigation.id.desc())
     )
-    out: dict[tuple[str, int], LiveRun] = {}
-    for r in rows.all():
-        group = (str(r.hunt_id), int(r.finding_ordinal))
-        if group in wanted and group not in out:
-            out[group] = LiveRun(
-                str(r.id), str(r.status or ""), r.verdict, r.confidence, bool(r.is_fallback)
-            )
-    return out
+    return {
+        group: LiveRun(
+            str(r.id),
+            str(r.status or ""),
+            r.verdict,
+            r.confidence,
+            bool(r.is_fallback),
+            bool(r.ended),
+        )
+        for group, r in _latest_of_each_finding(rows.all()).items()
+        if group in wanted
+    }
 
 
 async def delete(db: AsyncSession, inv_id: str) -> bool:
@@ -3084,9 +3210,9 @@ async def standing_true_positives(
     event of 10 days ago is no threat of the last 24 hours. Needs you and
     the campaign changes still state it: they have no window.
 
-    A run stands when it is complete, its verdict is a true positive, and it
-    is the latest run of its alert or of its finding
-    (:func:`superseded_sql`). Four types of run are left out, each for the
+    A run stands when it is complete, or failed with a verdict that a person
+    set, its verdict is a true positive, and it is the latest run of its alert
+    or of its finding (:func:`superseded_sql`). Four types of run are left out, each for the
     reason its predicate states: a pipeline error that holds a verdict, a
     backtest replay (:func:`is_backtest`), a synthetic run, and a run that a
     follow-up run answered (:func:`follow_up_id`). The needs-you count reads
@@ -3130,7 +3256,7 @@ def _standing_conds() -> list[Any]:
     that run out.
     """
     return [
-        Investigation.status == "complete",
+        ended_with_verdict_sql(),
         Investigation.verdict == "true_positive",
         Investigation.is_fallback.isnot(True),
         Investigation.is_synth_eval.isnot(True),
@@ -3149,7 +3275,7 @@ async def _answered(db: AsyncSession, rows: Sequence[Investigation]) -> set[str]
             await db.scalars(
                 select(Investigation.id).where(
                     Investigation.id.in_(sorted(set(answers.values()))),
-                    Investigation.status.in_(_LIVE_STATUSES),
+                    stands_sql(),
                 )
             )
         ).all()
@@ -3254,13 +3380,16 @@ class RunRef(NamedTuple):
     :func:`runs_for_alerts` fans out over a page's alert ids (up to the 500-row
     page cap), and each alert contributes its WHOLE retry group. Fetching full
     ORM rows there would drag every retry's ``report`` JSON blob through the
-    session to answer a question that reads four scalar columns.
+    session to answer a question that reads four scalar columns and one value
+    of the report of a failed run.
     """
 
     id: str
     alert_es_id: str | None
     status: str
     created_at: datetime
+    # A failed run whose verdict a person set (:func:`failed_with_analyst_verdict`).
+    analyst_set: bool = False
 
 
 async def runs_for_alerts(db: AsyncSession, alert_ids: Sequence[str]) -> list[RunRef]:
@@ -3292,6 +3421,7 @@ async def runs_for_alerts(db: AsyncSession, alert_ids: Sequence[str]) -> list[Ru
             Investigation.alert_es_id,
             Investigation.status,
             Investigation.created_at,
+            failed_with_analyst_verdict_sql(),
         )
         .where(
             Investigation.alert_es_id.in_(list(alert_ids)),
@@ -3302,7 +3432,10 @@ async def runs_for_alerts(db: AsyncSession, alert_ids: Sequence[str]) -> list[Ru
         )
         .order_by(Investigation.created_at.desc(), Investigation.id.desc())
     )
-    return [RunRef(*row) for row in rows.all()]
+    return [
+        RunRef(inv_id, alert, status, created_at, bool(analyst_set))
+        for inv_id, alert, status, created_at, analyst_set in rows.all()
+    ]
 
 
 def finding_group_key(group: tuple[str, int]) -> str:
@@ -3333,6 +3466,7 @@ async def runs_for_findings(
             Investigation.finding_ordinal,
             Investigation.status,
             Investigation.created_at,
+            failed_with_analyst_verdict_sql(),
         )
         .where(
             Investigation.hunt_id.in_(sorted({hunt_id for hunt_id, _ in wanted})),
@@ -3341,11 +3475,11 @@ async def runs_for_findings(
         .order_by(Investigation.created_at.desc(), Investigation.id.desc())
     )
     out: dict[tuple[str, int], list[RunRef]] = {}
-    for inv_id, hunt_id, ordinal, status, created_at in rows.all():
+    for inv_id, hunt_id, ordinal, status, created_at, analyst_set in rows.all():
         group = (str(hunt_id), int(ordinal))
         if group in wanted:
             out.setdefault(group, []).append(
-                RunRef(inv_id, finding_group_key(group), status, created_at)
+                RunRef(inv_id, finding_group_key(group), status, created_at, bool(analyst_set))
             )
     return out
 
@@ -3441,9 +3575,13 @@ async def latest_for_pairs(
     *,
     window_days: int,
 ) -> dict[PairKey, Investigation]:
-    """Most recent COMPLETE investigation per :data:`PairKey`, no older than the
-    window. Running/error rows never propagate, and neither does a pipeline
-    fallback: it holds a placeholder verdict the pipeline never reasoned to.
+    """Most recent investigation with a verdict per :data:`PairKey`, no older than
+    the window. A running row never propagates, and neither does a pipeline
+    fallback: it holds a placeholder verdict the pipeline never reasoned to. A
+    failed row propagates only when a person set its verdict
+    (:func:`ended_with_verdict_sql`), so the pair lends no older verdict over it.
+    Such a row lends its verdict and no automatic acknowledge: that writer reads
+    ``status``.
 
     A NULL endpoint is a KEY VALUE, not a reason to skip the row: it coalesces to
     ``""``, the same degrade the sweep planner and the alert grid apply when they
@@ -3477,7 +3615,7 @@ async def latest_for_pairs(
     Column-scoped via ``load_only``, as :func:`latest_per_finding` is: this
     runs on every alerts-page poll and every auto-triage sweep, over every
     complete in-window row of every rule on the page, and its callers read
-    the id, the key columns, the verdict and confidence and when it ran.
+    the id, the status, the key columns, the verdict and confidence and when it ran.
     Loading each row's ``report``/``summary``/``rationale`` blob to answer
     that grew linearly with completed-investigation volume. ``raiseload=True``
     makes an accidental read of an unloaded column a loud error instead of a
@@ -3494,6 +3632,7 @@ async def latest_for_pairs(
             .options(
                 load_only(
                     Investigation.id,
+                    Investigation.status,
                     Investigation.rule_name,
                     Investigation.src_ip,
                     Investigation.dest_ip,
@@ -3506,7 +3645,7 @@ async def latest_for_pairs(
             )
             .where(
                 Investigation.rule_name.in_(rules),
-                Investigation.status == "complete",
+                ended_with_verdict_sql(),
                 Investigation.created_at >= cutoff,
                 Investigation.kind != "hunt",
                 # A pipeline fallback is a failure wearing ``complete`` (see
@@ -3627,7 +3766,8 @@ async def prior_outcomes(
     Deterministic feature-match generalization of the exact-triple inheritance
     in :func:`latest_for_pairs`: analysts generalize ("I've seen this rule on
     this host before"), so the synth round-1 prompt can too — via plain SQL,
-    never embeddings. Candidates are COMPLETE, verdict-bearing investigations
+    never embeddings. Candidates are verdict-bearing investigations that ended
+    (:func:`ended_with_verdict_sql`)
     for the same ``rule_name`` within ``window_days``, ranked into three
     similarity tiers (higher tier first):
 
@@ -3699,7 +3839,7 @@ async def prior_outcomes(
         )
         .where(
             Investigation.rule_name == rule_name,
-            Investigation.status == "complete",
+            ended_with_verdict_sql(),
             Investigation.verdict.is_not(None),
             Investigation.created_at >= cutoff,
             # NULL-tolerant not-a-fallback, same treatment as query_page.
@@ -3772,7 +3912,8 @@ async def earlier_verdicts(
     (``event_at``, or ``created_at`` on a row with none). With no alert time the
     window ends now.
 
-    A row counts when it is a complete alert investigation with a verdict. Out:
+    A row counts when it is an alert investigation that ended with a verdict
+    (:func:`ended_with_verdict_sql`). Out:
     a promoted hunt finding or lead (its ``rule_name`` is a title), a run whose
     subject is a hunt, a pipeline fallback, a backtest replay, a run marked as
     a synthetic evaluation, and every run of the same alert, so a re-run does
@@ -3792,7 +3933,7 @@ async def earlier_verdicts(
         Investigation.rule_name == rule_name,
         Investigation.src_ip == src_ip,
         Investigation.dest_ip == dest_ip,
-        Investigation.status == "complete",
+        ended_with_verdict_sql(),
         Investigation.verdict.is_not(None),
         at >= start,
         at <= end,
@@ -3886,7 +4027,7 @@ async def session_verdicts(
     recommending acknowledgement, twenty-eight minutes apart on one TCP session.
 
     Same candidate filters as :func:`prior_outcomes` and for the same reasons:
-    COMPLETE and verdict-bearing (a running row hands out nothing), inside the
+    ended and verdict-bearing (a running row hands out nothing), inside the
     window, not a pipeline fallback, and never a promoted hunt finding. Synthetic
     evaluation rows are excluded too, which the rule-keyed sibling does not need
     to do: a synth run is allowed to see planted scenarios, so its verdict must
@@ -3922,7 +4063,7 @@ async def session_verdicts(
         )
         .where(
             Investigation.community_id == community_id,
-            Investigation.status == "complete",
+            ended_with_verdict_sql(),
             Investigation.verdict.is_not(None),
             Investigation.created_at >= cutoff,
             Investigation.is_fallback.isnot(True),
@@ -4504,8 +4645,8 @@ async def held_inherited_alerts(
     ``window_days`` is ``webui_inherit_window_days``: a source outside it lends
     its verdict to no alert, and a later sweep investigates the alert. Left
     out: a source that is archived or is no false positive any more, an alert
-    that the grid states as acknowledged or gone, and an alert with a complete
-    investigation of its own, because that verdict decides it. Also left out:
+    that the grid states as acknowledged or gone, and an alert with an investigation
+    of its own that ended with a verdict, because that verdict decides it. Also left out:
     an alert that inherits another verdict now, from a newer investigation of
     its rule and its pair (:func:`_inherits_other_verdict`). An alert under
     two sources counts one time, for the newest source.
@@ -4514,7 +4655,7 @@ async def held_inherited_alerts(
 
     conds: list[Any] = [
         InvestigationEvent.kind == INHERITED_HOLD_EVENT_KIND,
-        Investigation.status == "complete",
+        ended_with_verdict_sql(),
         Investigation.verdict == "false_positive",
         Investigation.archived_at.is_(None),
         Investigation.created_at >= utcnow() - timedelta(days=window_days),
@@ -4574,7 +4715,11 @@ async def held_inherited_alerts(
     out: list[HeldInheritedAlert] = []
     for aid, alert in found.items():
         run = own.get(aid)
-        if run is not None and run.status == "complete" and run.is_fallback is not True:
+        if (
+            run is not None
+            and run.is_fallback is not True
+            and (run.status == "complete" or failed_with_analyst_verdict(run))
+        ):
             continue
         if aid in other:
             continue

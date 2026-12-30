@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 from soc_ai.eval.synth_loader import load_all_scenarios, triage_scenarios
 
+from tests.synth_yaml import scenarios_parsed_once  # noqa: F401
+
 SCENARIOS_DIR = Path(__file__).parent.parent / "soc_ai" / "eval" / "synth_scenarios"
 
 

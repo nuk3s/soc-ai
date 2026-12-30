@@ -34,10 +34,13 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime
 from typing import Any
 
 import pytest
 from playwright.sync_api import Page, expect
+
+from tests.browser.quiet_page import open_page
 
 _WAIT_MS = 15000
 
@@ -53,7 +56,7 @@ def _get(base: str, path: str) -> Any:
 
 
 def _open(page: Page, base: str, path: str) -> None:
-    page.goto(f"{base}/app{path}", wait_until="networkidle")
+    open_page(page, f"{base}/app{path}")
 
 
 def _see(page: Page, text: str | re.Pattern[str]) -> None:
@@ -159,25 +162,26 @@ def test_the_campaign_page_shows_the_bottom_line_the_graphics_and_the_folds(
     # (review 2026-12-05, objects-8). The demo campaign waits: no decision yet.
     waits = detail["status"] == "open" and detail["decision"] is None
     for title in folds:
-        act = "Collapse" if title == "Investigations" and waits else "Expand"
-        expect(page.get_by_role("button", name=f"{act} {title}")).to_be_visible()
+        is_open = title == "Investigations" and waits
+        button = page.get_by_role("button", name=title, exact=True, expanded=is_open)
+        expect(button).to_be_visible()
     if waits:
         for m in detail["members"]:
             if not m["verdictDiffers"]:
                 expect(page.get_by_test_id(f"member-{m['runId']}")).to_be_attached()
-        page.get_by_role("button", name="Collapse Investigations").click()
+        page.get_by_role("button", name="Investigations", exact=True, expanded=True).click()
     # A closed fold holds no table. A click opens it.
     expect(page.get_by_test_id("campaign-members")).to_have_count(0)
-    page.get_by_role("button", name="Expand Investigations").click()
-    expect(page.get_by_role("button", name="Collapse Investigations")).to_be_visible(
-        timeout=_WAIT_MS
-    )
+    page.get_by_role("button", name="Investigations", exact=True, expanded=False).click()
+    expect(
+        page.get_by_role("button", name="Investigations", exact=True, expanded=True)
+    ).to_be_visible(timeout=_WAIT_MS)
     for m in detail["members"]:
         if not m["verdictDiffers"]:
             expect(page.get_by_test_id(f"member-{m['runId']}")).to_be_attached()
     for p in detail["parties"]:
         expect(page.get_by_test_id(f"party-{p['machineKey']}")).to_have_count(0)
-    page.get_by_role("button", name="Expand Machines").click()
+    page.get_by_role("button", name="Machines", exact=True, expanded=False).click()
     for p in detail["parties"]:
         expect(page.get_by_test_id(f"party-{p['machineKey']}")).to_be_attached()
     # The page speaks of events and investigations. It never says "run" or "member".
@@ -229,10 +233,11 @@ _LINK_KEYS = {
     "state",
     "beyondAuthorization",
     "beyondWaits",
+    "investigationStage",
 }
 
 
-def _link(row: dict[str, Any], *, differs: bool = False) -> dict[str, Any]:
+def _link(row: dict[str, Any], member: dict[str, Any], *, differs: bool = False) -> dict[str, Any]:
     # The campaign of these tests holds no authorization, so no investigation
     # is beyond one (final review F6 added the field to each row link).
     return {
@@ -245,6 +250,8 @@ def _link(row: dict[str, Any], *, differs: bool = False) -> dict[str, Any]:
         "state": row["state"],
         "beyondAuthorization": False,
         "beyondWaits": False,
+        # The stage that this investigation proves (CI2-11). ``stage`` is the campaign's.
+        "investigationStage": member["stage"],
     }
 
 
@@ -259,7 +266,7 @@ def test_the_investigations_of_the_demo_name_their_campaign(demo_mode_stack: dic
     for run_id in on_page:
         link = rows[run_id]["campaign"]
         assert set(link) == _LINK_KEYS
-        assert link == _link(row, differs=members[run_id]["verdictDiffers"])
+        assert link == _link(row, members[run_id], differs=members[run_id]["verdictDiffers"])
     # An investigation in no campaign has no link. An investigation of
     # another campaign of the demo links that campaign.
     held = _campaign_of_each_run(base)
@@ -272,15 +279,16 @@ def test_the_investigations_of_the_demo_name_their_campaign(demo_mode_stack: dic
     seed = next(m for m in detail["members"] if m["link"] == "seed")
     page = _get(base, f"/api/v1/investigations/{seed['runId']}")
     # The investigation page also states when the analyst decided on the
-    # campaign (round "decide once" part 2, OW4).
+    # campaign, and who decided (round "decide once" part 2, OW4, and P-09).
     decided = row.get("decision") is not None
     # The page link also states an investigation beyond an authorization
     # (lab round of 2026-11-22). No investigation of this campaign is beyond one.
-    page_only = {"decidedAt", "beyondAuthorization", "beyondWhy", "beyondMachine"}
+    page_only = {"decidedAt", "decidedBy", "beyondAuthorization", "beyondWhy", "beyondMachine"}
     assert {k: v for k, v in page["campaign"].items() if k not in page_only} == {
-        k: v for k, v in _link(row).items() if k not in page_only
+        k: v for k, v in _link(row, seed).items() if k not in page_only
     }
     assert (page["campaign"]["decidedAt"] is not None) == decided
+    assert (page["campaign"]["decidedBy"] is not None) == decided
     assert page["campaign"]["beyondAuthorization"] is False
     assert page["campaign"]["beyondWhy"] is None
     assert page["campaign"]["beyondMachine"] is None
@@ -297,9 +305,9 @@ def test_the_alert_groups_and_the_host_pages_of_the_demo_name_the_campaign(
     assert groups
     for group in groups:
         if group.get("invId") in members:
-            assert group["campaign"] == _link(
-                row, differs=members[group["invId"]]["verdictDiffers"]
-            ), group["name"]
+            member = members[group["invId"]]
+            link = _link(row, member, differs=member["verdictDiffers"])
+            assert group["campaign"] == link, group["name"]
         elif group.get("invId") in held:
             assert group["campaign"]["id"] == held[group["invId"]], group["name"]
         else:
@@ -525,6 +533,24 @@ def _number(text: str) -> int:
     return int(found.group(0).replace(",", ""))
 
 
+def _threat_order(item: dict[str, Any]) -> tuple[int, int, int, float]:
+    """The place of a threat decision by the rule of P-05. The type does not count.
+
+    The worst severity comes first, then the impact, then a true positive, then
+    the newest event. An item with no severity comes after the others, and a lead
+    comes last. No stated impact counts as unknown.
+    """
+    severities = ["critical", "high", "medium", "low", "info", None]
+    impacts = ["succeeded", "attempted", "unknown", "none"]
+    event = item["eventAt"]
+    return (
+        severities.index(item["severity"]) + (item["type"] == "lead"),
+        impacts.index(item["impact"] or "unknown"),
+        0 if item["verdict"] == "true_positive" else 1,
+        -datetime.fromisoformat(event).timestamp() if event else float("inf"),
+    )
+
+
 def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     page: Page, demo_mode_stack: dict
 ) -> None:
@@ -533,7 +559,9 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     The number of ``GET /needs-you`` is the total of ``GET /needs-you/items``,
     and the heading of the Needs you page states it. The two counts of the
     header add up to it. The bell badge and the sidebar badge state the threat
-    decisions (bulk plan, decision 41). The page lists the campaign first.
+    decisions (bulk plan, decision 41). The page keeps the order of the server:
+    the worst severity comes first, and a campaign has no place of its own (P-05).
+    The check computes the order from the facts of each item.
     """
     base = demo_mode_stack["base_url"]
     count = _get(base, "/api/v1/needs-you")
@@ -566,15 +594,26 @@ def test_the_top_bar_the_sidebar_and_the_needs_you_page_state_one_number(
     parts = [int(n.replace(",", "")) for n in re.findall(r"\d[\d,]*", heading.inner_text())]
     assert sum(parts) == count["decisions"], (parts, count)
     assert _number(badge.inner_text()) == count["threat_decisions"]
-    # The campaign is the unit of work: its row leads the list.
+    lead = items["items"][0]
     first = page.get_by_test_id("needs-you-item").first
-    expect(first).to_have_attribute("data-type", "campaign", timeout=_WAIT_MS)
+    expect(first).to_have_attribute("id", f"queue-{lead['type']}-{lead['id']}", timeout=_WAIT_MS)
+    threats = [i for i in items["items"] if i["part"] == "threat" and i["ageGroup"] == "week"]
+    assert lead == threats[0]
+    order = [_threat_order(i) for i in threats]
+    assert order == sorted(order), [(i["type"], i["title"]) for i in threats]
+    # The demo has a newer investigation with the severity, the impact and the
+    # verdict of the campaign. Without it, a campaign that always comes first
+    # would pass the check above.
+    assert "campaign" in [i["type"] for i in threats[1:]], [i["type"] for i in threats]
+    assert lead["type"] != "campaign", lead
+    # The campaign stands among the threats, with its title.
     titles = {row["title"] for row in _get(base, "/api/v1/campaigns")["rows"]}
-    assert first.get_by_test_id("needs-you-item-title").inner_text() in titles
+    campaign = page.locator("[data-testid='needs-you-item'][data-type='campaign']").first
+    assert campaign.get_by_test_id("needs-you-item-title").inner_text() in titles
     # The stage chip states the stage once. The stage meter left the row
     # (seam X5, commit f80e9a34); the Campaigns list keeps its meter.
-    expect(first.get_by_test_id("campaign-stage")).to_be_visible()
-    expect(first.get_by_test_id("stage-meter")).to_have_count(0)
+    expect(campaign.get_by_test_id("campaign-stage")).to_be_visible()
+    expect(campaign.get_by_test_id("stage-meter")).to_have_count(0)
     _no_failure(page)
 
     # The sidebar badge states the threat decisions (bulk plan, decision 41).

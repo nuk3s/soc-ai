@@ -9,7 +9,15 @@
 //   test globals exist — so without this, mounted trees leak across tests.
 import '@testing-library/jest-dom/vitest';
 import { cleanup, configure } from '@testing-library/react';
+import { setImmediate as nodeSetImmediate } from 'node:timers';
+import { isMainThread } from 'node:worker_threads';
 import { afterEach, beforeEach, vi } from 'vitest';
+
+// Held at load, so a fake clock or the loaded mode does not replace it.
+const turnOfTheLoop = nodeSetImmediate;
+
+// The zone at the start of the file, for the check in afterEach.
+const zoneAtStart = process.env.TZ;
 
 // The console runs React Router 7 with `useTransitions={false}` (src/main.tsx),
 // so a location update is synchronous as it was in React Router 6. Every
@@ -32,7 +40,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
 // timed out" with no assertion — the gap is what turns a miss into a readable
 // "unable to find element", which is how the flake below was finally diagnosed
 // instead of guessed at. Raising this further does NOT help: the real cause was
-// worker starvation, fixed by `fileParallelism: false` in vite.config.ts.
+// worker starvation, so vite.config.ts bounds the workers of `npm test`.
 configure({ asyncUtilTimeout: 5000 });
 
 // Default fetch for every test: reject, loudly and instantly. Spread-
@@ -57,7 +65,7 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
   vi.unstubAllGlobals();
   // A read that a component starts after its test ended, such as the scope
@@ -70,9 +78,26 @@ afterEach(() => {
   // (lib/sessionReceipts.ts). One test file is one session, so a receipt of
   // one test showed in the fold of the next test. A test file that runs in
   // node has no storage.
-  if (typeof sessionStorage === 'undefined') return;
-  for (let i = sessionStorage.length - 1; i >= 0; i--) {
-    const k = sessionStorage.key(i);
-    if (k?.startsWith('soc-ai.needsYou.decided.')) sessionStorage.removeItem(k);
+  if (typeof sessionStorage !== 'undefined') {
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k?.startsWith('soc-ai.needsYou.decided.')) sessionStorage.removeItem(k);
+    }
   }
+  // A write of process.env.TZ changes no clock in a worker thread, so a test of
+  // a zone would pass there and prove nothing.
+  if (!isMainThread && process.env.TZ !== zoneAtStart) {
+    throw new Error(
+      'This test set process.env.TZ in a worker thread, where it has no effect. ' +
+        'Write it in the test file itself: src/test/filesThatSetTheZone.ts then runs the file in a process.',
+    );
+  }
+  // One turn of the event loop. vitest awaits only microtasks between two
+  // synchronous tests, so the worker of a file with many of them never read
+  // the runner's answers. After 60 seconds the run then failed with
+  // "[vitest-worker]: Timeout calling onTaskUpdate" and no failed test. A
+  // loaded machine stretches a file to that length.
+  await new Promise<void>((resolve) => {
+    turnOfTheLoop(() => resolve());
+  });
 });

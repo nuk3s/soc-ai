@@ -217,7 +217,7 @@ def local_feed_health(
 class DataSourceOut(BaseModel):
     id: str
     name: str
-    category: str  # "Grid" | "Local feed" | "Online lookup" | "External service"
+    category: str  # "Grid" | "Local feed" | "Online lookup" | "MISP server"
     egress: str  # "none" | "on-lookup"
     enabled: bool  # the source would actually be used (flag on + key present if needed)
     present: bool  # local data exists / the service is configured
@@ -313,7 +313,7 @@ def _grid_row(settings: Settings, grid: Mapping[str, Mapping[str, Any]] | None) 
     elif not so.get("ok"):
         state, reason = (
             "partial",
-            "The health probe cannot reach the Security Onion API. soc-ai reads the grid. "
+            "The health probe cannot reach Security Onion. soc-ai reads the grid. "
             "Acknowledgements and cases fail.",
         )
     else:
@@ -423,7 +423,7 @@ def collect_data_sources(
         DataSourceOut(
             id="misp",
             name="MISP (threat-intel matches)",
-            category="External service",
+            category="MISP server",
             egress="on-lookup",
             enabled=misp_on,
             present=misp_on,

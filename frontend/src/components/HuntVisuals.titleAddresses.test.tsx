@@ -20,14 +20,14 @@ const mapTable = () => screen.getByText(/^Host and finding map ·/).closest('tab
 describe('HuntVisuals, the addresses of the finding titles', () => {
   it('counts the external address in the header and lists it in the table', () => {
     mount([finding({ title: 'Partial evidence: 10.20.50.41 to 198.51.100.249', hosts: ['10.20.50.41'] })]);
-    expect(screen.getByText('1 finding · 1 host · 1 external address')).toBeInTheDocument();
+    expect(screen.getByText('1 finding · 1 host · 1 more external address in a title')).toBeInTheDocument();
     expect(within(mapTable()).getByText('Other addresses in the title')).toBeInTheDocument();
     expect(within(mapTable()).getByText('198.51.100.249')).toBeInTheDocument();
   });
 
   it('counts the internal and the external addresses apart, with no host', () => {
     mount([finding({ title: '10.20.50.11 to 10.20.50.21 and 203.0.113.9' })]);
-    expect(screen.getByText('1 finding · 0 hosts · 2 internal addresses · 1 external address')).toBeInTheDocument();
+    expect(screen.getByText('1 finding · 0 hosts · 2 internal addresses in titles · 1 external address in a title')).toBeInTheDocument();
   });
 
   it('NEGATIVE CONTROL: adds no count and no column when no title names another address', () => {

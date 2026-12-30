@@ -72,13 +72,13 @@ function mount(at = '/campaigns/7') {
 
 /** The fold of a table, found by its button. */
 function fold(title: string): HTMLElement {
-  const button = screen.getByRole('button', { name: new RegExp(`^(Expand|Collapse) ${title}$`) });
+  const button = screen.getByRole('button', { name: title });
   return button.closest('[data-open]') as HTMLElement;
 }
 
 /** Open a closed fold and give it back. */
 function openFold(title: string): HTMLElement {
-  fireEvent.click(screen.getByRole('button', { name: `Expand ${title}` }));
+  fireEvent.click(screen.getByRole('button', { name: title, expanded: false }));
   return fold(title);
 }
 
@@ -298,7 +298,7 @@ describe('CampaignDetail', () => {
       const f = fold(title);
       expect(f).toHaveAttribute('data-testid', testId);
       expect(f).toHaveAttribute('data-open', 'false');
-      const button = within(f).getByRole('button', { name: `Expand ${title}` });
+      const button = within(f).getByRole('button', { name: title, expanded: false });
       expect(button).toHaveAttribute('aria-expanded', 'false');
       if (count === null) expect(within(f).queryByTestId(`${testId}-count`)).toBeNull();
       else expect(within(f).getByTestId(`${testId}-count`)).toHaveTextContent(count);
@@ -315,7 +315,7 @@ describe('CampaignDetail', () => {
 
     const members = openFold('Investigations');
     expect(members).toHaveAttribute('data-open', 'true');
-    expect(within(members).getByRole('button', { name: 'Collapse Investigations' })).toHaveAttribute(
+    expect(within(members).getByRole('button', { name: 'Investigations', expanded: true })).toHaveAttribute(
       'aria-expanded',
       'true',
     );
@@ -324,7 +324,7 @@ describe('CampaignDetail', () => {
     // dividers (review 2026-12-05, objects-8).
     expect(members.querySelectorAll('.rounded-panel')).toHaveLength(0);
     expect(screen.getByTestId('campaign-folds')).toContainElement(members);
-    fireEvent.click(within(members).getByRole('button', { name: 'Collapse Investigations' }));
+    fireEvent.click(within(members).getByRole('button', { name: 'Investigations', expanded: true }));
     expect(screen.queryByTestId('campaign-members')).toBeNull();
   });
 
@@ -845,7 +845,8 @@ describe('CampaignDetail', () => {
     expect(screen.queryByTestId('stage-ladder')).toBeNull();
     expect(screen.queryByTestId('attack-graph')).toBeNull();
     expect(screen.queryByTestId('campaign-timeline')).toBeNull();
-    expect(screen.queryByRole('button', { name: /^Expand / })).toBeNull();
+    expect(screen.queryByRole('button', { expanded: false })).toBeNull();
+    expect(screen.getByTestId('campaign-folds')).toBeEmptyDOMElement();
   });
 
   it('draws the page from a server of the earlier release with no graph', async () => {
@@ -940,7 +941,7 @@ describe('CampaignDetail', () => {
     mount();
     await screen.findByTestId('campaign-header');
     // Open every fold, and show the tooltip of an arrow, of a machine and of a mark.
-    for (const button of screen.getAllByRole('button', { name: /^Expand / })) fireEvent.click(button);
+    for (const button of screen.getAllByRole('button', { expanded: false })) fireEvent.click(button);
     const texts: string[] = [];
     const take = () => {
       texts.push(document.body.textContent ?? '');

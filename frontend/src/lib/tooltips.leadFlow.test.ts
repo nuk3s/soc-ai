@@ -50,7 +50,8 @@ describe('a hunt is the subject of an investigation', () => {
         'that the finding cites. The investigation ends in a verdict and recommended actions.',
     );
     expect(TIP.DEFINE_HUNT).toContain(
-      'When the hunt ends, soc-ai investigates each threat finding that names an entity',
+      'After the hunt, soc-ai investigates each threat finding that names a machine, an ' +
+        'address, a user or a domain, unless a campaign holds the finding.',
     );
     // Negative control: no sentence offers "promote" as an act.
     for (const s of [TIP.ACTION_HUNT, TIP.LEAD_ACTIONS_LINE, TIP.DEFINE_LEAD, TIP.DEFINE_HUNT]) {

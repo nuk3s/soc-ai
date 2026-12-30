@@ -36,6 +36,7 @@ import {
 import { AskSocAiButton, investigationStarters } from '../components/AskPanel';
 import { AuthorizedActivityDialog } from '../components/AuthorizedActivityDialog';
 import { ConfidenceRing } from '../components/ConfidenceRing';
+import { CitedLines } from '../components/CitedLines';
 import { DocumentChip, DocumentDrawer, type CitedField } from '../components/DocumentDrawer';
 import { StepRows } from '../components/StepRows';
 import { DraftDetectionPane } from '../components/DraftDetectionPane';
@@ -58,6 +59,7 @@ import {
   CasesText,
   PairCasesLine,
   escalateSpent,
+  useHold,
   type ActionDecision,
   type ActionDismissalState,
 } from '../components/ActionCard';
@@ -88,7 +90,7 @@ import {
 } from '../lib/api';
 import { campaignHolds, stateWaits } from '../lib/campaignDecision';
 import { OPEN_CAMPAIGN, campaignDecidedNoWait } from '../lib/campaignWords';
-import { ackMarkState, ackMessage, escalateMessage } from '../lib/groupWriteMessages';
+import { READ_INCOMPLETE, ackMarkState, ackMessage, escalateMessage } from '../lib/groupWriteMessages';
 import { AUTHORIZED_MARK, authorizedSentence, markHolds } from '../lib/authorizedActivity';
 import { actorWords } from '../lib/personWords';
 import { plural } from '../lib/plural';
@@ -128,6 +130,7 @@ import { useAsync } from '../lib/useAsync';
 import { useSettingsLinks } from '../shell/settingsLinks';
 import { useMediaQuery } from '../lib/useMediaQuery';
 import { useChat, useChatScope } from '../lib/chatScope';
+import { useVisitFold } from '../lib/visitFolds';
 import { useDialogOverDrawer, useInlineConfirmFocus } from '../lib/useInlineConfirmFocus';
 import { DRAWER_ESCALATE_TITLE, JOIN_SENTENCE } from '../lib/escalateScope';
 import { citedEventIds, splitEventIds } from '../lib/eventIds';
@@ -136,7 +139,7 @@ import { DemoRefusal, actionsClosed, demoRefusal, useActionsClosed, useDemo } fr
 import { useDemoCopy } from '../lib/demoCopy';
 import { withCaseNote } from '../lib/demoWords';
 import { errorDismissedLine } from '../lib/errorDismissal';
-import { stepTimeUtc, utcTimesInText } from '../lib/timeRange';
+import { stepTimeUtc, utcTimesInText, utcStamp } from '../lib/timeRange';
 import { VERDICT } from '../lib/tokens';
 import type {
   AlertMeta,
@@ -220,6 +223,9 @@ interface InvestigationProps {
    *  escalate of the rule here, out of the strip of the drawer that holds
    *  Next. */
   waitsExtra?: ReactNode;
+  /** A block of the page that stands right after the brief. The page puts the
+   *  campaign strip here on a phone (CI-42). */
+  afterBrief?: ReactNode;
   /** Stop the investigation in progress. The drawer passes it. */
   onCancelRun?: () => void;
   cancelling?: boolean;
@@ -313,7 +319,10 @@ export const CANCEL_TITLE =
 
 /** The title of a step as the page states it. */
 export function stepTitle(step: Pick<TimelineStep, 'title'>): string {
-  return OLD_CANCEL_TITLE.test(step.title.trim()) ? CANCEL_TITLE : step.title;
+  if (OLD_CANCEL_TITLE.test(step.title.trim())) return CANCEL_TITLE;
+  // The group of the step reads "Verdict" beside it (AL-12). The server title
+  // keeps the word for its other readers.
+  return step.title.replace(/^Verdict: (.)/, (_all, first: string) => first.toUpperCase());
 }
 
 /** The fewest follow-up queries in a row that fold into one line. */
@@ -360,13 +369,6 @@ function fmt(s: number) {
   const m = Math.floor(s / 60);
   const x = s % 60;
   return `${m < 10 ? '0' : ''}${m}:${x < 10 ? '0' : ''}${x}`;
-}
-
-/** "1m 19s" / "42s": the backend's elapsed-label shape, from the live ticker. */
-function durationLabel(s: number) {
-  const m = Math.floor(s / 60);
-  const x = s % 60;
-  return m > 0 ? `${m}m ${x}s` : `${x}s`;
 }
 
 /** The banner on a run a newer run replaced (dogfood 2026-10-06,
@@ -429,8 +431,8 @@ export function headlineUnresolvedNote(unresolved: number, fields: readonly stri
  *  attempted." The server writes "Impact: attempted.", and the list row of
  *  the same investigation read "Attack attempted" (walk 2026-11-23, Q12). A
  *  line that does not state the impact of the run keeps its words. `stage` is
- *  the stage of the campaign of the investigation: below Access the line says
- *  that the target answered (CI-06). */
+ *  the stage that the investigation proves: below Access the line says that
+ *  the target answered (CI-06, CI2-11). */
 export function firstLineChipWords(line: string, impact: string, stage?: CampaignStage | null): string {
   const meta = impactWords(impact, stage);
   return meta ? line.replace(`Impact: ${impact}.`, `${meta.label}.`) : line;
@@ -450,22 +452,27 @@ export function analystVerdictOf(
  *  page then reads the resolution of this run. */
 export function standingAnalystOf(
   inv: Pick<Inv, 'id' | 'resolution' | 'verdict' | 'standingAnalystVerdict'>,
-): { verdict: string; by: string; investigationId: string } | null {
+): { verdict: string; by: string; investigationId: string; at?: string | null } | null {
   const s = inv.standingAnalystVerdict;
-  if (s) return { verdict: s.verdict, by: s.by || 'An analyst', investigationId: s.investigationId };
+  if (s) return { verdict: s.verdict, by: s.by || 'An analyst', investigationId: s.investigationId, at: s.at };
   const own = analystVerdictOf(inv);
   return own ? { ...own, investigationId: inv.id } : null;
 }
 
 /** The note on a run whose alert carries an analyst verdict on another run. */
-export function standingAnalystSentence(a: { verdict: string; by: string }): string {
-  return `${a.by} set the verdict of this alert to ${verdictLabel(a.verdict).toLowerCase()} on another investigation. That verdict stands.`;
+export function standingAnalystSentence(a: { verdict: string; by: string; at?: string | null }): string {
+  const when = a.at ? ` at ${utcStamp(a.at)}` : '';
+  return `${a.by} set the verdict of this alert to ${verdictLabel(a.verdict).toLowerCase()} on another investigation${when}. That verdict stands.`;
 }
 
 /** The wait of an analyst verdict that is not settled and has no question. */
 export function analystWaitLine(verdict: string): string {
   return `This ${verdictLabel(verdict).toLowerCase()} verdict keeps the investigation in Needs you.`;
 }
+
+/** The silence on the reputation is no clean result (P-10). */
+export const REPUTATION_UNCHECKED =
+  'soc-ai did not check the reputation of the addresses. No malware feed was loaded.';
 
 /** The effect of the close beside its button. */
 export const ANALYST_CLOSE_EFFECT = 'The close takes the investigation out of Needs you. The verdict stays.';
@@ -858,6 +865,7 @@ export function Investigation({
   menuItems,
   menuReplace,
   waitsExtra,
+  afterBrief,
   onCancelRun,
   cancelling = false,
 }: InvestigationProps) {
@@ -918,7 +926,6 @@ export function Investigation({
   // The runs of follow-up queries that the analyst unfolded (triage-9).
   const [openRuns, setOpenRuns] = useState<Record<string, boolean>>({});
   const [flashStep, setFlashStep] = useState<string | null>(null);
-  const [timelineOpen, setTimelineOpen] = useState(true);
   const [reasoningOpen, setReasoningOpen] = useState(false);
   // The page reads the stored record of a case write while its card waits on
   // the answer (range walk 2026-11-22, w5). The card of an escalate read
@@ -1058,6 +1065,9 @@ export function Investigation({
   const diedWithNoVerdict = inv.status === 'error' && inv.verdict === 'untriaged';
   // Only spin while genuinely in-flight (not once we've decided it's stuck).
   const running = investigating && !stuck;
+  // The steps lead while soc-ai works. After the end they are a record, so the
+  // timeline is closed at the load (P-14).
+  const [timelineOpen, setTimelineOpen] = useVisitFold(`${inv.id}:timeline`, investigating);
   // A newer run replaced this one. The page stays a record: it names the
   // newer run and its verdict, and every write on it is off. A failed run
   // has its own forward link in the failure panel, unless an analyst set a
@@ -1132,9 +1142,13 @@ export function Investigation({
   const rawFirstLine = (inv as { firstLine?: unknown }).firstLine;
   const rawImpact = (inv as { impact?: unknown }).impact;
   const statesImpact = rawImpact === 'succeeded' || rawImpact === 'attempted' || rawImpact === 'none';
+  // The stage of the investigation, as the campaign page reads it. An earlier
+  // server sends the stage of the campaign only.
+  const impactStage =
+    inv.campaign?.investigationStage === undefined ? inv.campaign?.stage : inv.campaign.investigationStage;
   const firstLine =
     statesImpact && typeof rawFirstLine === 'string' && rawFirstLine.trim()
-      ? firstLineChipWords(rawFirstLine.trim(), rawImpact, inv.campaign?.stage)
+      ? firstLineChipWords(rawFirstLine.trim(), rawImpact, impactStage)
       : null;
   // The headline in plain words: field paths out, tool ids named in words.
   const headline = plainHeadline(split ? split.headline : inv.rationale ?? '', citedIds);
@@ -1195,6 +1209,13 @@ export function Investigation({
   const unresolvedIds = new Set(
     (inv.citations ?? []).filter((c) => c.kind === 'id' && c.resolved === false).map((c) => (c.target ?? '').trim()),
   );
+  // The cited records that the page holds with their facts. A citation can name
+  // a Zeek uid, so it joins its entry on `citedAs` (P-10).
+  const foundIds = citedIds.filter((id) => !unresolvedIds.has(id));
+  const entryIdOf = new Map(
+    (inv.eventTimeline?.entries ?? []).flatMap((e) => [e.id, ...(e.citedAs ?? [])].map((id) => [id, e.id] as const)),
+  );
+  const citedLineIds = Array.from(new Set(foundIds.flatMap((id) => entryIdOf.get(id) ?? [])));
   const unresolvedCount = (inv.citations ?? []).filter((c) => c.resolved === false).length;
   // The fields that the headline names and that did not resolve (B1). The
   // headline then carries a note: it rests on a fact that the validator did
@@ -1261,7 +1282,6 @@ export function Investigation({
     // then the permalink doesn't reset the timer to 0:00.
     setElapsed(inv.elapsedSec ?? 0);
     setGraphOpen(false); // always start collapsed — the bar narrative carries the gist
-    setTimelineOpen(true);
     setOverrideOpen(false);
     setOverrideVerdictVal('');
     setOverrideRationale('');
@@ -1319,17 +1339,30 @@ export function Investigation({
   const overridden = inv.resolution?.resolved_via === 'manual';
   // The override that the brief states: the receipt of this tab, else the
   // stored resolution (triage-x2).
-  const shownOverride: { by: string; at: string | null; to: string; from: string | null } | null =
-    overrideReceipt && overrideReceipt.inv === inv.id
+  // A person can also set the verdict in chat, and the line then says so
+  // (P-09). A verdict of the chat after the receipt of this tab replaces it.
+  const chatSetAt =
+    inv.resolution?.resolved_via === 'chat' ? new Date(zonedServerTime(inv.resolution.resolved_at ?? '')).getTime() : null;
+  const tabReceipt =
+    overrideReceipt?.inv === inv.id && !(chatSetAt && chatSetAt > new Date(overrideReceipt.at).getTime())
       ? overrideReceipt
-      : overridden
+      : null;
+  const setInChat = !tabReceipt && inv.resolution?.resolved_via === 'chat';
+  const shownOverride: { by: string; at: string | null; to: string; from: string | null } | null =
+    tabReceipt
+      ? tabReceipt
+      : analystVerdict
         ? {
-            by: inv.resolution!.resolved_by || 'An analyst',
+            by: analystVerdict.by,
             at: inv.resolution!.resolved_at ? zonedServerTime(inv.resolution!.resolved_at) : null,
             to: inv.verdict,
             from: inv.resolution!.original_verdict ?? null,
           }
         : null;
+  // An escalate with no answer holds the next one. The step "Escalate to case"
+  // of a comment opens the confirm of the escalate card, and that card offers
+  // no write during the hold (CI2-02).
+  const escalateHeld = useHold(inv.actions.find((x) => x.tag === 'escalate' && x.heldUntil)?.heldUntil) !== null;
   // The one line of a gate that changed the verdict. An analyst verdict and a
   // pipeline error replace the verdict of the gate, so they show no line.
   const gateChange = !isFallback && !overridden ? inv.verdictChange ?? null : null;
@@ -1741,7 +1774,13 @@ export function Investigation({
   // doc, and the API refuses that path (Task 6b). A finding run with no
   // finding to re-run shows no Re-run. Deep re-run stays an alert-run
   // control: the promote route has no deep variant.
-  const showRerun = inv.kind !== 'hunt' || (!!findingRun && !running);
+  // The block of a failed investigation holds the button itself, and the page
+  // showed two buttons of one name (AL2-13). That block has no button for a
+  // hunt pointer and for a cause that a new investigation cannot change.
+  const failure = inv.status === 'error' ? inv.failure ?? null : null;
+  const noRerunAdvice = !!inv.supersededBy || !!failure?.permanent;
+  const failedCardRerun = failed && !huntPointer && !noRerunAdvice;
+  const showRerun = !failedCardRerun && (inv.kind !== 'hunt' || (!!findingRun && !running));
   if (inv.kind !== 'hunt' && wasHeuristic) {
     moreItems.push({
       key: 'deep-rerun',
@@ -2117,11 +2156,6 @@ export function Investigation({
           elapsed <span className="font-mono text-text">{fmt(elapsed)}</span>
         </div>
       </div>
-      <div className="mt-2 flex items-center gap-2 text-meta text-dim">
-        <span>steps</span> <span className="font-mono text-text-2">{inv.timeline.length}</span>
-        <span className="text-ghost">·</span> <span>tool calls</span>{' '}
-        <span className="font-mono text-text-2">{tools}</span>
-      </div>
       <div className="mt-3 flex flex-col gap-1.5 text-body text-dim">
         {inv.timeline.slice(-3).map((s) => {
           const failed = failedToolStep(s);
@@ -2155,7 +2189,7 @@ export function Investigation({
         ) : (
           runEstimate(inv.typicalRun)
         )}{' '}
-        You can close this page. The bell lists the investigation when it ends.
+        {`You can close this ${layout}.`} The bell lists the investigation when it ends.
       </div>
       {onCancelRun && !noCancel && (
         <div className="mt-3">
@@ -2195,8 +2229,6 @@ export function Investigation({
   // real cause, and advised a re-run for a cause no re-run can change: an
   // alert that is no longer in the grid. A run a later run already replaced
   // needs no re-run either (D1).
-  const failure = inv.status === 'error' ? inv.failure ?? null : null;
-  const noRerunAdvice = !!inv.supersededBy || !!failure?.permanent;
   const tryAgain = huntPointer
     ? 'Open an investigation on it again from its hunt.'
     : INVESTIGATE_FOR_VERDICT;
@@ -2209,6 +2241,10 @@ export function Investigation({
         ? `${failureCause(failKind)} ${huntPointer ? tryAgain : failureAction(failKind)}`
         : `The investigation reached no verdict. soc-ai recorded no cause. ${tryAgain}`;
 
+  // The store writes "cancelled" only for a cancel by a person. A restart gives
+  // "interrupted" (CI2-03). The store holds no name for the cancel.
+  const cancelledBy = 'A person cancelled this investigation before it finished.';
+
   // The words of an investigation that failed after its report. The words of
   // each cause say that there is no verdict, so they do not show. The receipt
   // of an analyst names the verdict before, so the card does not.
@@ -2216,7 +2252,7 @@ export function Investigation({
   const keptSentence = [
     failedAfter,
     `The verdict of the report is ${verdictLabel(inv.verdict).toLowerCase()}.`,
-    cancelled ? 'An operator cancel or a service restart stopped it.' : interrupted ? 'The service restarted.' : '',
+    cancelled ? cancelledBy : interrupted ? 'The service restarted.' : '',
     inv.status === 'error' && !failure ? 'soc-ai recorded no cause.' : '',
     inv.supersededBy
       ? ''
@@ -2286,7 +2322,7 @@ export function Investigation({
               interrupted
                 ? ' The service restarted during the investigation.'
                 : cancelled
-                  ? ' An operator cancel or a service restart stopped the investigation before it finished.'
+                  ? ` ${cancelledBy}`
                   : ''
             }`
           : reportKept
@@ -2300,9 +2336,7 @@ export function Investigation({
               ? `There is no verdict. The service restarted during the investigation. ${INVESTIGATE_FOR_VERDICT}`
               : `There is no verdict. The service restarted during the investigation. soc-ai investigates this alert again if Auto-Investigate is on. ${INVESTIGATE_FOR_VERDICT}`
           : cancelled
-            ? huntPointer
-              ? 'The investigation reached no verdict. An operator cancel or a service restart stopped it before it finished. Open an investigation on it again from its hunt.'
-              : `The investigation reached no verdict. An operator cancel or a service restart stopped it before it finished. ${INVESTIGATE_FOR_VERDICT}`
+            ? `${cancelledBy} ${tryAgain}`
             : stuck && inv.status === 'investigating'
               ? `The investigation made no progress for 5 minutes. It may have stalled. ${tryAgain}`
               : failureSentence}
@@ -2340,7 +2374,7 @@ export function Investigation({
       <div className="mt-4 flex flex-wrap items-center gap-2">
         {huntPointer ? (
           !inv.supersededBy && reRunOrPromoteLine('text-body leading-[1.5] text-dim')
-        ) : noRerunAdvice ? null : (
+        ) : !failedCardRerun ? null : (
           <Button
             variant={analystVerdict ? 'secondary' : 'primary'}
             onClick={reRun}
@@ -2635,7 +2669,10 @@ export function Investigation({
   ) : null;
 
   const whyEl = (
-    <BriefSection label="Why soc-ai investigated" testId="investigation-why">
+    <BriefSection
+      // With no finding and no hunt, the block holds the facts of the alert only (AL-31).
+      label={promotedFindingEl || huntSubjectEl || inv.kind === 'hunt' || inv.huntId ? 'Why soc-ai investigated' : 'The alert'}
+      testId="investigation-why">
       <div className="flex flex-col gap-2">
         {promotedFindingEl}
         {huntSubjectEl}
@@ -2669,8 +2706,10 @@ export function Investigation({
   // action to the bottom edge of the window (panel 1.6.2, U2). In the drawer
   // the summary and the check of the validator stand below the action. The
   // headline and the limits of the verdict stay above it. With no headline
-  // the summary is the answer, so it stays.
-  const summaryBelow = layout === 'drawer' && !isFallback && !overridden && !!shownHeadline;
+  // the summary is the answer, so it stays. Beside a text of the model the
+  // summary is the reason of the gate, and the line "Verdict change" leaves
+  // that reason to it, so it stays too (CI2-08).
+  const summaryBelow = layout === 'drawer' && !isFallback && !overridden && !!shownHeadline && !modelWrote;
 
   // The summary with its citations. A fallback's stored summary is the
   // exception text; the pipeline-error block says what an analyst needs.
@@ -2780,18 +2819,17 @@ export function Investigation({
         {shownOverride && (
           <div className="mt-2">
             <Receipt testId="override-receipt" who={shownOverride.by} at={shownOverride.at}>
-              {`set the verdict to ${verdictLabel(shownOverride.to).toLowerCase()}.`}
+              {`set the verdict to ${verdictLabel(shownOverride.to).toLowerCase()}${setInChat ? ' in chat' : ''}.`}
               {shownOverride.from && shownOverride.from !== 'untriaged' && shownOverride.from !== shownOverride.to
                 ? ` The verdict before was ${verdictLabel(shownOverride.from).toLowerCase()}.`
                 : ''}
             </Receipt>
             {earlierEl}
             <p data-testid="override-change-hint" className="mt-1 text-meta text-dim">
-              To change this verdict, use Override verdict again.
+              {setInChat ? 'To change this verdict, use Override verdict.' : 'To change this verdict, use Override verdict again.'}
             </p>
           </div>
         )}
-        {!shownOverride && analystVerdict && earlierEl.length > 0 && <div className="mt-2">{earlierEl}</div>}
         {standingAnalystEl && <div className="mt-2">{standingAnalystEl}</div>}
         {/* A gate changed the verdict. This one line states the change (review
             2026-11-12). It adds the reason only when the headline above is
@@ -2916,7 +2954,11 @@ export function Investigation({
       // another one (CI-49).
       <BriefSection label={analystVerdict ? 'Evidence that soc-ai cited' : 'Cited evidence'}>
         <div data-testid="cited-evidence" data-tour="investigation-evidence" className="flex flex-wrap items-center gap-1.5 text-meta text-faint">
-          {citedIds.filter((id) => !unresolvedIds.has(id)).map((id) => (
+          {/* One readable line for each record, before the chips (P-10). */}
+          {citedLineIds.length > 0 && (
+            <CitedLines ids={citedLineIds} entries={inv.eventTimeline?.entries ?? []} className="w-full" />
+          )}
+          {foundIds.filter((id) => !entryIdOf.has(id)).map((id) => (
             <DocumentChip key={id} id={id} />
           ))}
           {/* A field the verdict cites, in words with its value when the
@@ -3072,6 +3114,13 @@ export function Investigation({
           the right column does not state it a second time (triage-4). */}
       {isFallback ? null : confidenceEl}
       {citedEvidenceEl}
+      {inv.reputationUnchecked && !isFallback && (
+        <BriefSection label="Reputation">
+          <p data-testid="reputation-unchecked" className="max-w-[48ch] text-meta text-dim" style={{ textWrap: 'pretty' }}>
+            {REPUTATION_UNCHECKED}
+          </p>
+        </BriefSection>
+      )}
     </div>
   );
 
@@ -3319,7 +3368,7 @@ export function Investigation({
   // step opens the card that it tested. It called the escalate of the chat,
   // which picks its card from the stored record. After an Undo of a stored
   // dismissal the two picked differently, and the link did nothing (C7).
-  const escalateFirstCard = supersededLock
+  const escalateFirstCard = supersededLock || escalateHeld
     ? undefined
     : inv.actions.find((x) => x.tag === 'escalate' && !x.applied && !x.blockedReason && !dismissalOf(x) && !actions[x.id]);
   const escalateFirst = escalateFirstCard ? () => openCardConfirm(escalateFirstCard) : undefined;
@@ -3538,7 +3587,7 @@ export function Investigation({
             // The press had nothing to write and recorded the decision.
             const done = r.recorded === true && r.acked === 0 && r.failed === 0;
             return {
-              text: done ? SETTLED_RECORDED : ackMessage(r, inv.name),
+              text: !done ? ackMessage(r, inv.name) : r.read_incomplete ? `${SETTLED_RECORDED} ${READ_INCOMPLETE}` : SETTLED_RECORDED,
               wrote: r.acked > 0,
               failed: r.failed > 0,
               done,
@@ -3556,7 +3605,7 @@ export function Investigation({
             cases: [...(r.cases ?? []), ...(r.joined_cases ?? []), ...(r.existing_cases ?? [])],
             // The press left an alert that a new press can put on a case, and
             // the message asks for that press, so the button stays.
-            more: r.failed > 0 || (r.remaining ?? 0) > 0 || (r.retry_now ?? 0) > 0 || (r.case_unread ?? 0) + (r.case_waits ?? 0) + (r.case_unsure ?? 0) > 0 || (r.found_cases?.length ?? 0) > 0,
+            more: r.failed > 0 || (r.remaining ?? 0) > 0 || !!r.read_incomplete || (r.retry_now ?? 0) > 0 || (r.case_unread ?? 0) + (r.case_waits ?? 0) + (r.case_unsure ?? 0) > 0 || (r.found_cases?.length ?? 0) > 0,
           }));
     call
       .then(({ text, wrote, failed, done, whole, cases, more }) => {
@@ -3625,12 +3674,24 @@ export function Investigation({
         <p className="mb-2.5 max-w-[80ch] text-body text-text-2">
           The investigation recommended no automatic actions.{' '}
           {recordsOnly(settledScope)
-            ? `Security Onion already holds the alerts of this rule as acknowledged or on a case. Press ${RECORD_AS_DONE} to record your decision. `
+            ? `${
+                settledScope?.read_incomplete
+                  ? 'Each alert of this rule that soc-ai read is already acknowledged or on a case.'
+                  : 'Security Onion already holds the alerts of this rule as acknowledged or on a case.'
+              } Press ${RECORD_AS_DONE} to record your decision. `
             : settledHold || settledScope?.count === 0
               ? null
               : 'Acknowledge this alert group to close it. '}
           {!caseSettled && 'Escalate this alert group to open a Security Onion case.'}
         </p>
+        {/* The count of the button can be too low, also at 0. The hover of the
+            button said it, and a phone has no hover (X-05). The answer of a
+            press says it too, and the bar says it one time. */}
+        {settledScope?.read_incomplete && !settledMsg?.text.includes(READ_INCOMPLETE) && (
+          <p data-testid="settled-read-incomplete" className="mb-2.5 max-w-[80ch] text-body text-warn">
+            {READ_INCOMPLETE}
+          </p>
+        )}
         <SettledCase
           cases={inv.alertCases ?? []}
           complete={inv.alertCasesComplete ?? false}
@@ -3828,9 +3889,9 @@ export function Investigation({
     <CollapsibleSection
       title="Investigation timeline"
       tour="investigation-timeline"
-      meta={`${plural(inv.timeline.length, 'step')} · ${running ? durationLabel(elapsed) : inv.elapsedLabel}`}
+      meta={`${plural(inv.timeline.length, 'step')}${running ? '' : ` · ${inv.elapsedLabel}`}`}
       open={timelineOpen}
-      onToggle={() => setTimelineOpen((o) => !o)}
+      onToggle={() => setTimelineOpen(!timelineOpen)}
     >
       <Panel>
         {foldTimeline(inv.timeline).map((item) => {
@@ -3911,9 +3972,20 @@ export function Investigation({
 
   // The documents of the run in event time, in UTC, with the waves (change D).
   // It sits above the step timeline. The server sends none while the run
-  // runs, and none when fewer than two documents have a stored time.
+  // runs, and none when no cited document has a stored time.
+  // The cited line states the one event of a list of one: its time, type, ends
+  // and words. The section then stands only for a fact that the line does not
+  // state: how long the event lasted, or a cited event with no time (P-10).
   const eventTimeline = inv.eventTimeline;
-  const eventTimelineEl = eventTimeline?.entries.length ? (
+  const only = eventTimeline?.entries.length === 1 ? eventTimeline.entries[0] : null;
+  const onlyRepeats =
+    !!only &&
+    !isFallback &&
+    citedLineIds.includes(only.id) &&
+    !(only.end && new Date(only.end).getTime() > new Date(only.at).getTime()) &&
+    !eventTimeline?.untimed &&
+    !eventTimeline?.omitted;
+  const eventTimelineEl = eventTimeline?.entries.length && !onlyRepeats ? (
     <CollapsibleSection title="Event timeline" meta={eventTimelineMeta(eventTimeline)}>
       <EventTimelinePanel timeline={eventTimeline} />
     </CollapsibleSection>
@@ -4223,12 +4295,12 @@ export function Investigation({
       judgesFinding={judgesFinding}
     />
   ) : inv.alert ? (
-    <AlertDetailsPanel alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} />
+    <AlertDetailsPanel invId={inv.id} alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} />
   ) : null;
   const drawerAlertEl =
     !huntSubject && inv.alert ? (
       <div data-testid="drawer-alert-details">
-        <AlertDetailsPanel alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} brief />
+        <AlertDetailsPanel invId={inv.id} alert={inv.alert} sev={inv.sev} kind={inv.kind} entities={inv.entities} windowHours={inv.hostContextWindowHours} brief />
       </div>
     ) : null;
   const failedAlert = !huntSubject && !!inv.alert;
@@ -4258,7 +4330,7 @@ export function Investigation({
   ) : inv.hostContext?.length ? (
     <HostContextPanel
       host="Both ends"
-      summary={`${Math.max(inv.hostContext.length, inv.hostSignalsTotal ?? 0)} alert types on either end of this alert${hostWindow}`}
+      summary={`${plural(Math.max(inv.hostContext.length, inv.hostSignalsTotal ?? 0), 'rule')} on either end of this alert${hostWindow}`}
       sections={[{ label: `Alerts on either end of this alert${hostWindow}`, signals: inv.hostContext, total: inv.hostSignalsTotal }]}
       gap={inv.hostContextGap ? 'soc-ai could not read all alerts on these hosts.' : undefined}
     />
@@ -4444,33 +4516,35 @@ export function Investigation({
         ? `failed after ${inv.elapsedLabel}`
         : `${inv.status} after ${inv.elapsedLabel}`;
   const eventAt = noEventTime ? null : inv.meta?.eventAt || inv.meta?.ranAt || null;
+  const metaParts: ReactNode[] = [
+    investigationTypeWords(noEventTime && inv.kind === 'suricata' ? 'alert' : inv.kind, !!inv.promotedFinding),
+    eventAt && (
+      <>
+        {'event '}
+        <span className="font-mono"><UtcTime iso={eventAt} seconds={false} /></span>
+      </>
+    ),
+    statusWords,
+    inv.meta?.ranBy && `started by ${actorWords(inv.meta.ranBy)}`,
+  ].filter(Boolean);
+  // A dot and the words after it are one block, so a wrap moves both. At
+  // 390 px a line ended with the dot of the next part (CI-43). The dot stands
+  // in a gutter of 8 px at the left of each part. The box cuts that gutter at
+  // the start of a line, so no line starts with a dot (AL2-08).
   const metaEl = (
-    <>
-      {investigationTypeWords(noEventTime && inv.kind === 'suricata' ? 'alert' : inv.kind, !!inv.promotedFinding)}
-      {/* A dot and the words after it are one block, so a wrap moves both. At
-          390 px a line ended with the dot of the next part (CI-43). */}
-      {eventAt && (
-        <>
-          {' '}
-          <span className="inline-block">
-            {'· event '}
-            <span className="font-mono"><UtcTime iso={eventAt} seconds={false} /></span>
-          </span>
-        </>
-      )}
-      {statusWords && (
-        <>
-          {' '}
-          <span className="inline-block">{`· ${statusWords}`}</span>
-        </>
-      )}
-      {inv.meta?.ranBy ? (
-        <>
-          {' '}
-          <span className="inline-block">{`· started by ${actorWords(inv.meta.ranBy)}`}</span>
-        </>
-      ) : null}
-    </>
+    <span className="block overflow-x-clip">
+      <span className="-ml-2 block">
+        {metaParts.map((part, i) => (
+          <Fragment key={i}>
+            {i > 0 && ' '}
+            <span data-meta-part className="inline-block pl-2">
+              {i > 0 && <span className="-ml-2 inline-block w-2">{'· '}</span>}
+              {part}
+            </span>
+          </Fragment>
+        ))}
+      </span>
+    </span>
   );
   // A run in progress states itself in the running block, under a sweep of
   // the top edge of the brief. A failed run states its end here.
@@ -4518,7 +4592,8 @@ export function Investigation({
       {failed ? (
         <>
           {analystVerdict && answerEl}
-          <BriefSection label="soc-ai verdict" testId={analystVerdict ? 'investigation-failure' : 'investigation-answer'}>
+          {/* The block states no verdict, so its label promises none (AL2-13). */}
+          <BriefSection label="Result" testId={analystVerdict ? 'investigation-failure' : 'investigation-answer'}>
             {!analystVerdict && standingAnalystEl && <div className="mb-3">{standingAnalystEl}</div>}
             {failedEl}
           </BriefSection>
@@ -4552,6 +4627,7 @@ export function Investigation({
     return (
       <div className="mx-auto max-w-workstation font-sans text-text">
         {briefEl}
+        {afterBrief}
         {failed ? (
           // Whatever partial steps ran before the failure are still useful. The
           // analyst decides by hand, so the facts of the alert show too (CI-36).
@@ -4820,6 +4896,7 @@ function EndpointValue({ value, entities, empty }: { value: string; entities?: E
 const DATA_ROWS = new Set(['sid', 'source', 'dest', 'user', 'host', 'alert time']);
 
 function AlertDetailsPanel({
+  invId,
   alert,
   sev,
   kind,
@@ -4827,6 +4904,8 @@ function AlertDetailsPanel({
   brief = false,
   windowHours = null,
 }: {
+  /** The investigation that holds the fold of the panel. */
+  invId: string;
   alert: AlertMeta;
   sev?: Severity;
   kind: DetectionKind;
@@ -4839,6 +4918,8 @@ function AlertDetailsPanel({
 }) {
   const [copied, setCopied] = useState(false);
   const [allFields, setAllFields] = useState(!brief);
+  // Closed at the load: the brief states the rule and both ends (P-14).
+  const [open, setOpen] = useVisitFold(`${invId}:alert`, false);
 
   const copyId = () => {
     if (!alert.id) return;
@@ -4871,16 +4952,19 @@ function AlertDetailsPanel({
     ['action', alert.action],
     // With the zone: a bare local time read as UTC (R2-D17).
     ['alert time', alert.time ? <UtcTime iso={alert.time} /> : <EmptyValue words="The alert names no time." />],
-    // The count is the fires of this rule on either end of the alert in the
-    // host-context window. It read "events 6" on a 13-event group (R2-D21).
+    // The count is the alerts of this rule on either machine in the
+    // host-context window. It read "events 6" on a 13-event group (R2-D21),
+    // and then "rule fires 3" beside an alert group of 4 (P-16).
     [
-      'rule fires',
-      `${alert.count} on either end${windowHours != null ? ` within ${windowHours} hours of the alert` : ''}`,
+      'alerts of this rule',
+      `${alert.count} on either machine${windowHours != null ? ` within ${windowHours} hours of this alert` : ''}`,
     ],
   ];
   return (
     <CollapsiblePanel
       title="Alert details"
+      open={open}
+      onToggle={() => setOpen(!open)}
       right={
         <div className="flex items-center gap-1.5">
           {sev && <SeverityTag sev={sev} />}
@@ -4999,7 +5083,7 @@ function HostContextPanel({
             ))}
             {sec.total != null && sec.total > sec.signals.length && (
               <div data-testid="host-context-cut" className="text-meta text-dim">
-                {`The list shows ${sec.signals.length} of ${sec.total} alert types.`}
+                {`The list shows ${sec.signals.length} of ${sec.total} rules.`}
               </div>
             )}
           </div>
@@ -5198,6 +5282,8 @@ function InvMetaPanel({
   toolCalls: number;
   noEventTime: boolean;
 }) {
+  // Closed at the load: the head keeps the model and the fallback route (P-14).
+  const [open, setOpen] = useVisitFold(`${id}:record`, false);
   // The model that served the run, and the model that the run asked for. A
   // gateway can serve a run from a fallback route, and the page named the
   // configured model only (review 2026-11-12). Only the gateway says what a
@@ -5245,6 +5331,8 @@ function InvMetaPanel({
   return (
     <CollapsiblePanel
       title="Investigation"
+      open={open}
+      onToggle={() => setOpen(!open)}
       summary={`${meta.model}${meta.lowReasoning ? ' · low reasoning' : ''}${fallback ? ' · fallback route' : ''} · ${plural(toolCalls, 'tool call')}`}
     >
       <div className="flex flex-col">
@@ -5286,6 +5374,8 @@ function CollapsiblePanel({
   right,
   summary,
   defaultOpen = true,
+  open: openProp,
+  onToggle,
   children,
 }: {
   title: ReactNode;
@@ -5294,9 +5384,13 @@ function CollapsiblePanel({
   right?: ReactNode;
   summary?: ReactNode;
   defaultOpen?: boolean;
+  /** The state and the press of a fold that its holder keeps. */
+  open?: boolean;
+  onToggle?: () => void;
   children: ReactNode;
 }) {
-  const [open, setOpen] = useState(defaultOpen);
+  const [openState, setOpenState] = useState(defaultOpen);
+  const open = openProp ?? openState;
   return (
     <Panel>
       <SectionHead
@@ -5304,7 +5398,7 @@ function CollapsiblePanel({
         title={title}
         toggleLabel={toggleLabel}
         open={open}
-        onToggle={() => setOpen((o) => !o)}
+        onToggle={onToggle ?? (() => setOpenState((o) => !o))}
         actions={right}
         summary={summary}
       />

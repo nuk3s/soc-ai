@@ -274,9 +274,9 @@ def test_the_cap_cuts_the_old_items_first() -> None:
     new_tp = item(id="new")
     ordered = sorted([old_tp, new_rule, new_tp, new_campaign], key=ny_facts.order_key)
     assert [i.id for i in ordered] == ["c", "new", "r", "old"]
-    # Inside an age group the order of the groups stays.
+    # Inside an age group the severity decides, and not the type (P-05).
     old_campaign = item(type="campaign", id="oc", ageGroup="older")
-    assert sorted([old_tp, old_campaign], key=ny_facts.order_key) == [old_campaign, old_tp]
+    assert sorted([old_tp, old_campaign], key=ny_facts.order_key) == [old_tp, old_campaign]
 
 
 def test_the_age_group_reads_the_newest_event() -> None:

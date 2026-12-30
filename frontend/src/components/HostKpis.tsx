@@ -9,6 +9,7 @@
 import { Activity, Network, ShieldAlert, Users } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import type { ActivityState } from '../lib/hostActivity';
+import { INVESTIGATED_ALERT } from '../lib/hostSituation';
 import { plural } from '../lib/plural';
 import type { GridGap, HostActivity, VolumePoint } from '../lib/types';
 import { hostWindowOf, intervalMs, type HostWindow, type VolumeInterval } from '../lib/hostWindow';
@@ -95,7 +96,7 @@ function EventsSparkline({ volume, win }: { volume: VolumePoint[]; win: HostWind
   return (
     <div
       data-testid="kpi-events-spark"
-      title={`Connection volume over the ${win.short}. The top of the chart is the busiest interval, with ${peak.toLocaleString()} connection events.`}
+      title={`Connection volume over the ${win.short}. The top of the chart is the busiest interval, with ${plural(peak, 'connection event')}.`}
       className="mt-2"
     >
       <svg
@@ -415,7 +416,9 @@ export function HostKpis({
             ? 'no logon in this window'
             : users.length === 0
               ? 'nobody authenticated'
-              : 'accounts seen authenticating')
+              : users.length === 1
+                ? 'account seen authenticating'
+                : 'accounts seen authenticating')
         }
         icon={<Users size={16} />}
         tone={users == null ? UNKNOWN_TONE : 'text-text'}
@@ -433,7 +436,7 @@ export function HostKpis({
             'no connection records'
           ) : (
             <>
-              connection records ·{' '}
+              {events === 1 ? 'connection record' : 'connection records'} ·{' '}
               <span data-testid="kpi-events-rate" title={rateTitle(rate)}>
                 {rateText(rate)}
               </span>{' '}
@@ -471,11 +474,12 @@ export function HostKpis({
               <div
                 data-testid="kpi-alert-verdicts"
                 className="font-semibold text-text-2"
-                title={`Alerts that name this host with the verdict True positive or Needs more info, from the observations of the ${win.label}. The count leaves out false positives. The panel below lists the alerts.`}
+                title={`Investigated alerts that name this host with the verdict True positive or Needs more info, from the observations of the ${win.label}. The count leaves out false positives. The panel below lists the alerts.`}
               >
-                {alertVerdicts === 1
-                  ? '1 alert with the verdict True positive or Needs more info'
-                  : `${alertVerdicts.toLocaleString()} alerts with the verdict True positive or Needs more info`}
+                {/* One investigation answers for each alert here, and the tile
+                    above counts each alert of the grid. "1 alert" stood beside
+                    a group of 4 on Alerts (cloud testers, 2026-12-28). */}
+                {`${plural(alertVerdicts, INVESTIGATED_ALERT)} with the verdict True positive or Needs more info`}
               </div>
             )}
             {fixedWeek && win.key !== '7d' && (
