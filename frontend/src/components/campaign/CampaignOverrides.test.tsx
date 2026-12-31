@@ -193,8 +193,61 @@ describe('the rows of the Investigations fold', () => {
       send.focus();
       fireEvent.click(send);
       await waitFor(() => expect(within(confirm).getByLabelText('Reason')).toHaveFocus());
+      // The focus can move before the render that ends the write. A press on the
+      // button that is still off sends nothing.
+      await waitFor(() => expect(send).toBeEnabled());
       fireEvent.click(send);
       await waitFor(() => expect(fold).toHaveFocus());
+    });
+
+    // The first frame after the refusal runs at once, before React renders the
+    // end of the write. A browser does this when a frame is due.
+    const refuseBeforeTheRender = async (atFrame: (cancel: HTMLElement) => void) => {
+      vi.mocked(undoCampaignOverride).mockRejectedValue(new Error('No.'));
+      mount();
+      openFold('fold-investigations', 'Investigations');
+      const row = screen.getByTestId('member-run-actor');
+      fireEvent.click(within(row).getByRole('button', { name: /^Undo/ }));
+      const confirm = screen.getByTestId('member-undo-confirm');
+      const cancel = within(confirm).getByRole('button', { name: 'Cancel' });
+      const send = within(confirm).getByRole('button', { name: 'Undo' });
+      send.focus();
+      const offAtFrame: boolean[] = [];
+      const frame = vi.spyOn(window, 'requestAnimationFrame').mockImplementationOnce((run) => {
+        // A browser drops the focus of a button that goes off.
+        send.blur();
+        offAtFrame.push((cancel as HTMLButtonElement).disabled);
+        atFrame(cancel);
+        run(performance.now());
+        return 0;
+      });
+      try {
+        fireEvent.click(send);
+        expect(await within(confirm).findByRole('alert')).toHaveTextContent('No.');
+        await waitFor(() => expect(cancel).toBeEnabled());
+        expect(offAtFrame).toEqual([true]);
+        // Two frames: the hook has had its turn after the render.
+        await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      } finally {
+        frame.mockRestore();
+      }
+      return cancel;
+    };
+
+    it('goes to Cancel after a refusal when the frame comes before the end of the write', async () => {
+      const cancel = await refuseBeforeTheRender(() => {});
+      await waitFor(() => expect(cancel).toHaveFocus());
+    });
+
+    it('stays on a control that the analyst takes before the end of the write', async () => {
+      const other = document.createElement('button');
+      document.body.append(other);
+      try {
+        await refuseBeforeTheRender(() => queueMicrotask(() => other.focus()));
+        expect(other).toHaveFocus();
+      } finally {
+        other.remove();
+      }
     });
   });
 

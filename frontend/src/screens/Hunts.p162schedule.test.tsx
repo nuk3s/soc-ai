@@ -234,6 +234,9 @@ describe('obs-10: the focus after a press on a schedule', () => {
     press(within(rowOf(2)).getByRole('button', { name: /^Edit schedule: / }));
     press(screen.getByRole('button', { name: button }));
     await waitFor(() => expect(within(rowOf(2)).getByRole('button', { name: /^Edit schedule: / })).toHaveFocus());
+    // Save moves the focus before React renders the end of the edit. The same
+    // render gives the form its Add button back.
+    expect(await screen.findByRole('button', { name: 'Add' })).toBeInTheDocument();
     expect(screen.queryByText('In edit')).toBeNull();
   });
 

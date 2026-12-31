@@ -11,11 +11,15 @@
 // its effects. The test then reads before the render or the effect, and fails
 // once in a while on GitHub. This mode makes the loaded order the usual order:
 //
-// - setImmediate becomes a timer of SOC_AI_LOADED_DELAY_MS (default 3 ms), so
+// - setImmediate becomes a timer of SOC_AI_LOADED_DELAY_MS (default 5 ms), so
 //   React's next task runs after a testing-library wait has ended.
+//   At 3 ms, the default until 2026-12-30, a test that read an effect too early
+//   failed 5 runs of 14 here and one run on GitHub. At 5 ms it failed 10 of 10.
 // - performance.now moves SOC_AI_LOADED_STEP_MS (default 3 ms) on each read, so
 //   the scheduler yields between tasks: a commit and its effects split in two.
 //   React's own render loop keeps going, so a render stays whole and fast.
+//   Keep the step below 5 ms. React's scheduler yields after 5 ms, so a larger
+//   step stops each task until it expires, and one mount takes about a second.
 //
 // A test that fails here and passes in `npm test` reads in that gap. Fix the
 // test: wait for the text with findBy or waitFor, or call flushEffects() from
@@ -27,7 +31,7 @@ import { createRequire } from 'node:module';
 if (import.meta.env.MODE === 'loaded' || process.env.SOC_AI_LOADED_SCHEDULER === '1') {
   const realSetTimeout = globalThis.setTimeout;
   const realClearTimeout = globalThis.clearTimeout;
-  const delay = Number(process.env.SOC_AI_LOADED_DELAY_MS ?? '3');
+  const delay = Number(process.env.SOC_AI_LOADED_DELAY_MS ?? '5');
   const step = Number(process.env.SOC_AI_LOADED_STEP_MS ?? '3');
 
   const later = (fn: (...args: unknown[]) => void, ...args: unknown[]) => realSetTimeout(fn, delay, ...args);

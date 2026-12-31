@@ -1736,6 +1736,10 @@ All notable changes to this project are documented here. The format is based on
   pressed the menu while Space, Page Down or End still moved the page, the next page opened up to one
   screen down. A new section of Settings had the same fault. Back and Forward return to the place that
   the analyst left.
+- **Console.** After a refused write in a confirm with no field, the focus goes to Cancel each time.
+  Before, the focus could stay on the page when the browser drew a frame before the console showed
+  the end of the write. The next letter was then a shortcut of the page. An example is Undo on an
+  included investigation of a campaign.
 
 ## [1.6.3] - 2026-12-24
 

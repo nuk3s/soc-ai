@@ -7,7 +7,7 @@
 // opens the fold and scrolls to the panel.
 //
 // The rows themselves have their own suite: Operate.catalog.test.tsx.
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -182,7 +182,9 @@ describe('the fold of the Analytics panel', () => {
     mount('/operate#catalog');
     expect(await fold()).toHaveAttribute('open');
     expect(await line()).toBe('Hide 3 analytics');
-    expect(scrollIntoViewSettled).toHaveBeenCalledWith('catalog');
+    // The scroll starts in an effect. On a loaded runner the effect runs after
+    // the render that the two waits above can see.
+    await waitFor(() => expect(scrollIntoViewSettled).toHaveBeenCalledWith('catalog'));
   });
 });
 

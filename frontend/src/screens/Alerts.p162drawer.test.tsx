@@ -236,6 +236,8 @@ describe('the place in the list after Investigate (CI-32)', () => {
     // A browser takes the focus from the button when the press turns it off.
     fireEvent.click(button);
     await waitFor(() => expect(startHunt).toHaveBeenCalled());
+    // The drawer opens in a render after the answer of startHunt.
+    expect((await screen.findByTestId('drawer-position')).textContent).toBe('2 of 3');
     await settle();
     expect(screen.getByTestId('drawer-position').textContent).toBe('2 of 3');
     expect(screen.getByTestId('drawer-next')).toBeEnabled();

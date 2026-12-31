@@ -128,6 +128,8 @@ describe('a close that a colleague made first', () => {
     render(<CloseNoVerdict invId="INV-1" onDone={onDone} />);
     press();
     await waitFor(() => expect(onDone).toHaveBeenCalledWith(COLLEAGUE, { canPutBack: true }));
+    // The form closes in a render after onDone. The button is back in that render.
+    expect(await screen.findByTestId('close-no-verdict')).toBeInTheDocument();
     expect(screen.queryByTestId('close-no-verdict-confirm')).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
   });

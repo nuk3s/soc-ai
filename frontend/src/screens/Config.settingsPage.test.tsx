@@ -410,13 +410,15 @@ describe('the kept draft of Settings (obs-3)', () => {
     view.unmount();
     renderAt('#queries');
     await screen.findByTestId('chip-case_prefix');
+    expect(sessionStorage.getItem(DRAFT)).toContain('sweep_interval_minutes');
     land();
     expect(await screen.findByText('The value is not valid.')).toBeInTheDocument();
     expect(screen.getByTestId('chip-case_prefix')).toBeInTheDocument();
     expect(screen.queryByTestId('chip-sweep_interval_minutes')).toBeNull();
     await waitFor(() => expect(input('sweep_interval_minutes').value).toBe('30'));
     expect(input('case_prefix').value).toBe('new-prefix');
-    expect(sessionStorage.getItem(DRAFT)).not.toContain('sweep_interval_minutes');
+    // An effect after the render writes the kept draft.
+    await waitFor(() => expect(sessionStorage.getItem(DRAFT)).not.toContain('sweep_interval_minutes'));
     expect(sessionStorage.getItem(DRAFT)).toContain('new-prefix');
   });
 

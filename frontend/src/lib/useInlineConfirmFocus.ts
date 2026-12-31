@@ -134,6 +134,19 @@ export function useFormInPlace(open: boolean, close: () => void, busy = false): 
       formRef.current?.querySelector<HTMLElement>('input:not([disabled]),textarea:not([disabled]),select:not([disabled])') ??
       formRef.current?.querySelector<HTMLElement>('[data-form-cancel]')
     )?.focus();
+  // Cancel is off until React renders the end of the write, and a frame can
+  // come before that render. The focus then goes in at a later frame. It stops
+  // when the form is gone or when another control has the focus.
+  const enterWhenOn = () => {
+    requestAnimationFrame(() => {
+      const form = formRef.current;
+      if (!form || !hasFocus(form)) return;
+      enter();
+      const active = document.activeElement;
+      const cancelOff = form.querySelector<HTMLButtonElement>('[data-form-cancel]')?.disabled;
+      if (cancelOff && (!active || active === document.body || active.matches(':disabled'))) enterWhenOn();
+    });
+  };
   const cancel = () => {
     goBack.current = true;
     close();
@@ -161,12 +174,7 @@ export function useFormInPlace(open: boolean, close: () => void, busy = false): 
     landed: () => {
       if (hasFocus(formRef.current)) focusContainer(formRef.current);
     },
-    // The next frame: Cancel is off until the write has ended.
-    refused: () => {
-      requestAnimationFrame(() => {
-        if (hasFocus(formRef.current)) enter();
-      });
-    },
+    refused: enterWhenOn,
   };
 }
 
